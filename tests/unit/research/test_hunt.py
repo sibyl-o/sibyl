@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import importlib.util
+import inspect
 import json
 import math
 import re
@@ -261,6 +262,15 @@ def test_bootstrap_t_needs_two_clusters_and_matches_the_gate_statistic() -> None
 # ── freeze refusals and the fingerprint ───────────────────────────────────────
 
 
+#: The rule reference every test spec declares (``signal.rule_ref``, required) and every
+#: test freeze loads.
+RULE_REF = "tests/unit/research/test_hunt.py:rule"
+
+
+def _problems(spec: Any, card: Any = None, rule: Any = None) -> list[str]:
+    return hunt.freeze_problems(spec, card or CARD, rule or _buy_yes, RULE_REF)
+
+
 def _spec(**over: Any) -> dict[str, Any]:
     spec = {
         "spec_version": "hunt-spec-1",
@@ -269,13 +279,14 @@ def _spec(**over: Any) -> dict[str, Any]:
         "venue_terms_checked": {"source": "venue_determination.rules", "by": "test"},
         "population": {"view": "test_view"},
         "decision_time": {"quote_max_age_s": 120},
-        "signal": {"kind": "rule_ref"},
+        "signal": {"kind": "rule_ref", "rule_ref": RULE_REF},
         "trade_rule": {"size": 1},
         "unit": {"cluster": "series×target_date", "stat": "ratio_per_contract"},
         "bar": {"name": "venue-net-v1", "test": "bootstrap_t", "lb_gt_c": 0.0},
-        "detectable_effect": [{"n_clusters": 50, "decidable": True}],
+        "detectable_effect": [{"n_clusters": 50, "decidable": True, "n_reached_by": "2026-11-30"}],
         "target_effect_c": 5.0,
-        "calibration": {"price_band": [40, 60], "rho": 0.0, "trades_per_cluster": 1},
+        # the fixtures' asks run 31-71c (a 30-70c mid, 2c wide)
+        "calibration": {"price_band": [30, 72], "rho": 0.0, "trades_per_cluster": 1},
         "mechanism": "prose",
         "provenance": {"inspired_by_data_seen": []},
     }
@@ -315,14 +326,14 @@ CARD = {
          "version", "domain", "no-cluster", "no-stat", "mean-of-sums", "target-over-5", "target-zero", "no-holdout"],
 )  # fmt: skip
 def test_freeze_refuses(over, card, needle) -> None:
-    problems = hunt.freeze_problems(_spec(**over), card, _buy_yes)
+    problems = _problems(_spec(**over), card)
     assert problems and any(needle in p for p in problems), problems
 
 
 def test_a_clean_spec_freezes_and_a_matching_rule_digest_is_accepted() -> None:
-    assert hunt.freeze_problems(_spec(), CARD, _buy_yes) == []
-    sig = {"kind": "rule_ref", "rule_digest": hunt.rule_digest(_buy_yes)}
-    assert hunt.freeze_problems(_spec(signal=sig), CARD, _buy_yes) == []
+    assert _problems(_spec()) == []
+    sig = {"kind": "rule_ref", "rule_ref": RULE_REF, "rule_digest": hunt.rule_digest(_buy_yes)}
+    assert _problems(_spec(signal=sig)) == []
 
 
 def _buy_yes_reformatted(rows):
@@ -412,7 +423,15 @@ def _oracle_sized(truth: dict[str, str]):
 
 
 def _train() -> tuple[Book, dict[str, str]]:
-    """A TRAIN slice dated before the holdout (T0 is 2026-10-15; shift back 30 days)."""
+    """A TRAIN slice dated before the holdout (T0 is 2026-10-15; shift back 30 days) that
+    carries an edge for the test rule (buying YES): every TRAIN ticker settled YES, so the
+    ADR-032 §6 plausibility cap (0.5 x the TRAIN estimate) admits a 5c target."""
+    book, coin = _train_coin()
+    return book, dict.fromkeys(coin, "YES")
+
+
+def _train_coin() -> tuple[Book, dict[str, str]]:
+    """The TRAIN slice with fair-coin outcomes: buying YES has no edge on it."""
     book, out = _book(50, seed=1)
     early = [
         Decision(d.decision_id, d.decision_ts - timedelta(days=30), d.cluster, d.tickers)
@@ -511,7 +530,9 @@ def test_calibration_runs_smoke_certificate_and_power_and_is_cached(tmp_path, mo
     key = hunt.calibration_key(_spec())
     a = hunt.alpha_i(1)
     first = hunt.calibrate(key, alpha=a, target_c=5.0, cache=cache, reps_override=60, power_reps=20)
-    assert [(c.kind, c.alpha) for c in first] == [("size_smoke", 0.05), ("size", a), ("power", a)]
+    assert [(c.kind, c.alpha, c.price) for c in first] == [
+        ("size_smoke", 0.05, 51), ("size", a, 30), ("size", a, 51), ("size", a, 72), ("power", a, 51),
+    ]  # fmt: skip
 
     class _Ran(Exception):
         pass
@@ -544,29 +565,42 @@ class _Db:
     advisory lock and the strict INSERT (UNIQUE idempotency_key), committed only when the
     transaction exits cleanly. ``log`` orders every committed write and every read."""
 
-    def __init__(self, *, season: str | None = "wx-2026", clock_end: str = "2026-12-31") -> None:
+    def __init__(
+        self, *, season: str | None = "wx-2026", clock_end: str = "2026-12-31",
+        window: str | None = "wx-2026-10", units: int = 60,
+    ) -> None:  # fmt: skip
         self.rows: list[dict[str, Any]] = []
         self.log: list[str] = []
+        #: advisory locks held by an open transaction (lock key -> its connection)
+        self.held: dict[str, Any] = {}
         self.fail_reads = False
         self.fail_writes = False
-        self.stale_reads = 0  # the next N ledger reads see no rows (a racing freeze)
+        self.stale_reads = 0  # the next N ledger reads see no charge (a racing freeze)
         if season:  # the operator's open season (ADR-032 B2)
             self.add(stage="season_open", outcome="ABANDONED", reason_code="season_open",
                      idempotency_key=f"hunt-season:weather:{season}",
                      reason_detail=json.dumps({"season": season, "clock_end": clock_end}))  # fmt: skip
+        if window:  # the operator's window record for CARD's window (ADR-032 §3)
+            _window_row(self, window, "2026-10-10", "2026-10-20", units=units)
 
     @property
     def hunt(self) -> list[dict[str, Any]]:
-        """Every row but the season record: what a freeze or a look wrote."""
-        return [r for r in self.rows if r["stage"] != "season_open"]
+        """Every row but the operator's season and window records: what a freeze or a look
+        wrote."""
+        return [r for r in self.rows if r["stage"] not in ("season_open", "window_open")]
 
     @contextlib.contextmanager
     def transaction(self):
         pending: list[dict[str, Any]] = []
-        yield _Conn(self, pending)
-        for r in pending:
-            self.rows.append(r)
-            self.log.append(f"write:{r['stage']}:{r['outcome']}")
+        conn = _Conn(self, pending)
+        try:
+            yield conn
+            for r in pending:
+                self.rows.append(r)
+                self.log.append(f"write:{r['stage']}:{r['outcome']}")
+        finally:  # a transaction's advisory locks are released at its end
+            for k in [k for k, c in self.held.items() if c is conn]:
+                del self.held[k]
 
     def add(self, **row: Any) -> None:
         base = dict.fromkeys(_COLUMNS)
@@ -583,15 +617,23 @@ class _Conn:
 
     @contextlib.contextmanager
     def cursor(self):
-        yield _Cur(self.db, self.pending)
+        yield _Cur(self.db, self.pending, self)
+
+
+class _WouldBlock(RuntimeError):
+    """The advisory lock is held by another open transaction: in PG this waits for it."""
 
 
 class _Cur:
-    def __init__(self, db: _Db, pending: list[dict[str, Any]]) -> None:
-        self.db, self.pending, self.out = db, pending, None
+    def __init__(self, db: _Db, pending: list[dict[str, Any]], conn: Any = None) -> None:
+        self.db, self.pending, self.out, self.conn = db, pending, None, conn
 
     def execute(self, sql: str, params: Any = None) -> None:
         if "pg_advisory_xact_lock" in sql:
+            holder = self.db.held.get(params[0])
+            if holder is not None and holder is not self.conn:
+                raise _WouldBlock(params[0])  # in-process, waiting would never end
+            self.db.held[params[0]] = self.conn
             self.db.log.append(f"lock:{params[0]}")
         elif sql.lstrip().startswith("SELECT") and "research_verdicts" in sql:
             if self.db.fail_reads:
@@ -599,7 +641,8 @@ class _Cur:
             kind, domain = params
             if self.db.stale_reads:
                 self.db.stale_reads -= 1
-                rows = [r for r in self.db.rows if r["stage"] == "season_open"]
+                # a racing freeze misses the other charges, never the operator's records
+                rows = [r for r in self.db.rows if r["stage"] in ("season_open", "window_open")]
                 self.out = [tuple(r.get(c) for c in hunt._LEDGER_COLUMNS) for r in rows]
                 return
             rows = [
@@ -628,6 +671,15 @@ class _Cur:
 
     def fetchall(self):
         return self.out
+
+
+def _window_row(db: _Db, window: str, start: str, end: str, *, units: int = 60,
+                season: str = "wx-2026") -> None:  # fmt: skip
+    """The operator's ``window_open`` record (ADR-032 §3), as ``hunt.open_window`` writes it."""
+    db.add(stage="window_open", outcome="ABANDONED", reason_code="window_open",
+           idempotency_key=f"hunt-window:weather:{window}", write_trigger="operator",
+           reason_detail=json.dumps({"window": window, "holdout": {"start": start, "end": end},
+                                     "season": season, "units": units, "status": "open"}))  # fmt: skip
 
 
 def _charge_row(db: _Db, *, window: str = "wx-2026-10", fp: str | None = None, start="2026-10-10", end="2026-10-20") -> None:  # fmt: skip
@@ -666,11 +718,21 @@ FWD_CARD = {
 
 
 def _freeze(db: _Db, *, spec=None, card=None, rule=_buy_yes, kind="validate", train=None,
-            today=TODAY):  # fmt: skip
+            today=TODAY, now=None):  # fmt: skip
     tr, tr_out = train or _train()
     card = card or (CARD if kind == "validate" else FWD_CARD)
+    when = {} if now is None else {"now": now}
     return hunt.freeze(spec or _spec(), card, rule, train=tr, train_outcomes=tr_out, db=db,
-                       cache=None, kind=kind, today=today)  # fmt: skip
+                       cache=None, kind=kind, today=today, rule_ref=RULE_REF, **when)  # fmt: skip
+
+
+def _oracle(truth: dict[str, str]):
+    """The oracle over ``truth`` and TRAIN's outcomes, so freeze's TRAIN run trades."""
+    return hunt.oracle_rule({**_train()[1], **truth})
+
+
+def _charges(db: _Db) -> list[dict[str, Any]]:
+    return [r for r in db.hunt if r["stage"] in ("validate_charge", "forward_charge")]
 
 
 # ── the ledger ─────────────────────────────────────────────────────────────────
@@ -735,8 +797,9 @@ def test_freeze_charges_slot_one_at_alpha_one(calibrated) -> None:
         "window": "wx-2026-10",
         "i": 1,
         "season": "wx-2026",
+        "calibration": [hunt.SimCheck("power", 0.03, 1, 1, 1.0, 0.8, 1, True).__dict__],
     }
-    assert row["subject_kind"] == "hunt_spec" and "lock:hunt:weather:wx-2026-10:validate" in db.log
+    assert row["subject_kind"] == "hunt_spec" and "lock:hunt:weather" in db.log
 
 
 def test_the_ith_freeze_commits_alpha_i(calibrated) -> None:
@@ -753,7 +816,7 @@ def test_a_racing_freeze_that_took_the_slot_moves_this_one_on(calibrated) -> Non
     freeze won slot 1): this freeze retries and commits slot 2, never a second slot 1."""
     db = _Db()
     _charge_row(db)
-    db.stale_reads = 1
+    db.stale_reads = 2  # the window check's read and the first slot read miss the charge
     r = _freeze(db)
     assert r.slot == 2 and db.hunt[-1]["idempotency_key"] == "hunt-charge:weather:wx-2026-10:2"
 
@@ -826,11 +889,12 @@ def test_a_train_slice_that_reaches_the_holdout_retires_the_window(calibrated) -
 
 def test_data_seen_overlapping_the_holdout_is_forward_only(calibrated) -> None:
     db = _Db()
-    seen = {"inspired_by_data_seen": [{"start": "2026-10-18", "end": "2026-10-25"}]}
+    seen = {"inspired_by_data_seen": [{"start": "2026-10-12", "end": "2026-10-18"}]}
     with pytest.raises(SpecRefused, match="FORWARD"):
         _freeze(db, spec=_spec(provenance=seen))
     assert db.hunt == []
-    assert _freeze(db, spec=_spec(provenance=seen), kind="forward").kind == "forward"
+    fwd = _Db(window=None)  # no open window's holdout inside the forward span
+    assert _freeze(fwd, spec=_spec(provenance=seen), kind="forward").kind == "forward"
 
 
 def test_a_failed_calibration_refuses_before_any_charge(monkeypatch) -> None:
@@ -897,7 +961,7 @@ def test_a_fail_is_one_bit_with_one_reason_and_nothing_else(calibrated) -> None:
 def test_a_pass_carries_its_bound_and_n(calibrated) -> None:
     db = _Db()
     book, truth = _book(50, seed=3)
-    rule = hunt.oracle_rule(truth)
+    rule = _oracle(truth)
     r = _freeze(db, rule=rule)
     v = _validate(db, r, holdout=(book, truth), rule=rule)
     assert v.passed and v.lb is not None and v.lb > 0 and v.n_clusters == 50
@@ -931,7 +995,7 @@ def test_the_validate_runs_at_the_committed_alpha_not_a_recomputed_one(
 def test_fewer_clusters_than_n_is_the_same_one_bit(calibrated) -> None:
     db = _Db()
     book, truth = _book(10, seed=3)
-    rule = hunt.oracle_rule(truth)
+    rule = _oracle(truth)
     r = _freeze(db, rule=rule)
     v = _validate(db, r, holdout=(book, truth), rule=rule)  # an oracle, but 10 < n=40
     assert v.public() == {"pass": False} and db.hunt[-1]["reason_code"] == "HUNT_NON_PASS"
@@ -981,7 +1045,7 @@ def test_a_changed_spec_cannot_use_another_specs_charge(calibrated) -> None:
 
 
 def test_forward_charges_beta_j_in_commit_order(calibrated) -> None:
-    db = _Db()
+    db = _Db(window=None)
     r1 = _freeze(db, kind="forward")
     r2 = _freeze(db, kind="forward", spec=_spec(trade_rule={"size": 1, "variant": 2}))
     assert (r1.slot, r1.alpha, r2.slot, r2.alpha) == (1, hunt.alpha_i(1), 2, hunt.alpha_i(2))
@@ -996,53 +1060,34 @@ def test_forward_charges_beta_j_in_commit_order(calibrated) -> None:
         "window_id": "wx-2026-07",
         "holdout": {"start": "2026-07-01", "end": "2026-07-31"},
     }
+    _window_row(db, "wx-2026-07", "2026-07-01", "2026-07-31")
     assert _freeze(db, spec=_spec(trade_rule={"size": 1, "variant": 3}), card=july).slot == 1
 
 
 def test_a_forward_look_reads_only_decisions_after_registration(calibrated) -> None:
-    db = _Db()
+    db = _Db(window=None)
     early, truth_e = _book(50, seed=3)
     late, truth_l = _book(50, seed=4, start_h=100)
     truth = {**truth_e, **truth_l}
-    rule = hunt.oracle_rule(truth)
-    r = _freeze(db, kind="forward", rule=rule)
-    registered = T0 + timedelta(hours=60)
+    rule = _oracle(truth)
+    registered = T0 + timedelta(hours=60)  # the charge's own registration instant
+    r = _freeze(db, kind="forward", rule=rule, now=registered)
     both = Book.build(
         early.decisions + late.decisions,
         [s for b in (early, late) for v in b.snapshots.values() for s in v],
     )
-    v = hunt.forward_look(_spec(), CARD, rule, r, book=both, read_outcomes=lambda: truth, db=db,
-                          registered_at=registered)  # fmt: skip
+    v = hunt.forward_look(_spec(), CARD, rule, r, book=both, read_outcomes=lambda: truth, db=db)
     assert v.passed and v.n_clusters == 50  # the 50 after registration only
-    short = hunt.forward_look  # a second look is refused (one look)
-    with pytest.raises(SpecRefused):
-        short(
-            _spec(),
-            CARD,
-            rule,
-            r,
-            book=both,
-            read_outcomes=lambda: truth,
-            db=db,
-            registered_at=registered,
-        )
+    with pytest.raises(SpecRefused):  # a second look is refused (one look)
+        hunt.forward_look(_spec(), CARD, rule, r, book=both, read_outcomes=lambda: truth, db=db)
 
 
 def test_a_forward_shortfall_is_spent_and_one_bit(calibrated) -> None:
-    db = _Db()
+    db = _Db(window=None)
     book, truth = _book(50, seed=3)
-    rule = hunt.oracle_rule(truth)
-    r = _freeze(db, kind="forward", rule=rule)
-    v = hunt.forward_look(
-        _spec(),
-        CARD,
-        rule,
-        r,
-        book=book,
-        read_outcomes=lambda: truth,
-        db=db,
-        registered_at=T0 + timedelta(hours=30),
-    )  # fmt: skip  (only 9 after)
+    rule = _oracle(truth)
+    r = _freeze(db, kind="forward", rule=rule, now=T0 + timedelta(hours=40))  # only 9 after
+    v = hunt.forward_look(_spec(), CARD, rule, r, book=book, read_outcomes=lambda: truth, db=db)
     assert v.public() == {"pass": False}
     assert db.hunt[-1]["stage"] == "forward" and db.hunt[-1]["reason_code"] == "HUNT_NON_PASS"
 
@@ -1050,7 +1095,7 @@ def test_a_forward_shortfall_is_spent_and_one_bit(calibrated) -> None:
 # ── the archive is never a side channel; one literal; the holdout's one reader ──
 
 
-def test_recent_failures_never_returns_a_hunt_row() -> None:
+def test_recent_failures_filters_hunt_rows_by_kind_and_stage() -> None:
     from sibyl.research import verdicts
 
     seen: list[Any] = []
@@ -1138,7 +1183,7 @@ def test_open_season_is_one_at_a_time_and_never_a_window_id() -> None:
 
 
 def test_the_tenth_forward_charge_is_the_last(calibrated) -> None:
-    db = _Db()
+    db = _Db(window=None)
     for j in range(1, 11):
         r = _freeze(db, kind="forward", spec=_spec(trade_rule={"size": 1, "variant": j}))
         assert (r.slot, r.alpha) == (j, hunt.alpha_i(j))
@@ -1165,13 +1210,14 @@ def test_a_forward_span_overlapping_a_holdout_is_refused(calibrated) -> None:
 
 
 def test_a_window_holdout_overlapping_a_charged_forward_span_is_refused(calibrated) -> None:
-    db = _Db()
+    db = _Db(window=None)
     _freeze(db, kind="forward")  # span [2026-10-19, 2026-12-31]
     late = {
         **CARD,
         "window_id": "wx-2026-11",
         "holdout": {"start": "2026-11-01", "end": "2026-11-15"},
     }
+    _window_row(db, "wx-2026-11", "2026-11-01", "2026-11-15")  # recorded before the charge
     with pytest.raises(SpecRefused, match="overlaps a charged forward span"):
         _freeze(db, card=late)
     assert [r["stage"] for r in db.hunt] == ["forward_charge"]
@@ -1213,7 +1259,7 @@ def test_a_collision_reruns_the_checks_at_the_new_alpha(monkeypatch) -> None:
     monkeypatch.setattr(hunt, "calibrate", cal)
     db = _Db()
     _charge_row(db)
-    db.stale_reads = 1  # the first read misses the racing charge: candidate slot 1
+    db.stale_reads = 2  # the window check's and first slot read miss it: candidate slot 1
     r = _freeze(db)
     assert r.slot == 2 and alphas == [hunt.alpha_i(1), hunt.alpha_i(2)]
 
@@ -1225,10 +1271,10 @@ def test_a_validate_counts_only_decisions_inside_the_holdout(calibrated) -> None
     inside, t_in = _book(50, seed=3)
     outside, t_out = _book(50, seed=5, start_h=-24 * 30)  # 2026-09-15: before the holdout
     truth = {**t_in, **t_out}
-    oracle = hunt.oracle_rule(t_in)
+    oracle = _oracle(t_in)
 
-    def rule(rows):  # the oracle inside; a sure loser outside
-        return [*oracle([r for r in rows if r.ticker in t_in]),
+    def rule(rows):  # the oracle inside (and on TRAIN); a sure loser outside
+        return [*oracle([r for r in rows if r.ticker not in t_out]),
                 *[(r.ticker, "NO" if t_out[r.ticker] == "YES" else "YES", 1) for r in rows if r.ticker in t_out]]  # fmt: skip
 
     r = _freeze(db, rule=rule)
@@ -1286,14 +1332,9 @@ def test_the_domain_set_is_the_projects_eight_and_rstrat_is_refused() -> None:
     from sibyl.doctor.probes.state import DOMAINS
 
     assert hunt.HUNT_DOMAINS == set(VALID_DOMAINS) == set(DOMAINS)
-    assert any(
-        "closed domain set" in p
-        for p in hunt.freeze_problems(_spec(domain="rstrat"), CARD, _buy_yes)
-    )
+    assert any("closed domain set" in p for p in _problems(_spec(domain="rstrat")))
     for d in sorted(hunt.HUNT_DOMAINS):
-        assert not any(
-            "closed domain set" in p for p in hunt.freeze_problems(_spec(domain=d), CARD, _buy_yes)
-        )
+        assert not any("closed domain set" in p for p in _problems(_spec(domain=d)))
     with pytest.raises(SpecRefused, match="closed domain set"):
         hunt.open_season(_Db(season=None), domain="rstrat", season="r-1", clock_end="2026-12-31",
                          opened_by="operator", today=TODAY)  # fmt: skip
@@ -1342,14 +1383,12 @@ def test_a_free_text_data_seen_entry_is_refused_never_skipped() -> None:
     string. A string cannot be checked against the holdout, so it is refused at freeze;
     skipping it admitted the spec to VALIDATE over data it had seen."""
     plan_example = {"inspired_by_data_seen": ["data.md §1 weather (2,305 afternoon quotes)"]}
-    problems = hunt.freeze_problems(_spec(provenance=plan_example), CARD, _buy_yes)
+    problems = _problems(_spec(provenance=plan_example))
     assert any("not a {start, end} date range" in p for p in problems)
     for bad in ({"start": "2026-10-01"}, {"end": "2026-10-01"}, 7, None):
-        assert hunt.freeze_problems(
-            _spec(provenance={"inspired_by_data_seen": [bad]}), CARD, _buy_yes
-        )
+        assert _problems(_spec(provenance={"inspired_by_data_seen": [bad]}))
     ok = {"inspired_by_data_seen": [{"start": "2026-09-01", "end": "2026-09-30"}]}
-    assert hunt.freeze_problems(_spec(provenance=ok), CARD, _buy_yes) == []
+    assert _problems(_spec(provenance=ok)) == []
 
 
 def test_below_the_cluster_floor_is_undecidable_and_goes_to_the_graveyard(calibrated) -> None:
@@ -1379,10 +1418,7 @@ def test_the_specs_slippage_is_applied_and_floored() -> None:
     assert hunt.breakeven_p(50, 1, 3) > hunt.breakeven_p(50, 1)
     for bad in (0, -1, 1.5, "1"):
         assert any(
-            "slippage_c" in p
-            for p in hunt.freeze_problems(
-                _spec(trade_rule={"size": 1, "slippage_c": bad}), CARD, _buy_yes
-            )
+            "slippage_c" in p for p in _problems(_spec(trade_rule={"size": 1, "slippage_c": bad}))
         )
 
 
@@ -1414,7 +1450,7 @@ def test_a_rule_trading_another_size_is_refused_at_freeze_before_any_charge(cali
 
 
 def test_signal_rule_ref_must_name_the_loaded_rule(calibrated) -> None:
-    spec = _spec(signal={"kind": "rule_ref", "rule_ref": "rules/wx.py:certain_cell"})
+    spec = _spec(signal={"kind": "rule_ref", "rule_ref": "rules/wx.py:certain_cell"})  # its own ref
     assert any(
         "signal.rule_ref" in p
         for p in hunt.freeze_problems(spec, CARD, _buy_yes, "rules/wx.py:other")
@@ -1442,7 +1478,7 @@ def test_the_charge_row_is_the_adrs_default_encoding(calibrated) -> None:
         1,
         {"start": "2026-10-10", "end": "2026-10-20"},
     )
-    db2 = _Db()
+    db2 = _Db(window=None)
     _freeze(db2, kind="forward")
     fbar = json.loads(db2.hunt[0]["bar"])
     assert (fbar["alpha"], fbar["slot"], fbar["season"]) == (hunt.alpha_i(1), 1, "wx-2026")
@@ -1451,7 +1487,7 @@ def test_the_charge_row_is_the_adrs_default_encoding(calibrated) -> None:
 def test_a_pass_binds_to_its_charge(calibrated) -> None:
     db = _Db()
     book, truth = _book(50, seed=3)
-    rule = hunt.oracle_rule(truth)
+    rule = _oracle(truth)
     r = _freeze(db, rule=rule)
     _validate(db, r, holdout=(book, truth), rule=rule)
     charge, verdict = db.hunt
@@ -1473,3 +1509,766 @@ def test_recent_failures_sees_a_hunt_fail_as_the_one_value_and_never_the_ledger(
     assert "AND (subject_kind <> %s OR stage = ANY(%s))" in sql
     assert params[3] == "hunt_spec" and params[4] == ["validate", "forward", "freeze"]
     assert "validate_charge" not in params[4] and "season_open" not in params[4]
+
+
+# ── #2621 panel round 1 (ADJUDICATION_r1.md): each counterexample, red first ────
+
+
+def _shift(book: Book, days: int) -> Book:
+    ds = [Decision(d.decision_id, d.decision_ts - timedelta(days=days), d.cluster, d.tickers)
+          for d in book.decisions]  # fmt: skip
+    ss = [Snapshot(s.ticker, s.observed_at - timedelta(days=days), s.yes_bid, s.yes_ask,
+                   s.yes_bid_size, s.yes_ask_size) for v in book.snapshots.values() for s in v]  # fmt: skip
+    return Book.build(ds, ss)
+
+
+def _win_args(**over: Any) -> dict[str, Any]:
+    args = dict(domain="weather", window="wx-2026-11", start="2026-11-01", end="2026-11-10",
+                season="wx-2026", units=55, opened_by="operator", today=TODAY)  # fmt: skip
+    args.update(over)
+    return args
+
+
+# A3: an operator window record; no card mints a window
+
+
+def test_E5_a_window_nobody_opened_is_never_charged(calibrated) -> None:
+    db = _Db()
+    card = {
+        **CARD,
+        "window_id": "brand_new",
+        "holdout": {"start": "2026-11-01", "end": "2026-11-05"},
+    }
+    with pytest.raises(SpecRefused, match="no window_open record"):
+        _freeze(db, card=card)
+    assert _charges(db) == []
+
+
+def test_open_window_records_the_operators_window() -> None:
+    from sibyl.research import verdicts
+
+    db = _Db(window=None)
+    w = hunt.open_window(db, **_win_args())
+    assert w == hunt.Window("wx-2026-11", "2026-11-01", "2026-11-10", "wx-2026", 55)
+    row = db.rows[-1]
+    assert (row["stage"], row["outcome"], row["write_trigger"], row["idempotency_key"]) == (
+        "window_open", "ABANDONED", "operator", "hunt-window:weather:wx-2026-11",
+    )  # fmt: skip
+    assert json.loads(row["reason_detail"]) == {
+        "window": "wx-2026-11", "holdout": {"start": "2026-11-01", "end": "2026-11-10"},
+        "season": "wx-2026", "units": 55, "status": "open", "opened": "2026-10-19",
+    }  # fmt: skip
+    assert "window_open" not in verdicts.HUNT_VISIBLE_STAGES  # never a failure to the reader
+    # a basic-format ISO date is stored normalized
+    w2 = hunt.open_window(db, **_win_args(window="wx-2026-12", start="20261201", end="20261205"))
+    assert (w2.start, w2.end) == ("2026-12-01", "2026-12-05")
+
+
+@pytest.mark.parametrize(
+    ("over", "needle"),
+    [
+        ({"start": "2026-11-1"}, "ISO date"),
+        ({"end": "9999"}, "ISO date"),
+        ({"start": "2026-11-10", "end": "2026-11-01"}, "start after its end"),
+        ({"start": "2026-10-20", "end": "2026-10-30"}, "not later"),  # CARD's window ends 10-20
+        ({"season": "wx-2025"}, "open season"),
+        ({"window": "wx-2026"}, "season id"),
+        ({"window": "wx-2026-10"}, "already recorded"),
+        ({"units": 0}, "units"),
+        ({"units": 5.5}, "units"),
+        ({"units": True}, "units"),
+        ({"window": ""}, "window id"),
+        ({"domain": "rstrat"}, "closed domain set"),
+    ],
+    ids=["unpadded", "garbage", "reversed", "not-later", "other-season", "season-id", "twice",
+         "zero-units", "float-units", "bool-units", "no-id", "domain"],
+)  # fmt: skip
+def test_open_window_refuses(over, needle) -> None:
+    db = _Db()  # wx-2026-10 is open, 10-10..10-20
+    before = len(db.rows)
+    with pytest.raises(SpecRefused, match=needle):
+        hunt.open_window(db, **_win_args(**over))
+    assert len(db.rows) == before
+    # the "later than" bound from the other side: the day after the prior window's end
+    assert (
+        hunt.open_window(db, **_win_args(start="2026-10-21", end="2026-10-30")).start
+        == "2026-10-21"
+    )
+
+
+def test_open_window_refuses_a_range_a_charged_forward_span_reads(calibrated) -> None:
+    db = _Db(window=None)
+    _freeze(db, kind="forward")  # span [2026-10-19, 2026-12-31]
+    with pytest.raises(SpecRefused, match="forward span"):
+        hunt.open_window(db, **_win_args())
+    assert hunt.open_window(db, **_win_args(start="2027-01-01", end="2027-01-10")).units == 55
+
+
+# A9: one advisory lock per domain on every charge, window and season write
+
+
+def test_E15_every_charge_window_season_and_look_takes_the_one_domain_lock(calibrated) -> None:
+    db = _Db(season=None, window=None)
+    hunt.open_season(db, domain="weather", season="wx-2026", clock_end="2026-12-31",
+                     opened_by="operator", today=TODAY)  # fmt: skip
+    hunt.open_window(db, **_win_args(window="wx-2026-08", start="2026-08-01", end="2026-08-31"))
+    r = _freeze(db, card=FWD_CARD)  # a validate in the August window
+    _freeze(db, kind="forward")
+    hunt.validate(_spec(), FWD_CARD, _buy_yes, r, holdout=_shift(_book(50, seed=3)[0], 60),
+                  read_holdout_outcomes=dict, db=db)  # fmt: skip
+    assert {x for x in db.log if x.startswith("lock:")} == {"lock:hunt:weather"}
+    assert db.log.count("lock:hunt:weather") == 5
+
+
+def test_E15_a_forward_charge_cannot_interleave_with_a_window_being_opened(
+    calibrated, monkeypatch
+) -> None:
+    """GLM M1's race, on the window record: a forward freeze runs to its charge inside the
+    transaction that is recording an overlapping window. Under one domain lock it waits (the
+    fake raises), so the two can never both commit."""
+    db = _Db(window=None)
+    real = hunt._insert
+    fired: list[int] = []
+
+    def racing(cur, **f):
+        if f.get("stage") == "window_open" and not fired:
+            fired.append(1)
+            _freeze(db, kind="forward")
+        return real(cur, **f)
+
+    monkeypatch.setattr(hunt, "_insert", racing)
+    with pytest.raises(_WouldBlock, match="hunt:weather"):
+        hunt.open_window(db, **_win_args())
+    assert db.hunt == [] and not [r for r in db.rows if r["stage"] == "window_open"]
+
+
+# A2: VALIDATE's range is the charge's bar.window
+
+
+def test_E4_validate_reads_the_charged_window_never_the_cards(calibrated) -> None:
+    book, truth = _book(50, seed=3)
+    rule = _oracle(truth)
+    card_b = {**CARD, "holdout": {"start": "2026-09-01", "end": "2026-09-30"}}
+    assert hunt.spec_fingerprint(_spec(), CARD, rule) == hunt.spec_fingerprint(
+        _spec(), card_b, rule
+    )
+    db = _Db()
+    r = _freeze(db, rule=rule)
+    with pytest.raises(SpecRefused, match="charged window"):
+        hunt.validate(_spec(), card_b, rule, r, holdout=_shift(book, 40), db=db,
+                      read_holdout_outcomes=lambda: pytest.fail("read before the refusal"))  # fmt: skip
+    assert [x["stage"] for x in db.hunt] == ["validate_charge"]
+    # the range is READ from the charge row: a charge whose bar.window is not the card's
+    # refuses the card's own range too
+    charge = _charges(db)[0]
+    charge["bar"] = json.dumps({**json.loads(charge["bar"]),
+                                "window": {"start": "2026-10-10", "end": "2026-10-19"}})  # fmt: skip
+    with pytest.raises(SpecRefused, match="charged window"):
+        _validate(db, r, holdout=(book, truth), rule=rule)
+    assert "read" not in db.log
+
+
+def test_E4b_a_second_charge_in_a_window_cannot_carry_another_range(calibrated) -> None:
+    db = _Db()
+    _freeze(db)
+    card_b = {**CARD, "holdout": {"start": "2026-10-10", "end": "2026-10-15"}}
+    with pytest.raises(SpecRefused, match="is not window wx-2026-10's record"):
+        _freeze(db, spec=_spec(trade_rule={"size": 1, "v": 2}), card=card_b)
+    assert len(_charges(db)) == 1
+
+
+# A1: the forward cutoff is the charge's own registration instant
+
+
+def test_E3_forward_look_reads_only_after_the_charges_registration_instant(calibrated) -> None:
+    assert "registered_at" not in inspect.signature(hunt.forward_look).parameters
+    db = _Db(window=None)
+    early, truth = _book(50, seed=3)  # 2026-10-15..17, before the charge
+    rule = _oracle(truth)
+    reg = datetime(2026, 10, 19, 16, 0, tzinfo=UTC)
+    r = _freeze(db, kind="forward", rule=rule, now=reg)
+    charge = _charges(db)[0]
+    assert json.loads(charge["reason_detail"])["registered_at"] == reg.isoformat()
+    assert json.loads(charge["bar"])["span"]["start_ts"] == reg.isoformat()
+    v = hunt.forward_look(
+        _spec(), FWD_CARD, rule, r, book=early, read_outcomes=lambda: truth, db=db
+    )
+    assert v.public() == {"pass": False}  # zero pre-charge clusters count: a shortfall
+
+
+@pytest.mark.parametrize(("start_h", "passed"), [(94, False), (95, True)])
+def test_a_decision_at_the_registration_instant_does_not_count(calibrated, start_h, passed) -> None:
+    db = _Db(window=None)
+    reg = T0 + timedelta(hours=94)  # 2026-10-19 16:00 UTC
+    book, truth = _book(51, seed=4, start_h=start_h)  # 51: the first at reg itself when 94
+    rule = _oracle(truth)
+    r = _freeze(db, kind="forward", rule=rule, now=reg)
+    one = Book.build(book.decisions[:50], [s for v in book.snapshots.values() for s in v])
+    v = hunt.forward_look(_spec(), FWD_CARD, rule, r, book=one, read_outcomes=lambda: truth, db=db)
+    assert v.passed is passed
+
+
+# A4: ADR-032 §6 at freeze, every refusal to the graveyard with no charge
+
+
+def test_E6a_n_above_the_windows_units_is_undecidable_at_freeze(calibrated) -> None:
+    db = _Db(units=49)
+    with pytest.raises(SpecRefused, match="UNDECIDABLE_AT_FREEZE.*units"):
+        _freeze(db)
+    _only_the_graveyard_row(db)
+    assert _freeze(_Db(units=50)).slot == 1  # n == units is admitted
+
+
+def _r_train(outcomes: dict[str, str], rule=_buy_yes) -> float:
+    fills = hunt.run_rule(rule, _train()[0], quote_max_age_s=120, census={})
+    per = hunt.cluster_pnl(fills, outcomes, {})
+    return sum(per.values()) / sum(hunt.cluster_contracts(fills, outcomes).values())
+
+
+def test_E6b_a_target_above_half_the_train_estimate_is_refused(calibrated) -> None:
+    tr, coin = _train_coin()
+    assert _r_train(coin) < 0  # -11.68c per contract: no TRAIN edge, no admissible target
+    db = _Db()
+    with pytest.raises(SpecRefused, match="TRAIN estimate"):
+        _freeze(db, train=(tr, coin))
+    _only_the_graveyard_row(db)
+    # a TRAIN estimate below 10c: the cap is 0.5 x R, pinned from both sides
+    ticks = [d.tickers[0] for d in tr.decisions]
+    for k in range(len(ticks)):
+        out = {t: ("NO" if i < k else "YES") for i, t in enumerate(ticks)}
+        if 0 < _r_train(out) < 10:
+            break
+    half = 0.5 * _r_train(out)
+    assert 0 < half < 5
+    assert _freeze(_Db(), spec=_spec(target_effect_c=half), train=(tr, out)).slot == 1
+    with pytest.raises(SpecRefused, match="TRAIN estimate"):
+        _freeze(_Db(), spec=_spec(target_effect_c=half + 1e-6), train=(tr, out))
+
+
+def test_E6c_a_perfect_rule_admission_needs_zero_train_failures(calibrated) -> None:
+    spec = _spec(bar={"name": "x", "test": hunt.EXACT_TEST, "lb_gt_c": 0.0})
+    tr, yes = _train()
+    one_loss = {**yes, tr.decisions[0].tickers[0]: "NO"}
+    db = _Db()
+    with pytest.raises(SpecRefused, match="perfect-rule"):
+        _freeze(db, spec=spec, train=(tr, one_loss))
+    _only_the_graveyard_row(db)
+    assert _freeze(_Db(), spec=spec, train=(tr, yes)).slot == 1  # 0 of 50 lost
+
+    def nothing(rows):
+        return [(r.ticker, "YES", 1) for r in rows if r.ticker == "none"]
+
+    with pytest.raises(SpecRefused, match="UNDECIDABLE_AT_FREEZE"):  # no traded cluster
+        _freeze(_Db(), spec=spec, rule=nothing)
+
+
+def test_E6d_a_target_the_margin_cannot_carry_is_refused() -> None:
+    assert any("near-riskless: use the exact test" in p for p in _problems(_spec(calibration={
+        "price_band": [96, 99], "rho": 0.0, "trades_per_cluster": 1})))  # fmt: skip
+    # the margin at band high: 100 - hi - fee(hi, size)/size - slippage_c, from both sides
+    at = {"rho": 0.0, "trades_per_cluster": 1}
+    assert 100 - 93 - kalshi_fee_cents(93, 1) - 1 == 5
+    assert _problems(_spec(calibration={"price_band": [40, 93], **at})) == []
+    assert _problems(_spec(calibration={"price_band": [40, 94], **at}))
+    assert _problems(_spec(calibration={"price_band": [40, 93], **at},
+                           trade_rule={"size": 1, "slippage_c": 2}))  # fmt: skip
+    # the exact test is the near-riskless rule's test: no margin refusal
+    exact = _spec(bar={"name": "x", "test": hunt.EXACT_TEST, "lb_gt_c": 0.0},
+                  calibration={"price_band": [96, 99], **at})  # fmt: skip
+    assert _problems(exact) == []
+
+
+@pytest.mark.parametrize(
+    ("reached", "ok"),
+    [("2026-12-31", True), ("2027-01-01", False), (None, False), ("2026-12-1", False)],
+)
+def test_a_forward_n_reached_after_the_season_clock_is_undecidable(calibrated, reached, ok) -> None:
+    row: dict[str, Any] = {"n_clusters": 50, "decidable": True}
+    if reached is not None:
+        row["n_reached_by"] = reached
+    db = _Db(window=None)
+    if ok:
+        assert _freeze(db, kind="forward", spec=_spec(detectable_effect=[row])).slot == 1
+        return
+    with pytest.raises(SpecRefused, match="n_reached_by"):
+        _freeze(db, kind="forward", spec=_spec(detectable_effect=[row]))
+    _only_the_graveyard_row(db)
+
+
+# A5 / A24: the bar is a real number >= 0 (exactly 0 for the exact test)
+
+
+@pytest.mark.parametrize(
+    "bar",
+    [{"name": "x", "test": "bootstrap_t"}, {"name": "x", "test": "bootstrap_t", "lb_gt_c": -10.0},
+     {"name": "x", "test": "bootstrap_t", "lb_gt_c": float("nan")},
+     {"name": "x", "test": "bootstrap_t", "lb_gt_c": float("inf")},
+     {"name": "x", "test": "bootstrap_t", "lb_gt_c": "0"},
+     {"name": "x", "test": "bootstrap_t", "lb_gt_c": True},
+     {"name": "x", "test": "exact_binomial_failure_bound", "lb_gt_c": 2.5}],
+    ids=["missing", "negative", "nan", "inf", "text", "bool", "exact-nonzero"],
+)  # fmt: skip
+def test_E8b_a_missing_negative_or_non_real_bar_is_refused(bar) -> None:
+    assert any("lb_gt_c" in p for p in _problems(_spec(bar=bar)))
+
+
+def test_a_zero_or_positive_bar_is_admitted() -> None:
+    for c in (0.0, 0, 2.5):
+        assert _problems(_spec(bar={"name": "x", "test": "bootstrap_t", "lb_gt_c": c})) == []
+    assert _problems(_spec(bar={"name": "x", "test": hunt.EXACT_TEST, "lb_gt_c": 0})) == []
+    assert any("lb_gt_c" in p for p in _problems(_spec(
+        bar={"name": "x", "test": "bootstrap_t", "lb_gt_c": -1e-9})))  # fmt: skip
+
+
+# A6: features with no as_of stamp never reach the rule
+
+
+def test_E2_unstamped_features_refuse_the_run(calibrated) -> None:
+    leaky = Decision("x", T0, "c", ("A",), {"settled": "YES"}, None)
+    with pytest.raises(SpecRefused, match="unstamped"):
+        hunt.visible_rows(Book.build([leaky], [_s("A", -10, 40, 42)]), leaky,
+                          quote_max_age_s=120, census={})  # fmt: skip
+    bare = Decision("y", T0, "c", ("A",))  # no features, no stamp: allowed
+    assert hunt.visible_rows(Book.build([bare], [_s("A", -10, 40, 42)]), bare,
+                             quote_max_age_s=120, census={})  # fmt: skip
+    # the look: an oracle reading unstamped settlements on the holdout does not PASS
+    book, truth = _book(50, seed=3)
+    hold = Book.build([Decision(d.decision_id, d.decision_ts, d.cluster, d.tickers,
+                                {"settled": truth[d.tickers[0]]}, None) for d in book.decisions],
+                      [s for v in book.snapshots.values() for s in v])  # fmt: skip
+
+    def peek(rows):
+        out = []
+        for r in rows:
+            side = r.features.get("settled", "YES")
+            ask, _ = r.quote.ask(side)
+            if ask is not None and ask <= 95:
+                out.append((r.ticker, side, 1))
+        return out
+
+    db = _Db()
+    r = _freeze(db, rule=peek)
+    v = hunt.validate(_spec(), CARD, peek, r, holdout=hold, read_holdout_outcomes=lambda: truth,
+                      db=db)  # fmt: skip
+    assert v.public() == {"pass": False}
+
+
+# A10: every range is parsed, never compared as text
+
+
+def test_E16a_an_unpadded_holdout_is_refused(calibrated) -> None:
+    card = {**CARD, "window_id": "wx-2026-09", "holdout": {"start": "2026-9-1", "end": "2026-9-30"}}
+    assert any("ISO date" in p for p in _problems(_spec(), card))
+    reversed_ = {**CARD, "holdout": {"start": "2026-10-20", "end": "2026-10-10"}}
+    assert any("start after its end" in p for p in _problems(_spec(), reversed_))
+    db = _Db()
+    with pytest.raises(SpecRefused, match="ISO date"):
+        _freeze(db, card=card)
+    assert db.hunt == []
+
+
+def test_E16b_a_garbage_reversed_or_future_seen_range_is_refused(calibrated) -> None:
+    for seen in ({"start": "9999", "end": "0000"}, {"start": "2026-09-30", "end": "2026-09-01"}):
+        spec = _spec(provenance={"inspired_by_data_seen": [seen]})
+        assert any("inspired_by_data_seen" in p for p in _problems(spec)), seen
+    future = _spec(
+        provenance={"inspired_by_data_seen": [{"start": "2026-09-01", "end": "2026-10-20"}]}
+    )
+    db = _Db(window=None)
+    with pytest.raises(SpecRefused, match="after today"):  # today is 2026-10-19
+        _freeze(db, kind="forward", spec=future)
+    seen_today = _spec(
+        provenance={"inspired_by_data_seen": [{"start": "2026-09-01", "end": "2026-10-19"}]}
+    )
+    assert _freeze(db, kind="forward", spec=seen_today).slot == 1
+
+
+# A11: the rule's identity is its module, defaults and closure, never formatting
+
+
+def _threshold_rule(t: int):
+    def rule(rows):
+        return [(r.ticker, "YES", 1) for r in rows if r.quote.yes_ask < t]
+
+    return rule
+
+
+def _default_rule(t: int):
+    def rule(rows, t=t):
+        return [(r.ticker, "YES", 1) for r in rows if r.quote.yes_ask < t]
+
+    return rule
+
+
+def _kwdefault_rule(t: int):
+    def rule(rows, *, t=t):
+        return [(r.ticker, "YES", 1) for r in rows if r.quote.yes_ask < t]
+
+    return rule
+
+
+def test_E17_closure_and_default_state_is_part_of_the_rule_identity() -> None:
+    for make in (_threshold_rule, _default_rule, _kwdefault_rule):
+        assert hunt.rule_ast_digest(make(50)) != hunt.rule_ast_digest(make(90)), make
+        assert hunt.rule_ast_digest(make(50)) == hunt.rule_ast_digest(make(50)), make
+    assert hunt.spec_fingerprint(_spec(), FWD_CARD, _threshold_rule(50), "forward") != (
+        hunt.spec_fingerprint(_spec(), FWD_CARD, _threshold_rule(90), "forward")
+    )
+    # a captured function is identified by its own identity; an opaque object is refused
+    assert hunt.rule_ast_digest(_oracle({"A": "YES"})) != hunt.rule_ast_digest(_oracle({"A": "NO"}))
+    blob = object()
+
+    def opaque(rows):
+        return [] if blob is None else []
+
+    with pytest.raises(SpecRefused, match="JSON"):
+        hunt.rule_ast_digest(opaque)
+
+
+# A7: the cache is checked, never trusted; freeze has no reps knob
+
+
+def test_E7a_a_short_or_forged_cache_entry_is_recomputed(tmp_path, monkeypatch) -> None:
+    cache = hunt.CalibrationCache(tmp_path / "c.json")
+    key = hunt.calibration_key(_spec())
+    a = hunt.alpha_i(1)
+    ran: list[str] = []
+
+    def size(*, alpha, reps=None, smoke=False, price=50, **kw):
+        ran.append("size")
+        full = hunt.size_reps(alpha) if reps is None else reps
+        return hunt.SimCheck("size_smoke" if smoke else "size", alpha, hunt.live_b(alpha),
+                             full, 0.0, hunt.size_limit(alpha), 1, True, price)  # fmt: skip
+
+    def power(*, alpha, reps=hunt.POWER_REPS, price=50, **kw):
+        ran.append("power")
+        return hunt.SimCheck("power", alpha, hunt.live_b(alpha), reps, 1.0, hunt.POWER_FLOOR, 1,
+                             True, price)  # fmt: skip
+
+    monkeypatch.setattr(hunt, "size_check", size)
+    monkeypatch.setattr(hunt, "power_check", power)
+    first = hunt.calibrate(key, alpha=a, target_c=5.0, cache=cache)
+    n_checks = len(ran)
+    ran.clear()
+    assert hunt.calibrate(key, alpha=a, target_c=5.0, cache=cache) == first and ran == []  # hits
+    data = json.loads(cache.path.read_text())
+    for tag, entry in data.items():  # forge every entry: 1 rep, and a rate over its limit
+        data[tag] = {**entry, "reps": 1}
+    cache.path.write_text(json.dumps(data))
+    hunt.calibrate(key, alpha=a, target_c=5.0, cache=cache)
+    assert len(ran) == n_checks  # every short entry recomputed, none trusted
+    ran.clear()
+    data = json.loads(cache.path.read_text())
+    tag = next(t for t, e in data.items() if e["kind"] == "size")
+    data[tag] = {**data[tag], "rate": 1.0, "ok": True}  # an "ok" the rate contradicts
+    cache.path.write_text(json.dumps(data))
+    again = hunt.calibrate(key, alpha=a, target_c=5.0, cache=cache)
+    assert ran == [] and [c.ok for c in again].count(False) == 1  # ok recomputed from the rate
+    for field_, bad in (("alpha", 0.5), ("b", 1), ("limit", 1.0), ("kind", "power"), ("price", 1)):
+        data = json.loads(cache.path.read_text())
+        data[tag] = {**data[tag], field_: bad}
+        cache.path.write_text(json.dumps(data))
+        hunt.calibrate(key, alpha=a, target_c=5.0, cache=cache)
+        assert ran == ["size"], field_
+        ran.clear()
+
+
+def test_E7b_freeze_takes_no_reps_override(calibrated) -> None:
+    params = inspect.signature(hunt.freeze).parameters
+    assert "reps_override" not in params and "power_reps" not in params
+    with pytest.raises(TypeError):
+        hunt.freeze(_spec(), CARD, _buy_yes, train=_train()[0], train_outcomes=_train()[1],
+                    db=_Db(), cache=None, today=TODAY, rule_ref=RULE_REF, reps_override=1)  # fmt: skip
+
+
+def test_the_charge_row_carries_its_admitting_checks(calibrated) -> None:
+    db = _Db()
+    _freeze(db)
+    detail = json.loads(_charges(db)[0]["reason_detail"])
+    assert detail["calibration"] == [hunt.SimCheck("power", 0.03, 1, 1, 1.0, 0.8, 1, True).__dict__]
+
+
+# A8: one transaction per look; a lost insert returns no verdict
+
+
+def test_E14_a_nested_look_cannot_read_twice(calibrated) -> None:
+    db = _Db()
+    book, truth = _book(50, seed=3)
+    rule = _oracle(truth)
+    r = _freeze(db, rule=rule)
+    reads: list[str] = []
+
+    def inner():
+        reads.append("inner")
+        return {}
+
+    def outer():
+        reads.append("outer")
+        hunt.validate(_spec(), CARD, rule, r, holdout=book, read_holdout_outcomes=inner, db=db)
+        return truth
+
+    v = hunt.validate(_spec(), CARD, rule, r, holdout=book, read_holdout_outcomes=outer, db=db)
+    rows = [x for x in db.hunt if x["stage"] == "validate"]
+    assert reads == ["outer"] and len(rows) == 1  # the inner look waits on the domain lock
+    assert (rows[0]["outcome"] == "PASS") is v.passed  # what is returned is what is recorded
+
+
+def test_E14_a_look_whose_insert_lost_returns_no_verdict(calibrated, monkeypatch) -> None:
+    db = _Db()
+    r = _freeze(db)
+    real = hunt._insert
+    monkeypatch.setattr(
+        hunt, "_insert", lambda cur, **f: None if f["stage"] == "validate" else real(cur, **f)
+    )
+    with pytest.raises(SpecRefused, match="concurrent look"):
+        _validate(db, r)
+    assert [x["stage"] for x in db.hunt] == ["validate_charge"]
+
+
+def test_the_look_is_lock_reread_read_insert_in_one_transaction(calibrated) -> None:
+    db = _Db()
+    r = _freeze(db)
+    _validate(db, r)
+    tail = db.log[db.log.index("write:validate_charge:INSUFFICIENT") + 1 :]
+    assert tail == ["lock:hunt:weather", "read", "write:validate:FAIL"]
+
+
+# A12: the holdout is built inside the look; receipt_for resumes a charged, unread look
+
+
+def test_E9_a_crash_building_the_holdout_is_the_one_bit(calibrated) -> None:
+    db = _Db()
+    r = _freeze(db)
+
+    def broken() -> Book:
+        raise KeyError("cluster")
+
+    v = hunt.validate(_spec(), CARD, _buy_yes, r, holdout=broken, read_holdout_outcomes=dict,
+                      db=db)  # fmt: skip
+    assert v.public() == {"pass": False}
+    assert [(x["stage"], x["reason_code"]) for x in db.hunt] == [
+        ("validate_charge", "BUDGET_CHARGED_PRE_READ"), ("validate", "HUNT_NON_PASS"),
+    ]  # fmt: skip
+
+
+def test_receipt_for_resumes_a_charged_unread_look(calibrated) -> None:
+    db = _Db()
+    r = _freeze(db)
+    again = hunt.receipt_for(db, _spec(), CARD, _buy_yes, "validate")
+    assert (again.kind, again.fingerprint, again.slot, again.alpha, again.n) == (
+        r.kind, r.fingerprint, r.slot, r.alpha, r.n,
+    )  # fmt: skip
+    _validate(db, again)
+    with pytest.raises(SpecRefused, match="one look"):
+        hunt.receipt_for(db, _spec(), CARD, _buy_yes, "validate")
+    with pytest.raises(SpecRefused, match="no committed"):
+        hunt.receipt_for(_Db(), _spec(), CARD, _buy_yes, "validate")
+
+
+# A14: the claim loop runs until a slot is free (each collision is another charge)
+
+
+def test_E1_collisions_retry_until_a_slot_is_free(calibrated) -> None:
+    db = _Db()
+    db.add(stage="validate_charge", outcome="INSUFFICIENT", reason_code="BUDGET_CHARGED_PRE_READ",
+           subject_fingerprint="other", idempotency_key="hunt-charge:weather:wx-2026-10:1",
+           reason_detail=json.dumps({"window": "wx-2026-10"}),
+           bar=json.dumps({"window": {"start": "2026-10-10", "end": "2026-10-20"}}))  # fmt: skip
+    db.stale_reads = 6  # three attempts' reads miss the committed slot-1 row
+    assert _freeze(db).slot == 2
+
+
+# A15: the size certificate holds at band low, mid and high; TRAIN fills are in the band
+
+
+def test_the_size_certificate_runs_at_band_low_mid_and_high(monkeypatch) -> None:
+    seen: list[tuple[str, float, int]] = []
+
+    def size(*, alpha, price, smoke=False, **kw):
+        seen.append(("smoke" if smoke else "size", alpha, price))
+        return hunt.SimCheck("size", alpha, 1, 1, 0.0, 1.0, 1, True)
+
+    def power(*, alpha, price, **kw):
+        seen.append(("power", alpha, price))
+        return hunt.SimCheck("power", alpha, 1, 1, 1.0, 0.8, 1, True)
+
+    monkeypatch.setattr(hunt, "size_check", size)
+    monkeypatch.setattr(hunt, "power_check", power)
+    a = hunt.alpha_i(1)
+    key = hunt.calibration_key(_spec(calibration={"price_band": [40, 60], "rho": 0.0,
+                                                  "trades_per_cluster": 1}))  # fmt: skip
+    hunt.calibrate(key, alpha=a, target_c=5.0, cache=None)
+    assert sorted(p for k, al, p in seen if k == "size" and al == a) == [40, 50, 60]
+
+
+def test_train_fills_outside_the_declared_band_refuse(calibrated) -> None:
+    narrow = _spec(calibration={"price_band": [40, 60], "rho": 0.0, "trades_per_cluster": 1})
+    db = _Db()
+    with pytest.raises(SpecRefused, match="price_band"):
+        _freeze(db, spec=narrow)  # TRAIN asks run 31-71c
+    assert _charges(db) == []
+
+
+# LOW: A18-A26
+
+
+def test_the_exact_bound_charges_the_largest_cluster_cost() -> None:
+    gains = np.array([5.0] * 49 + [-90.0])
+    costs = np.array([95.0] * 49 + [300.0])
+    p = hunt.clopper_pearson_upper(1, 50, 0.05)
+    assert hunt.exact_failure_bound(gains, costs, 0.05) == (1 - p) * 5.0 - p * 300.0
+
+
+def test_the_statistic_digest_covers_the_null_and_verdict_code(monkeypatch) -> None:
+    base = hunt.statistic_code_digest()
+    for name in ("breakeven_p", "size_check", "power_check", "_simulated_rate", "size_limit",
+                 "size_reps"):  # fmt: skip
+        with monkeypatch.context() as m:
+            m.setattr(hunt, name, _buy_yes)
+            assert hunt.statistic_code_digest() != base, name
+    with monkeypatch.context() as m:
+        m.setattr(hunt._wpg, "ZERO_SE_TOL", hunt._wpg.ZERO_SE_TOL * 2)
+        assert hunt.statistic_code_digest() != base
+    assert hunt.statistic_code_digest() == base
+
+
+def test_a_rule_returning_none_refuses_never_reads_as_no_trade() -> None:
+    book = Book.build([_d(1, ("A",))], [_s("A", -5, 40, 42), _s("A", 1, 40, 42)])
+    with pytest.raises(SpecRefused, match="None"):
+        hunt.run_rule(lambda rows: None, book, quote_max_age_s=120, census={})
+    assert hunt.run_rule(lambda rows: [], book, quote_max_age_s=120, census={}) == []
+
+
+def test_a_caller_built_book_is_sorted() -> None:
+    d1, d2 = _d(1, ("A",)), _d(2, ("A",), secs=60)
+    book = Book([d2, d1], {"A": [_s("A", 30, 40, 44), _s("A", -5, 40, 42), _s("A", 1, 40, 43)]})
+    assert [d.decision_id for d in book.decisions] == ["d1", "d2"]
+    nxt = hunt.next_snapshot(book, "A", T0)
+    assert nxt is not None and nxt.yes_ask == 43  # the first at or after decision_ts
+    (row,) = hunt.visible_rows(book, d2, quote_max_age_s=120, census={})
+    assert row.quote.yes_ask == 44  # the latest strictly before
+
+
+def test_signal_rule_ref_is_required() -> None:
+    assert any("rule_ref is required" in p for p in _problems(_spec(signal={"kind": "rule_ref"})))
+
+
+@pytest.mark.parametrize(
+    "over",
+    [{"calibration": {"price_band": [30, 72], "rho": -0.1, "trades_per_cluster": 1}},
+     {"calibration": {"price_band": [30, 72], "rho": 1.5, "trades_per_cluster": 1}},
+     {"calibration": {"price_band": [30, 72], "rho": "x", "trades_per_cluster": 1}},
+     {"calibration": {"price_band": [30, 72], "rho": 0.0, "trades_per_cluster": 0}},
+     {"calibration": {"price_band": [30, 72], "rho": 0.0, "trades_per_cluster": 1.5}},
+     {"calibration": {"price_band": [0, 50], "rho": 0.0, "trades_per_cluster": 1}},
+     {"calibration": {"price_band": [50, 100], "rho": 0.0, "trades_per_cluster": 1}},
+     {"calibration": {"price_band": [60, 40], "rho": 0.0, "trades_per_cluster": 1}},
+     {"calibration": {"price_band": [40.5, 60], "rho": 0.0, "trades_per_cluster": 1}},
+     {"calibration": {"rho": 0.0, "trades_per_cluster": 1}},
+     {"decision_time": {"quote_max_age_s": "soon"}},
+     {"decision_time": {"quote_max_age_s": True}},
+     {"detectable_effect": [{"n_clusters": 50.0, "decidable": True, "n_reached_by": "2026-11-30"}]}],
+    ids=["rho-neg", "rho-big", "rho-text", "tpc-0", "tpc-float", "band-0", "band-100",
+         "band-reversed", "band-float", "no-band", "age-text", "age-bool", "n-float"],
+)  # fmt: skip
+def test_calibration_and_spec_inputs_are_validated(over) -> None:
+    assert _problems(_spec(**over)), over
+
+
+def test_valid_calibration_inputs_are_admitted() -> None:
+    for cal in ({"price_band": [1, 93], "rho": 0.0, "trades_per_cluster": 1},
+                {"price_band": [30, 30], "rho": 1.0, "trades_per_cluster": 3}):  # fmt: skip
+        assert _problems(_spec(calibration=cal)) == [], cal
+    assert _problems(_spec(decision_time={"quote_max_age_s": 30.5})) == []
+
+
+def test_preflight_runs_freezes_train_checks(calibrated) -> None:
+    def buy2(rows):
+        return [(r.ticker, "YES", 2) for r in rows]
+
+    tr, yes = _train()
+    pre = hunt.preflight(_spec(), CARD, buy2, train=tr, train_outcomes=yes, cache=None,
+                         rule_ref=RULE_REF)  # fmt: skip
+    assert pre.refused and "trade_rule.size" in pre.refused
+    coin = hunt.preflight(_spec(), CARD, _buy_yes, train=tr, train_outcomes=_train_coin()[1],
+                          cache=None, rule_ref=RULE_REF)  # fmt: skip
+    assert coin.refused and "TRAIN estimate" in coin.refused
+    ok = hunt.preflight(_spec(), CARD, _buy_yes, train=tr, train_outcomes=yes, cache=None,
+                        rule_ref=RULE_REF)  # fmt: skip
+    assert ok.refused is None
+
+
+def test_the_graveyard_row_carries_every_tried_n(monkeypatch) -> None:
+    def cal(key, *, alpha, **kw):
+        return [hunt.SimCheck("power", alpha, 1, 1, 0.1, 0.8, 1, False)]
+
+    monkeypatch.setattr(hunt, "calibrate", cal)
+    effects = [{"n_clusters": n, "decidable": True, "n_reached_by": "2026-11-30"} for n in (50, 60)]
+    db = _Db()
+    with pytest.raises(SpecRefused, match="UNDECIDABLE_AT_FREEZE"):
+        _freeze(db, spec=_spec(detectable_effect=effects))
+    (row,) = db.hunt
+    tried = json.loads(row["reason_detail"])["checks"]
+    assert [t["n"] for t in tried] == [50, 60]
+    assert all(t["checks"][0]["kind"] == "power" for t in tried)
+
+
+def test_a_window_recorded_in_another_season_is_not_charged(calibrated) -> None:
+    db = _Db(window=None)
+    _window_row(db, "wx-2026-10", "2026-10-10", "2026-10-20", season="wx-2025")
+    with pytest.raises(SpecRefused, match="recorded in season 'wx-2025'"):
+        _freeze(db)
+    assert db.hunt == []
+
+
+def test_a_card_misnaming_a_windows_range_cannot_retire_it(calibrated) -> None:
+    """The window record is checked BEFORE the TRAIN-exposure check: a card claiming the
+    window with another range (one TRAIN reaches into) is refused, and never writes the
+    HOLDOUT_EXPOSED row that would retire the real window."""
+    db = _Db()
+    wrong = {**CARD, "holdout": {"start": "2026-09-01", "end": "2026-09-30"}}  # TRAIN: 09-15..17
+    with pytest.raises(SpecRefused, match="is not window wx-2026-10's record"):
+        _freeze(db, card=wrong)
+    assert db.hunt == []
+    assert _freeze(db).slot == 1
+
+
+def test_a_forward_look_counts_nothing_after_the_season_clock(calibrated) -> None:
+    reg = T0 + timedelta(hours=94)  # 2026-10-19 16:00 UTC
+    spec = _spec(
+        detectable_effect=[{"n_clusters": 50, "decidable": True, "n_reached_by": "2026-10-20"}]
+    )
+    book, truth = _book(50, seed=4, start_h=95)  # 10-19 17:00 UTC .. 10-21 18:00 UTC
+    rule = _oracle(truth)
+    short = _Db(window=None, clock_end="2026-10-20")
+    r = _freeze(short, kind="forward", spec=spec, rule=rule, now=reg)
+    v = hunt.forward_look(spec, FWD_CARD, rule, r, book=book, read_outcomes=lambda: truth, db=short)
+    assert v.public() == {"pass": False}  # the clusters after the 10-20 clock do not count
+    full = _Db(window=None)
+    r = _freeze(full, kind="forward", spec=spec, rule=rule, now=reg)
+    assert hunt.forward_look(spec, FWD_CARD, rule, r, book=book, read_outcomes=lambda: truth,
+                             db=full).passed  # fmt: skip
+
+
+def test_a_one_day_window_is_a_range() -> None:
+    db = _Db(window=None)
+    w = hunt.open_window(db, **_win_args(start="2026-11-01", end="2026-11-01"))
+    assert (w.start, w.end) == ("2026-11-01", "2026-11-01")
+
+
+def test_the_tenth_charge_of_a_window_is_resumable_not_retired(calibrated) -> None:
+    """A12: the 10th charge retires its window, and its own look must still run: a freeze
+    of that fingerprint says AlreadyCharged (resume), never "retired" (stranded)."""
+    db = _Db()
+    for _ in range(9):
+        _charge_row(db)
+    r = _freeze(db)
+    assert r.slot == 10 and hunt.window_state(db.hunt, "wx-2026-10").retired
+    with pytest.raises(hunt.AlreadyCharged):
+        _freeze(db)
+    with pytest.raises(SpecRefused, match="retired"):  # any other spec: retired
+        _freeze(db, spec=_spec(trade_rule={"size": 1, "v": 2}))
+    # 10 < n clusters: a shortfall, so no bootstrap at alpha_10's B of ~33M resamples
+    _validate(db, hunt.receipt_for(db, _spec(), CARD, _buy_yes, "validate"),
+              holdout=_book(10, seed=3))  # fmt: skip
+    assert db.hunt[-1]["stage"] == "validate"

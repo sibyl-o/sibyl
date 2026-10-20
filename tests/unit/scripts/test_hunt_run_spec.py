@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import logging
 import math
 import sys
+import textwrap
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -13,7 +15,8 @@ from typing import Any
 import numpy as np
 import pytest
 
-from tests.unit.research.test_hunt import _Db
+from sibyl.research import hunt
+from tests.unit.research.test_hunt import FWD_CARD, _book, _Db, _spec
 
 REPO = Path(__file__).resolve().parents[3]
 SCRIPT = REPO / "scripts" / "hunt" / "run_spec.py"
@@ -41,10 +44,18 @@ def oracle_from_file(rows):
         if ask is not None and ask <= 95:
             out.append((r.ticker, side, 1))
     return out
+
+
+def crash_on_holdout(rows):
+    if rows and rows[0].decision_ts.month == 10:
+        raise RuntimeError("an empty filter")
+    return [(r.ticker, "YES", 1) for r in rows]
 """
 
 
-def _write_slice(d: Path, part: str, n: int, seed: int, *, t0: datetime = T0) -> dict[str, str]:
+def _write_slice(
+    d: Path, part: str, n: int, seed: int, *, t0: datetime = T0, edge: bool = False
+) -> dict[str, str]:
     rng = np.random.default_rng(seed)
     dec, snap, out = [], [], {}
     for i in range(n):
@@ -70,7 +81,8 @@ def _write_slice(d: Path, part: str, n: int, seed: int, *, t0: datetime = T0) ->
                     "yes_ask_size": 5,
                 }
             )
-        out[t] = "YES" if rng.random() < 0.5 else "NO"
+        coin = "YES" if rng.random() < 0.5 else "NO"
+        out[t] = "YES" if edge else coin  # TRAIN carries an edge for buying YES (ADR-032 §6)
     (d / f"{part}_decisions.jsonl").write_text("\n".join(json.dumps(r) for r in dec))
     (d / f"{part}_snapshots.jsonl").write_text("\n".join(json.dumps(r) for r in snap))
     (d / f"{part}_outcomes.jsonl").write_text(
@@ -86,7 +98,9 @@ def files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (tmp_path / "rules.py").write_text(RULES)
     (tmp_path / "spec.json").write_text(json.dumps(_spec()))
     (tmp_path / "card.json").write_text(json.dumps(CARD))
-    _write_slice(tmp_path, "train", 50, 1, t0=T0 - timedelta(days=30))  # before the holdout
+    _write_slice(
+        tmp_path, "train", 50, 1, t0=T0 - timedelta(days=30), edge=True
+    )  # before the holdout
     truth = _write_slice(tmp_path, "holdout", 50, 3)
     train_truth = {
         json.loads(line)["ticker"]: json.loads(line)["settled_side"]
@@ -98,6 +112,11 @@ def files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def _args(d: Path, rule: str, *extra: str) -> list[str]:
+    """The CLI's argv, with the spec declaring the rule it is run with (``signal.rule_ref``)."""
+    ref = f"{d / 'rules.py'}:{rule}"
+    spec_ = json.loads((d / "spec.json").read_text())
+    spec_["signal"] = {**spec_["signal"], "rule_ref": ref}
+    (d / "spec.json").write_text(json.dumps(spec_))
     base = [
         "--spec", str(d / "spec.json"), "--card", str(d / "card.json"),
         "--rule", f"{d / 'rules.py'}:{rule}", "--cache", str(d / "cache.json"),
@@ -119,10 +138,13 @@ def test_a_preflight_runs_every_check_and_writes_nothing(files, capsys) -> None:
         "a_venue_identity",
         "b_oracle",
     ]
-    assert [c["kind"] for c in out["calibration"]] == ["size_smoke", "size", "power"]
-    size = out["calibration"][1]
-    assert (size["reps"], size["b"]) == (65_798, math.ceil(10_000 / out["alpha"]))
-    assert size["ok"] is True  # the live test holds its size at alpha_1
+    kinds = [c["kind"] for c in out["calibration"]]
+    assert kinds == ["size_smoke", "size", "size", "size", "power"]
+    sizes = [c for c in out["calibration"] if c["kind"] == "size"]
+    assert sorted(c["price"] for c in sizes) == [30, 51, 72]  # band low, mid and high
+    for size in sizes:
+        assert (size["reps"], size["b"]) == (65_798, math.ceil(10_000 / out["alpha"]))
+        assert size["ok"] is True  # the live test holds its size at alpha_1, at each price
     assert rc == 2 and "power" in out["refused"] and out["result"] is None
     assert len(out["digest"]) == 64 and len(out["fingerprint"]) == 64
 
@@ -148,7 +170,7 @@ def test_validate_freezes_charges_then_reads_and_a_fail_prints_one_bit(
     monkeypatch.setattr(cli, "load_outcomes", logged)
     rc = cli.main(_args(files, "buy_yes", "--validate"), db_factory=lambda: db)
     out = json.loads(capsys.readouterr().out)
-    assert rc == 0 and out["result"] == {"pass": False} and out["slot"] == 1
+    assert rc == 0 and out["result"] == {"pass": False}
     assert [r["stage"] for r in db.hunt] == ["validate_charge", "validate"]
     # the TRAIN outcomes are read first; the holdout's only after the committed charge
     assert db.log.index("write:validate_charge:INSUFFICIENT") < db.log.index(
@@ -222,3 +244,110 @@ def test_the_operator_opens_a_season_from_the_cli(capsys) -> None:
     }
     assert cli.main(argv, db_factory=lambda: db) == 2  # one at a time
     assert "one at a time" in json.loads(capsys.readouterr().out)["refused"]
+
+
+# ── #2621 panel round 1 ────────────────────────────────────────────────────────
+
+
+def test_a_validate_prints_the_pass_bit_and_identity_only(files, capsys, calibrated) -> None:
+    """A16 (§4): stdout on a validate is {mode, digest, fingerprint, result}: no slot, alpha,
+    n, controls or calibration beside a non-PASS."""
+    rc = cli.main(_args(files, "buy_yes", "--validate"), db_factory=_Db)
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 0 and set(out) == {"mode", "digest", "fingerprint", "result"}
+    assert out["result"] == {"pass": False}
+
+
+def test_E9_a_malformed_holdout_after_the_charge_is_the_one_bit(files, capsys, calibrated) -> None:
+    """A12: the holdout is built inside the look, so a crash loading it is the one non-PASS
+    row, never a stranded charge."""
+    (files / "holdout_decisions.jsonl").write_text(
+        json.dumps(
+            {"decision_id": "x", "decision_ts": "2026-10-15T18:00:00+00:00", "tickers": ["A"]}
+        )
+    )  # no "cluster"
+    db = _Db()
+    rc = cli.main(_args(files, "buy_yes", "--validate"), db_factory=lambda: db)
+    assert rc == 0 and json.loads(capsys.readouterr().out)["result"] == {"pass": False}
+    assert [(r["stage"], r["reason_code"]) for r in db.hunt] == [
+        ("validate_charge", "BUDGET_CHARGED_PRE_READ"), ("validate", "HUNT_NON_PASS"),
+    ]  # fmt: skip
+
+
+def test_a_charged_unread_look_resumes_from_its_committed_charge(files, capsys, calibrated) -> None:
+    """A12 (ii): a charge whose look never ran (the process died) is resumed by the next
+    run from the committed charge, never refused forever as "already charged"."""
+    args = _args(files, "buy_yes", "--validate")
+    ref = f"{files / 'rules.py'}:buy_yes"
+    db = _Db()
+    hunt.freeze(
+        json.loads((files / "spec.json").read_text()), json.loads((files / "card.json").read_text()),
+        cli.load_rule(ref),
+        train=cli.load_book(files / "train_decisions.jsonl", files / "train_snapshots.jsonl"),
+        train_outcomes=cli.load_outcomes(files / "train_outcomes.jsonl"), db=db, cache=None,
+        rule_ref=ref,
+    )  # fmt: skip
+    assert [r["stage"] for r in db.hunt] == ["validate_charge"]  # ...and then it died
+    rc = cli.main(args, db_factory=lambda: db)
+    assert rc == 0 and json.loads(capsys.readouterr().out)["result"] == {"pass": False}
+    assert [r["stage"] for r in db.hunt] == ["validate_charge", "validate"]
+    assert cli.main(args, db_factory=lambda: db) == 2  # and then one look: refused
+    assert "one look" in json.loads(capsys.readouterr().out)["refused"]
+
+
+def test_E18_a_crash_after_the_charge_leaks_nothing_beside_the_row(
+    files, capsys, calibrated, caplog
+) -> None:
+    """A13: a rule that raises only on the holdout writes the same row as a plain FAIL and
+    prints nothing else (no data-dependent warning on stderr or in the log)."""
+    rows = {}
+    for rule in ("buy_yes", "crash_on_holdout"):
+        db = _Db()
+        caplog.clear()
+        with caplog.at_level(logging.DEBUG, logger="sibyl.research.hunt"):
+            rc = cli.main(_args(files, rule, "--validate"), db_factory=lambda: db)
+        cap = capsys.readouterr()
+        assert rc == 0 and json.loads(cap.out)["result"] == {"pass": False}
+        hunt_logs = [r for r in caplog.records if r.name.startswith("sibyl.research")]
+        assert cap.err == "" and hunt_logs == [], rule
+        rows[rule] = [(r["stage"], r["outcome"], r["reason_code"], sorted(json.loads(r["reason_detail"])))
+                      for r in db.hunt]  # fmt: skip
+    assert rows["buy_yes"] == rows["crash_on_holdout"]
+
+
+def test_the_operator_opens_a_window_from_the_cli(capsys) -> None:
+    db = _Db(window=None)
+    argv = ["--open-window", "wx-2026-11", "--domain", "weather", "--start", "2026-11-01",
+            "--end", "2026-11-10", "--season", "wx-2026", "--units", "55",
+            "--opened-by", "operator"]  # fmt: skip
+    assert cli.main(argv, db_factory=lambda: db) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "mode": "open_window", "window": "wx-2026-11",
+        "holdout": {"start": "2026-11-01", "end": "2026-11-10"}, "season": "wx-2026", "units": 55,
+    }  # fmt: skip
+    assert cli.main(argv, db_factory=lambda: db) == 2
+    assert "already recorded" in json.loads(capsys.readouterr().out)["refused"]
+
+
+def test_E17_a_module_constant_edit_is_a_new_fingerprint(tmp_path) -> None:
+    """A11: a rule file's module constant is part of the rule's identity, so a constant
+    fitted after registration is a new fingerprint (and its trades differ)."""
+    src = textwrap.dedent("""
+        THRESHOLD = {t}
+        def rule(rows):
+            return [(r.ticker, "YES", 1) for r in rows if r.quote.yes_ask < THRESHOLD]
+    """)
+    fps, trades = [], []
+    book, _ = _book(50, seed=3)
+    for i, t in enumerate((50, 90)):
+        p = tmp_path / f"r{i}" / "myrule.py"
+        p.parent.mkdir()
+        p.write_text(src.format(t=t))
+        rule = cli.load_rule(f"{p}:rule")
+        fps.append(hunt.spec_fingerprint(_spec(), FWD_CARD, rule, "forward"))
+        trades.append(len(hunt.run_rule(rule, book, quote_max_age_s=120, census={})))
+    assert fps[0] != fps[1] and trades[0] != trades[1]
+    # a formatting-only edit of the same module is the same identity
+    p = tmp_path / "r0" / "myrule.py"
+    p.write_text(src.format(t=50).replace("THRESHOLD = 50", "THRESHOLD   =   50  # fitted"))
+    assert hunt.spec_fingerprint(_spec(), FWD_CARD, cli.load_rule(f"{p}:rule"), "forward") == fps[0]

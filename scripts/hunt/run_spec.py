@@ -3,8 +3,9 @@
 :mod:`sibyl.research.hunt`.
 
 Every invocation runs the spec's refusals, controls (a) venue-identity and (b) oracle on
-the TRAIN slice, and the cached (c) size certificate and (d) target-power check. A FAIL
-prints the pass bit only.
+the TRAIN slice, the spec's own rule on TRAIN with ADR-032 §6's TRAIN checks, and the
+cached (c) size certificate and (d) target-power check. A validate prints its mode,
+digest, fingerprint and result only; a FAIL's result is the pass bit only.
 
 Inputs are files, never the venue (no Kalshi call is possible from here):
 
@@ -12,7 +13,7 @@ Inputs are files, never the venue (no Kalshi call is possible from here):
 * ``--rule``: ``path/to/file.py:function`` or ``package.module:function``, a pure
   ``(decision_rows) -> [(ticker, side, size)]``.
 * ``--{train,holdout}-decisions``: JSONL ``{decision_id, decision_ts, cluster, tickers,
-  features?, features_as_of?}``.
+  features?, features_as_of?}`` (features need their ``features_as_of`` stamp).
 * ``--{train,holdout}-snapshots``: JSONL ``{ticker, observed_at, yes_bid, yes_ask,
   yes_bid_size, yes_ask_size}`` (cents).
 * ``--{train,holdout}-outcomes``: JSONL ``{ticker, settled_side}`` (YES / NO).
@@ -20,9 +21,14 @@ Inputs are files, never the venue (no Kalshi call is possible from here):
 Without ``--validate`` it is a PREFLIGHT: the refusals, controls (a)/(b) and the (c)/(d)
 checks at a prospective slot (``--slot``, default 1), writing nothing. ``--validate``
 freezes the spec and CHARGES its slot (ADR-032: at freeze, through the strict writer, on
-the slot's idempotency key), then reads the holdout once at the committed alpha_i.
-``--open-season S --domain D --clock-end YYYY-MM-DD --opened-by WHO`` is the operator's
-season record (ADR-032 B2): a charge commits only in its domain's open season. Forward
+the slot's idempotency key), then reads the holdout once at the committed alpha_i. The
+holdout is loaded inside the look (a malformed file is the one non-PASS bit), and a spec
+already charged with no verdict (a crash between the two) resumes its look from the
+committed charge. ``--open-season S --domain D --clock-end YYYY-MM-DD --opened-by WHO`` is
+the operator's season record (ADR-032 B2): a charge commits only in its domain's open
+season. ``--open-window W --domain D --start YYYY-MM-DD --end YYYY-MM-DD --season S --units
+N --opened-by WHO`` is the operator's window record (ADR-032 §3): a validate charges only in
+a recorded window whose holdout is the card's, and n may not exceed its units. Forward
 registration and looks are library calls (``hunt.freeze(kind="forward")``,
 ``hunt.forward_look``) in PR1.
 
@@ -152,10 +158,39 @@ def open_season_main(argv: list[str], *, db_factory: Callable[[], Any]) -> int:
     return 0
 
 
+def open_window_main(argv: list[str], *, db_factory: Callable[[], Any]) -> int:
+    """``--open-window``: the OPERATOR records a validate window (ADR-032 §3): its holdout
+    range, its season and the unseen clusters (units) the holdout holds."""
+    p = argparse.ArgumentParser(prog="run_spec.py --open-window")
+    p.add_argument("--open-window", dest="window", required=True)
+    p.add_argument("--domain", required=True)
+    p.add_argument("--start", required=True, help="ISO date: the holdout's first day")
+    p.add_argument("--end", required=True, help="ISO date: the holdout's last day")
+    p.add_argument("--season", required=True, help="the domain's open season")
+    p.add_argument("--units", type=int, required=True, help="the holdout's unseen clusters")
+    p.add_argument("--opened-by", required=True, help="the operator recording it")
+    args = p.parse_args(argv)
+    try:
+        w = hunt.open_window(
+            db_factory(), domain=args.domain, window=args.window, start=args.start,
+            end=args.end, season=args.season, units=args.units, opened_by=args.opened_by,
+            today=hunt.hunt_today(),
+        )  # fmt: skip
+    except hunt.SpecRefused as exc:
+        print(json.dumps({"mode": "open_window", "refused": exc.reason}))
+        return 2
+    print(json.dumps({"mode": "open_window", "window": w.window,
+                      "holdout": {"start": w.start, "end": w.end}, "season": w.season,
+                      "units": w.units}))  # fmt: skip
+    return 0
+
+
 def main(argv: list[str] | None = None, *, db_factory: Callable[[], Any] = dev_db) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if "--open-season" in argv:
         return open_season_main(argv, db_factory=db_factory)
+    if "--open-window" in argv:
+        return open_window_main(argv, db_factory=db_factory)
     p = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -194,31 +229,33 @@ def main(argv: list[str] | None = None, *, db_factory: Callable[[], Any] = dev_d
         raise SystemExit("--validate needs --holdout-decisions/-snapshots/-outcomes")
     db = db_factory()
     try:
-        receipt = hunt.freeze(
-            spec,
-            card,
-            rule,
-            train=train,
-            train_outcomes=train_outcomes,
-            db=db,
-            cache=cache,
-            rule_ref=args.rule,
-        )
+        try:
+            receipt = hunt.freeze(
+                spec, card, rule, train=train, train_outcomes=train_outcomes, db=db,
+                cache=cache, rule_ref=args.rule,
+            )  # fmt: skip
+        except hunt.AlreadyCharged:
+            # A committed charge with no verdict (the last run died between the two): its
+            # one look runs now, from the committed charge (ADR-032 A12).
+            receipt = hunt.receipt_for(db, spec, card, rule, "validate")
+        decisions: Path = args.holdout_decisions
+        snapshots: Path = args.holdout_snapshots
+        path: Path = args.holdout_outcomes
+        verdict = hunt.validate(
+            spec, card, rule, receipt,
+            # Both are loaded only inside hunt.validate: after the committed charge, where
+            # a crash is the one non-PASS bit, never a stranded charge.
+            holdout=lambda: load_book(decisions, snapshots),
+            read_holdout_outcomes=lambda: load_outcomes(path), db=db,
+        )  # fmt: skip
     except hunt.SpecRefused as exc:
         print(json.dumps({"mode": "validate", "refused": exc.reason, "result": None}, indent=1))
         return 2
-    holdout = load_book(args.holdout_decisions, args.holdout_snapshots)
-    path: Path = args.holdout_outcomes
-    verdict = hunt.validate(
-        spec, card, rule, receipt, holdout=holdout,
-        # Read only when hunt.validate calls it: after the committed charge.
-        read_holdout_outcomes=lambda: load_outcomes(path), db=db,
-    )  # fmt: skip
+    # ADR-032 §4: a validate prints its identity and its result only; nothing beside a
+    # non-PASS (no slot, alpha, n, controls or calibration).
     out = {
         "mode": "validate", "digest": receipt.digest, "fingerprint": receipt.fingerprint,
-        "slot": receipt.slot, "alpha": receipt.alpha, "n": receipt.n,
-        "controls": _plain(receipt.controls), "calibration": _plain(receipt.calibration),
-        "refused": None, "result": verdict.public(),
+        "result": verdict.public(),
     }  # fmt: skip
     print(json.dumps(out, indent=1, default=str))
     return 0
