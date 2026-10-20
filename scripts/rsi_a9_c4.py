@@ -394,8 +394,16 @@ A7_CATALOG_REL = "scripts/rsi_a7_collect.py"
 #: was re-pinned for the CLI auth fix (see that entry's comment) — the only
 #: change to the catalog's bytes. A9 is not scheduled on gmk (its 2026-09-06
 #: attempt sealed a byte-identity refusal); a relaunch needs an amendment.
+#: RE-RECORDED AGAIN 2026-10-20 — operator ruling 2026-10-20 11:41 EDT: "Re-pin,
+#: same as #2620 (Recommended)". The only catalog change is the claude_cli.py
+#: entry, re-pinned for the USER-allowlist change to claude_cli.py's subprocess
+#: env (the macOS keychain login is keyed on USER). Catalog pin
+#: 83492ceab5bc28244e17a662fee23a108c809c19969c4580d6aa31212f863479 ->
+#: 540e76c91d71f59bc9e86fe2e95f4d33ac2de7d468e29839695639afa3b9d504. This
+#: ruling approves the re-pin only, not an A9 launch:
+#: :data:`A7_CATALOG_REPIN_RULING_REF` stays blank.
 A7_CATALOG_SHA256_FREEZE_RECORD = "de1e07189e3a0ab5734f4bf9f291b0596575427a69ba74ed320f6af32abb03df"
-A7_CATALOG_SHA256 = "83492ceab5bc28244e17a662fee23a108c809c19969c4580d6aa31212f863479"
+A7_CATALOG_SHA256 = "540e76c91d71f59bc9e86fe2e95f4d33ac2de7d468e29839695639afa3b9d504"
 #: The ruling that authorizes running A9 against a RE-RECORDED catalog (one
 #: whose pin is not :data:`A7_CATALOG_SHA256_FREEZE_RECORD`). BLANK: the
 #: 2026-10-19 re-record keeps CI's byte pin honest, but a launch refuses at the
