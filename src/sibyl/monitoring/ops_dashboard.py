@@ -28,6 +28,7 @@ from typing import Any
 from sibyl.constants import IPC_BASE_DIR
 from sibyl.monitoring.books import (
     BROKER_PAPER,
+    CHECKPOINT_NO_STATE,
     DAILY_LOSS_CUTOUT_LABEL,
     LATCH_STATE,
     LEDGER,
@@ -40,6 +41,7 @@ from sibyl.monitoring.books import (
     RETIRED_BOOKS,
     STATE_UNREADABLE,
     TRACKER,
+    CheckpointMissing,
     LatchUnreadable,
     book_latch,
     daily_loss_cutout,
@@ -47,6 +49,7 @@ from sibyl.monitoring.books import (
     enumerate_books,
     kill_switch_status,
     kill_switch_triggered,
+    missing_checkpoint,
     mm_never_sold,
     own_latch,
     position_exposure_cents,
@@ -397,7 +400,9 @@ class DashboardDataReader:
 
     # -- paper states --------------------------------------------------------
 
-    def read_paper_states(self, *, venues: tuple[str, ...] = (PAPER,)) -> list[dict[str, Any]]:
+    def read_paper_states(
+        self, *, venues: tuple[str, ...] = (PAPER,), missing: bool = False
+    ) -> list[dict[str, Any]]:
         """Every book with a state file, from :func:`books.enumerate_books` (B1).
 
         Never a filename glob: a sidecar (``*.signal_registry.json``,
@@ -410,6 +415,12 @@ class DashboardDataReader:
         account's snapshot (``BROKER_PAPER``) is never counted as paper NAV. Risk and
         Settings pass both venues.
 
+        ``missing=True`` (#2583, the halt readers: C4, ``/api/portal/halts/active`` and
+        what it feeds) also returns a book that requires a checkpoint and has none on disk
+        (:func:`books.missing_checkpoint`), as its own unreadable row with
+        ``state_missing`` naming the file, never no row: those readers read silence as "no
+        halt". The default is the reader every other consumer has always had, unchanged.
+
         One book's state never takes another's down (R1 fold-3): a book whose read
         raises is its own row, marked unreadable (:meth:`_unreadable_book_state`). A
         raise here emptied every reader, /api/portal/halts/active included, which then
@@ -418,7 +429,7 @@ class DashboardDataReader:
         results: list[dict[str, Any]] = []
         for book in enumerate_books(venues=venues):
             try:
-                state = self._read_book_state(book)
+                state = self._read_book_state(book, missing=missing)
             except Exception as exc:  # noqa: BLE001 — one book's data, never every book's
                 logger.warning(
                     "read_paper_states: %s %s (%s): %s",
@@ -446,7 +457,7 @@ class DashboardDataReader:
         :meth:`_unreadable_book_state`'s base, and the row itself when that re-read
         raises too: one book's data never takes another's row down."""
         cutout = daily_loss_cutout({})
-        return {
+        row: dict[str, Any] = {
             "version": book.key,
             "domain": book.domain,
             "label": book.label,
@@ -457,9 +468,10 @@ class DashboardDataReader:
             "halt_note": book.halt_note,
             "cadence": book.cadence,
             # LatchUnreadable's message names its checkpoint and the error's class only
-            # (#2589); any other error is named by its class alone.
+            # (#2589), CheckpointMissing's the absent file (#2583); any other error is
+            # named by its class alone.
             "state_unreadable": str(exc)
-            if isinstance(exc, LatchUnreadable)
+            if isinstance(exc, LatchUnreadable | CheckpointMissing)
             else f"{STATE_UNREADABLE} ({type(exc).__name__})",
             "state_age_s": None,
             "positions": {},
@@ -472,6 +484,12 @@ class DashboardDataReader:
             "daily_loss_cutout": cutout,
             "halt_label": None,
         }
+        if isinstance(exc, CheckpointMissing):
+            # #2583: the reason a required book has no checkpoint, apart from a read that
+            # raised. It is ALSO the row's state_unreadable, so every reader that already
+            # claims nothing for an unreadable book (R1) claims nothing for this one.
+            row["state_missing"] = str(exc)
+        return row
 
     def _unreadable_book_state(self, book: Any, exc: Exception) -> dict[str, Any]:
         """The row of a book whose read raised (R1 fold-3): its identity, why it is
@@ -521,17 +539,29 @@ class DashboardDataReader:
         )
         return row
 
-    def _read_book_state(self, book: Any) -> dict[str, Any] | None:
-        """One book's row of :meth:`read_paper_states`; None when it has no state."""
+    def _read_book_state(self, book: Any, *, missing: bool = False) -> dict[str, Any] | None:
+        """One book's row of :meth:`read_paper_states`; None when it has no state, unless
+        ``missing`` and the book requires a checkpoint (#2583)."""
         path = book.path(self.project_root)
         if path is None:
-            return None
-        # An equities horizon with no ledger yet still shows its residual
-        # snapshot (_parse_book's fallback); any other absent file is no row.
+            return None  # nfl: its config sets no checkpoint, so it requires none
+        # #2583 (the halt readers, ``missing``): a book that requires a checkpoint and has
+        # none on disk is its own named row (state_missing), never no row: every halt
+        # reader read silence as "no halt". An equities horizon with no ledger yet still
+        # shows its residual snapshot (_parse_book's fallback); only both absent is missing.
+        if missing:
+            why = missing_checkpoint(book, self.project_root)
+            if why is not None:
+                return self._missing_book_state(book, why)
+        # Any other absent file is no row.
         if not path.is_file() and book.fallback_file is None:
             return None
         parsed, source = self._parse_book(book, path)
         if parsed is None:
+            # An unpriced ledger with no residual snapshot (or a file gone mid-read): for
+            # a halt reader, a required book with no state is named, never silence.
+            if missing and book.requires_checkpoint:
+                return self._missing_book_state(book, f"{CHECKPOINT_NO_STATE} ({book.state_file})")
             return None
         parsed["domain"] = book.domain
         parsed["label"] = book.label
@@ -570,6 +600,14 @@ class DashboardDataReader:
             book, latch, parsed.get("daily_loss_cutout")
         )
         return parsed
+
+    def _missing_book_state(self, book: Any, why: str) -> dict[str, Any]:
+        """A required book with no checkpoint to read (#2583): its unreadable row
+        (:meth:`_unreadable_book_state`, so a latch that DOES read, e.g. a halted ledger
+        checkpoint beside an absent ledger, is still a halt) with ``state_missing`` naming
+        what is absent."""
+        logger.warning("read_paper_states: %s %s", book.key, why)
+        return self._unreadable_book_state(book, CheckpointMissing(why))
 
     def _parse_book(self, book: Any, path: Path) -> tuple[dict[str, Any] | None, Path]:
         """One book's state, by its parser, and the file it came from."""

@@ -22,6 +22,8 @@ from typing import Any
 
 import pytest
 
+from ._book_registry import seed_registry
+
 
 @pytest.fixture()
 def project_root(tmp_path: Path) -> Path:
@@ -155,6 +157,14 @@ def _assert_only_failed(
 class TestLiveCompositeSoftFail:
     """Patching ONE producer to raise leaves only THAT section with an
     ``error`` key while every sibling stays populated and error-free."""
+
+    @pytest.fixture(autouse=True)
+    def _fleet(self, project_root: Path) -> None:
+        """A healthy fleet's checkpoints, armed (#2583: the halts_active sibling reads a
+        required book with no checkpoint as unread, an ``error``). Only this class: the
+        other tests compare two reads of ``data/``, and a seeded book's ``state_age_s``
+        moves between them."""
+        seed_registry(project_root)
 
     def test_trading_failure_isolated(self, client, monkeypatch):
         def _boom(_reader: Any) -> Any:

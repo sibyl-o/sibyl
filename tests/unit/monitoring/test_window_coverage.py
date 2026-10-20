@@ -27,7 +27,15 @@ from typing import Any
 import pytest
 
 from sibyl.monitoring import pnl_history
-from sibyl.monitoring.books import BOOKS, CONTINUOUS, WEEKDAY_DAILY, writer_stopped
+from sibyl.monitoring.books import (
+    BOOKS,
+    CONTINUOUS,
+    WEEKDAY_DAILY,
+    required_books,
+    writer_stopped,
+)
+
+from ._book_registry import seed_registry
 
 REPO = Path(__file__).resolve().parents[3]
 DAY = 86_400.0
@@ -667,6 +675,9 @@ class TestABadTsTakesNoReaderDown:
         """The workflow critic's drive_halt.py, through the route: one epoch-ms ts in
         NHL's history made /api/portal/halts/active answer no halts while a kill
         switch was TRIGGERED (the fold-1 regression, fail-open on a safety surface)."""
+        # A healthy fleet beside them (#2583: a required book with no checkpoint is unread,
+        # so only a fully read set has a count).
+        seed_registry(root)
         _write(root, "nhl", _tracker(_with_bad(_now_rows(300, 12 * DAY), variant)))
         econ = _tracker(_now_rows(300, 12 * DAY))
         econ["kill_switch"] = {"triggered": True, "reason": "test halt"}
@@ -937,7 +948,11 @@ class TestOneUnreadableBookTakesNoOtherDown:
         # state is unknown: the known halts stay listed and the set is unread (count
         # None), never the count 2 this pin used to assert as a full read.
         assert body["count"] is None and body["available"] is False
-        assert body["unread_books"] == [key]
+        # The unreadable book, and (#2583) every required book this three-book fixture
+        # writes no checkpoint for (equities_30d's LiveTrader checkpoint included): each
+        # named, never read as no halt.
+        no_file = [b.key for b in required_books() if b.key not in BOOK_KEYS]
+        assert body["unread_books"] == sorted({key, "equities_30d", *no_file})
         for path in (
             "/api/status",
             "/api/trading",

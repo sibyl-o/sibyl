@@ -358,6 +358,17 @@ def digest_impl() -> None:
     if result.get("meta_observations"):
         console.print(f"\n  [dim]Meta: {result['meta_observations']}[/]")
 
+    # Fail loud on an AUTH failure only, and only AFTER the heuristic digest is
+    # written: readers of supervisor_digest.json still get a digest, while the
+    # oneshot unit goes `failed` so the failed-unit scanners (service-failure
+    # digest, dashboard INC triage) surface it. A transient model error stays
+    # exit 0 — the heuristic is the designed degradation for that.
+    llm_error = result.get("llm_error")
+    if isinstance(llm_error, dict) and llm_error.get("kind") == "auth":
+        detail = llm_error.get("detail", "")
+        console.print(f"\n  [red]LLM auth failure — heuristic digest written: {detail}[/]")
+        raise typer.Exit(1)
+
 
 def service_failure_digest_impl(
     *,
