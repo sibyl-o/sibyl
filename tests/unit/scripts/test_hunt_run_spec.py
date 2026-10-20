@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 
 from sibyl.research import hunt
-from unit.research.test_hunt import FWD_CARD, _book, _Db, _spec
+from unit.research.test_hunt import CARD, FWD_CARD, _book, _Db, _spec
 
 REPO = Path(__file__).resolve().parents[3]
 SCRIPT = REPO / "scripts" / "hunt" / "run_spec.py"
@@ -351,3 +351,28 @@ def test_E17_a_module_constant_edit_is_a_new_fingerprint(tmp_path) -> None:
     p = tmp_path / "r0" / "myrule.py"
     p.write_text(src.format(t=50).replace("THRESHOLD = 50", "THRESHOLD   =   50  # fitted"))
     assert hunt.spec_fingerprint(_spec(), FWD_CARD, cli.load_rule(f"{p}:rule"), "forward") == fps[0]
+
+
+def test_a_module_helper_function_edit_is_a_new_fingerprint(tmp_path) -> None:
+    """A11 / F8: a module-level helper the rule calls is part of the identity through the
+    module's AST (the bound globals skip functions: their code is not a value)."""
+    src = textwrap.dedent("""
+        def _cut():
+            return {t}
+        def rule(rows):
+            return [(r.ticker, "YES", 1) for r in rows if r.quote.yes_ask < _cut()]
+    """)
+    fps = []
+    for i, t in enumerate((50, 90)):
+        p = tmp_path / f"h{i}" / "helper_rule.py"
+        p.parent.mkdir()
+        p.write_text(src.format(t=t))
+        fps.append(hunt.spec_fingerprint(_spec(), FWD_CARD, cli.load_rule(f"{p}:rule"), "forward"))
+    assert fps[0] != fps[1]
+
+
+def test_F6_a_string_holdout_is_a_refusal_never_a_traceback(files, capsys) -> None:
+    (files / "card.json").write_text(json.dumps({**CARD, "holdout": "2026-10-10"}))
+    rc = cli.main(_args(files, "buy_yes"), db_factory=lambda: pytest.fail("no db"))
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 2 and "holdout" in out["refused"] and "not a mapping" in out["refused"]
