@@ -18,11 +18,14 @@ card) plus the PR3 rules below. Each problem is ``"<CODE>:<detail>"``; a code st
 - **V1** ``UNCITED_NUMBER`` / ``UNRESOLVED_CITE``. Three kinds of text are scanned:
   the top-level :data:`PROSE_FIELDS` (any JSON value, scanned as its JSON text); every
   STRING leaf, at any depth, of the :data:`STRUCTURED_FIELDS`, except a leaf whose key is
-  in :data:`STRUCTURED_EXEMPT_KEYS` (rule expressions, filters, identifiers, dates: the
-  trade's parameters, in the fingerprint, not empirical claims) — a list leaf takes its
-  parent's key; and the structured ``numbers`` list. Numeric (int/float) leaves of
-  structured fields are exempt, and so are the :data:`UNSCANNED_FIELDS` (identifiers,
-  SQL, the cite list, ``target_effect_c``). A number is a digit literal (``24``,
+  exempt — under a :data:`TRADE_FIELDS` field the keys in :data:`STRUCTURED_EXEMPT_KEYS`
+  (rule expressions, filters, identifiers, dates: the trade's parameters, in the
+  fingerprint, not empirical claims), under any other structured field only its ids and
+  dates (:data:`NON_TRADE_EXEMPT_KEYS`) — a list leaf takes its parent's key; every
+  string KEY of a structured mapping, at any depth; and the structured ``numbers`` list.
+  Numeric (int/float) leaves of structured fields are exempt, and so are the
+  :data:`UNSCANNED_FIELDS` (identifiers, SQL, the cite list, ``target_effect_c``). A
+  number is a digit literal (``24``,
   ``2,305``, ``2.5``, ``.5``, ``70`` in ``high-70s``, ``40`` and ``60`` in ``40-60``) or a
   spelled-out number word of :data:`NUMBER_WORDS` (case-insensitive, whole word). A number
   is cited when its sentence (split on ``.;!?`` + whitespace, or a newline) holds a
@@ -135,8 +138,10 @@ UNSCANNED_FIELDS = (
 )  # fmt: skip
 #: The closed top-level field set: the addendum's schema. Anything else is UNKNOWN_FIELD.
 ALLOWED_FIELDS = frozenset(PROSE_FIELDS + STRUCTURED_FIELDS + UNSCANNED_FIELDS)
-#: V1: keys whose string leaves inside a structured field are expressions, identifiers or
-#: dates (the trade's parameters, in the fingerprint), not prose claims.
+#: V1: keys whose string leaves inside a TRADE field (:data:`TRADE_FIELDS`) are
+#: expressions, identifiers or dates (the trade's parameters, in the fingerprint), not prose
+#: claims. Applied ONLY under the trade fields: the non-trade structured fields use
+#: :data:`NON_TRADE_EXEMPT_KEYS` instead.
 STRUCTURED_EXEMPT_KEYS = frozenset(
     {
         "view", "filter", "anchor", "offset", "fill_at", "kind", "rule_ref", "rule_digest",
@@ -144,6 +149,14 @@ STRUCTURED_EXEMPT_KEYS = frozenset(
         "name", "test", "start", "end", "date_reached", "generator", "parents",
     }
 )  # fmt: skip
+#: V1: the exempt keys of each NON-trade structured field (ids and dates only, never a
+#: ``name`` or a ``test``): a ``tail_bound`` or ``calibration`` string is always prose.
+NON_TRADE_EXEMPT_KEYS: dict[str, frozenset[str]] = {
+    "calibration": frozenset(),
+    "detectable_effect": frozenset({"date_reached"}),
+    "provenance": frozenset({"generator", "parents", "start", "end"}),
+    "tail_bound": frozenset(),
+}
 #: V1: spelled-out numbers that need a cite like digits do (whole words, any case;
 #: "per cent" matches any whitespace between the two words).
 NUMBER_WORDS = (
@@ -333,18 +346,25 @@ def _prose_text(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, default=str)
 
 
-def _structured_leaves(value: Any, key: str | None = None) -> Iterator[str]:
-    """Every string leaf of a structured field whose key is not exempt (a list item takes
-    its parent's key)."""
+def _structured_leaves(value: Any, exempt: frozenset[str], key: str | None = None) -> Iterator[str]:
+    """Every string leaf of a structured field whose key is not in ``exempt`` (a list item
+    takes its parent's key), and every string KEY of a mapping at any depth (a key is text
+    too: ``{"wins 93 percent of days": true}`` is a claim)."""
     if isinstance(value, str):
-        if key not in STRUCTURED_EXEMPT_KEYS:
+        if key not in exempt:
             yield value
     elif isinstance(value, Mapping):
         for k, v in value.items():
-            yield from _structured_leaves(v, str(k))
+            if isinstance(k, str):
+                yield k
+            yield from _structured_leaves(v, exempt, str(k))
     elif isinstance(value, list | tuple):
         for v in value:
-            yield from _structured_leaves(v, key)
+            yield from _structured_leaves(v, exempt, key)
+
+
+def _exempt_keys(field: str) -> frozenset[str]:
+    return STRUCTURED_EXEMPT_KEYS if field in TRADE_FIELDS else NON_TRADE_EXEMPT_KEYS[field]
 
 
 def _text_problems(text: str, domain: str, packets: PacketIndexLike) -> list[str]:
@@ -365,7 +385,7 @@ def _citation_problems(spec: Mapping[str, Any], domain: str, packets: PacketInde
         if field in spec:
             problems += _text_problems(_prose_text(spec[field]), domain, packets)
     for field in STRUCTURED_FIELDS:
-        for leaf in _structured_leaves(spec.get(field)):
+        for leaf in _structured_leaves(spec.get(field), _exempt_keys(field)):
             problems += _text_problems(leaf, domain, packets)
     numbers = spec.get("numbers", [])
     if not isinstance(numbers, list):

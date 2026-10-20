@@ -19,20 +19,25 @@ Stages, in order:
    Any other shape, or a sandbox refusal, voids the spec (fail closed).
 5. **red_team**: the survivors are anonymised (``name``/``rank``/``provenance`` dropped)
    and shuffled to ``S1..Sk`` (the map stays in ``redteam/anon_map.json``, never in the
-   payload). One ``panel_consult`` call. The backend's RAW reply (the shim's stdout,
+   payload). One ``panel_consult`` call, preceded by its intent record
+   ``redteam/shim/attempt-<k>.intent.json``. The backend's RAW reply (the shim's stdout,
    verbatim, then its exit code + stderr) is written, fsync'd and sha-recorded under
    ``redteam/shim/attempt-<k>.*`` BEFORE anything parses it; ``redteam/panel_raw.md``, one
    file per leg and ``redteam/legs.json`` are then DERIVED from that stdout (so a crash
-   between those writes resumes from the recorded stdout without paying again). The red
+   between those writes resumes from the recorded stdout without calling again). The red
    team fails closed: fewer than :data:`MIN_PARSEABLE_LEGS` parseable legs (an
    ``[ERROR] ...`` leg never parses) is ``PANEL_QUORUM_FAILED`` and NO spec survives. That
    is a panel OUTAGE, not a verdict: those specs are not graveyard rows (never NON_PASS)
    and may be retried in a new run dir; the report says outage, not "no survivors".
 6. **adjudicate**: refuses to start unless ``panel_raw.md`` and every leg file match the
-   manifest (:class:`AdjudicationRefused` ``RAW_TAMPERED`` / ``LEGS_INCOMPLETE``). Legs are
-   parsed from the files on disk. Each objection that claims a kill with a
-   ``confirming_query`` has its SQL run BY THE HARNESS in the sandbox (identical SQL text
-   from several legs runs once); the verbatim result goes to the adjudicator, a bare LLM
+   manifest, and (with the default 7 required legs) the legs are exactly
+   :data:`PANEL_LABELS` (:class:`AdjudicationRefused` ``RAW_TAMPERED`` /
+   ``LEGS_INCOMPLETE``). Legs are parsed from the files on disk. Each objection that claims
+   a kill with a ``confirming_query`` has its SQL run BY THE HARNESS in the sandbox
+   (identical SQL text from several legs runs once; at most
+   :data:`MAX_OBJECTIONS_PER_LEG` objections per leg and :data:`MAX_DISTINCT_QUERIES`
+   distinct queries, the rest recorded as ``OVER_LEG_CAP`` / ``OVER_QUERY_CAP``); the
+   verbatim result goes to the adjudicator, a bare LLM
    that only labels CONFIRMED / REFUTED / INCONCLUSIVE and must quote one result line. A
    quote that is not a DATA row of that result (the column header and the ``(N rows)``
    footer do not count; a refused query has no data row) downgrades the ruling to
@@ -55,11 +60,17 @@ Run dir (:class:`RunDir`): every file is created exclusively (``O_EXCL``), fsync
 0o444, and its sha256 appended to ``manifest.jsonl`` (the ordering oracle). Every read
 re-verifies the sha. A cycle holds an exclusive ``flock`` on ``<run dir>/run.lock`` for its
 whole run, so a second cycle on the same run dir refuses (``RUN_DIR_LOCKED``) before any
-call. Re-running into an existing run dir RESUMES: a stage whose reply file exists is not
-called again (a recorded panel attempt with exit 0 is re-parsed, never re-paid; one that
-exited after the panel may have spent is ``PANEL_ALREADY_CALLED``; only an attempt the shim
-refused before spending, exit 2 or 3, is retried), and a recomputed file must equal the
-one on disk.
+call. Every model or panel call is preceded by an INTENT record (request digest, backend,
+time; write-once and manifested): ``generate/intent.json``, ``adjudicate/intent.json``,
+``redteam/shim/attempt-<k>.intent.json``. Re-running into an existing run dir RESUMES: a
+stage whose reply is on disk is reused, never called again (a recorded panel attempt with
+exit 0 is re-parsed; one that exited after the panel may have spent is
+``PANEL_ALREADY_CALLED``); a stage with an intent but no reply (the process died during
+the call, which may have been paid) refuses (``GENERATOR_ATTEMPT_INCOMPLETE``,
+``ADJUDICATOR_ATTEMPT_INCOMPLETE``, ``PANEL_ATTEMPT_INCOMPLETE``) and is never called
+again from that run dir. So no call is made twice from one run dir; the one exception is
+a panel attempt the shim refused BEFORE spending (exit 2 or 3), which is retried as
+attempt k+1. A recomputed file must equal the one on disk.
 
 Backends: :class:`HuntLLM` (generator/adjudicator) and :class:`RedTeam` (panel) are
 Protocols with Fake, Recorded (fixtures keyed by the request digest; a miss raises
@@ -87,6 +98,7 @@ import os
 import random
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -148,6 +160,10 @@ CLI_TIMEOUT_ENV = "SIBYL_CLAUDE_CLI_TIMEOUT"
 LOCK_NAME = "run.lock"
 DEFAULT_SANDBOX_TIMEOUT_S = 30.0
 DEFAULT_SANDBOX_MAX_ROWS = 500
+#: Objections taken from one leg; later ones are recorded with status ``OVER_LEG_CAP``.
+MAX_OBJECTIONS_PER_LEG = 20
+#: Distinct confirming queries run per cycle; later ones are ``OVER_QUERY_CAP``.
+MAX_DISTINCT_QUERIES = 40
 
 _JSON_FENCE_RE = re.compile(r"```json[ \t]*\n(.*?)\n?```", re.DOTALL)
 _LEG_LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
@@ -263,7 +279,15 @@ def parse_consult_stdout(stdout: str) -> ConsultResult:
     if bad:
         raise PanelError(f"leg labels not usable as file names: {bad}")
     meta = {k: v for k, v in out.items() if k not in ("legs", "rendered")}
-    return ConsultResult(legs=legs, rendered=rendered, meta=meta)
+    legs = {k: _utf8_safe(v) for k, v in legs.items()}
+    return ConsultResult(legs=legs, rendered=_utf8_safe(rendered), meta=meta)
+
+
+def _utf8_safe(text: str) -> str:
+    """``text`` with every lone surrogate (the shim's ASCII JSON can carry ``\\ud800``)
+    replaced by ``?``, so a derived leg file is writable as UTF-8. Deterministic: a resume
+    re-derives the same text from the recorded stdout."""
+    return text.encode("utf-8", errors="replace").decode("utf-8")
 
 
 def consult_result(raw: RawConsult) -> ConsultResult:
@@ -507,10 +531,55 @@ def _as_text(data: str | bytes | None) -> str:
     return data.decode("utf-8", errors="replace") if isinstance(data, bytes) else data
 
 
+def _kill_group(proc: subprocess.Popen[str]) -> None:
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(proc.pid, signal.SIGKILL)
+
+
+def run_in_new_session(
+    argv: Sequence[str],
+    *,
+    input: str | None = None,  # noqa: A002 (subprocess.run's name)
+    timeout: float | None = None,
+    env: Mapping[str, str] | None = None,
+    encoding: str = "utf-8",
+    errors: str = "replace",
+    **_ignored: Any,
+) -> subprocess.CompletedProcess[str]:
+    """``subprocess.run`` for the panel shim, in a NEW SESSION (its own process group):
+    on a timeout (or any exception, e.g. Ctrl-C) the WHOLE group is SIGKILLed, so the
+    panel python that ``uv run`` starts as a grandchild never keeps running (and paying)
+    after the cycle gave up. Raises :class:`subprocess.TimeoutExpired` carrying what was
+    read, like ``subprocess.run``. Output is decoded with ``errors`` (default replace)."""
+    with subprocess.Popen(
+        list(argv),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        encoding=encoding,
+        errors=errors,
+        env=None if env is None else dict(env),
+        start_new_session=True,
+    ) as proc:
+        try:
+            out, err = proc.communicate(input, timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            _kill_group(proc)
+            out, err = proc.communicate()
+            raise subprocess.TimeoutExpired(exc.cmd, exc.timeout, output=out, stderr=err) from exc
+        except BaseException:
+            _kill_group(proc)
+            raise
+    return subprocess.CompletedProcess(list(argv), proc.returncode, out, err)
+
+
 class LivePanelRedTeam:
     """``panel_consult`` through ``tools/mcp-expert-panel/panel_cli.py``, run under the
     tool's own uv project (``server.py`` is never imported into this venv). The child's env
-    is :func:`panel_env` (an allowlist); no ``claude`` binary runs in it.
+    is :func:`panel_env` (an allowlist); no ``claude`` binary runs in it. The default
+    runner is :func:`run_in_new_session` (a timeout kills the shim's whole process group).
+    The shim's stdout and stderr are decoded as UTF-8 with ``errors="replace"``, so an
+    undecodable byte can never raise between the paid call and the cycle's record of it.
     :meth:`consult_raw` returns the shim's stdout UNPARSED so the cycle can record it
     first."""
 
@@ -519,7 +588,7 @@ class LivePanelRedTeam:
         *,
         panel_dir: Path | None = None,
         timeout_s: float = PANEL_TIMEOUT_S,
-        runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+        runner: Callable[..., subprocess.CompletedProcess[Any]] = run_in_new_session,
         require_all: bool = True,
     ) -> None:
         self.panel_dir = Path(panel_dir) if panel_dir is not None else PANEL_DIR
@@ -535,7 +604,8 @@ class LivePanelRedTeam:
                 argv,
                 input=json.dumps(payload),
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=self.timeout_s,
                 check=False,
                 env=panel_env(),
@@ -546,7 +616,9 @@ class LivePanelRedTeam:
                 stdout=_as_text(exc.stdout),
                 stderr=_as_text(exc.stderr) + f"\n[timed out after {self.timeout_s}s]",
             )
-        return RawConsult(returncode=proc.returncode, stdout=proc.stdout, stderr=proc.stderr)
+        return RawConsult(
+            returncode=proc.returncode, stdout=_as_text(proc.stdout), stderr=_as_text(proc.stderr)
+        )
 
     def consult(self, req: ConsultRequest) -> ConsultResult:
         return consult_result(self.consult_raw(req))
@@ -735,8 +807,13 @@ _ROW_COUNT_RE = re.compile(r"\(\d+ rows\)")
 
 def _quotable(result_text: str) -> set[str]:
     """The DATA rows of a :func:`render_result` text: not the header (it names columns),
-    not the ``(N rows)`` footer. Anything else (a ``REFUSED ...`` line) has none."""
-    lines = result_text.splitlines()
+    not the ``(N rows)`` footer. Anything else (a ``REFUSED ...`` line) has none. Lines
+    are split on ``\\n`` ONLY (what :func:`render_result` joins with): ``str.splitlines``
+    also breaks on U+2028, ``\\x0b``, ``\\x1c`` ... inside a cell, which would turn a
+    fragment of one cell into a quotable "row"."""
+    lines = result_text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
     if len(lines) < 2 or not _ROW_COUNT_RE.fullmatch(lines[-1]):
         return set()
     return {line for line in lines[1:-1] if line.strip()}
@@ -919,6 +996,11 @@ def _preflight_raw(rd: RunDir, required_legs: int) -> dict[str, str]:
         raise AdjudicationRefused(
             "LEGS_INCOMPLETE", f"{len(legs)} legs; the red team needs {required_legs}"
         )
+    if required_legs == REQUIRED_LEGS and set(legs) != set(PANEL_LABELS):
+        raise AdjudicationRefused(
+            "LEGS_INCOMPLETE",
+            f"legs {sorted(legs)} are not the panel's {sorted(PANEL_LABELS)}",
+        )
     return {str(k): str(v) for k, v in legs.items()}
 
 
@@ -1035,11 +1117,15 @@ def _run_cycle_locked(
         "generate/request.json",
         _canon({"digest": gen_req.digest(), "request": gen_req.to_json()}),
     )
-    if rd.exists("generate/reply.text.md"):
-        gen_text = rd.read("generate/reply.text.md")
-    else:
-        gen_text = llm.generate(gen_req)
-        rd.write("generate", "generate/reply.text.md", gen_text)
+    gen_text = _call_once(
+        rd,
+        "generate",
+        "generate/reply.text.md",
+        "GENERATOR_ATTEMPT_INCOMPLETE",
+        gen_req.digest(),
+        type(llm).__name__,
+        lambda: llm.generate(gen_req),
+    )
 
     # ── spec_validate ─────────────────────────────────────────────────────────
     batch_refusal: list[str] = []
@@ -1184,7 +1270,10 @@ def _parse_legs(
     rd: RunDir, legs: Mapping[str, str], anon_labels: Iterable[str]
 ) -> tuple[dict[str, str], list[dict[str, Any]], dict[str, str]]:
     """Objections from the leg files ON DISK (verified reads), with a status each; TESTED
-    ones carry the id of their (deduplicated) query."""
+    ones carry the id of their (deduplicated) query. Bounded: a leg's objections past
+    :data:`MAX_OBJECTIONS_PER_LEG` are recorded as ``OVER_LEG_CAP``, and a testable
+    objection whose query would be distinct query number :data:`MAX_DISTINCT_QUERIES` + 1
+    as ``OVER_QUERY_CAP``; neither runs (both are counted in ``status_counts``)."""
     labels = set(anon_labels)
     leg_status: dict[str, str] = {}
     objections: list[dict[str, Any]] = []
@@ -1201,6 +1290,9 @@ def _parse_legs(
                 "query_id": None,
             }
             objections.append(entry)
+            if i >= MAX_OBJECTIONS_PER_LEG:
+                entry["status"] = "OVER_LEG_CAP"
+                continue
             if not isinstance(o, dict):
                 entry["status"] = "INVALID"
                 continue
@@ -1223,6 +1315,9 @@ def _parse_legs(
                 # The exact SQL (outer whitespace only stripped): whitespace inside a
                 # literal is data, so two texts that differ there are two queries.
                 key = q.strip()
+                if key not in query_by_sql and len(queries) >= MAX_DISTINCT_QUERIES:
+                    entry["status"] = "OVER_QUERY_CAP"
+                    continue
                 if key not in query_by_sql:
                     qid = f"Q{len(queries) + 1:03d}"
                     query_by_sql[key] = qid
@@ -1319,11 +1414,15 @@ def _red_team_and_adjudicate(
             "adjudicate/request.json",
             _canon({"digest": areq.digest(), "request": areq.to_json()}),
         )
-        if rd.exists("adjudicate/reply.text.md"):
-            reply = rd.read("adjudicate/reply.text.md")
-        else:
-            reply = llm.adjudicate(areq)
-            rd.write("adjudicate", "adjudicate/reply.text.md", reply)
+        reply = _call_once(
+            rd,
+            "adjudicate",
+            "adjudicate/reply.text.md",
+            "ADJUDICATOR_ATTEMPT_INCOMPLETE",
+            areq.digest(),
+            type(llm).__name__,
+            lambda: llm.adjudicate(areq),
+        )
         checked = check_rulings(reply, {o["objection_id"]: results[o["query_id"]] for o in tested})
         for o in tested:
             rulings[o["objection_id"]] = {
@@ -1392,7 +1491,8 @@ def _panel_quorum_failed(
         "n": 0,
         "summary_line": summary_line(0, 0, 0, 0),
         "batch_check_passed": False,
-        "killed_specs": {lab: s.sid for lab, s in anon.items()},
+        "killed_specs": {},
+        "unjudged_specs": sorted(anon),
         "parseable_legs": parseable,
         "min_parseable_legs": need,
         "panel_quorum_failed": True,
@@ -1401,26 +1501,81 @@ def _panel_quorum_failed(
     return out
 
 
+def _intent(request_digest: str, backend: str, **extra: Any) -> str:
+    return _canon(
+        {
+            **extra,
+            "request_digest": request_digest,
+            "backend": backend,
+            "intent_at_utc": _utc_stamp(),
+        }
+    )
+
+
+def _call_once(
+    rd: RunDir,
+    stage: str,
+    reply_rel: str,
+    incomplete_code: str,
+    request_digest: str,
+    backend: str,
+    call: Callable[[], str],
+) -> str:
+    """A model call made at most once per run dir. A reply on disk is reused. Otherwise
+    ``<stage>/intent.json`` (request digest, backend, time) is written and manifested
+    BEFORE the call, and the reply after it: an intent with no reply on a resume means a
+    call was started (and may have been paid) but its reply was never recorded, so this
+    run dir refuses (:class:`CycleError` ``incomplete_code``) and never calls again.
+
+    A Recorded backend's :class:`FixtureMiss` also leaves the intent behind; that run dir
+    then refuses too (use a new one)."""
+    intent_rel = f"{stage}/intent.json"
+    if rd.exists(reply_rel):
+        return rd.read(reply_rel)
+    if rd.exists(intent_rel):
+        raise CycleError(
+            incomplete_code,
+            f"{intent_rel} has no {reply_rel}: the call may have been paid, so this run dir "
+            "will not call again (use a new run dir)",
+        )
+    rd.write(stage, intent_rel, _intent(request_digest, backend))
+    text = call()
+    rd.write(stage, reply_rel, text)
+    return text
+
+
 def _attempt_paths(k: int) -> tuple[str, str]:
     return f"redteam/shim/attempt-{k}.stdout.txt", f"redteam/shim/attempt-{k}.json"
 
 
+def _intent_path(k: int) -> str:
+    return f"redteam/shim/attempt-{k}.intent.json"
+
+
 def _consult_once(rd: RunDir, redteam: RedTeam, req: ConsultRequest) -> str:
-    """The panel's stdout for this run: a recorded exit-0 attempt is reused (never paid
-    twice); else the backend is called ONCE and its stdout, then its exit code + stderr,
-    are written (write-once, sha-manifested) BEFORE anything parses them. A recorded
-    attempt that exited after the panel may have spent refuses (``PANEL_ALREADY_CALLED``);
-    only a shim refusal before spending (:data:`SHIM_REFUSED_BEFORE_SPEND`) is retried."""
+    """The panel's stdout for this run: a recorded exit-0 attempt is reused; else
+    ``attempt-<k>.intent.json`` (request digest, backend, time) is written and manifested,
+    THEN the backend is called ONCE, and its stdout, then its exit code + stderr, are
+    written (write-once, sha-manifested) BEFORE anything parses them. On a resume, an
+    attempt with an intent (or stdout) but no exit record ``attempt-<k>.json`` is a call
+    that was started and may have been paid (the process died mid-call):
+    :class:`CycleError` ``PANEL_ATTEMPT_INCOMPLETE``, and the panel is never called again
+    from this run dir. A recorded attempt that exited after the panel may have spent
+    refuses (``PANEL_ALREADY_CALLED``); only a shim refusal before spending
+    (:data:`SHIM_REFUSED_BEFORE_SPEND`) is retried, as attempt k+1."""
     k = 1
     while True:
         out_rel, rec_rel = _attempt_paths(k)
+        has_intent = rd.exists(_intent_path(k))
         has_out, has_rec = rd.exists(out_rel), rd.exists(rec_rel)
-        if not has_out and not has_rec:
+        if not has_intent and not has_out and not has_rec:
             break
         if not has_rec:
-            raise PanelError(
-                f"PANEL_ATTEMPT_INCOMPLETE: {out_rel} has no exit record; the call may have "
-                "been paid, so this run dir will not call the panel again (use a new run dir)"
+            raise CycleError(
+                "PANEL_ATTEMPT_INCOMPLETE",
+                f"attempt {k} has an intent but no exit record ({rec_rel}); the call may "
+                "have been paid, so this run dir will not call the panel again (use a new "
+                "run dir)",
             )
         if not has_out:
             raise RunDirIntegrityError("MISSING", out_rel)
@@ -1438,6 +1593,8 @@ def _consult_once(rd: RunDir, redteam: RedTeam, req: ConsultRequest) -> str:
                 f"stderr {str(rec.get('stderr', ''))[-300:]!r}"
             )
         k += 1
+    backend = type(redteam).__name__
+    rd.write("red_team", _intent_path(k), _intent(req.digest(), backend, attempt=k))
     raw = redteam.consult_raw(req)
     out_rel, rec_rel = _attempt_paths(k)
     rd.write("red_team", out_rel, raw.stdout)
@@ -1451,7 +1608,7 @@ def _consult_once(rd: RunDir, redteam: RedTeam, req: ConsultRequest) -> str:
                 "stderr": raw.stderr,
                 "stdout_sha256": _sha_text(raw.stdout),
                 "request_digest": req.digest(),
-                "backend": type(redteam).__name__,
+                "backend": backend,
             }
         ),
     )

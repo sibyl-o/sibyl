@@ -724,7 +724,9 @@ def _leaky(domain: str, cluster_date: str) -> dict[str, list[Any]]:
     data = _canned(domain)
     name = "wx_inputs.sql" if domain == "weather" else "nfl_inputs.sql"
     data[name][0]["max_cluster_date"] = cluster_date
-    data[name][0]["leak_sentinel"] = "HOLDOUT-ROW-7f3a"
+    # the sentinel rides an allowlisted column (fold r1 A5 refuses an extra column)
+    md5 = "wx_cohort_md5" if domain == "weather" else "nfl_results_md5"
+    data[name][0][md5] = "HOLDOUT-ROW-7f3a"
     return data
 
 
@@ -742,3 +744,77 @@ def test_a_train_end_day_row_reaches_the_generator(tmp_path: Path, domain: str) 
     assert bp.main(_argv(tmp_path, domain), runner=FakeRunner(_leaky(domain, TE))) == 0
     prompts = _what_the_models_see(tmp_path, domain)
     assert len(prompts) == 1 and "HOLDOUT-ROW-7f3a" in prompts[0]
+
+
+# ---- panel round 1 fold (A2, A5, A11) -------------------------------------------------
+@pytest.mark.parametrize("domain", ["weather", "nfl"])
+@pytest.mark.parametrize("kind", ["inputs", "coverage"])
+def test_r1_a5_an_extra_inputs_or_coverage_column_refuses(
+    tmp_path: Path, domain: str, kind: str
+) -> None:
+    data = _canned(domain)
+    prefix = "wx" if domain == "weather" else "nfl"
+    data[f"{prefix}_{kind}.sql"][0]["holdout_win_rate"] = 0.93
+    _refused_with(tmp_path, domain, data)
+
+
+@pytest.mark.parametrize("domain", ["weather", "nfl"])
+def test_r1_a5_the_allowlists_are_the_columns_the_committed_sql_emits(domain: str) -> None:
+    from sibyl.research import hunt_packets as hp
+
+    prefix = "wx" if domain == "weather" else "nfl"
+    for kind, cols in (("inputs", hp.INPUTS_COLUMNS), ("coverage", hp.COVERAGE_COLUMNS)):
+        name = f"{prefix}_{kind}.sql"
+        assert set(_canned(domain)[name][0]) == set(cols[domain]), name
+        body = bp.load_sql(name)
+        for col in cols[domain]:
+            assert re.search(rf"\bAS {col}\b", body), (name, col)
+
+
+def _cte(body: str, name: str) -> str:
+    m = re.search(rf"(?m)^{name} AS \((.*?)(?=^[a-z_]+ AS \(|^SELECT )", body, re.S)
+    assert m, (name, body[:200])
+    return m.group(1)
+
+
+@pytest.mark.parametrize(
+    ("file", "cte"),
+    [("wx_facts.sql", "v"), ("wx_coverage.sql", "v"), ("anomalies_slc.sql", "v"),
+     ("nfl_facts.sql", "r"), ("nfl_coverage.sql", "r")],
+)  # fmt: skip
+def test_r1_a5_every_venue_and_result_cte_carries_a_train_predicate(file: str, cte: str) -> None:
+    body = _cte(bp.load_sql(file), cte)
+    if cte == "v":
+        assert "split_part(requested_ticker,'-',2)" in body and "<= p.train_end" in body
+    else:  # a result counts only for a ticker of a TRAIN game (the nfl_inputs rule)
+        assert re.search(r"ticker IN \(SELECT ticker FROM [a-z_]+\)", body), body
+
+
+def test_r1_a11_load_sql_refuses_a_psql_meta_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(bp, "SQL_DIR", tmp_path)
+    (tmp_path / "m.sql").write_text("SELECT 1\n  \\! touch /tmp/x\n", encoding="utf-8")
+    (tmp_path / "n.sql").write_text("\\set x 1\nSELECT 1\n", encoding="utf-8")
+    for n in ("m.sql", "n.sql"):
+        with pytest.raises(bp.BuildError, match="meta-command"):
+            bp.load_sql(n)
+
+
+def test_r1_a11_coverage_rows_reach_the_card_sorted_whatever_the_server_order(
+    tmp_path: Path,
+) -> None:
+    data = _canned("weather")
+    row = data["wx_coverage.sql"][0]
+    data["wx_coverage.sql"] = [{**row, "series": "KXHIGHNY"}, row, {**row, "series": "KXHIGHCHI"}]
+    assert bp.main(_argv(tmp_path), runner=FakeRunner(data)) == 0
+    card = json.loads((tmp_path / "2026-W43" / "weather" / "data_card.json").read_text())
+    assert [r["series"] for r in card["coverage"]] == ["*ALL", "KXHIGHCHI", "KXHIGHNY"]
+
+
+def test_r1_a2_every_exported_table_fits_the_sandbox_column_cap() -> None:
+    from sibyl.research.hunt_sandbox import MAX_RESULT_COLUMNS
+
+    for specs in bp.EXPORTS.values():
+        for spec in specs:
+            assert len(spec.columns) <= MAX_RESULT_COLUMNS, spec.table

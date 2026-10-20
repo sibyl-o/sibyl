@@ -12,6 +12,8 @@
 --   a leg needs displayed size >= 1.
 -- lag_*: capture lag observed_at - captured_at (venue last-update time is not stored).
 -- Results: filtered on settled_at, NOT fetched_at (the upsert rewrites fetched_at).
+-- TRAIN predicate on results (ADR-032 §2): a result is read only for a ticker of a TRAIN game
+--   (tt: live snapshots of games with ET kickoff date <= :'train_end'), the nfl_inputs.sql rule.
 WITH p AS (SELECT DATE :'train_end' AS train_end, TIMESTAMPTZ :'as_of' AS as_of),
 g AS (
   SELECT game_id, kickoff, (kickoff AT TIME ZONE 'America/New_York')::date kd,
@@ -19,7 +21,10 @@ g AS (
          (CASE away_team WHEN 'LA' THEN 'LAR' WHEN 'JAX' THEN 'JAC' ELSE away_team END)||
          (CASE home_team WHEN 'LA' THEN 'LAR' WHEN 'JAX' THEN 'JAC' ELSE home_team END) AS game_key
   FROM games, p WHERE season=2026 AND game_type='REG' AND (kickoff AT TIME ZONE 'America/New_York')::date <= p.train_end),
-r AS (SELECT ticker, result FROM nfl_prop_market_results, p WHERE settled_at < p.as_of),
+tt AS (SELECT DISTINCT s.ticker FROM nfl_prop_ladder_snapshots s JOIN g USING (game_key), p
+       WHERE s.source='live' AND s.captured_at < p.as_of),
+r AS (SELECT ticker, result FROM nfl_prop_market_results, p WHERE settled_at < p.as_of
+        AND ticker IN (SELECT ticker FROM tt)),
 s AS (
   SELECT s.ticker, s.series, s.game_key, s.observed_at, s.captured_at, s.yes_bid, s.yes_ask, s.yes_bid_size, s.yes_ask_size,
          g.kickoff, g.kd, r.result

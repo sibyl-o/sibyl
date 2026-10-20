@@ -16,8 +16,11 @@ validation (V1-V9) -> each spec's kill query in the TRAIN sandbox -> red team (o
 are retryable) -> adjudication (the harness runs each objection's SQL; a bare LLM labels
 the quoted result) -> ``report.md`` +
 ``graveyard.jsonl`` in the run dir. One cycle at a time per run dir (an flock on
-``run.lock``). Re-running into the same run dir resumes and never calls a stage whose
-reply is already on disk (the panel is never paid twice).
+``run.lock``). Every generator, panel and adjudicator call writes an intent record first.
+Re-running into the same run dir resumes: a stage whose reply is on disk is reused, and a
+stage with an intent but no reply (killed mid-call; it may have been paid) is refused, so
+no call is ever made twice from one run dir (only a panel attempt the shim refused before
+spending, exit 2 or 3, is retried).
 
 Backends:
   fake      a generator that returns no specs: a smoke run of the wiring, no model call.
@@ -38,8 +41,11 @@ runs anywhere but the packet's local read-only SQLite sandbox.
 
 Exit codes: 0 report written; 2 refused (not a packet dir, packet integrity, run-dir
 locked by another cycle, run-dir integrity or resume mismatch, tampered raw panel output,
-fewer than 7 legs, fixture miss); 1 a backend failure (panel shim: its raw stdout and
-stderr are already in ``redteam/shim/``; claude CLI).
+fewer than 7 legs or legs that are not the panel's 7 labels, fixture miss, or a call
+started but never recorded: GENERATOR_ATTEMPT_INCOMPLETE, PANEL_ATTEMPT_INCOMPLETE,
+ADJUDICATOR_ATTEMPT_INCOMPLETE; use a new run dir); 1 a backend failure (panel shim: its
+raw stdout and stderr are already in ``redteam/shim/``, and a resume refuses with
+PANEL_ALREADY_CALLED; claude CLI).
 """
 
 from __future__ import annotations

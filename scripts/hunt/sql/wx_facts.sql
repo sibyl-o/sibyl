@@ -5,6 +5,8 @@
 --   :'as_of'      ingestion cutoff for every source row (ledger created_at, vd fetched_at)
 -- Quotes: alpha_event_ledger strategy='weather_baseline' record-only cohort (raw YES touch).
 -- Settlement: latest venue_determination row per requested_ticker with fetched_at < as_of.
+-- TRAIN predicate on venue_determination too (ADR-032 §2): v reads only tickers whose
+--   target date is <= :'train_end' (the wx_inputs.sql rule).
 -- Side legs: YES buys at ask; NO buys at 100-bid. Band on the side's own ask. Size: NOT STORED.
 -- ttc = hours from quote_observed_at to the end of the target day in local STANDARD time
 --   (offsets CHI -6, DEN -7, LAX -8, MIA -5, NY -5) [UNVERIFIED: climate-day text not stored].
@@ -31,6 +33,7 @@ q AS (SELECT r.*, (r.bid>=1 AND r.ask<=99 AND r.ask>r.bid) two_sided FROM raw r,
         AND r.predicted_at - r.qo <= p.max_age),
 v AS (SELECT DISTINCT ON (requested_ticker) requested_ticker t, venue_result
       FROM venue_determination, p WHERE domain='weather' AND fetched_at < p.as_of
+        AND (CASE WHEN split_part(requested_ticker,'-',2) ~ '^[0-9]{2}[A-Z]{3}[0-9]{2}$' THEN to_date(split_part(requested_ticker,'-',2),'YYMONDD') END) <= p.train_end
       ORDER BY requested_ticker, fetched_at DESC, determination_id),
 leg AS (
   SELECT q.*, s.side, CASE s.side WHEN 'YES' THEN q.ask ELSE 100-q.bid END px,

@@ -2043,3 +2043,34 @@ def test_hunt_today_is_the_kalshi_et_civil_day(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(hs, "datetime", _Frozen)
     # 02:00Z on 10-20 is still 10-19 in New York; a UTC basis would say 10-20.
     assert hs.hunt_today() == date(2026, 10, 19)
+
+
+# ---- panel round 1 fold (A4, A8) -------------------------------------------------------
+def test_r1_a8_an_exempt_key_outside_the_trade_fields_is_scanned() -> None:  # E8
+    spec = _spec(tail_bound={"name": "the wrong-direction rate is 40 percent"})
+    assert "UNCITED_NUMBER" in _codes(_problems(spec))
+
+
+def test_r1_a8_a_number_in_a_structured_mapping_key_is_scanned() -> None:  # E8b
+    spec = _spec(tail_bound={"wins 93 percent of days": True})
+    assert "UNCITED_NUMBER:93" in _problems(spec)
+    sig = {**_spec()["signal"], "fires on 73% of days": "x"}
+    assert "UNCITED_NUMBER:73" in _problems(_spec(signal=sig))
+
+
+def test_r1_a8_trade_field_exemptions_and_non_trade_dates_still_hold() -> None:
+    # bar.name stays an identifier; provenance ids/dates and detectable_effect dates stay
+    # exempt (they are not claims), so a valid spec is unchanged.
+    assert (
+        _problems(_spec(bar={"name": "venue-net-v2", "test": "bootstrap_t", "lb_gt_c": 0.0})) == []
+    )
+    prov = {"generator": "synthesis 2026-10-19", "parents": ["run of 2026-10-19"],
+            "inspired_by_data_seen": [{"start": "2026-09-01", "end": "2026-09-30"}]}  # fmt: skip
+    assert _problems(_spec(provenance=prov)) == []
+    assert set(hs.NON_TRADE_EXEMPT_KEYS) == set(hs.STRUCTURED_FIELDS) - set(hs.TRADE_FIELDS)
+
+
+def test_r1_a4_the_generator_prompt_bounds_seen_data_by_train_end_not_as_of() -> None:
+    text = hs.load_prompt("generator")
+    (line,) = [ln for ln in text.splitlines() if "end no later than" in ln]
+    assert "train_end" in line and "as_of" not in line

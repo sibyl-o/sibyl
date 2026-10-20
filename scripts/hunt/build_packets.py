@@ -176,8 +176,11 @@ def ssh_runner(host: str) -> Runner:
 
 # ---- query plumbing ----------------------------------------------------------------
 def load_sql(name: str) -> str:
-    """Read a committed query and check it is one SELECT (no ';', no write verb)."""
+    """Read a committed query and check it is one SELECT (no ';', no write verb, no psql
+    meta-command: a line starting with a backslash would run as a psql command)."""
     text = (SQL_DIR / name).read_text(encoding="utf-8")
+    if any(ln.lstrip().startswith("\\") for ln in text.splitlines()):
+        raise BuildError(f"{name}: a line starts with a psql meta-command (backslash)")
     code = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("--"))
     code = code.strip()
     if code.endswith(";"):
@@ -457,6 +460,7 @@ def build(
         raise BuildError(f"{names.inputs}: expected 1 row, got {len(inputs_rows)}")
     if "max_cluster_date" not in inputs_rows[0]:
         raise hp.PacketRefused("ROW_UNDATED", f"{names.inputs}: no max_cluster_date")
+    hp.check_coverage_inputs(domain, coverage, inputs_rows[0])  # column allowlists
     hp.assert_train_only(inputs_rows, "max_cluster_date", te, what="inputs", allow_null=True)
     anomalies = hp.build_anomalies(
         domain,

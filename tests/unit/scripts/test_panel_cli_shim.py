@@ -143,3 +143,54 @@ def test_main_one_good_leg_is_an_answer(
     monkeypatch.setitem(sys.modules, "server", _fake_server(answers))
     rc, _ = _main(shim, {"question": "q"})
     assert rc == 0
+
+
+# ---- panel round 1 fold (A1c): once paid, the legs always reach stdout -----------------
+def test_r1_a1c_a_lone_surrogate_leg_is_emitted_as_ascii_json(
+    shim: types.ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answers = {LABELS[n]: f"{n} says" for n in NAMES}
+    answers["Kimi"] = "ok \ud800"  # e.g. a truncated emoji escape in a leg reply
+    srv = _fake_server(answers)
+    monkeypatch.setitem(sys.modules, "server", srv)
+    buf = io.BytesIO()
+    out = io.TextIOWrapper(buf, encoding="utf-8", errors="strict")
+    rc = shim.main(stdin=io.StringIO('{"question": "q"}'), stdout=out)
+    out.flush()
+    text = buf.getvalue().decode("ascii")
+    assert rc == 0 and json.loads(text)["legs"]["Kimi"] == "ok \ud800"
+    assert len(srv.calls) == 1
+
+
+def test_r1_a1c_a_failure_after_the_paid_call_still_emits_the_legs(
+    shim: types.ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    srv = _fake_server({LABELS[n]: f"{n} says" for n in NAMES})
+
+    def broken_status() -> dict[str, Any]:
+        raise RuntimeError("status probe failed")
+
+    srv._status_payload = broken_status  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "server", srv)
+    rc, out = _main(shim, {"question": "q"})
+    assert rc == shim.EXIT_AFTER_SPEND and rc not in (0, 2, 3)
+    assert out["error"] == "POST_CONSULT" and "status probe failed" in out["detail"]
+    assert set(out["legs"]) == set(LABELS.values()) and out["rendered"].startswith("## External")
+    assert len(srv.calls) == 1
+
+
+def test_r1_a1c_a_render_failure_after_the_gather_still_emits_the_legs(
+    shim: types.ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    srv = _fake_server({LABELS[n]: f"{n} says" for n in NAMES})
+    inner = srv.panel_consult
+
+    async def render_fails(**kw: Any) -> str:
+        await inner(**kw)
+        raise ValueError("render broke")
+
+    srv.panel_consult = render_fails  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "server", srv)
+    rc, out = _main(shim, {"question": "q"})
+    assert rc == shim.EXIT_AFTER_SPEND and out["error"] == "POST_CONSULT"
+    assert set(out["legs"]) == set(LABELS.values()) and out["rendered"] == ""

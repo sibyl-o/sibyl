@@ -43,7 +43,9 @@ Packet layout: ``<out>/<week>/<domain>/``
     ``dump_sha256`` (``TrainSandbox.dump_sha256``, a canonical dump of the tables), never
     as file bytes (header bytes 96-99 are the writer library's version).
     ``sandbox_file_sha256`` is integrity METADATA: :class:`PacketIndex` checks the file
-    against it on load.
+    against it on load, AND recomputes the file's ``dump_sha256`` and refuses unless it
+    equals the hashed ``sandbox.dump_sha256`` (the unhashed file sha alone could be
+    rewritten to match a swapped file).
 ``build_meta.json``
     Build time, host, per-query wall seconds and row counts. NEVER hashed, never
     shown to the generator.
@@ -136,6 +138,27 @@ _ADC_COLUMNS = (
     "domain", "model", "n_tickets", "n_weeks", "first_day", "last_day", "ic_delta_p50",
     "current_ic_p50", "baseline_ic_p50", "recurring", "max_day",
 )  # fmt: skip
+#: The columns of each domain's coverage rows (``*_coverage.sql``): a row with any other
+#: column set is refused, so no unreviewed column reaches the data card (and the generator).
+COVERAGE_COLUMNS: dict[str, tuple[str, ...]] = {
+    "weather": (
+        "series", "rows_train", "train_quarantined", "train_no_touch", "train_not_two_sided",
+        "train_quote_n", "train_quote_late", "train_quote_stale", "train_tickers",
+        "train_tickers_settled", "train_clusters", "train_clusters_settled", "td_min",
+        "max_cluster_date",
+    ),
+    "nfl": (
+        "series", "tickers_train", "settled_yn", "scalar", "no_result_row", "max_cluster_date",
+    ),
+}  # fmt: skip
+#: The columns of each domain's one ``inputs`` digest row (``*_inputs.sql``).
+INPUTS_COLUMNS: dict[str, tuple[str, ...]] = {
+    "weather": (
+        "wx_cohort_rows", "wx_cohort_md5", "vd_weather_rows", "vd_weather_max_fetched_at",
+        "max_cluster_date",
+    ),
+    "nfl": ("nfl_results_rows", "nfl_results_md5", "max_cluster_date"),
+}  # fmt: skip
 
 #: Graveyard stages before any alpha is spent: a non-PASS row's reason may be shown.
 #: Any other stage (validate, forward, unknown) hides it (fail closed, ADR-032 A13).
@@ -388,6 +411,16 @@ def _check_columns(rows: Sequence[Mapping[str, Any]], expected: Iterable[str], w
             )
 
 
+def check_coverage_inputs(
+    domain: str, coverage: Sequence[Mapping[str, Any]], inputs: Mapping[str, Any]
+) -> None:
+    """Refuse (``SCHEMA``) a coverage row or an inputs digest whose column set is not
+    exactly :data:`COVERAGE_COLUMNS` / :data:`INPUTS_COLUMNS` for ``domain``."""
+    _domain_ok(domain)
+    _check_columns(coverage, COVERAGE_COLUMNS[domain], f"{domain} coverage")
+    _check_columns([inputs], INPUTS_COLUMNS[domain], f"{domain} inputs")
+
+
 def _value(v: Any) -> float | int | str:
     if v is None:
         return NA
@@ -528,7 +561,10 @@ def data_card(
         "values can be recovered by differencing a rolled-up (*ALL) row against its shown "
         "sibling cells; treat every [O] value in a card you read as seen data.",
         "export_window_h": export_window_h,
-        "coverage": [dict(r) for r in coverage],
+        # Sorted here (series, *ALL first): the server's order is never trusted.
+        "coverage": [
+            dict(r) for r in sorted(coverage, key=lambda r: _all_first(str(r.get("series"))))
+        ],
         "inputs": dict(inputs),
         "facts": [f.to_json() for f in facts],
     }
@@ -885,6 +921,13 @@ class PacketIndex:
             sp = d / sb["file"]
             if not sp.is_file() or _sha_file(sp) != pk.get("sandbox_file_sha256"):
                 raise PacketIntegrityError(f"{d}: sandbox file does not match its manifest")
+            # sandbox_file_sha256 sits OUTSIDE content_sha256 (it is library-dependent), so
+            # it alone proves nothing: the file's canonical dump must equal the HASHED
+            # sandbox.dump_sha256, or a swapped file with a rewritten file sha would load.
+            if TrainSandbox.dump_sha256(sp) != sb.get("dump_sha256"):
+                raise PacketIntegrityError(
+                    f"{d}: sandbox file's dump does not match the hashed dump_sha256"
+                )
             self.sandbox_paths[domain] = sp
         self.weeks[domain] = str(pk["week"])
         self.train_ends[domain] = str(pk["train_end"])
@@ -938,7 +981,7 @@ class PacketIndex:
         view.facts = {k: f for k, f in self.facts.items() if k[0] == domain}
         view.anomalies = {k: a for k, a in self.anomalies.items() if k[0] == domain}
         for attr in ("terms_unverified", "sandbox_tables_by_domain", "sandbox_paths", "weeks",
-                     "content_sha256"):  # fmt: skip
+                     "train_ends", "content_sha256"):  # fmt: skip
             src = getattr(self, attr)
             setattr(view, attr, {domain: src[domain]} if domain in src else {})
         return view

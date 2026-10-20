@@ -728,3 +728,70 @@ def test_packet_index_resolves_cites_within_a_domain(tmp_path: Path) -> None:
     assert not hs._resolves("T001", "nfl", idx.scoped("nfl"))
     with pytest.raises(KeyError):
         idx.scoped("crypto")
+
+
+# ---- panel round 1 fold (A3, A6, A11 coverage order) -----------------------------------
+def _sandboxed_packet(tmp_path: Path) -> Path:
+    from sibyl.research.hunt_sandbox import SandboxTable, TrainSandbox
+
+    f = tmp_path / "s.sqlite"
+    table = SandboxTable("wx_quotes", (("ticker", "TEXT"), ("px", "INTEGER")), [("a", 1)])
+    manifest = TrainSandbox.build(f, [table])
+    d = tmp_path / "p" / "2026-W43" / "weather"
+    hp.write_packet(
+        d, domain="weather", week="2026-W43", train_end=TE, as_of=AS_OF,
+        cards=_cards_for_scan(), sandbox=manifest, sql_sha256={}, build_meta={},
+        sandbox_file=f,
+    )  # fmt: skip
+    return d
+
+
+def test_r1_a3_a_swapped_sandbox_with_a_rewritten_file_sha_is_refused(tmp_path: Path) -> None:
+    import sqlite3
+
+    d = _sandboxed_packet(tmp_path)
+    PacketIndex.load(d)  # intact: accepted
+    sb, pk_path = d / hp.SANDBOX_FILE, d / "packet.json"
+    sb.chmod(0o644)
+    con = sqlite3.connect(sb)
+    con.execute("UPDATE wx_quotes SET px = 99")
+    con.commit()
+    con.close()
+    pk = json.loads(pk_path.read_text(encoding="utf-8"))
+    pk["sandbox_file_sha256"] = hp._sha_file(sb)  # only the unhashed file sha is rewritten
+    pk_path.chmod(0o644)
+    pk_path.write_text(hp.canonical_json(pk), encoding="utf-8")
+    with pytest.raises(PacketIntegrityError, match="dump"):
+        PacketIndex.load(d)
+
+
+def test_r1_a6_scoped_keeps_train_ends(tmp_path: Path) -> None:
+    _write_packet(tmp_path, "weather")
+    _write_packet(tmp_path, "nfl")
+    idx = PacketIndex.load(tmp_path / "2026-W43")
+    assert idx.scoped("weather").train_ends == {"weather": TE}
+    assert idx.scoped("nfl").train_ends == {"nfl": TE}
+
+
+def test_r1_a11_coverage_rows_are_sorted_in_python() -> None:
+    rows = [{"series": "KXHIGHNY", "n": 1}, {"series": "*ALL", "n": 3},
+            {"series": "KXHIGHCHI", "n": 2}]  # fmt: skip
+    card = hp.data_card("weather", "w", TE, AS_OF, [], coverage=rows, inputs={})
+    again = hp.data_card("weather", "w", TE, AS_OF, [], coverage=rows[::-1], inputs={})
+    assert [r["series"] for r in card["coverage"]] == ["*ALL", "KXHIGHCHI", "KXHIGHNY"]
+    assert card == again
+
+
+@pytest.mark.parametrize("domain", ["weather", "nfl"])
+def test_r1_a5_coverage_and_inputs_columns_are_allowlisted(domain: str) -> None:
+    cov = {c: 0 for c in hp.COVERAGE_COLUMNS[domain]}
+    inp = {c: 0 for c in hp.INPUTS_COLUMNS[domain]}
+    hp.check_coverage_inputs(domain, [cov], inp)  # the declared columns pass
+    with pytest.raises(PacketRefused, match="holdout_win_rate"):
+        hp.check_coverage_inputs(domain, [cov], {**inp, "holdout_win_rate": 0.93})
+    with pytest.raises(PacketRefused, match="holdout_win_rate"):
+        hp.check_coverage_inputs(domain, [{**cov, "holdout_win_rate": 0.93}], inp)
+    missing = dict(inp)
+    missing.pop("max_cluster_date")
+    with pytest.raises(PacketRefused):
+        hp.check_coverage_inputs(domain, [cov], missing)

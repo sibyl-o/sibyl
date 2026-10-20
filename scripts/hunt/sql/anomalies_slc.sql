@@ -7,6 +7,7 @@
 --   determination with fetched_at < as_of; none -> 'unknown').
 -- Recurring = >= 3 tickets spanning >= 2 distinct ISO weeks (UTC) of created_at.
 -- TRAIN: ticket created_at < as_of AND contract target date (ticker segment 2) <= train_end.
+--   The venue_determination read (v) carries the same target-date predicate (ADR-032 §2).
 WITH p AS (SELECT DATE :'train_end' AS train_end, TIMESTAMPTZ :'as_of' AS as_of, :'domain'::text AS dom),
 sl AS (
   SELECT rq.created_at, rq.payload->>'contract_id' t, split_part(rq.payload->>'contract_id','-',1) series,
@@ -21,7 +22,9 @@ sl AS (
     AND split_part(rq.payload->>'contract_id','-',2) ~ '^[0-9]{2}[A-Z]{3}[0-9]{2}'
     AND to_date(left(split_part(rq.payload->>'contract_id','-',2),7),'YYMONDD') <= p.train_end),
 v AS (SELECT DISTINCT ON (requested_ticker) requested_ticker t, venue_rules_primary r
-      FROM venue_determination, p WHERE fetched_at < p.as_of ORDER BY requested_ticker, fetched_at DESC, determination_id),
+      FROM venue_determination, p WHERE fetched_at < p.as_of
+        AND (CASE WHEN split_part(requested_ticker,'-',2) ~ '^[0-9]{2}[A-Z]{3}[0-9]{2}' THEN to_date(left(split_part(requested_ticker,'-',2),7),'YYMONDD') END) <= p.train_end
+      ORDER BY requested_ticker, fetched_at DESC, determination_id),
 c AS (SELECT sl.*, CASE WHEN v.r ~* 'greater than' THEN 'greater' WHEN v.r ~* 'less than' THEN 'less'
                         WHEN v.r ~* 'between' THEN 'between' ELSE 'unknown' END geom
       FROM sl LEFT JOIN v USING (t))

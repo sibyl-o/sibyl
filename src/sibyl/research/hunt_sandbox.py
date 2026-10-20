@@ -20,14 +20,19 @@ Defences, outermost first:
    ``DENIED``.
 4. **Time.** A progress handler aborts a query running past ``timeout_s``:
    ``TIMEOUT``.
-5. **Size.** SQLite's own limits are lowered on the connection: no string, blob or row
-   above :data:`MAX_VALUE_BYTES` (``SQLITE_LIMIT_LENGTH``; ``randomblob(4e8)``,
+5. **Size.** SQLite's own limits are lowered on the connection: no single string or blob
+   VALUE above :data:`MAX_VALUE_BYTES` (``SQLITE_LIMIT_LENGTH``; ``randomblob(4e8)``,
    ``zeroblob``, ``printf('%.*c', ...)`` and derived strings fail inside SQLite before
-   allocating: ``TOO_BIG``) and no statement text above :data:`MAX_SQL_BYTES`
-   (``SQL_TOO_LONG``). A result above ``max_rows`` rows (``ROW_CAP``) or ``max_bytes``
-   bytes in total (``RESULT_CAP``) is refused, never silently truncated, because an
-   adjudicator quotes result lines verbatim. Rows are fetched 16 at a time and each row is
-   at most MAX_VALUE_BYTES, so at most ~16 MB past either cap is ever held.
+   allocating: ``TOO_BIG``), no result row wider than :data:`MAX_RESULT_COLUMNS` columns
+   (``SQLITE_LIMIT_COLUMN``; refused at prepare time, before any value is built:
+   ``TOO_BIG`` "too many columns") and no statement text above :data:`MAX_SQL_BYTES`
+   (``SQL_TOO_LONG``). ``SQLITE_LIMIT_LENGTH`` bounds each value, NOT a row, so one result
+   row can hold up to ``MAX_RESULT_COLUMNS * MAX_VALUE_BYTES`` (64 MB) of values. A result
+   above ``max_rows`` rows (``ROW_CAP``) or ``max_bytes`` bytes in total (``RESULT_CAP``)
+   is refused, never silently truncated, because an adjudicator quotes result lines
+   verbatim. Rows are fetched ONE at a time and the caps are checked after each, so at
+   most one row (``MAX_RESULT_COLUMNS * MAX_VALUE_BYTES`` of values) is ever held past
+   either cap.
 
 Any other SQLite error (unknown table, syntax) is ``SQL_ERROR``. All refusals raise
 :class:`SandboxRefused` with a ``code`` attribute.
@@ -63,14 +68,18 @@ DEFAULT_TIMEOUT_S = 30.0
 DEFAULT_MAX_ROWS = 5000
 #: Default bound on a result's total size (sum of value sizes, see :func:`_value_bytes`).
 DEFAULT_MAX_BYTES = 8_000_000
-#: SQLITE_LIMIT_LENGTH: the largest string, blob or row any query may build.
+#: SQLITE_LIMIT_LENGTH: the largest single string or blob value any query may build.
 MAX_VALUE_BYTES = 1_000_000
+#: SQLITE_LIMIT_COLUMN: the widest result row (every exported table is narrower; pinned by
+#: test). One row is therefore at most MAX_RESULT_COLUMNS * MAX_VALUE_BYTES of values.
+MAX_RESULT_COLUMNS = 64
 #: SQLITE_LIMIT_SQL_LENGTH: the longest statement text (UTF-8 bytes).
 MAX_SQL_BYTES = 100_000
 #: VM instructions between progress-handler checks.
 _PROGRESS_STEPS = 1000
-#: Rows fetched per chunk while the caps are checked (each row <= MAX_VALUE_BYTES).
-_FETCH_CHUNK = 16
+#: Rows fetched per chunk while the caps are checked: one, so at most one row
+#: (<= MAX_RESULT_COLUMNS * MAX_VALUE_BYTES) is held past a cap.
+_FETCH_CHUNK = 1
 
 _IDENT = re.compile(r"^[a-z_][a-z0-9_]*$")
 _ALLOWED_ACTIONS = frozenset({sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION})
@@ -264,6 +273,7 @@ class TrainSandbox:
         )
         conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_VALUE_BYTES)
         conn.setlimit(sqlite3.SQLITE_LIMIT_SQL_LENGTH, MAX_SQL_BYTES)
+        conn.setlimit(sqlite3.SQLITE_LIMIT_COLUMN, MAX_RESULT_COLUMNS)
         sb = cls(conn, names, timeout_s, max_rows, max_bytes)
         conn.set_authorizer(sb._authorize)
         conn.set_progress_handler(sb._progress, _PROGRESS_STEPS)
@@ -327,6 +337,10 @@ class TrainSandbox:
                 raise SandboxRefused("DENIED", msg) from exc
             if "interrupted" in msg:
                 raise SandboxRefused("TIMEOUT", f"exceeded {self.timeout_s}s") from exc
+            if "too many columns" in msg:
+                raise SandboxRefused(
+                    "TOO_BIG", f"{msg} (limit {MAX_RESULT_COLUMNS} columns)"
+                ) from exc
             if "too big" in msg or "too large" in msg:
                 raise SandboxRefused("TOO_BIG", f"{msg} (limit {MAX_VALUE_BYTES} bytes)") from exc
             raise SandboxRefused("SQL_ERROR", msg) from exc

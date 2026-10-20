@@ -22,7 +22,12 @@ answered); 2 bad input; 3 refused before spending: ``require_all`` and fewer tha
 providers selected (on a host without ``codex`` the OpenAI leg is absent, so the red team
 cannot run there); 4 the panel returned no legs; 5 every leg returned ``[ERROR] ...``
 (the calls were made: the object still carries ``rendered`` and ``legs`` so the caller
-can record them). Every exit prints one JSON object; errors carry ``error``.
+can record them); 6 ``POST_CONSULT``: something raised AFTER the paid call started (the
+render, the status probe, the metadata), and the object still carries every leg captured
+so far plus ``rendered`` (``""`` when the render itself failed) and ``detail``. Every exit
+prints one JSON object; errors carry ``error``. stdout is ASCII JSON (``ensure_ascii``),
+so no leg text (a lone surrogate from a truncated emoji escape included) can make the
+print itself fail after the legs were paid.
 
 ``server`` is imported lazily (inside the functions that need it), so the pure parts
 (:func:`parse_request`, :func:`all_legs_errored`, the exit codes) load with the stdlib
@@ -52,6 +57,7 @@ DEFAULTS: dict[str, Any] = {
 }
 EXIT_OK, EXIT_BAD_INPUT, EXIT_SELECTION, EXIT_NO_LEGS = 0, 2, 3, 4
 EXIT_ALL_LEGS_ERRORED = 5
+EXIT_AFTER_SPEND = 6
 ERROR_PREFIX = "[ERROR]"
 
 
@@ -103,10 +109,14 @@ def _state_status(state_brief: str) -> str:
     return f"{status} {sha[:12]}" if sha else status
 
 
-async def consult(req: dict[str, Any]) -> tuple[str, dict[str, str]]:
-    """ONE ``panel_consult`` call; returns (its rendered markdown, the legs it gathered)."""
+async def consult(
+    req: dict[str, Any], captured: dict[str, str] | None = None
+) -> tuple[str, dict[str, str]]:
+    """ONE ``panel_consult`` call; returns (its rendered markdown, the legs it gathered).
+    The legs are also written into ``captured`` as soon as the gather returns, so a
+    caller still holds them if the render raises afterwards."""
     server = _server()
-    captured: dict[str, str] = {}
+    captured = {} if captured is None else captured
     original = server._gather_panel
 
     async def capture(system, prompt, selected, models, effort):
@@ -133,7 +143,7 @@ def main(stdin: TextIO | None = None, stdout: TextIO | None = None) -> int:
     stdout = stdout if stdout is not None else sys.stdout
 
     def emit(obj: dict[str, Any], rc: int) -> int:
-        stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
+        stdout.write(json.dumps(obj, ensure_ascii=True) + "\n")
         stdout.flush()
         return rc
 
@@ -156,13 +166,16 @@ def main(stdin: TextIO | None = None, stdout: TextIO | None = None) -> int:
             EXIT_SELECTION,
         )
     started = _now()
-    rendered, legs = asyncio.run(consult(req))
-    finished = _now()
-    if not legs:
-        return emit({"error": "NO_LEGS", "detail": rendered}, EXIT_NO_LEGS)
-    failed = all_legs_errored(legs)
-    return emit(
-        {
+    captured: dict[str, str] = {}
+    rendered = ""
+    # From here on the legs may have been paid: whatever raises, they are emitted.
+    try:
+        rendered, legs = asyncio.run(consult(req, captured))
+        finished = _now()
+        if not legs:
+            return emit({"error": "NO_LEGS", "detail": rendered}, EXIT_NO_LEGS)
+        failed = all_legs_errored(legs)
+        obj = {
             **({"error": "ALL_LEGS_ERRORED"} if failed else {}),
             "rendered": rendered,
             "legs": legs,
@@ -173,9 +186,20 @@ def main(stdin: TextIO | None = None, stdout: TextIO | None = None) -> int:
             "started_at": started,
             "finished_at": finished,
             "status": server._status_payload(),
-        },
-        EXIT_ALL_LEGS_ERRORED if failed else EXIT_OK,
-    )
+        }
+    except Exception as exc:  # noqa: BLE001 (paid: emit, never lose, the legs)
+        return emit(
+            {
+                "error": "POST_CONSULT",
+                "detail": f"{type(exc).__name__}: {exc}",
+                "rendered": rendered,
+                "legs": dict(captured),
+                "selected": selected,
+                "started_at": started,
+            },
+            EXIT_AFTER_SPEND,
+        )
+    return emit(obj, EXIT_ALL_LEGS_ERRORED if failed else EXIT_OK)
 
 
 if __name__ == "__main__":

@@ -66,5 +66,5 @@ second.
   PRAGMA/ATTACH or any write, no table-valued function.
 - `provenance`: {"generator", "parents", "inspired_by_data_seen": a list of
   {"start": "YYYY-MM-DD", "end": "YYYY-MM-DD", "what"} date ranges you have seen (never bare
-  strings; start on or after 2020-01-01, end no later than the packet's as_of)}
+  strings; start on or after 2020-01-01, end no later than the data card's train_end)}
 - `tail_bound`: optional object

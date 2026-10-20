@@ -22,8 +22,11 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
 import re
 import subprocess
+import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -493,7 +496,8 @@ def test_live_panel_runs_the_shim_under_its_own_uv_project(tmp_path: Path) -> No
         "question": "Q", "context": "C", "state_brief": "B", "providers": "",
         "reasoning_effort": "high", "require_all": True,
     }  # fmt: skip
-    assert kw["timeout"] > 1500 and kw["text"] is True and kw["capture_output"] is True
+    assert kw["timeout"] > 1500 and kw["capture_output"] is True
+    assert kw["encoding"] == "utf-8" and kw["errors"] == "replace" and "text" not in kw
     assert kw.get("shell", False) is False
     assert dict(res.legs) == {lab: f"{lab} text" for lab in LABELS}
     assert res.rendered == "## External Consultation\nR"
@@ -715,12 +719,19 @@ def test_cycle_writes_and_hashes_raw_panel_output_before_adjudication(tmp_path: 
 
 
 def _crash_in_adjudicate(tmp_path: Path) -> Path:
-    def boom(req: hc.LlmRequest) -> str:
+    """A crash after the panel and before the adjudicator call (fold r1: a crash INSIDE the
+    adjudicator call leaves an intent and refuses on resume, see
+    test_r1_a1_an_adjudicator_call_killed_in_flight_is_never_made_again)."""
+
+    def boom(*a: Any, **k: Any) -> str:
         raise RuntimeError("crash after the panel")
 
-    with pytest.raises(RuntimeError, match="crash after the panel"):
-        run(tmp_path, llm=hc.FakeHuntLLM(generate=generator_text(), adjudicate=boom))
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(hc, "_adjudicator_prompt", boom)
+        with pytest.raises(RuntimeError, match="crash after the panel"):
+            run(tmp_path, llm=hc.FakeHuntLLM(generate=generator_text(), adjudicate=boom))
     run_dir = tmp_path / "runs" / "2026-W42-c1"
+    assert not (run_dir / "adjudicate" / "intent.json").exists()
     assert (run_dir / "redteam" / "panel_raw.md").is_file()
     assert not (run_dir / "report.md").exists()
     return run_dir
@@ -1612,3 +1623,193 @@ def test_panel_env_keeps_what_the_legs_need() -> None:  # T2b
     env = hc.panel_env(src)
     assert {"HOME", "CODEX_HOME", "PATH", "TMPDIR", *hc.PANEL_KEY_NAMES} <= set(env)
     assert env["HOME"] == "/h" and env["CODEX_HOME"] == "/h/.codex"
+
+
+# ── panel round 1 fold (A1, A7, A9, A10, A11): each test was red before its fix ──────
+
+
+class _Interrupted(BaseException):
+    """Stands in for SIGTERM / Ctrl-C arriving while a paid call is in flight."""
+
+
+class _PaidThenDies:
+    """A red team whose legs are called (and billed), then the process dies before
+    anything is recorded."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def consult_raw(self, req: hc.ConsultRequest) -> hc.RawConsult:
+        self.calls += 1
+        raise _Interrupted()
+
+
+def test_r1_a1_a_panel_call_killed_in_flight_is_never_paid_again(tmp_path: Path) -> None:
+    first = _PaidThenDies()
+    with pytest.raises(_Interrupted):
+        run(tmp_path, gen=_one_survivor(), redteam=first, extra=False)
+    run_dir = tmp_path / "runs" / "2026-W42-c1"
+    intent = json.loads((run_dir / "redteam/shim/attempt-1.intent.json").read_text())
+    assert intent["backend"] == "_PaidThenDies" and len(intent["request_digest"]) == 64
+    assert "redteam/shim/attempt-1.intent.json" in {r["path"] for r in _manifest(run_dir)}
+    second = _empty_panel()
+    with pytest.raises(hc.CycleError) as e:
+        run(tmp_path, gen=_one_survivor(), redteam=second, extra=False)
+    assert e.value.code == "PANEL_ATTEMPT_INCOMPLETE"
+    assert first.calls + len(second.calls) == 1
+
+
+def test_r1_a1_the_panel_intent_is_manifested_before_the_reply(tmp_path: Path) -> None:
+    res, _, _ = run(tmp_path, gen=_one_survivor(), redteam=_empty_panel(), extra=False)
+    seq = {r["path"]: r["seq"] for r in _manifest(res.run_dir)}
+    shim = "redteam/shim/attempt-1"
+    assert seq[f"{shim}.intent.json"] < seq[f"{shim}.stdout.txt"] < seq[f"{shim}.json"]
+    req = json.loads((res.run_dir / "redteam/request.json").read_text())
+    intent = json.loads((res.run_dir / f"{shim}.intent.json").read_text())
+    assert intent["request_digest"] == req["digest"] and intent["attempt"] == 1
+
+
+class _LlmPaidThenDies:
+    def __init__(self, die_on: str, adjudicate: Any = None) -> None:
+        self.die_on = die_on
+        self.calls: list[str] = []
+        self._adj = adjudicate
+
+    def generate(self, req: hc.LlmRequest) -> str:
+        self.calls.append("generator")
+        if self.die_on == "generator":
+            raise _Interrupted()
+        return _one_survivor() if self._adj is None else generator_text()
+
+    def adjudicate(self, req: hc.LlmRequest) -> str:
+        self.calls.append("adjudicator")
+        raise _Interrupted()
+
+
+def test_r1_a1_a_generator_call_killed_in_flight_is_never_made_again(tmp_path: Path) -> None:
+    first = _LlmPaidThenDies("generator")
+    with pytest.raises(_Interrupted):
+        run(tmp_path, llm=first)
+    run_dir = tmp_path / "runs" / "2026-W42-c1"
+    assert (run_dir / "generate/intent.json").is_file()
+    second = hc.FakeHuntLLM(generate=generator_text(), adjudicate=adjudicate_text)
+    with pytest.raises(hc.CycleError) as e:
+        run(tmp_path, llm=second)
+    assert e.value.code == "GENERATOR_ATTEMPT_INCOMPLETE"
+    assert first.calls == ["generator"] and second.calls == []
+
+
+def test_r1_a1_an_adjudicator_call_killed_in_flight_is_never_made_again(tmp_path: Path) -> None:
+    first = _LlmPaidThenDies("adjudicator", adjudicate=True)
+    with pytest.raises(_Interrupted):
+        run(tmp_path, llm=first)
+    run_dir = tmp_path / "runs" / "2026-W42-c1"
+    seq = {r["path"]: r["seq"] for r in _manifest(run_dir)}
+    assert seq["adjudicate/request.json"] < seq["adjudicate/intent.json"]
+    second = hc.FakeHuntLLM(generate=generator_text(), adjudicate=adjudicate_text)
+    with pytest.raises(hc.CycleError) as e:
+        run(tmp_path, llm=second)
+    assert e.value.code == "ADJUDICATOR_ATTEMPT_INCOMPLETE"
+    assert first.calls == ["generator", "adjudicator"] and second.calls == []
+
+
+def test_r1_a1_live_panel_decodes_undecodable_shim_bytes_with_replacement(tmp_path: Path) -> None:
+    def runner(argv: Any, **kw: Any) -> subprocess.CompletedProcess[Any]:
+        code = (
+            'import sys; sys.stdout.buffer.write(b\'{"legs": "\\xff"}\');'
+            " sys.stderr.buffer.write(b'warn \\xfe')"
+        )
+        return subprocess.run([sys.executable, "-c", code], **kw)
+
+    raw = hc.LivePanelRedTeam(panel_dir=tmp_path, runner=runner).consult_raw(
+        hc.ConsultRequest(question="q", context="c")
+    )
+    assert raw.returncode == 0
+    assert raw.stdout == '{"legs": "\ufffd"}' and raw.stderr == "warn \ufffd"
+
+
+def test_r1_a1_a_lone_surrogate_leg_is_recorded_and_derived(tmp_path: Path) -> None:
+    # The shim emits ensure_ascii JSON, so a lone surrogate arrives as the escape \ud800;
+    # the derived leg file must still be writable as UTF-8.
+    legs = {lab: EMPTY_LEG for lab in LABELS}
+    legs["Kimi"] = "ok \ud800 " + EMPTY_LEG
+    stdout = json.dumps(_shim_reply(legs=legs), ensure_ascii=True)
+    rt = hc.LivePanelRedTeam(panel_dir=tmp_path, runner=_runner(stdout))
+    res, _, _ = run(tmp_path, gen=_one_survivor(), redteam=rt, extra=False)
+    kimi = (res.run_dir / "redteam/legs/Kimi.txt").read_text(encoding="utf-8")
+    assert kimi.startswith("ok ? ") and res.summary["survivors"] == ["wx-survivor"]
+
+
+def test_r1_a11_live_panel_timeout_kills_the_whole_process_group() -> None:
+    child = (
+        "import subprocess, sys; "
+        "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+        "print(p.pid, flush=True); p.wait()"
+    )
+    with pytest.raises(subprocess.TimeoutExpired) as e:
+        hc.run_in_new_session([sys.executable, "-c", child], input="", timeout=2.0, env=None)
+    out = e.value.stdout or e.value.output
+    grandchild = int((out.decode() if isinstance(out, bytes) else out).split()[0])
+    deadline = time.monotonic() + 5
+    alive = True
+    while alive and time.monotonic() < deadline:
+        try:
+            os.kill(grandchild, 0)
+            time.sleep(0.05)
+        except ProcessLookupError:
+            alive = False
+    assert not alive, f"grandchild {grandchild} survived the timeout"
+
+
+def test_r1_a11_the_live_panel_runs_the_shim_in_its_own_session() -> None:
+    assert hc.LivePanelRedTeam()._runner is hc.run_in_new_session
+
+
+def test_r1_a7_legs_that_are_not_the_panel_labels_are_refused(tmp_path: Path) -> None:
+    legs = {f"Bogus{i}": EMPTY_LEG for i in range(7)}
+    with pytest.raises(hc.AdjudicationRefused) as e:
+        run(tmp_path, gen=_one_survivor(), redteam=hc.FakeRedTeam(legs), extra=False)
+    assert e.value.code == "LEGS_INCOMPLETE" and "Bogus0" in str(e.value)
+
+
+def test_r1_a9_a_line_separator_inside_a_cell_is_not_a_line_break() -> None:
+    text = hc.render_result(("a", "b"), [("left\u2028FAKE", 1)])
+    assert "FAKE | 1" not in hc._quotable(text)
+    assert hc._quotable(text) == {"left\u2028FAKE | 1"}
+
+
+def test_r1_a10_a_quorum_failure_lists_specs_as_unjudged_not_killed(tmp_path: Path) -> None:
+    legs = {lab: "[ERROR] down" for lab in LABELS}
+    legs["Gemini"] = EMPTY_LEG
+    res, _, _ = run(tmp_path, gen=_one_survivor(), redteam=hc.FakeRedTeam(legs), extra=False)
+    v = json.loads((res.run_dir / "adjudicate" / "verdicts.json").read_text())
+    assert v["panel_quorum_failed"] is True
+    assert v["killed_specs"] == {} and v["unjudged_specs"] == ["S1"]
+
+
+def test_r1_a11_objections_and_queries_are_capped_and_the_overflow_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(hc, "MAX_OBJECTIONS_PER_LEG", 3)
+    monkeypatch.setattr(hc, "MAX_DISTINCT_QUERIES", 4)
+    rd = hc.RunDir(tmp_path / "r")
+
+    def objs(prefix: str, n: int) -> str:
+        return _fence({"objections": [
+            {"spec": "S1", "kill": True, "confirming_query": f"SELECT {prefix}{i}"}
+            for i in range(n)
+        ]})  # fmt: skip
+
+    legs = {
+        "Gemini": rd.write("red_team", "redteam/legs/Gemini.txt", objs("g", 5)),
+        "Kimi": rd.write("red_team", "redteam/legs/Kimi.txt", objs("k", 3)),
+    }
+    _status, out, queries = hc._parse_legs(rd, legs, ["S1"])
+    assert [o["status"] for o in out if o["leg"] == "Gemini"] == [
+        "TESTED", "TESTED", "TESTED", "OVER_LEG_CAP", "OVER_LEG_CAP",
+    ]  # fmt: skip
+    assert [o["status"] for o in out if o["leg"] == "Kimi"] == [
+        "TESTED", "OVER_QUERY_CAP", "OVER_QUERY_CAP",
+    ]  # fmt: skip
+    assert len(queries) == 4
+    assert all(o["query_id"] is None for o in out if o["status"].startswith("OVER_"))

@@ -1,5 +1,7 @@
 -- wx_coverage: weather DATA CARD coverage (X of N) and exclusion ledger, TRAIN rows only.
 -- Adapted from cards/wx_coverage.sql; the post-train_end row count is NOT read.
+-- TRAIN predicate on venue_determination too (ADR-032 §2): v reads only tickers whose
+--   target date is <= :'train_end' (the wx_inputs.sql rule).
 -- Quote exclusions (F1), X of N with N = train_quote_n (non-quarantined rows with a touch):
 --   train_quote_late  = quote observed after predicted_at, or not observed at all;
 --   train_quote_stale = observed at/before predicted_at but more than :'max_quote_age_s' before.
@@ -15,6 +17,7 @@ raw AS (
     AND (CASE WHEN split_part(a.contract_id,'-',2) ~ '^[0-9]{2}[A-Z]{3}[0-9]{2}$' THEN to_date(split_part(a.contract_id,'-',2),'YYMONDD') END) <= p.train_end),
 v AS (SELECT DISTINCT ON (requested_ticker) requested_ticker t, venue_result
       FROM venue_determination, p WHERE domain='weather' AND fetched_at < p.as_of
+        AND (CASE WHEN split_part(requested_ticker,'-',2) ~ '^[0-9]{2}[A-Z]{3}[0-9]{2}$' THEN to_date(split_part(requested_ticker,'-',2),'YYMONDD') END) <= p.train_end
       ORDER BY requested_ticker, fetched_at DESC, determination_id)
 SELECT coalesce(series,'*ALL') AS series,
   count(*) AS rows_train,

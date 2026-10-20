@@ -312,3 +312,37 @@ def test_dump_sha256_ignores_the_writer_library_version_in_the_header(tmp_path: 
     t = _tables()
     TrainSandbox.build(c, [SandboxTable(t[0].name, t[0].columns, [("X", 3, 5.5)]), t[1]])
     assert TrainSandbox.dump_sha256(c) != TrainSandbox.dump_sha256(a)
+
+
+# ---- panel round 1 fold (A2): one wide row is refused before it is built --------------
+def test_r1_a2_a_wide_row_is_refused_before_it_is_allocated(tmp_path: Path) -> None:
+    import tracemalloc
+
+    import sibyl.research.hunt_sandbox as hs_mod
+
+    p = tmp_path / "sb.sqlite"
+    TrainSandbox.build(p, [SandboxTable("t", (("x", "INTEGER"),), [(1,)])])
+    cols = ", ".join(f"randomblob(900000) AS c{i}" for i in range(100))
+    with TrainSandbox.open(p) as sb:
+        tracemalloc.start()
+        try:
+            with pytest.raises(SandboxRefused) as e:
+                sb.run(f"SELECT {cols} FROM t")
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+    assert e.value.code == "TOO_BIG" and "too many columns" in e.value.detail
+    bound = hs_mod.MAX_RESULT_COLUMNS * hs_mod.MAX_VALUE_BYTES
+    assert peak < bound, (peak, bound)
+
+
+def test_r1_a2_the_connection_caps_result_columns_and_fetches_one_row_at_a_time(
+    tmp_path: Path,
+) -> None:
+    import sibyl.research.hunt_sandbox as hs_mod
+
+    sb = _hundred(tmp_path)
+    assert sb._conn.getlimit(sqlite3.SQLITE_LIMIT_COLUMN) == hs_mod.MAX_RESULT_COLUMNS == 64
+    assert hs_mod._FETCH_CHUNK == 1
+    cols64 = ", ".join(f"a AS c{i}" for i in range(64))
+    assert len(sb.run(f"SELECT {cols64} FROM wx LIMIT 1")[0]) == 64
