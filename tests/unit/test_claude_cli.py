@@ -760,6 +760,7 @@ class TestSubprocessEnvAllowlist:
     def test_exact_key_set_with_token(self, monkeypatch):
         """An exact set, not a membership check: any added name is a leak.
         Neighbouring credential names the CLI also reads stay out."""
+        monkeypatch.delenv("USER", raising=False)  # the USER case is pinned below
         monkeypatch.setenv(_TOKEN, "tok")
         monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR", "3")
         monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/elsewhere")
@@ -797,6 +798,7 @@ class TestSubprocessEnvAllowlist:
 
     @pytest.mark.parametrize("value", [None, ""])
     def test_missing_or_empty_token_adds_nothing(self, monkeypatch, value):
+        monkeypatch.delenv("USER", raising=False)
         if value is None:
             monkeypatch.delenv(_TOKEN, raising=False)
         else:
@@ -808,6 +810,39 @@ class TestSubprocessEnvAllowlist:
             "TERM",
             "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
         }
+
+    # 2026-10-20 (hunt cycle 1, ClaudeCliAuthError on the Mac): `claude auth
+    # status` under env -i PATH HOME TERM -> loggedIn=false; + USER -> true.
+    # The macOS keychain login is keyed on USER (LOGNAME / CLAUDE_CONFIG_DIR
+    # alone do not restore it), so USER passes; the secrets still do not.
+    @pytest.mark.parametrize("bare", [False, True])
+    def test_user_reaches_the_cli_and_secrets_do_not(self, monkeypatch, bare):
+        monkeypatch.delenv(_TOKEN, raising=False)
+        monkeypatch.setenv("USER", "someone")
+        monkeypatch.setenv("KALSHI_API_KEY", "sentinel-kalshi")
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sentinel-anthropic")
+        monkeypatch.setenv("LOGNAME", "someone")
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/elsewhere")
+        env = _captured_env(monkeypatch, bare=bare)
+        assert env.get("USER") == "someone"
+        for name in ("KALSHI_API_KEY", "ANTHROPIC_API_KEY", "LOGNAME", "CLAUDE_CONFIG_DIR"):
+            assert name not in env, name
+        assert "sentinel-kalshi" not in env.values()
+        assert "sentinel-anthropic" not in env.values()
+        expected = {"PATH", "HOME", "TERM", "USER"}
+        if bare:
+            expected.add("CLAUDE_CODE_DISABLE_AUTO_MEMORY")
+        assert set(env) == expected
+
+    def test_user_does_not_displace_the_token(self, monkeypatch):
+        monkeypatch.setenv(_TOKEN, "tok")
+        monkeypatch.setenv("USER", "someone")
+        assert set(_captured_env(monkeypatch)) == {"PATH", "HOME", "TERM", "USER", _TOKEN}
+
+    def test_unset_user_adds_nothing(self, monkeypatch):
+        monkeypatch.delenv(_TOKEN, raising=False)
+        monkeypatch.delenv("USER", raising=False)
+        assert set(_captured_env(monkeypatch)) == {"PATH", "HOME", "TERM"}
 
 
 # ── auth failures are typed, so a silent-fallback caller can surface them ──
@@ -944,6 +979,7 @@ class TestAuthClassifierScope:
             _create(ClaudeCliClient())
 
     def test_exact_key_set_with_token_in_bare_mode(self, monkeypatch):
+        monkeypatch.delenv("USER", raising=False)
         monkeypatch.setenv(_TOKEN, "tok")
         monkeypatch.setenv("ALPACA_API_KEY", "secret")
         for name in _API_KEY_NAMES:

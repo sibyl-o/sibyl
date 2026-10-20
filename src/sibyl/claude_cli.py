@@ -42,8 +42,8 @@ and nothing else changes.
   ``claude setup-token`` credential, in ``/etc/sibyl/env`` on gmk) when it is
   set, otherwise the login cached under ``~/.claude/``.
 
-**The subprocess env is an allowlist** (``_invoke``): PATH, HOME, TERM and
-the CLI's own subscription credential ``CLAUDE_CODE_OAUTH_TOKEN`` — nothing
+**The subprocess env is an allowlist** (``_invoke``): PATH, HOME, TERM, USER
+(when set) and the CLI's own subscription credential ``CLAUDE_CODE_OAUTH_TOKEN`` — nothing
 else. A compromised prompt must not reach trading secrets (ALPACA_*,
 KALSHI_*, …), and the API-key names (``ANTHROPIC_API_KEY`` & co.) stay out
 because they would switch the CLI to per-call API billing. An auth failure
@@ -329,6 +329,11 @@ class ClaudeCliClient:
         credential = os.environ.get(_CLI_CREDENTIAL_ENV)
         if credential:
             safe_env[_CLI_CREDENTIAL_ENV] = credential
+        # USER: the macOS keychain login is keyed on it (`claude auth status`
+        # under env -i PATH HOME TERM: loggedIn=false; + USER: true).
+        user = os.environ.get("USER")
+        if user:
+            safe_env["USER"] = user
         if self._bare:
             # Auto-memory loads INDEPENDENTLY of --setting-sources (panel
             # HIGH, confirmed live: the user's MEMORY.md — on the deploy
