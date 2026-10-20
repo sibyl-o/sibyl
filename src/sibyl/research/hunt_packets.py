@@ -1,0 +1,952 @@
+"""Hunt data packets: the generator's only view of the data (PILOT PR3, PLAN §3).
+
+PURE builders turn TRAIN-only query rows into four cards, plus the two indexes the
+spec validator (``hunt_spec``) and the cycle runner (``hunt_cycle``) consume. The
+I/O half (running the committed ``scripts/hunt/sql/*.sql`` read-only on gmk and
+building the sandbox) is ``scripts/hunt/build_packets.py``.
+
+Packet layout: ``<out>/<week>/<domain>/``
+
+``data_card.json`` (``hunt-data-card-1``)
+    ``{schema, domain, week, train_end, as_of, holdout_rule, notes[], o_columns[],
+    suppression, export_window_h, coverage[], inputs{}, facts[]}`` plus, for weather,
+    ``max_quote_age_s`` (:data:`MAX_QUOTE_AGE_S`) and ``quote_exclusions{late, stale}``
+    (each ``"X of N"`` from the ``*ALL`` coverage row, ``"NA"`` without one).
+    ``export_window_h`` is the NFL sandbox export's pre-kickoff window in hours (null for
+    weather). ``inputs`` carries ``max_cluster_date`` like every other dated row. Each fact
+    is ``{id: "P###", pid, domain, week, text, values{}, query}``. ``values`` holds the
+    cell dims (series, side, band, ttc; ``*ALL`` marks a rolled-up dim) and every measured
+    column; a NULL is ``"NA"``. Outcome-revealing (class O) columns are ``"[n<10]"``
+    unless the cell's ``n_clusters`` is an int >= 10 (a NULL or float count suppresses).
+    ``pid`` is a cross-build id (sha256 of ``domain|series|side|band|ttc``, 10 hex).
+``terms_card.json`` (``hunt-terms-card-1``)
+    ``{schema, domain, week, train_end, as_of, status, unverified_items[], notes[],
+    terms[]}``. Each term is ``{id: "T###", pid, ..., values{series, n, td_first,
+    td_last, ex_ticker, geom, src, station_code, template, example_text}}``.
+    ``status`` is ``rules_primary`` when venue rules text was read, or
+    :data:`TERMS_UNVERIFIED` when none exists (NFL props: no venue terms are stored).
+``anomalies.json`` (``hunt-anomalies-1``)
+    ``{schema, domain, week, train_end, as_of, header, anomalies[]}``; each is
+    ``{id: "A###", text, values{}, query}``. Anomalies are PROMPTS, not citable facts.
+``graveyard.json`` (``hunt-graveyard-digest-1``)
+    ``{schema, domain, view, rows[]}``; each row is ``{id, graveyard_no?, fingerprint,
+    mechanism, mechanism_key, key?, stage, outcome: PASS|NON_PASS, reason_code?}``.
+    The pass bit is the only outcome shown; ``reason_code`` appears only for a
+    non-PASS row killed at a pre-alpha stage (:data:`PRE_ALPHA_STAGES`), never for a
+    row past freeze (ADR-032 A13).
+``packet.json`` (``hunt-packet-1``)
+    ``{schema, domain, week, train_end, as_of, files{name: sha256}, sandbox{file,
+    dump_sha256, tables{name: {columns, rows, rows_sha256}}}, sql_sha256{},
+    content_sha256, sandbox_file_sha256}``. ``content_sha256`` is the sha256 of the
+    canonical JSON of every key except itself and ``sandbox_file_sha256``. It depends on
+    neither build time nor the SQLite library: the sandbox enters it as
+    ``dump_sha256`` (``TrainSandbox.dump_sha256``, a canonical dump of the tables), never
+    as file bytes (header bytes 96-99 are the writer library's version).
+    ``sandbox_file_sha256`` is integrity METADATA: :class:`PacketIndex` checks the file
+    against it on load.
+``build_meta.json``
+    Build time, host, per-query wall seconds and row counts. NEVER hashed, never
+    shown to the generator.
+``train.sqlite``
+    The TRAIN sandbox (``hunt_sandbox.TrainSandbox``).
+
+Determinism: rows are re-sorted in Python on an explicit key before numbering (the
+server's order is never trusted), values come from JSON (never re-floated from
+text), and every JSON file is :func:`canonical_json` (``sort_keys``, compact
+separators, ``ensure_ascii=False``, one trailing newline).
+
+Refusals (:class:`PacketRefused`, nothing is written): a missing or malformed
+``train_end`` / ``as_of``; ``as_of`` earlier than ``train_end + 1 day`` at 00:00Z;
+any row whose cluster date is after ``train_end`` (checked per source, and again over
+every emitted card by :func:`assert_cards_train_only`); a row whose columns differ from
+the declared schema.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import unicodedata
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, time, timedelta
+from pathlib import Path
+from typing import Any
+
+from sibyl.research.hunt_sandbox import TrainSandbox
+from sibyl.research.hunt_spec import QUOTE_MAX_AGE_S_DEFAULT
+
+# ---- constants ---------------------------------------------------------------------
+PACKET_SCHEMA = "hunt-packet-1"
+DATA_CARD_SCHEMA = "hunt-data-card-1"
+TERMS_CARD_SCHEMA = "hunt-terms-card-1"
+ANOMALIES_SCHEMA = "hunt-anomalies-1"
+GRAVEYARD_DIGEST_SCHEMA = "hunt-graveyard-digest-1"
+
+#: Packet domains this builder knows (each is a member of ADR-032's HUNT_DOMAINS;
+#: NFL props are the domain ``nfl``).
+PACKET_DOMAINS = ("weather", "nfl")
+
+#: The committed graveyard seed: rows #1-#4 (crossed rungs, H1, H3, H5).
+SEED_PATH = Path(__file__).resolve().parent / "data" / "hunt_graveyard_seed.json"
+
+CARD_FILES = ("data_card", "terms_card", "anomalies", "graveyard")
+SANDBOX_FILE = "train.sqlite"
+
+#: Outcome-revealing columns (class O): blank on cells with < O_MIN_CLUSTERS clusters.
+O_COLUMNS = ("n_settled_quotes", "n_settled_tickers", "side_win_rate_q", "mean_px_settled")
+O_MIN_CLUSTERS = 10
+SUPPRESSED = "[n<10]"
+#: F1: a weather quote is usable only when observed at or before the decision and at most
+#: this many seconds before it (the harness's quote_max_age_s default).
+MAX_QUOTE_AGE_S: int = QUOTE_MAX_AGE_S_DEFAULT
+#: Bounds of a declared NFL export window, hours.
+EXPORT_WINDOW_H_RANGE = (1, 24 * 14)
+#: The packet.json keys outside ``content_sha256``.
+_UNHASHED_PACKET_KEYS = ("content_sha256", "sandbox_file_sha256")
+NA = "NA"
+TERMS_UNVERIFIED = "[UNVERIFIED: venue terms not read]"
+
+_DIMS = ("series", "side", "band", "ttc")
+_FACT_METRICS: dict[str, tuple[str, ...]] = {
+    "weather": (
+        "n_quotes", "n_tickers", "n_clusters", "n_two_sided",
+        "sp_p10", "sp_p50", "sp_p90", "age_p10", "age_p50", "age_p90",
+        "fee1_p50", "fee10_pc_p50", *O_COLUMNS,
+    ),
+    "nfl": (
+        "n_quotes", "n_tickers", "n_clusters", "n_two_sided",
+        "sp_p10", "sp_p50", "sp_p90", "sz_p10", "sz_p50", "sz_p90",
+        "lag_p50", "lag_p99", "fee1_p50", "fee10_pc_p50", *O_COLUMNS,
+    ),
+}  # fmt: skip
+_FACT_QUERY = {"weather": "wx_facts.sql", "nfl": "nfl_facts.sql"}
+_TERM_COLUMNS = (
+    "series", "n", "td_first", "td_last", "ex_ticker", "geom", "src", "station_code",
+    "template", "example_text",
+)  # fmt: skip
+_SLC_COLUMNS = (
+    "series", "side", "geom", "n_tickets", "n_contracts", "n_weeks", "first_day", "last_day",
+    "loss_p50", "loss_sum", "pp_p50", "recurring", "max_target_date",
+)  # fmt: skip
+_ADC_COLUMNS = (
+    "domain", "model", "n_tickets", "n_weeks", "first_day", "last_day", "ic_delta_p50",
+    "current_ic_p50", "baseline_ic_p50", "recurring", "max_day",
+)  # fmt: skip
+
+#: Graveyard stages before any alpha is spent: a non-PASS row's reason may be shown.
+#: Any other stage (validate, forward, unknown) hides it (fail closed, ADR-032 A13).
+PRE_ALPHA_STAGES = frozenset(
+    {
+        "sql_kill", "train_screen", "freeze", "generate", "spec_validate", "kill_query",
+        "red_team", "adjudicate",
+    }
+)  # fmt: skip
+
+_DOMAIN_NOTES: dict[str, list[str]] = {
+    "weather": [
+        "Quotes: alpha_event_ledger strategy='weather_baseline' record-only cohort "
+        "(raw YES touch); 5 series (KXHIGHCHI, DEN, LAX, MIA, NY).",
+        "Displayed size is NOT stored in the PG source; no size column is reported.",
+        "Excluded: quarantined rows; quotes observed after the decision (look-ahead).",
+        "ttc = hours from quote_observed_at to the end of the target day in local "
+        "STANDARD time [UNVERIFIED: the climate-day definition is not in "
+        "venue_rules_primary].",
+        "Settlement: latest venue_determination row per ticker fetched before as_of.",
+        "Rates are QUOTE-weighted: one ticker contributes many rows.",
+        "These are measurements, not edges: no fill, no clustering, no test.",
+    ],
+    "nfl": [
+        "Quotes: nfl_prop_ladder_snapshots source='live' only (the candlestick "
+        "backfill has no size). Cluster = game (games, season 2026 REG, ET kickoff date).",
+        "ttc = hours from observed_at (never captured_at) to kickoff; a:<0h is in-game.",
+        "lag_* is capture lag observed_at - captured_at in s; the venue's last-update "
+        "time is not stored.",
+        "Settlement: nfl_prop_market_results filtered on settled_at (fetched_at is "
+        "rewritten by every upsert).",
+        "Wide books dominate the far tail: read spread beside every [O] column.",
+        "Rates are QUOTE-weighted: one ticker contributes many rows.",
+        "These are measurements, not edges: no fill, no clustering, no test.",
+    ],
+}
+_WEATHER_TERMS_UNVERIFIED = [
+    "[UNVERIFIED: rules_secondary not stored] climate-day definition (LST vs local time)",
+    "[UNVERIFIED: rules_secondary not stored] rounding of the reported high",
+    "[UNVERIFIED: rules_secondary not stored] revision and late-report policy",
+    "[UNVERIFIED] whether The Weather Company republishes the NWS CLI value for the station",
+]
+_NFL_TERMS_NOTES = [
+    "No venue terms text is stored for NFL props: venue_determination holds 0 KXNFL "
+    "rows and no other column holds rules text. Any NFL spec must read the venue's "
+    "terms before freeze.",
+]
+
+_CITE = re.compile(r"^[PTA]\d{3,}$")
+_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_TS = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$")
+_AS_OF = re.compile(r"^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?Z$")
+
+
+# ---- errors ------------------------------------------------------------------------
+class PacketRefused(ValueError):
+    """The builder refuses to produce a packet. ``code`` names the rule."""
+
+    def __init__(self, code: str, detail: str = "") -> None:
+        self.code = code
+        self.detail = detail
+        super().__init__(f"{code}: {detail}" if detail else code)
+
+
+class PacketIntegrityError(ValueError):
+    """A packet on disk does not match its own manifest (or is not a packet)."""
+
+
+# ---- small helpers -----------------------------------------------------------------
+def canonical_json(obj: Any) -> str:
+    """The one serialization every hashed packet file uses."""
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n"
+
+
+def sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def content_sha256(obj: Any) -> str:
+    return sha256_text(canonical_json(obj))
+
+
+def _sha_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _short_id(*parts: str) -> str:
+    return sha256_text("|".join(parts))[:10]
+
+
+def mechanism_key(text: str) -> str:
+    """sha256 of a mechanism's normalized text: NFKC, casefold, every run of
+    non-alphanumerics collapsed to one space, stripped. Two phrasings that differ only
+    in case, spacing or punctuation share a key."""
+    norm = unicodedata.normalize("NFKC", text).casefold()
+    norm = re.sub(r"[^0-9a-z]+", " ", norm).strip()
+    return sha256_text(norm)
+
+
+def _parse_date(value: Any) -> date | None:
+    if not isinstance(value, str) or not _DATE.match(value):
+        return None
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def parse_date(value: Any) -> date | None:
+    """A ``YYYY-MM-DD`` string as a date; None for anything else."""
+    return _parse_date(value)
+
+
+# ---- window ------------------------------------------------------------------------
+def check_window(train_end: str | None, as_of: str | None) -> tuple[str, str]:
+    """Validate ``train_end`` (YYYY-MM-DD) and ``as_of`` (UTC, ``...Z``).
+
+    Returns them normalized (``as_of`` as ``YYYY-MM-DDTHH:MM:SSZ``). Refuses a
+    missing value (there is no default and no inference from data), a malformed
+    one, and ``as_of < train_end + 1 day`` at 00:00Z.
+    """
+    if not train_end:
+        raise PacketRefused("MISSING_TRAIN_END", "--train-end is required; there is no default")
+    if not as_of:
+        raise PacketRefused("MISSING_AS_OF", "--as-of is required; there is no default")
+    te = _parse_date(train_end)
+    if te is None:
+        raise PacketRefused("BAD_TRAIN_END", f"{train_end!r} is not YYYY-MM-DD")
+    m = _AS_OF.match(as_of)
+    if m is None:
+        raise PacketRefused("BAD_AS_OF", f"{as_of!r} is not YYYY-MM-DDTHH:MM[:SS]Z")
+    stamp = f"{m.group(1)} {m.group(2)}:{m.group(3)}:{m.group(4) or '00'}"
+    try:
+        ao = datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S").replace(tzinfo=UTC)
+    except ValueError as exc:
+        raise PacketRefused("BAD_AS_OF", str(exc)) from exc
+    earliest = datetime.combine(te + timedelta(days=1), time(0), tzinfo=UTC)
+    if ao < earliest:
+        raise PacketRefused(
+            "AS_OF_TOO_EARLY",
+            f"as_of {as_of} is before train_end + 1 day ({earliest:%Y-%m-%dT%H:%M:%SZ}); "
+            "overnight settlements would be missing",
+        )
+    return te.isoformat(), ao.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def assert_train_only(
+    rows: Iterable[Mapping[str, Any]],
+    date_key: str,
+    train_end: str,
+    *,
+    what: str,
+    allow_null: bool = False,
+) -> None:
+    """Refuse when any row's ``date_key`` is after ``train_end``, or missing (unless
+    ``allow_null``: an aggregate over zero rows, e.g. a ROLLUP total, has no date)."""
+    te = _parse_date(train_end)
+    if te is None:
+        raise PacketRefused("BAD_TRAIN_END", train_end)
+    for i, row in enumerate(rows):
+        if allow_null and row.get(date_key) is None:
+            continue
+        d = _parse_date(row.get(date_key))
+        if d is None:
+            raise PacketRefused("ROW_UNDATED", f"{what} row {i}: {date_key}={row.get(date_key)!r}")
+        if d > te:
+            raise PacketRefused(
+                "ROW_AFTER_TRAIN_END", f"{what} row {i}: {date_key}={d} > train_end {te}"
+            )
+
+
+def _parse_ts(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not _TS.match(value):
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def quote_age_class(
+    predicted_at: str, quote_observed_at: str | None, max_age_s: int = MAX_QUOTE_AGE_S
+) -> str:
+    """``"ok"`` when ``quote_observed_at <= predicted_at`` and the gap is at most
+    ``max_age_s`` seconds; ``"late"`` when observed after the decision (or never);
+    ``"stale"`` when older than ``max_age_s``. Timestamps are UTC ``...Z`` ISO text."""
+    pa = _parse_ts(predicted_at)
+    if pa is None:
+        raise PacketRefused("SCHEMA", f"predicted_at {predicted_at!r} is not UTC ISO")
+    if quote_observed_at is None:
+        return "late"
+    qo = _parse_ts(quote_observed_at)
+    if qo is None:
+        raise PacketRefused("SCHEMA", f"quote_observed_at {quote_observed_at!r} is not UTC ISO")
+    if qo > pa:
+        return "late"
+    return "stale" if pa - qo > timedelta(seconds=max_age_s) else "ok"
+
+
+#: Every dated row an emitted card carries: (card, list path, key holding the row dict,
+#: date key). ``None`` as the row key means the list item itself is the row.
+_CARD_DATED_ROWS: tuple[tuple[str, str, str | None, str], ...] = (
+    ("data_card", "facts", "values", "max_cluster_date"),
+    ("data_card", "coverage", None, "max_cluster_date"),
+    ("terms_card", "terms", "values", "td_last"),
+    ("anomalies", "anomalies", "values", "*"),
+)
+_ANOMALY_DATE_KEYS = ("max_target_date", "max_day")
+
+
+def assert_cards_train_only(cards: Mapping[str, Mapping[str, Any]], train_end: str) -> None:
+    """The builder's last gate: scan every dated row of every emitted card, and the
+    data card's ``inputs`` digest, for a cluster date after ``train_end``.
+
+    ``inputs`` must carry ``max_cluster_date`` (null only for a digest over zero rows): a
+    digest without a date cannot be shown TRAIN-only and is refused (``ROW_UNDATED``).
+    An anomaly carries exactly one of ``max_target_date`` / ``max_day``. A NA (null) date
+    on a fact or coverage row is a rolled-up row over zero rows and is allowed."""
+    te = _parse_date(train_end)
+    if te is None:
+        raise PacketRefused("BAD_TRAIN_END", train_end)
+    inputs = cards["data_card"].get("inputs")
+    if not isinstance(inputs, Mapping) or "max_cluster_date" not in inputs:
+        raise PacketRefused("ROW_UNDATED", "data_card.inputs has no max_cluster_date")
+    assert_train_only([inputs], "max_cluster_date", train_end, what="inputs", allow_null=True)
+    for card, path, sub, key in _CARD_DATED_ROWS:
+        for i, item in enumerate(cards[card][path]):
+            row = item[sub] if sub else item
+            keys = [k for k in _ANOMALY_DATE_KEYS if k in row] if key == "*" else [key]
+            if len(keys) != 1:
+                raise PacketRefused("ROW_UNDATED", f"{card}.{path}[{i}] has no single date key")
+            vals = {keys[0]: None if row.get(keys[0]) == NA else row.get(keys[0])}
+            nullable = card == "data_card"
+            assert_train_only([vals], keys[0], train_end, what=f"{card}.{path}[{i}]",
+                              allow_null=nullable)  # fmt: skip
+
+
+def _check_columns(rows: Sequence[Mapping[str, Any]], expected: Iterable[str], what: str) -> None:
+    want = set(expected)
+    for i, row in enumerate(rows):
+        got = set(row)
+        if got != want:
+            raise PacketRefused(
+                "SCHEMA",
+                f"{what} row {i}: missing {sorted(want - got)}, unexpected {sorted(got - want)}",
+            )
+
+
+def _value(v: Any) -> float | int | str:
+    if v is None:
+        return NA
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, int | float | str):
+        return v
+    raise PacketRefused("SCHEMA", f"unsupported value type {type(v).__name__}")
+
+
+# ---- facts -------------------------------------------------------------------------
+@dataclass(frozen=True)
+class Fact:
+    """One citable packet row: a P### data fact, a T### term, or an A### anomaly."""
+
+    id: str
+    domain: str
+    week: str
+    text: str
+    values: dict[str, float | int | str]
+    query: str  # the committed query file that produced it
+    pid: str = ""  # cross-build id (stable across weeks for the same cell)
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "pid": self.pid,
+            "domain": self.domain,
+            "week": self.week,
+            "text": self.text,
+            "values": self.values,
+            "query": self.query,
+        }
+
+    @classmethod
+    def from_json(cls, d: Mapping[str, Any]) -> Fact:
+        return cls(
+            id=str(d["id"]),
+            domain=str(d["domain"]),
+            week=str(d["week"]),
+            text=str(d["text"]),
+            values=dict(d["values"]),
+            query=str(d["query"]),
+            pid=str(d.get("pid", "")),
+        )
+
+
+def _all_first(v: str) -> tuple[int, str]:
+    return (0, "") if v == "*ALL" else (1, v)
+
+
+def _domain_ok(domain: str) -> None:
+    if domain not in PACKET_DOMAINS:
+        raise PacketRefused("BAD_DOMAIN", f"{domain!r} not in {PACKET_DOMAINS}")
+
+
+def build_facts(
+    domain: str,
+    week: str,
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    train_end: str | None = None,
+) -> list[Fact]:
+    """Number the fact rows P001.. on (series, side, band, ttc) with ``*ALL`` first."""
+    _domain_ok(domain)
+    metrics = _FACT_METRICS[domain]
+    _check_columns(rows, (*_DIMS, *metrics, "max_cluster_date"), f"{domain} facts")
+    if train_end is not None:
+        assert_train_only(rows, "max_cluster_date", train_end, what=f"{domain} facts")
+    ordered = sorted(
+        rows,
+        key=lambda r: (
+            _all_first(str(r["series"])),
+            str(r["side"]),
+            str(r["band"]),
+            _all_first(str(r["ttc"])),
+        ),
+    )
+    out: list[Fact] = []
+    for n, row in enumerate(ordered, start=1):
+        fid = f"P{n:03d}"
+        values: dict[str, float | int | str] = {k: _value(row[k]) for k in _DIMS}
+        nc = row["n_clusters"]
+        # Shown only on PROOF of >= 10 clusters: a NULL, float, bool or text count suppresses.
+        shown = isinstance(nc, int) and not isinstance(nc, bool) and nc >= O_MIN_CLUSTERS
+        for k in metrics:
+            values[k] = SUPPRESSED if (not shown and k in O_COLUMNS) else _value(row[k])
+        values["max_cluster_date"] = _value(row["max_cluster_date"])
+        dims = " ".join(f"{k}={values[k]}" for k in _DIMS)
+        body = ", ".join(f"{k}{'[O]' if k in O_COLUMNS else ''}={values[k]}" for k in metrics)
+        out.append(
+            Fact(
+                id=fid,
+                domain=domain,
+                week=week,
+                text=f"{fid} {domain} {dims}: {body}",
+                values=values,
+                query=_FACT_QUERY[domain],
+                pid=_short_id(domain, *(str(row[k]) for k in _DIMS)),
+            )
+        )
+    return out
+
+
+def data_card(
+    domain: str,
+    week: str,
+    train_end: str,
+    as_of: str,
+    facts: Sequence[Fact],
+    *,
+    coverage: Sequence[Mapping[str, Any]],
+    inputs: Mapping[str, Any],
+    export_window_h: int | None = None,
+) -> dict[str, Any]:
+    """``export_window_h`` is required (an int in :data:`EXPORT_WINDOW_H_RANGE`) for nfl
+    and must be None for weather."""
+    _domain_ok(domain)
+    lo, hi = EXPORT_WINDOW_H_RANGE
+    if domain == "nfl":
+        ok = isinstance(export_window_h, int) and not isinstance(export_window_h, bool)
+        if not ok or not lo <= export_window_h <= hi:  # type: ignore[operator]
+            raise PacketRefused("BAD_WINDOW", f"nfl export_window_h={export_window_h!r}")
+    elif export_window_h is not None:
+        raise PacketRefused("BAD_WINDOW", f"{domain} has no export window")
+    card: dict[str, Any] = {
+        "schema": DATA_CARD_SCHEMA,
+        "domain": domain,
+        "week": week,
+        "train_end": train_end,
+        "as_of": as_of,
+        "holdout_rule": f"every holdout window for this domain must start after {train_end}",
+        "notes": list(_DOMAIN_NOTES[domain]),
+        "o_columns": list(O_COLUMNS),
+        "suppression": f"[O] columns read {SUPPRESSED} unless the cell's n_clusters is an "
+        f"integer >= {O_MIN_CLUSTERS}; a spec citing an [O] fact records it in "
+        "inspired_by_data_seen. CAVEAT: suppression is per cell, so a suppressed cell's [O] "
+        "values can be recovered by differencing a rolled-up (*ALL) row against its shown "
+        "sibling cells; treat every [O] value in a card you read as seen data.",
+        "export_window_h": export_window_h,
+        "coverage": [dict(r) for r in coverage],
+        "inputs": dict(inputs),
+        "facts": [f.to_json() for f in facts],
+    }
+    if domain == "weather":
+        card["max_quote_age_s"] = MAX_QUOTE_AGE_S
+        card["quote_exclusions"] = _quote_exclusions(coverage)
+    return card
+
+
+def _quote_exclusions(coverage: Sequence[Mapping[str, Any]]) -> dict[str, str]:
+    """``{late, stale}`` as ``"X of N"`` from the ``*ALL`` coverage row (N =
+    ``train_quote_n``); ``"NA"`` when the row or a count is missing (never a silent 0)."""
+    total = [r for r in coverage if r.get("series") == "*ALL"]
+    out = {"late": NA, "stale": NA}
+    if len(total) != 1:
+        return out
+    n = total[0].get("train_quote_n")
+    for k in out:
+        x = total[0].get(f"train_quote_{k}")
+        if isinstance(n, int) and isinstance(x, int):
+            out[k] = f"{x} of {n}"
+    return out
+
+
+# ---- terms -------------------------------------------------------------------------
+def build_terms(
+    domain: str, week: str, rows: Sequence[Mapping[str, Any]], *, train_end: str
+) -> list[Fact]:
+    """Number venue-rules templates T001.. by (series, first target date, template hash)."""
+    _domain_ok(domain)
+    _check_columns(rows, _TERM_COLUMNS, f"{domain} terms")
+    assert_train_only(rows, "td_last", train_end, what=f"{domain} terms")
+    ordered = sorted(
+        rows,
+        key=lambda r: (str(r["series"]), str(r["td_first"]), sha256_text(str(r["template"]))),
+    )
+    out: list[Fact] = []
+    for n, row in enumerate(ordered, start=1):
+        tid = f"T{n:03d}"
+        values = {k: _value(row[k]) for k in _TERM_COLUMNS}
+        text = (
+            f"{tid} {values['series']} geom={values['geom']} source={values['src']} "
+            f"station={values['station_code']} target_dates={values['td_first']}.."
+            f"{values['td_last']} n_tickers={values['n']} example={values['ex_ticker']}: "
+            f'"{values["example_text"]}"'
+        )
+        out.append(
+            Fact(
+                id=tid,
+                domain=domain,
+                week=week,
+                text=text,
+                values=values,
+                query="wx_terms.sql",
+                pid=_short_id(str(row["series"]), str(row["template"])),
+            )
+        )
+    return out
+
+
+def terms_card(
+    domain: str, week: str, train_end: str, as_of: str, terms: Sequence[Fact]
+) -> dict[str, Any]:
+    """A card with no venue-rules rows is :data:`TERMS_UNVERIFIED` (fail closed)."""
+    _domain_ok(domain)
+    status = "rules_primary" if terms else TERMS_UNVERIFIED
+    return {
+        "schema": TERMS_CARD_SCHEMA,
+        "domain": domain,
+        "week": week,
+        "train_end": train_end,
+        "as_of": as_of,
+        "status": status,
+        "unverified_items": list(_WEATHER_TERMS_UNVERIFIED) if domain == "weather" else [],
+        "notes": list(_NFL_TERMS_NOTES) if domain == "nfl" else [],
+        "terms": [t.to_json() for t in terms],
+    }
+
+
+# ---- anomalies ---------------------------------------------------------------------
+def build_anomalies(
+    domain: str,
+    week: str,
+    slc_rows: Sequence[Mapping[str, Any]],
+    adc_rows: Sequence[Mapping[str, Any]],
+    *,
+    train_end: str,
+) -> list[Fact]:
+    """Recurring settlement-loss clusters, then recurring alpha-decay groups, as A###."""
+    _domain_ok(domain)
+    _check_columns(slc_rows, _SLC_COLUMNS, f"{domain} settlement_loss")
+    _check_columns(adc_rows, _ADC_COLUMNS, f"{domain} alpha_decay")
+    assert_train_only(slc_rows, "max_target_date", train_end, what="settlement_loss")
+    assert_train_only(adc_rows, "max_day", train_end, what="alpha_decay")
+    slc = sorted(
+        (r for r in slc_rows if r["recurring"] is True),
+        key=lambda r: (-int(r["n_tickets"]), str(r["series"]), str(r["side"]), str(r["geom"])),
+    )
+    adc = sorted(
+        (r for r in adc_rows if r["recurring"] is True),
+        key=lambda r: (str(r["domain"]), str(r["model"])),
+    )
+    out: list[Fact] = []
+    for row in slc:
+        aid = f"A{len(out) + 1:03d}"
+        v = {k: _value(row[k]) for k in _SLC_COLUMNS if k != "recurring"}
+        pp = row["pp_p50"]
+        pp_s = f"{pp:.2f}" if isinstance(pp, int | float) else NA
+        text = (
+            f"{aid}: Our model lost money on {v['n_tickets']} {v['series']} "
+            f"{str(v['side']).upper()} positions in {v['geom']} cells over {v['n_weeks']} "
+            f"weeks ({v['first_day']} -> {v['last_day']}). The median model probability was "
+            f"{pp_s} and the median loss was {v['loss_p50']}c. Explain this as a mispricing a "
+            "taker could have traded, or as a model error that reveals nothing about the "
+            "venue. Cite P### / T###. Do not write a spec from this line alone."
+        )
+        out.append(Fact(aid, domain, week, text, v, "anomalies_slc.sql"))
+    for row in adc:
+        aid = f"A{len(out) + 1:03d}"
+        v = {k: _value(row[k]) for k in _ADC_COLUMNS if k != "recurring"}
+        text = (
+            f"{aid}: The {v['model']} model's IC fell on {v['n_tickets']} alpha_decay tickets "
+            f"over {v['n_weeks']} weeks ({v['first_day']} -> {v['last_day']}); median "
+            f"ic_delta {v['ic_delta_p50']}, current IC {v['current_ic_p50']}, baseline "
+            f"{v['baseline_ic_p50']}. This is a model signal, not a venue fact. Cite P### / "
+            "T###. Do not write a spec from this line alone."
+        )
+        out.append(Fact(aid, domain, week, text, v, "anomalies_adc.sql"))
+    return out
+
+
+def anomalies_card(
+    domain: str, week: str, train_end: str, as_of: str, anomalies: Sequence[Fact]
+) -> dict[str, Any]:
+    _domain_ok(domain)
+    return {
+        "schema": ANOMALIES_SCHEMA,
+        "domain": domain,
+        "week": week,
+        "train_end": train_end,
+        "as_of": as_of,
+        "header": "These are MODEL losses and model IC drops on other strategies, not venue "
+        "mispricings. Recurring = >= 3 tickets over >= 2 ISO weeks. They are prompts, not "
+        "specs, and are not citable facts.",
+        "anomalies": [a.to_json() for a in anomalies],
+    }
+
+
+# ---- graveyard ---------------------------------------------------------------------
+class GraveyardIndex:
+    """Every graveyard row known to this cycle: the committed seed plus any
+    ``graveyard.jsonl`` files from earlier runs.
+
+    ``fingerprints`` holds the non-null spec fingerprints (V2's exact-refusal set).
+    ``mechanism_keys`` maps :func:`mechanism_key` of each row's mechanism to the row
+    id (first row wins), for V2's ``WARN_`` near-duplicate check.
+    """
+
+    def __init__(self, rows: Sequence[Mapping[str, Any]]) -> None:
+        self.rows: list[dict[str, Any]] = [dict(r) for r in rows]
+        fps: set[str] = set()
+        keys: dict[str, str] = {}
+        seen: set[str] = set()
+        for r in self.rows:
+            rid = r.get("id")
+            mech = r.get("mechanism")
+            if not isinstance(rid, str) or not rid:
+                raise ValueError(f"graveyard row without an id: {r}")
+            if not isinstance(mech, str) or not mech.strip():
+                raise ValueError(f"graveyard row {rid} has no mechanism")
+            if rid in seen:
+                raise ValueError(f"duplicate graveyard id {rid}")
+            seen.add(rid)
+            fp = r.get("fingerprint")
+            if fp:
+                fps.add(str(fp))
+            keys.setdefault(mechanism_key(mech), rid)
+        self.fingerprints: frozenset[str] = frozenset(fps)
+        self.mechanism_keys: dict[str, str] = keys
+
+    @classmethod
+    def load(cls, seed: Path, extra: Iterable[Path] = ()) -> GraveyardIndex:
+        doc = json.loads(Path(seed).read_text(encoding="utf-8"))
+        rows: list[Mapping[str, Any]] = list(doc["rows"])
+        for p in extra:
+            for n, line in enumerate(Path(p).read_text(encoding="utf-8").splitlines(), 1):
+                if not line.strip():
+                    continue
+                row = json.loads(line)
+                if not isinstance(row, dict):
+                    raise ValueError(f"{p}:{n} is not a JSON object")
+                rows.append(row)
+        return cls(rows)
+
+
+def graveyard_digest(index: GraveyardIndex, domain: str) -> dict[str, Any]:
+    """The generator's view of one domain's graveyard: identity, mechanism, stage and
+    the pass bit only (PLAN §3). Evidence, digests and record paths never appear."""
+    _domain_ok(domain)
+    rows: list[dict[str, Any]] = []
+    for r in index.rows:
+        if r.get("domain") != domain:
+            continue
+        passed = r.get("outcome") == "PASS"
+        stage = str(r.get("stage") or r.get("stage_killed") or "")
+        d: dict[str, Any] = {
+            "id": r["id"],
+            "fingerprint": r.get("fingerprint"),
+            "mechanism": r["mechanism"],
+            "mechanism_key": mechanism_key(r["mechanism"]),
+            "stage": stage,
+            "outcome": "PASS" if passed else "NON_PASS",
+        }
+        if "graveyard_no" in r:
+            d["graveyard_no"] = r["graveyard_no"]
+        if r.get("program_key"):
+            d["key"] = r["program_key"]
+        if not passed and stage in PRE_ALPHA_STAGES and r.get("reason_code"):
+            d["reason_code"] = r["reason_code"]
+        rows.append(d)
+    rows.sort(key=lambda d: (d.get("graveyard_no", 10**9), d["id"]))
+    return {
+        "schema": GRAVEYARD_DIGEST_SCHEMA,
+        "domain": domain,
+        "view": "fingerprint + mechanism + stage + pass bit; reason only for pre-alpha kills",
+        "rows": rows,
+    }
+
+
+# ---- write / load ------------------------------------------------------------------
+def write_packet(
+    directory: Path,
+    *,
+    domain: str,
+    week: str,
+    train_end: str,
+    as_of: str,
+    cards: Mapping[str, Mapping[str, Any]],
+    sandbox: Mapping[str, Any],
+    sql_sha256: Mapping[str, str],
+    build_meta: Mapping[str, Any],
+    sandbox_file: Path | None = None,
+) -> str:
+    """Write one packet directory atomically (staging dir + rename); return its
+    ``content_sha256``. Refuses an existing directory. Files end up read-only."""
+    _domain_ok(domain)
+    if set(cards) != set(CARD_FILES):
+        raise PacketRefused("SCHEMA", f"cards must be exactly {CARD_FILES}, got {sorted(cards)}")
+    directory = Path(directory)
+    if directory.exists():
+        raise FileExistsError(directory)
+    directory.parent.mkdir(parents=True, exist_ok=True)
+    staging = directory.parent / f".{directory.name}.partial-{os.getpid()}"
+    if staging.exists():
+        shutil.rmtree(staging)
+    staging.mkdir()
+    try:
+        files: dict[str, str] = {}
+        for name in CARD_FILES:
+            text = canonical_json(cards[name])
+            (staging / f"{name}.json").write_text(text, encoding="utf-8")
+            files[f"{name}.json"] = sha256_text(text)
+        sb: dict[str, Any] = {"file": None, "dump_sha256": None, "tables": dict(sandbox)}
+        file_sha: str | None = None
+        if sandbox_file is not None:
+            shutil.move(str(sandbox_file), staging / SANDBOX_FILE)
+            sb["file"] = SANDBOX_FILE
+            sb["dump_sha256"] = TrainSandbox.dump_sha256(staging / SANDBOX_FILE)
+            file_sha = _sha_file(staging / SANDBOX_FILE)
+        body = {
+            "schema": PACKET_SCHEMA,
+            "domain": domain,
+            "week": week,
+            "train_end": train_end,
+            "as_of": as_of,
+            "files": files,
+            "sandbox": sb,
+            "sql_sha256": dict(sql_sha256),
+        }
+        digest = content_sha256(body)
+        (staging / "packet.json").write_text(
+            canonical_json({**body, "content_sha256": digest, "sandbox_file_sha256": file_sha}),
+            encoding="utf-8",
+        )
+        (staging / "build_meta.json").write_text(canonical_json(dict(build_meta)), "utf-8")
+        for p in staging.iterdir():
+            p.chmod(0o444)
+        os.rename(staging, directory)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    return digest
+
+
+class PacketIndex:
+    """Citable ids, terms status and sandbox tables of one packet directory
+    (``packets/<week>/<domain>/``) or of every domain under a week directory.
+
+    P### / T### ids are numbered per domain, so the same id can exist in two
+    domains; the index is keyed by ``(domain, id)``. Resolve a cite within the spec's
+    own domain with :meth:`has_in` (or ``has(cite, domain=...)``), or validate against
+    :meth:`scoped` (a one-domain view on which ``has`` / ``domain_of`` are unambiguous;
+    ``hunt_spec._resolves`` works on it unchanged). On a multi-domain index,
+    :meth:`domain_of` returns None for an id in zero or several domains, so a
+    domain-blind ``has(c) and domain_of(c) == d`` check fails CLOSED on a shared id.
+    Anomaly ids (A###) are prompts and are not citable: ``has`` is False for them; they
+    are listed in ``anomaly_ids``.
+    """
+
+    def __init__(self) -> None:
+        self.facts: dict[tuple[str, str], Fact] = {}
+        self.anomalies: dict[tuple[str, str], Fact] = {}
+        self.terms_unverified: dict[str, bool] = {}
+        self.sandbox_tables_by_domain: dict[str, frozenset[str]] = {}
+        self.sandbox_paths: dict[str, Path] = {}
+        self.weeks: dict[str, str] = {}
+        self.train_ends: dict[str, str] = {}
+        self.content_sha256: dict[str, str] = {}
+
+    # ---- loading -----------------------------------------------------------------
+    @classmethod
+    def load(cls, root: Path) -> PacketIndex:
+        root = Path(root)
+        if (root / "packet.json").is_file():
+            dirs = [root]
+        else:
+            dirs = sorted(p.parent for p in root.glob("*/packet.json"))
+        if not dirs:
+            raise PacketIntegrityError(f"no packet.json under {root}")
+        idx = cls()
+        for d in dirs:
+            idx._add(d)
+        return idx
+
+    def _add(self, d: Path) -> None:
+        try:
+            pk = json.loads((d / "packet.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise PacketIntegrityError(f"{d}: unreadable packet.json: {exc}") from exc
+        if pk.get("schema") != PACKET_SCHEMA:
+            raise PacketIntegrityError(f"{d}: schema {pk.get('schema')!r}")
+        body = {k: v for k, v in pk.items() if k not in _UNHASHED_PACKET_KEYS}
+        if content_sha256(body) != pk.get("content_sha256"):
+            raise PacketIntegrityError(f"{d}: packet.json content_sha256 mismatch")
+        for name, want in pk["files"].items():
+            p = d / name
+            if not p.is_file() or _sha_file(p) != want:
+                raise PacketIntegrityError(f"{d}: {name} does not match its manifest digest")
+        sb = pk["sandbox"]
+        domain = str(pk["domain"])
+        if domain in self.weeks:
+            raise PacketIntegrityError(f"{d}: domain {domain} loaded twice")
+        if sb.get("file"):
+            sp = d / sb["file"]
+            if not sp.is_file() or _sha_file(sp) != pk.get("sandbox_file_sha256"):
+                raise PacketIntegrityError(f"{d}: sandbox file does not match its manifest")
+            self.sandbox_paths[domain] = sp
+        self.weeks[domain] = str(pk["week"])
+        self.train_ends[domain] = str(pk["train_end"])
+        self.content_sha256[domain] = str(pk["content_sha256"])
+        self.sandbox_tables_by_domain[domain] = frozenset(sb["tables"])
+        data = json.loads((d / "data_card.json").read_text(encoding="utf-8"))
+        terms = json.loads((d / "terms_card.json").read_text(encoding="utf-8"))
+        anoms = json.loads((d / "anomalies.json").read_text(encoding="utf-8"))
+        for f in [*data["facts"], *terms["terms"]]:
+            fact = Fact.from_json(f)
+            self.facts[(domain, fact.id)] = fact
+        for a in anoms["anomalies"]:
+            fact = Fact.from_json(a)
+            self.anomalies[(domain, fact.id)] = fact
+        self.terms_unverified[domain] = terms.get("status") == TERMS_UNVERIFIED
+
+    # ---- queries -----------------------------------------------------------------
+    @property
+    def domains(self) -> frozenset[str]:
+        return frozenset(self.weeks)
+
+    @property
+    def sandbox_tables(self) -> frozenset[str]:
+        out: set[str] = set()
+        for t in self.sandbox_tables_by_domain.values():
+            out |= t
+        return frozenset(out)
+
+    @property
+    def anomaly_ids(self) -> frozenset[str]:
+        return frozenset(i for _, i in self.anomalies)
+
+    def _matches(self, cite_id: str, domain: str | None) -> list[Fact]:
+        if not _CITE.match(cite_id):
+            return []
+        return [f for (dom, i), f in self.facts.items() if i == cite_id and domain in (None, dom)]
+
+    def has(self, cite_id: str, domain: str | None = None) -> bool:
+        """True when ``cite_id`` is a P### / T### in the packet (of ``domain``)."""
+        return bool(self._matches(cite_id, domain))
+
+    def has_in(self, cite_id: str, domain: str) -> bool:
+        """True when ``cite_id`` is a P### / T### of ``domain``'s packet."""
+        return (domain, cite_id) in self.facts and bool(_CITE.match(cite_id))
+
+    def scoped(self, domain: str) -> PacketIndex:
+        """A view holding only ``domain``'s packet (KeyError for a domain not loaded)."""
+        if domain not in self.weeks:
+            raise KeyError(domain)
+        view = PacketIndex()
+        view.facts = {k: f for k, f in self.facts.items() if k[0] == domain}
+        view.anomalies = {k: a for k, a in self.anomalies.items() if k[0] == domain}
+        for attr in ("terms_unverified", "sandbox_tables_by_domain", "sandbox_paths", "weeks",
+                     "content_sha256"):  # fmt: skip
+            src = getattr(self, attr)
+            setattr(view, attr, {domain: src[domain]} if domain in src else {})
+        return view
+
+    def domain_of(self, cite_id: str) -> str | None:
+        found = self._matches(cite_id, None)
+        return found[0].domain if len(found) == 1 else None
+
+    def fact(self, cite_id: str, domain: str | None = None) -> Fact | None:
+        found = self._matches(cite_id, domain)
+        return found[0] if len(found) == 1 else None

@@ -1,0 +1,1614 @@
+"""hunt_cycle: the DRY generator -> validate -> kill query -> red team -> adjudicate cycle.
+
+Offline: every LLM and panel call is a Fake or a Recorded fixture, the Live backends are
+driven with an injected client factory / subprocess runner, and the packet is a tiny real
+one (``hunt_packets.write_packet`` + a real ``TrainSandbox`` file). Nothing here touches a
+DB, a network or a model.
+
+The cycle test (``test_cycle_*``) builds one five-spec batch whose specs each end at a
+different stage:
+
+- G1 ``wx-survivor``: valid, kill query does not kill, its red-team kill is REFUTED (and a
+  second CONFIRMED ruling on it quotes a line that is not in the result, so it is
+  downgraded): survives to the report;
+- G2 ``wx-confirmed``: valid, killed by a CONFIRMED objection;
+- G3 ``wx-uncited``: an uncited number (V1) voids it;
+- G4 ``wx-graveyard``: its fingerprint is already in the graveyard (V2);
+- G5 ``wx-killed``: its own kill query returns ``killed = 1``.
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import re
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from sibyl.research import hunt_cycle as hc
+from sibyl.research import hunt_packets as hp
+from sibyl.research import hunt_spec as hs
+from sibyl.research.hunt_packets import SEED_PATH, GraveyardIndex
+from sibyl.research.hunt_sandbox import SandboxTable, TrainSandbox
+
+TE = "2026-10-11"
+AS_OF = "2026-10-12T06:00:00Z"
+WEEK = "2026-W42"
+LABELS = ("Gemini", "OpenAI", "Grok", "DeepSeek", "GLM", "Kimi", "Mistral")
+
+
+# ── the fixture packet ────────────────────────────────────────────────────────
+
+
+def _fact_row(**over: Any) -> dict[str, Any]:
+    row: dict[str, Any] = {
+        "series": "*ALL", "side": "YES", "band": "85-95", "ttc": "*ALL",
+        "n_quotes": 120, "n_tickers": 40, "n_clusters": 30, "n_two_sided": 118,
+        "sp_p10": 1, "sp_p50": 2, "sp_p90": 4, "age_p10": 5, "age_p50": 40, "age_p90": 300,
+        "fee1_p50": 1, "fee10_pc_p50": 0.4, "n_settled_quotes": 120, "n_settled_tickers": 40,
+        "side_win_rate_q": 0.91, "mean_px_settled": 89.5, "max_cluster_date": "2026-10-10",
+    }  # fmt: skip
+    row.update(over)
+    return row
+
+
+def _term_row() -> dict[str, Any]:
+    return {
+        "series": "KXHIGHCHI", "n": 28, "td_first": "2026-08-14", "td_last": "2026-10-10",
+        "ex_ticker": "KXHIGHCHI-26AUG14-B70.5", "geom": "between", "src": "TWC",
+        "station_code": "CLIMDW", "template": "between #-#", "example_text": "between 70-71",
+    }  # fmt: skip
+
+
+QUOTE_COLUMNS = (
+    ("ticker", "TEXT"), ("series", "TEXT"), ("side", "TEXT"), ("px", "INTEGER"),
+    ("age_s", "INTEGER"), ("target_date", "TEXT"),
+)  # fmt: skip
+QUOTES = [
+    ("KXHIGHCHI-26OCT05-B70.5", "KXHIGHCHI", "YES", 88, 30, "2026-10-05"),
+    ("KXHIGHCHI-26OCT05-B72.5", "KXHIGHCHI", "YES", 91, 45, "2026-10-05"),
+    ("KXHIGHCHI-26OCT05-B74.5", "KXHIGHCHI", "NO", 86, 60, "2026-10-05"),
+    ("KXHIGHCHI-26OCT05-T76", "KXHIGHCHI", "YES", 89, 90, "2026-10-05"),
+]
+
+
+def build_packet(root: Path) -> Path:
+    """A one-domain weather packet with a real TRAIN sandbox file; returns its dir."""
+    facts = hp.build_facts("weather", WEEK, [_fact_row(), _fact_row(side="NO")], train_end=TE)
+    terms = hp.build_terms("weather", WEEK, [_term_row()], train_end=TE)
+    cards = {
+        "data_card": hp.data_card("weather", WEEK, TE, AS_OF, facts, coverage=[], inputs={}),
+        "terms_card": hp.terms_card("weather", WEEK, TE, AS_OF, terms),
+        "anomalies": hp.anomalies_card("weather", WEEK, TE, AS_OF, []),
+        "graveyard": hp.graveyard_digest(GraveyardIndex.load(SEED_PATH), "weather"),
+    }
+    root.mkdir(parents=True, exist_ok=True)
+    sb_file = root / "train.build.sqlite"
+    manifest = TrainSandbox.build(
+        sb_file,
+        [
+            SandboxTable("wx_quotes", QUOTE_COLUMNS, QUOTES),
+            SandboxTable("wx_verdicts", (("ticker", "TEXT"), ("verdict", "TEXT")), []),
+        ],
+    )
+    d = root / WEEK / "weather"
+    hp.write_packet(
+        d,
+        domain="weather",
+        week=WEEK,
+        train_end=TE,
+        as_of=AS_OF,
+        cards=cards,
+        sandbox=manifest,
+        sql_sha256={"wx_facts.sql": "f" * 64},
+        build_meta={"built_at_utc": "2026-10-12T06:01:00Z", "host": "fixture"},
+        sandbox_file=sb_file,
+    )
+    return d
+
+
+# ── the fixture batch ─────────────────────────────────────────────────────────
+
+Q_REFUTE = "SELECT count(*) AS n FROM wx_quotes WHERE age_s > 600"
+Q_CONFIRM = "SELECT 'dates' AS what, count(DISTINCT target_date) AS n FROM wx_quotes"
+Q_ROWS = "SELECT 'rows' AS what, count(*) AS n FROM wx_quotes"
+KQ_SURVIVE = (
+    "SELECT CASE WHEN count(*) = 0 THEN 1 ELSE 0 END AS killed FROM wx_quotes WHERE age_s <= 120"
+)
+KQ_KILL = "SELECT CASE WHEN max(px) < 95 THEN 1 ELSE 0 END AS killed FROM wx_quotes"
+
+MECH = {
+    "wx-survivor": "A stale maker quote on the certain side survives our latency (P001).",
+    "wx-confirmed": "Thin cells lag the liquid cells of the same event (P002).",
+    "wx-uncited": "A quote survives 40 seconds after the report.",
+    "wx-graveyard": "Settlement source mismatch between station and city (T001).",
+    "wx-killed": "Certain cells trade at 95 or above (P001).",
+}
+
+
+def spec(name: str, *, logic: str, kill_query: str = KQ_SURVIVE) -> dict[str, Any]:
+    """A spec that passes every hunt_spec rule (cf. test_hunt_spec._spec)."""
+    return {
+        "spec_version": "hunt-spec-1",
+        "name": name,
+        "rank": 1,
+        "lens": "microstructure",
+        "domain": "weather",
+        "venue_series": ["KXHIGHCHI"],
+        "venue_terms_checked": ["T001"],
+        "population": {"view": "wx_quotes", "filter": "age_s <= 120"},
+        "decision_time": {"anchor": "metar_report_ts", "quote_max_age_s": 120},
+        "signal": {"kind": "rule_ref", "rule_ref": "m:f", "logic": logic},
+        "trade_rule": {"size": 1, "fee": "kalshi_fee_cents(ask,size)", "slippage_c": 1},
+        "unit": {"stat": "ratio_per_contract", "cluster": "series×target_date"},
+        "bar": {"name": "venue-net-v1", "test": "bootstrap_t", "lb_gt_c": 0.0},
+        "target_effect_c": 2.0,
+        "calibration": {"price_band": [40, 60], "rho": 0.0, "trades_per_cluster": 1},
+        "detectable_effect": [
+            {
+                "n_clusters": 60,
+                "sd_c": 4.2,
+                "alpha": 0.0304,
+                "n_for_target": 55,
+                "date_reached": "2026-11-30",
+                "decidable": True,
+            }
+        ],  # fmt: skip
+        "mechanism": MECH[name],
+        "counterparty": "A resting maker.",
+        "why_not_arbitraged": "Bots compete; survival is short.",
+        "second_cell_prediction": "Same sign on the less cells.",
+        "falsifier": "Median survival below our latency (P002).",
+        "numbers": [{"value": 40, "cite": "P001"}],
+        "kill_query": kill_query,
+        "provenance": {
+            "generator": "fixture",
+            "inspired_by_data_seen": [{"start": "2026-09-01", "end": "2026-09-30"}],
+        },
+    }
+
+
+def batch_specs() -> list[dict[str, Any]]:
+    return [
+        spec("wx-survivor", logic="running max >= floor + 2"),
+        spec("wx-confirmed", logic="thin cell deviates from the liquid curve"),
+        spec("wx-uncited", logic="survival after report"),
+        spec("wx-graveyard", logic="station vs centroid"),
+        spec("wx-killed", logic="certain cell at 95", kill_query=KQ_KILL),
+    ]
+
+
+def generator_text(specs: list[dict[str, Any]] | None = None) -> str:
+    body = json.dumps({"specs": batch_specs() if specs is None else specs}, indent=1)
+    return f"Here are my specs.\n\n```json\n{body}\n```\n"
+
+
+def graveyard_extra(tmp: Path) -> Path:
+    """A prior run's graveyard row holding G4's exact fingerprint (a different mechanism,
+    so only the exact-fingerprint refusal fires)."""
+    fp = hs.spec_fingerprint(batch_specs()[3])
+    p = tmp / "prior_graveyard.jsonl"
+    row = {
+        "id": "prior-run:G9", "domain": "weather", "mechanism": "an older phrasing",
+        "fingerprint": fp, "outcome": "NON_PASS", "stage": "kill_query",
+    }  # fmt: skip
+    p.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    return p
+
+
+def _labels_by_name(req: hc.ConsultRequest) -> dict[str, str]:
+    ctx = json.loads(req.context)
+    out: dict[str, str] = {}
+    for item in ctx["specs"]:
+        for name, mech in MECH.items():
+            if item["spec"]["mechanism"] == mech:
+                out[name] = item["label"]
+    return out
+
+
+def _fence(obj: Any) -> str:
+    return f"Objections follow.\n```json\n{json.dumps(obj)}\n```\n"
+
+
+def make_legs(req: hc.ConsultRequest) -> dict[str, str]:
+    lab = _labels_by_name(req)
+    s1, s2 = lab["wx-survivor"], lab["wx-confirmed"]
+
+    def obj(label: str, *, kill: bool = True, code: str = "OTHER", q: str | None = None) -> dict:
+        return {
+            "spec": label, "kill": kill, "reason_code": code, "citation": "P001",
+            "confirming_query": q, "confidence": 0.6,
+        }  # fmt: skip
+
+    return {
+        "Gemini": _fence(
+            {
+                "objections": [
+                    obj(s1, code="LOOKAHEAD", q=Q_REFUTE),
+                    obj(s2, code="DEPENDENCE", q=Q_CONFIRM),
+                ]
+            }
+        ),
+        "OpenAI": _fence({"objections": [obj(s2, code="DEPENDENCE", q=Q_CONFIRM)]}),
+        "Grok": "[ERROR] Grok raised: ReadTimeout('')",
+        "DeepSeek": _fence({"objections": [obj(s1, code="VENUE_RULE", q=None)]}),
+        "GLM": _fence({"objections": [obj(s1, kill=False, code="OTHER", q=Q_ROWS)]}),
+        "Kimi": _fence({"objections": [obj(s1, code="ALREADY_ARBITRAGED", q=Q_ROWS)]}),
+        "Mistral": _fence({"objections": [obj("S9", code="OTHER", q=Q_ROWS)]}),
+    }
+
+
+_BLOCK_RE = re.compile(
+    r"=== OBJECTION (O\d+) ===\n.*?--- RESULT \(verbatim\) ---\n(.*?)\n=== END \1 ===",
+    re.DOTALL,
+)
+
+
+def adjudicate_text(req: hc.LlmRequest) -> str:
+    """CONFIRMED on the dates result, REFUTED on a zero count, and a CONFIRMED on the rows
+    result that misquotes it (must be downgraded)."""
+    rulings = []
+    for oid, result in _BLOCK_RE.findall(req.prompt):
+        lines = result.splitlines()
+        if "dates | 1" in lines:
+            rulings.append((oid, "CONFIRMED", "dates | 1"))
+        elif "rows | 4" in lines:
+            rulings.append((oid, "CONFIRMED", "rows | 5"))
+        else:
+            rulings.append((oid, "REFUTED", "0"))
+    body = {
+        "rulings": [
+            {"objection_id": o, "label": lab, "quoted_result_line": q, "why": "fixture"}
+            for o, lab, q in rulings
+        ],
+        "summary": {"confirmed": 0, "refuted": 0, "inconclusive": 0, "n": len(rulings)},
+    }
+    return f"```json\n{json.dumps(body)}\n```\n"
+
+
+def run(
+    tmp: Path,
+    *,
+    run_name: str = "2026-W42-c1",
+    llm: Any = None,
+    redteam: Any = None,
+    gen: str | None = None,
+    extra: bool = True,
+    parent: str = "runs",
+) -> tuple[hc.CycleResult, Any, Any]:
+    packet = tmp / "packets" / WEEK / "weather"
+    if not packet.exists():
+        build_packet(tmp / "packets")
+    llm = llm or hc.FakeHuntLLM(generate=gen or generator_text(), adjudicate=adjudicate_text)
+    redteam = redteam or hc.FakeRedTeam(make_legs)
+    result = hc.run_cycle(
+        packet,
+        tmp / parent / run_name,
+        llm=llm,
+        redteam=redteam,
+        generator_model="fixture-gen",
+        adjudicator_model="fixture-adj",
+        graveyard_extra=[graveyard_extra(tmp)] if extra else [],
+    )
+    return result, llm, redteam
+
+
+def _manifest(run_dir: Path) -> list[dict[str, Any]]:
+    return [json.loads(x) for x in (run_dir / "manifest.jsonl").read_text().splitlines()]
+
+
+def _graveyard_rows(run_dir: Path) -> dict[str, dict[str, Any]]:
+    rows = [json.loads(x) for x in (run_dir / "graveyard.jsonl").read_text().splitlines()]
+    return {r["spec_name"]: r for r in rows}
+
+
+# ── RunDir ────────────────────────────────────────────────────────────────────
+
+
+def test_rundir_write_is_exclusive_readonly_fsynced_and_manifested(tmp_path: Path) -> None:
+    rd = hc.RunDir(tmp_path / "r")
+    sha = rd.write("generate", "generate/reply.text.md", "héllo\n")
+    p = tmp_path / "r" / "generate" / "reply.text.md"
+    assert p.read_bytes() == "héllo\n".encode()
+    assert sha == hashlib.sha256("héllo\n".encode()).hexdigest()
+    assert p.stat().st_mode & 0o777 == 0o444
+    (row,) = _manifest(tmp_path / "r")
+    assert row["seq"] == 1 and row["stage"] == "generate"
+    assert row["path"] == "generate/reply.text.md" and row["sha256"] == sha
+    assert row["bytes"] == len("héllo\n".encode())
+    with pytest.raises(FileExistsError):
+        rd.write("generate", "generate/reply.text.md", "other")
+    rd.write("kill", "kill/a.txt", "x")
+    assert [r["seq"] for r in _manifest(tmp_path / "r")] == [1, 2]
+
+
+def test_rundir_read_verifies_the_manifest_sha(tmp_path: Path) -> None:
+    rd = hc.RunDir(tmp_path / "r")
+    rd.write("s", "a.txt", "original")
+    assert rd.read("a.txt") == "original"
+    p = tmp_path / "r" / "a.txt"
+    p.chmod(0o644)
+    p.write_text("tampered", encoding="utf-8")
+    with pytest.raises(hc.RunDirIntegrityError):
+        rd.read("a.txt")
+
+
+def test_rundir_refuses_an_unmanifested_file_and_a_path_outside_it(tmp_path: Path) -> None:
+    rd = hc.RunDir(tmp_path / "r")
+    (tmp_path / "r" / "stray.txt").write_text("x", encoding="utf-8")
+    assert rd.exists("stray.txt")
+    with pytest.raises(hc.RunDirIntegrityError):
+        rd.read("stray.txt")
+    with pytest.raises(ValueError):
+        rd.write("s", "../escape.txt", "x")
+    with pytest.raises(ValueError):
+        rd.write("s", "/abs.txt", "x")
+
+
+def test_rundir_ensure_resumes_identical_content_and_refuses_different(tmp_path: Path) -> None:
+    rd = hc.RunDir(tmp_path / "r")
+    a = rd.ensure("s", "a.json", "{}\n")
+    assert rd.ensure("s", "a.json", "{}\n") == a
+    assert len(_manifest(tmp_path / "r")) == 1
+    with pytest.raises(hc.RunDirIntegrityError):
+        rd.ensure("s", "a.json", '{"x":1}\n')
+
+
+# ── requests and backends ─────────────────────────────────────────────────────
+
+
+def test_request_digests_cover_every_field() -> None:
+    base = hc.LlmRequest(role="generator", model="m", system="s", prompt="p")
+    assert base.digest() == hc.LlmRequest("generator", "m", "s", "p").digest()
+    for change in (
+        {"role": "adjudicator"}, {"model": "m2"}, {"system": "s2"}, {"prompt": "p2"},
+    ):  # fmt: skip
+        assert hc.LlmRequest(**{**base.to_json(), **change}).digest() != base.digest()
+    c = hc.ConsultRequest(question="q", context="c")
+    for change in (
+        {"question": "q2"}, {"context": "c2"}, {"state_brief": "b"}, {"providers": "gemini"},
+        {"reasoning_effort": "max"},
+    ):  # fmt: skip
+        assert hc.ConsultRequest(**{**c.to_json(), **change}).digest() != c.digest()
+    assert (
+        base.digest()
+        == hashlib.sha256(
+            json.dumps(base.to_json(), sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+    )
+
+
+def test_recorded_llm_replays_by_digest_and_a_miss_raises(tmp_path: Path) -> None:
+    req = hc.LlmRequest("generator", "m", "s", "p")
+    hc.save_llm_fixture(tmp_path, req, "the reply")
+    rec = hc.RecordedHuntLLM(tmp_path)
+    assert rec.generate(req) == "the reply"
+    with pytest.raises(hc.FixtureMiss):
+        rec.generate(hc.LlmRequest("generator", "m", "s", "p changed"))
+    with pytest.raises(hc.FixtureMiss):  # a generator fixture never answers an adjudicator
+        rec.adjudicate(hc.LlmRequest("adjudicator", "m", "s", "p"))
+    with pytest.raises(FileExistsError):  # fixtures are write-once
+        hc.save_llm_fixture(tmp_path, req, "another reply")
+
+
+def test_recorded_redteam_replays_by_digest_and_a_miss_raises(tmp_path: Path) -> None:
+    req = hc.ConsultRequest(question="q", context="c")
+    legs = {lab: f"{lab} says" for lab in LABELS}
+    hc.save_consult_fixture(tmp_path, req, hc.ConsultResult(legs=legs, rendered="R"))
+    got = hc.RecordedRedTeam(tmp_path).consult(req)
+    assert dict(got.legs) == legs and got.rendered == "R"
+    with pytest.raises(hc.FixtureMiss):
+        hc.RecordedRedTeam(tmp_path).consult(hc.ConsultRequest(question="q", context="c2"))
+
+
+def test_fakes_record_every_request() -> None:
+    llm = hc.FakeHuntLLM(generate="G", adjudicate=lambda r: f"A:{r.prompt}")
+    assert llm.generate(hc.LlmRequest("generator", "m", "s", "p")) == "G"
+    assert llm.adjudicate(hc.LlmRequest("adjudicator", "m", "s", "x")) == "A:x"
+    assert [r.role for r in llm.calls] == ["generator", "adjudicator"]
+    rt = hc.FakeRedTeam({lab: "t" for lab in LABELS})
+    res = rt.consult(hc.ConsultRequest(question="q", context="c"))
+    assert len(rt.calls) == 1 and set(res.legs) == set(LABELS) and res.rendered
+
+
+class _Resp:
+    def __init__(self, text: str) -> None:
+        self.content = [type("B", (), {"text": text})()]
+
+
+class _Client:
+    made: list[dict[str, Any]] = []
+
+    def __init__(self, **kw: Any) -> None:
+        _Client.made.append(kw)
+        self.messages = self
+        self.calls: list[dict[str, Any]] = []
+
+    def create(self, **kw: Any) -> _Resp:
+        _Client.made.append({"create": kw})
+        return _Resp("live text")
+
+
+def test_live_llm_is_a_bare_strict_client_in_a_fresh_empty_cwd(tmp_path: Path) -> None:
+    _Client.made = []
+    llm = hc.LiveHuntLLM(client_factory=_Client, max_tokens=1234)
+    req = hc.LlmRequest("generator", "claude-pinned", "SYS", "USER")
+    assert llm.generate(req) == "live text"
+    ctor, call = _Client.made
+    assert ctor["bare"] is True and ctor["strict_budget"] is True
+    cwd = Path(ctor["cwd"])
+    assert cwd.is_absolute() and Path.cwd() not in [cwd, *cwd.parents]
+    assert not (cwd / "CLAUDE.md").exists()
+    kw = call["create"]
+    assert kw["model"] == "claude-pinned" and kw["system"] == "SYS"
+    assert kw["max_tokens"] == 1234
+    assert kw["messages"] == [{"role": "user", "content": "USER"}]
+    _Client.made = []
+    assert llm.adjudicate(hc.LlmRequest("adjudicator", "claude-pinned", "S", "U")) == "live text"
+    assert Path(_Client.made[0]["cwd"]) != cwd  # a fresh dir per call
+
+
+def test_live_llm_default_factory_is_claude_cli_client() -> None:
+    from sibyl.claude_cli import ClaudeCliClient
+
+    assert hc.LiveHuntLLM()._factory is ClaudeCliClient
+
+
+def _shim_reply(**over: Any) -> dict[str, Any]:
+    reply = {
+        "rendered": "## External Consultation\nR",
+        "legs": {lab: f"{lab} text" for lab in LABELS},
+        "selected": ["gemini", "openai", "grok", "deepseek", "glm", "kimi", "mistral"],
+        "models": {},
+        "effort": "high",
+        "state_status": "NONE",
+        "started_at": "a",
+        "finished_at": "b",
+        "status": {"available": []},
+    }
+    reply.update(over)
+    return reply
+
+
+def test_live_panel_runs_the_shim_under_its_own_uv_project(tmp_path: Path) -> None:
+    seen: dict[str, Any] = {}
+
+    def runner(argv: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
+        seen["argv"], seen["kw"] = argv, kw
+        return subprocess.CompletedProcess(argv, 0, json.dumps(_shim_reply()), "")
+
+    rt = hc.LivePanelRedTeam(panel_dir=tmp_path / "panel", runner=runner)
+    req = hc.ConsultRequest(question="Q", context="C", state_brief="B", reasoning_effort="high")
+    res = rt.consult(req)
+    assert seen["argv"] == [
+        "uv", "run", "--directory", str(tmp_path / "panel"), "python", "panel_cli.py",
+    ]  # fmt: skip
+    kw = seen["kw"]
+    payload = json.loads(kw["input"])
+    assert payload == {
+        "question": "Q", "context": "C", "state_brief": "B", "providers": "",
+        "reasoning_effort": "high", "require_all": True,
+    }  # fmt: skip
+    assert kw["timeout"] > 1500 and kw["text"] is True and kw["capture_output"] is True
+    assert kw.get("shell", False) is False
+    assert dict(res.legs) == {lab: f"{lab} text" for lab in LABELS}
+    assert res.rendered == "## External Consultation\nR"
+    assert res.meta["selected"] == _shim_reply()["selected"]
+
+
+def test_live_panel_default_dir_is_the_repo_tool() -> None:
+    d = hc.LivePanelRedTeam().panel_dir
+    assert d.name == "mcp-expert-panel" and (d / "server.py").is_file()
+
+
+@pytest.mark.parametrize(
+    ("rc", "out"),
+    [(3, json.dumps({"error": "SELECTION"})), (0, "not json"), (0, json.dumps({"legs": {}}))],
+)
+def test_live_panel_fails_loudly(tmp_path: Path, rc: int, out: str) -> None:
+    def runner(argv: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(argv, rc, out, "stderr tail")
+
+    with pytest.raises(hc.PanelError):
+        hc.LivePanelRedTeam(panel_dir=tmp_path, runner=runner).consult(
+            hc.ConsultRequest(question="q", context="c")
+        )
+
+
+# ── pure helpers ──────────────────────────────────────────────────────────────
+
+
+def test_render_result_is_a_header_rows_and_a_count() -> None:
+    text = hc.render_result(("what", "n"), [("dates", 1), (None, 2.5)])
+    assert text == "what | n\ndates | 1\nNULL | 2.5\n(2 rows)\n"
+    assert hc.render_result(("n",), []) == "n\n(0 rows)\n"
+
+
+@pytest.mark.parametrize(
+    ("cols", "rows", "want"),
+    [
+        (("killed",), [(1,)], True),
+        (("killed",), [(0,)], False),
+        (("n", "killed"), [(5, 1)], True),
+        (("killed",), [(1,), (0,)], None),  # two rows
+        (("killed",), [], None),  # no row
+        (("dead",), [(1,)], None),  # no killed column
+        (("killed",), [(2,)], None),  # not 0/1
+        (("killed",), [(None,)], None),
+        (("killed",), [("1",)], None),
+        (("killed",), [(1.0,)], None),
+    ],
+)
+def test_kill_decision_needs_one_row_with_an_integer_killed(
+    cols: tuple[str, ...], rows: list[tuple[Any, ...]], want: bool | None
+) -> None:
+    assert hc.kill_decision(cols, rows)[0] is want
+
+
+def test_parse_objections_takes_exactly_one_json_fence() -> None:
+    good = _fence({"objections": [{"spec": "S1", "kill": True, "confirming_query": "SELECT 1"}]})
+    assert hc.parse_objections(good) == [
+        {"spec": "S1", "kill": True, "confirming_query": "SELECT 1"}
+    ]
+    assert hc.parse_objections("[ERROR] Grok raised: x") is None
+    assert hc.parse_objections(good + good) is None
+    assert hc.parse_objections(_fence({"objections": "no"})) is None
+    assert hc.parse_objections(_fence([1, 2])) is None
+    assert hc.parse_objections("```json\n{bad\n```") is None
+
+
+def test_check_rulings_quotes_verbatim_or_downgrades() -> None:
+    results = {"O001": "n\n0\n(1 rows)\n", "O002": "what | n\ndates | 1\n(1 rows)\n"}
+    reply = (
+        "```json\n"
+        + json.dumps(
+            {
+                "rulings": [
+                    {"objection_id": "O001", "label": "REFUTED", "quoted_result_line": "0"},
+                    {"objection_id": "O002", "label": "CONFIRMED", "quoted_result_line": "n"},
+                ]
+            }
+        )
+        + "\n```"
+    )
+    got = hc.check_rulings(reply, results)
+    assert got["O001"]["label"] == "REFUTED" and got["O001"]["downgraded"] is None
+    # the header line names columns: quoting it is not evidence
+    assert got["O002"]["label"] == "INCONCLUSIVE"
+    assert got["O002"]["downgraded"] == "QUOTE_NOT_IN_RESULT"
+
+
+def test_check_rulings_missing_bad_label_and_unparseable() -> None:
+    results = {"O001": "n\n0\n(1 rows)\n", "O002": "n\n0\n(1 rows)\n"}
+    one = {"objection_id": "O001", "label": "MAYBE", "quoted_result_line": "0"}
+    reply = "```json\n" + json.dumps({"rulings": [one]}) + "\n```"
+    got = hc.check_rulings(reply, results)
+    assert got["O001"] == {
+        "label": "INCONCLUSIVE", "claimed": "MAYBE", "quoted_result_line": "0",
+        "downgraded": "BAD_LABEL", "why": "",
+    }  # fmt: skip
+    assert got["O002"]["label"] == "INCONCLUSIVE" and got["O002"]["downgraded"] == "NO_RULING"
+    bad = hc.check_rulings("no json here", results)
+    assert {v["downgraded"] for v in bad.values()} == {"UNPARSEABLE_REPLY"}
+    # a quote that is a substring of a line is not the line
+    part = {"objection_id": "O001", "label": "REFUTED", "quoted_result_line": "(1 rows"}
+    got = hc.check_rulings("```json\n" + json.dumps({"rulings": [part]}) + "\n```", results)
+    assert got["O001"]["downgraded"] == "QUOTE_NOT_IN_RESULT"
+    # a duplicate ruling for one objection is ambiguous: downgraded
+    dup = {"objection_id": "O001", "label": "REFUTED", "quoted_result_line": "0"}
+    got = hc.check_rulings("```json\n" + json.dumps({"rulings": [dup, dup]}) + "\n```", results)
+    assert got["O001"]["downgraded"] == "DUPLICATE_RULING"
+
+
+def test_summary_line() -> None:
+    assert hc.summary_line(2, 1, 1, 4) == "2 confirmed, 1 refuted, 1 other of 4"
+
+
+# ── the cycle ─────────────────────────────────────────────────────────────────
+
+
+def test_cycle_end_to_end_stages_and_report(tmp_path: Path) -> None:
+    res, llm, rt = run(tmp_path)
+    rd = res.run_dir
+    report = (rd / "report.md").read_text(encoding="utf-8")
+    gy = _graveyard_rows(rd)
+    # every spec that did not survive has exactly one graveyard row with one non-PASS
+    # value + its stage; the dry survivor is not a graveyard row (fix_C F8b)
+    assert set(gy) == set(MECH) - {"wx-survivor"}
+    assert {r["outcome"] for r in gy.values()} == {"NON_PASS"}
+    assert (gy["wx-confirmed"]["stage"], gy["wx-confirmed"]["reason_code"]) == (
+        "adjudicate", "DEPENDENCE",
+    )  # fmt: skip
+    assert (gy["wx-uncited"]["stage"], gy["wx-uncited"]["reason_code"]) == (
+        "spec_validate", "UNCITED_NUMBER",
+    )  # fmt: skip
+    assert (gy["wx-graveyard"]["stage"], gy["wx-graveyard"]["reason_code"]) == (
+        "spec_validate", "GRAVEYARD_FINGERPRINT",
+    )  # fmt: skip
+    assert (gy["wx-killed"]["stage"], gy["wx-killed"]["reason_code"]) == (
+        "kill_query", "KILLED_BY_KILL_QUERY",
+    )  # fmt: skip
+    buried = {"wx-confirmed", "wx-killed"}  # falsified on data (fix_C F8a)
+    for s in batch_specs()[1:]:
+        r = gy[s["name"]]
+        fp = hs.spec_fingerprint(s)
+        assert (r["fingerprint"], r["unburied_fingerprint"]) == (
+            (fp, None) if s["name"] in buried else (None, fp)
+        )
+        assert r["mechanism_key"] == hs.mechanism_key(s["mechanism"])
+        assert r["mechanism"] == s["mechanism"] and r["domain"] == "weather"
+    # the report: the survivor, every stage as X of N, the adjudication line
+    assert "Adjudication: 2 confirmed, 1 refuted, 1 other of 4" in report
+    assert "Batch check (>= 1 REFUTED): PASS" in report
+    assert "Generated: 5 specs" in report
+    assert "Refused at validation: 2 of 5" in report
+    assert "Killed by their own kill query: 1 of 3" in report
+    assert "Killed by a CONFIRMED objection: 1 of 2" in report
+    assert "Survived (DRY; no alpha spent, nothing written to research_verdicts): 1 of 5" in report
+    assert "G1 wx-survivor" in report
+    assert "UNCITED_NUMBER:40" in report
+    # one generate, one consult, one adjudicate
+    assert [r.role for r in llm.calls] == ["generator", "adjudicator"]
+    assert len(rt.calls) == 1
+    assert res.summary["confirmed"] == 2 and res.summary["n"] == 4
+    assert res.summary["survivors"] == ["wx-survivor"]
+
+
+def test_cycle_objection_bookkeeping(tmp_path: Path) -> None:
+    res, _llm, _rt = run(tmp_path)
+    objs = json.loads((res.run_dir / "adjudicate" / "objections.json").read_text())
+    by_leg: dict[str, list[dict[str, Any]]] = {}
+    for o in objs["objections"]:
+        by_leg.setdefault(o["leg"], []).append(o)
+    assert objs["legs"]["Grok"] == "UNPARSEABLE"
+    assert [o["status"] for o in by_leg["DeepSeek"]] == ["UNTESTABLE"]
+    assert [o["status"] for o in by_leg["GLM"]] == ["NO_KILL_CLAIM"]
+    assert [o["status"] for o in by_leg["Mistral"]] == ["UNKNOWN_SPEC_LABEL"]
+    tested = [o for o in objs["objections"] if o["status"] == "TESTED"]
+    assert len(tested) == 4
+    # identical SQL from two legs runs once
+    assert len({o["query_id"] for o in tested}) == 3
+    q_dir = res.run_dir / "adjudicate" / "queries"
+    assert sorted(p.name for p in q_dir.iterdir()) == [
+        "Q001.result.txt", "Q001.sql", "Q002.result.txt", "Q002.sql", "Q003.result.txt",
+        "Q003.sql",
+    ]  # fmt: skip
+    verdicts = json.loads((res.run_dir / "adjudicate" / "verdicts.json").read_text())
+    labels = sorted(v["label"] for v in verdicts["rulings"].values())
+    assert labels == ["CONFIRMED", "CONFIRMED", "INCONCLUSIVE", "REFUTED"]
+    assert verdicts["summary_line"] == "2 confirmed, 1 refuted, 1 other of 4"
+    assert verdicts["batch_check_passed"] is True
+
+
+def test_cycle_writes_and_hashes_raw_panel_output_before_adjudication(tmp_path: Path) -> None:
+    raw_seen: list[bool] = []
+    run_dir = tmp_path / "runs" / "2026-W42-c1"
+
+    def adj(req: hc.LlmRequest) -> str:
+        m = {r["path"]: r for r in _manifest(run_dir)}
+        legs = [p for p in m if p.startswith("redteam/legs/")]
+        raw_seen.append(
+            "redteam/panel_raw.md" in m
+            and (run_dir / "redteam" / "panel_raw.md").read_text(encoding="utf-8")
+            and len(legs) == 7
+        )
+        return adjudicate_text(req)
+
+    res, _llm, _rt = run(tmp_path, llm=hc.FakeHuntLLM(generate=generator_text(), adjudicate=adj))
+    assert raw_seen == [True]
+    rows = _manifest(res.run_dir)
+    seq = {r["path"]: r["seq"] for r in rows}
+    raw = seq["redteam/panel_raw.md"]
+    legs = [s for p, s in seq.items() if p.startswith("redteam/legs/")]
+    first_adj = min(s for p, s in seq.items() if p.startswith("adjudicate/"))
+    assert len(legs) == 7 and raw < first_adj and max(legs) < first_adj
+    for r in rows:  # every manifest sha is the file on disk
+        assert hashlib.sha256((res.run_dir / r["path"]).read_bytes()).hexdigest() == r["sha256"]
+    raw_text = (res.run_dir / "redteam" / "panel_raw.md").read_text(encoding="utf-8")
+    for lab in LABELS:
+        leg = (res.run_dir / "redteam" / "legs" / f"{lab}.txt").read_text(encoding="utf-8")
+        assert leg in raw_text
+
+
+def _crash_in_adjudicate(tmp_path: Path) -> Path:
+    def boom(req: hc.LlmRequest) -> str:
+        raise RuntimeError("crash after the panel")
+
+    with pytest.raises(RuntimeError, match="crash after the panel"):
+        run(tmp_path, llm=hc.FakeHuntLLM(generate=generator_text(), adjudicate=boom))
+    run_dir = tmp_path / "runs" / "2026-W42-c1"
+    assert (run_dir / "redteam" / "panel_raw.md").is_file()
+    assert not (run_dir / "report.md").exists()
+    return run_dir
+
+
+def test_cycle_adjudication_refuses_a_tampered_leg_file(tmp_path: Path) -> None:
+    run_dir = _crash_in_adjudicate(tmp_path)
+    leg = run_dir / "redteam" / "legs" / "Kimi.txt"
+    leg.chmod(0o644)
+    leg.write_text(leg.read_text(encoding="utf-8").replace("rows", "dates"), encoding="utf-8")
+    rt = hc.FakeRedTeam(make_legs)
+    llm = hc.FakeHuntLLM(generate=generator_text(), adjudicate=adjudicate_text)
+    with pytest.raises(hc.AdjudicationRefused) as e:
+        run(tmp_path, llm=llm, redteam=rt)
+    assert e.value.code == "RAW_TAMPERED"
+    assert rt.calls == [] and llm.calls == []
+    assert not (run_dir / "adjudicate" / "reply.text.md").exists()
+
+
+def test_cycle_adjudication_refuses_a_tampered_panel_raw_and_an_extra_leg(
+    tmp_path: Path,
+) -> None:
+    run_dir = _crash_in_adjudicate(tmp_path)
+    raw = run_dir / "redteam" / "panel_raw.md"
+    raw.chmod(0o644)
+    raw.write_text("edited", encoding="utf-8")
+    with pytest.raises(hc.AdjudicationRefused) as e:
+        run(tmp_path)
+    assert e.value.code == "RAW_TAMPERED"
+
+
+def test_cycle_adjudication_refuses_an_unmanifested_leg_file(tmp_path: Path) -> None:
+    run_dir = _crash_in_adjudicate(tmp_path)
+    (run_dir / "redteam" / "legs" / "Claude.txt").write_text("planted", encoding="utf-8")
+    with pytest.raises(hc.AdjudicationRefused) as e:
+        run(tmp_path)
+    assert e.value.code == "RAW_TAMPERED"
+
+
+def test_cycle_adjudication_refuses_a_deleted_leg_file(tmp_path: Path) -> None:
+    run_dir = _crash_in_adjudicate(tmp_path)
+    (run_dir / "redteam" / "legs" / "GLM.txt").unlink()
+    with pytest.raises(hc.AdjudicationRefused) as e:
+        run(tmp_path)
+    assert e.value.code == "RAW_TAMPERED"
+
+
+def test_cycle_resume_does_not_call_consult_or_generate_again(tmp_path: Path) -> None:
+    _crash_in_adjudicate(tmp_path)
+    rt = hc.FakeRedTeam(make_legs)
+    llm = hc.FakeHuntLLM(generate=generator_text(), adjudicate=adjudicate_text)
+    res, _, _ = run(tmp_path, llm=llm, redteam=rt)
+    assert rt.calls == []
+    assert [r.role for r in llm.calls] == ["adjudicator"]
+    # the resumed run's report is byte-identical to an uninterrupted one
+    straight, _, _ = run(tmp_path, parent="straight")
+    for name in ("report.md", "graveyard.jsonl", "adjudicate/verdicts.json"):
+        assert (res.run_dir / name).read_bytes() == (straight.run_dir / name).read_bytes()
+
+
+def test_cycle_rerun_of_a_finished_run_calls_nothing(tmp_path: Path) -> None:
+    run(tmp_path)
+    rt = hc.FakeRedTeam(make_legs)
+    llm = hc.FakeHuntLLM(generate=generator_text(), adjudicate=adjudicate_text)
+    before = (tmp_path / "runs" / "2026-W42-c1" / "manifest.jsonl").read_bytes()
+    run(tmp_path, llm=llm, redteam=rt)
+    assert rt.calls == [] and llm.calls == []
+    assert (tmp_path / "runs" / "2026-W42-c1" / "manifest.jsonl").read_bytes() == before
+
+
+def test_cycle_refuses_a_resume_with_a_different_configuration(tmp_path: Path) -> None:
+    run(tmp_path)
+    with pytest.raises(hc.RunDirIntegrityError):
+        hc.run_cycle(
+            tmp_path / "packets" / WEEK / "weather",
+            tmp_path / "runs" / "2026-W42-c1",
+            llm=hc.FakeHuntLLM(generate=generator_text(), adjudicate=adjudicate_text),
+            redteam=hc.FakeRedTeam(make_legs),
+            generator_model="a-different-model",
+            adjudicator_model="fixture-adj",
+        )
+
+
+def test_cycle_requests_carry_the_committed_prompts_and_packets_only(tmp_path: Path) -> None:
+    res, llm, rt = run(tmp_path)
+    gen, adj = llm.calls
+    assert gen.system == hs.load_prompt("generator") and gen.model == "fixture-gen"
+    assert adj.system == hs.load_prompt("adjudicator") and adj.model == "fixture-adj"
+    packet = tmp_path / "packets" / WEEK / "weather"
+    for card in ("data_card.json", "terms_card.json", "anomalies.json"):
+        assert (packet / card).read_text(encoding="utf-8").strip() in gen.prompt
+    # the graveyard the generator sees is the seed PLUS earlier runs' rows (pass bit only)
+    digest = hp.graveyard_digest(
+        GraveyardIndex.load(SEED_PATH, [tmp_path / "prior_graveyard.jsonl"]), "weather"
+    )
+    assert hp.canonical_json(digest).strip() in gen.prompt and "prior-run:G9" in gen.prompt
+    assert "build_meta" not in gen.prompt and 'fixture"' not in gen.prompt
+    (consult,) = rt.calls
+    assert consult.question == hs.load_prompt("redteam")
+    assert consult.providers == "" and consult.reasoning_effort == "high"
+    ctx = json.loads(consult.context)
+    labels = [s["label"] for s in ctx["specs"]]
+    assert sorted(labels) == ["S1", "S2"]
+    for item in ctx["specs"]:  # anonymised: no name, rank or provenance
+        assert not {"name", "rank", "provenance"} & set(item["spec"])
+    assert "wx-survivor" not in consult.context
+    assert re.search(r"\bG[0-9]+\b", consult.context) is None  # no generator ids
+    anon = json.loads((res.run_dir / "redteam" / "anon_map.json").read_text())
+    assert sorted(anon["map"].values()) == ["G1", "G2"]
+    # the request files on disk are the requests the backends saw
+    on_disk = json.loads((res.run_dir / "generate" / "request.json").read_text())
+    assert on_disk["digest"] == gen.digest()
+    on_disk = json.loads((res.run_dir / "redteam" / "request.json").read_text())
+    assert on_disk["digest"] == consult.digest()
+
+
+def test_cycle_refuses_too_many_specs_as_a_batch(tmp_path: Path) -> None:
+    six = [spec("wx-survivor", logic=f"variant {i}") for i in range(6)]
+    res, llm, rt = run(tmp_path, gen=generator_text(six))
+    gy = _graveyard_rows(res.run_dir)
+    rows = [json.loads(x) for x in (res.run_dir / "graveyard.jsonl").read_text().splitlines()]
+    assert len(rows) == 6 and len(gy) == 1
+    assert {r["reason_code"] for r in rows} == {"TOO_MANY_SPECS"}
+    assert {r["stage"] for r in rows} == {"spec_validate"}
+    assert rt.calls == [] and [r.role for r in llm.calls] == ["generator"]
+    assert "TOO_MANY_SPECS:6 > 5" in (res.run_dir / "report.md").read_text()
+
+
+def test_cycle_unparseable_generator_output_is_a_reported_refusal(tmp_path: Path) -> None:
+    res, llm, rt = run(tmp_path, gen="I could not write any specs.")
+    report = (res.run_dir / "report.md").read_text()
+    assert "GENERATOR_OUTPUT" in report and "Generated: 0 specs" in report
+    assert (res.run_dir / "graveyard.jsonl").read_text() == ""
+    assert rt.calls == []
+
+
+def test_cycle_no_survivor_skips_the_panel(tmp_path: Path) -> None:
+    only_bad = [spec("wx-killed", logic="certain cell at 95", kill_query=KQ_KILL)]
+    res, llm, rt = run(tmp_path, gen=generator_text(only_bad))
+    assert rt.calls == [] and [r.role for r in llm.calls] == ["generator"]
+    report = (res.run_dir / "report.md").read_text()
+    assert "Red team: not called (0 specs survived the kill queries)" in report
+
+
+def test_cycle_kill_query_shape_and_sandbox_refusals_void_the_spec(tmp_path: Path) -> None:
+    shape = spec("wx-survivor", logic="a", kill_query="SELECT count(*) AS n FROM wx_quotes")
+    err = spec("wx-confirmed", logic="b", kill_query="SELECT nosuchcol AS killed FROM wx_quotes")
+    res, _llm, rt = run(tmp_path, gen=generator_text([shape, err]))
+    gy = _graveyard_rows(res.run_dir)
+    assert gy["wx-survivor"]["reason_code"] == "KILL_QUERY_SHAPE"
+    assert gy["wx-confirmed"]["reason_code"] == "KILL_QUERY_SQL_ERROR"
+    assert {r["stage"] for r in gy.values()} == {"kill_query"}
+    assert rt.calls == []
+    result = (res.run_dir / "kill" / "G2.result.txt").read_text()
+    assert result.startswith("REFUSED SQL_ERROR:")
+
+
+def test_cycle_needs_seven_legs(tmp_path: Path) -> None:
+    def six(req: hc.ConsultRequest) -> dict[str, str]:
+        legs = make_legs(req)
+        legs.pop("Mistral")
+        return legs
+
+    with pytest.raises(hc.AdjudicationRefused) as e:
+        run(tmp_path, redteam=hc.FakeRedTeam(six))
+    assert e.value.code == "LEGS_INCOMPLETE"
+    # the raw output of the short panel is still on disk
+    assert (tmp_path / "runs" / "2026-W42-c1" / "redteam" / "panel_raw.md").is_file()
+
+
+def test_cycle_refuses_a_week_dir_with_two_domains(tmp_path: Path) -> None:
+    build_packet(tmp_path / "packets")
+    with pytest.raises(hc.CycleError) as e:
+        hc.run_cycle(
+            tmp_path / "packets" / WEEK,
+            tmp_path / "r",
+            llm=hc.FakeHuntLLM(generate=generator_text(), adjudicate=adjudicate_text),
+            redteam=hc.FakeRedTeam(make_legs),
+            generator_model="g",
+            adjudicator_model="a",
+            dry=True,
+        )
+    assert e.value.code in {"ONE_DOMAIN", "NOT_A_PACKET_DIR"}
+
+
+def test_cycle_is_dry_only(tmp_path: Path) -> None:
+    build_packet(tmp_path / "packets")
+    with pytest.raises(hc.CycleError) as e:
+        hc.run_cycle(
+            tmp_path / "packets" / WEEK / "weather",
+            tmp_path / "r",
+            llm=hc.FakeHuntLLM(generate=generator_text(), adjudicate=adjudicate_text),
+            redteam=hc.FakeRedTeam(make_legs),
+            generator_model="g",
+            adjudicator_model="a",
+            dry=False,
+        )
+    assert e.value.code == "DRY_ONLY"
+    assert not (tmp_path / "r").exists()
+
+
+def test_cycle_never_writes_research_verdicts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sibyl.research import verdicts
+
+    def forbidden(*a: Any, **k: Any) -> None:
+        raise AssertionError("the DRY cycle wrote a research verdict")
+
+    monkeypatch.setattr(verdicts, "record_verdict", forbidden)
+    run(tmp_path)
+    src = Path(hc.__file__).read_text(encoding="utf-8")
+    assert "record_verdict" not in src and "research_verdicts (" not in src
+    assert "psycopg" not in src and "get_connection" not in src
+
+
+def test_cycle_graveyard_feeds_the_next_cycle(tmp_path: Path) -> None:
+    res, _, _ = run(tmp_path)
+    gy = GraveyardIndex.load(SEED_PATH, [res.run_dir / "graveyard.jsonl"])
+    assert hs.spec_fingerprint(batch_specs()[4]) in gy.fingerprints  # killed by its query
+    # the generator's digest of it shows the stage and pass bit only (no survivor row)
+    digest = hp.graveyard_digest(gy, "weather")
+    ours = [r for r in digest["rows"] if r["id"].startswith("2026-W42-c1:")]
+    assert len(ours) == 4 and {r["outcome"] for r in ours} == {"NON_PASS"}
+    # a second cycle that resubmits the spec its kill query killed is refused at V2
+    prior = [res.run_dir / "graveyard.jsonl"]
+    res3 = hc.run_cycle(
+        tmp_path / "packets" / WEEK / "weather",
+        tmp_path / "runs3" / "2026-W42-c3",
+        llm=hc.FakeHuntLLM(generate=generator_text(), adjudicate=adjudicate_text),
+        redteam=hc.FakeRedTeam({lab: _fence({"objections": []}) for lab in LABELS}),
+        generator_model="fixture-gen",
+        adjudicator_model="fixture-adj",
+        graveyard_extra=prior,
+    )
+    rows3 = _graveyard_rows(res3.run_dir)
+    assert rows3["wx-killed"]["reason_code"] == "GRAVEYARD_FINGERPRINT"
+    assert rows3["wx-confirmed"]["reason_code"] == "GRAVEYARD_FINGERPRINT"
+    # ... while the dry survivor is not buried: it is not refused at V2
+    assert "wx-survivor" not in rows3
+
+
+def test_cycle_run_dir_files_are_all_manifested_and_read_only(tmp_path: Path) -> None:
+    res, _, _ = run(tmp_path)
+    listed = {r["path"] for r in _manifest(res.run_dir)}
+    on_disk = {
+        str(p.relative_to(res.run_dir))
+        for p in res.run_dir.rglob("*")
+        if p.is_file() and p.name not in ("manifest.jsonl", hc.LOCK_NAME)
+    }
+    assert on_disk == listed
+    for rel in listed:
+        assert (res.run_dir / rel).stat().st_mode & 0o222 == 0
+    assert {"run.json", "report.md", "graveyard.jsonl", "packets/packet.json"} <= listed
+
+
+def test_recorded_replay_reproduces_the_fake_run(tmp_path: Path) -> None:
+    res, llm, rt = run(tmp_path)
+    fixtures = tmp_path / "fixtures"
+    record_fake_run(fixtures, llm, rt)
+    res2, _, _ = run(
+        tmp_path,
+        parent="replay",
+        llm=hc.RecordedHuntLLM(fixtures),
+        redteam=hc.RecordedRedTeam(fixtures),
+    )
+    for rel in ("report.md", "graveyard.jsonl", "adjudicate/verdicts.json", "redteam/panel_raw.md"):
+        assert (res.run_dir / rel).read_bytes() == (res2.run_dir / rel).read_bytes()
+
+
+def record_fake_run(fixtures: Path, llm: hc.FakeHuntLLM, rt: hc.FakeRedTeam) -> None:
+    """Turn a Fake run's request log into Recorded fixtures (what a live first cycle does)."""
+    for req in list(llm.calls):
+        text = llm.generate(req) if req.role == "generator" else llm.adjudicate(req)
+        hc.save_llm_fixture(fixtures, req, text)
+    for creq in list(rt.calls):
+        hc.save_consult_fixture(fixtures, creq, rt.consult(creq))
+
+
+# ── sweep-1 additions (each kills a mutant that survived the first sweep) ─────
+
+
+def test_check_rulings_accepts_an_inconclusive_without_a_quote() -> None:
+    results = {"O001": "n\n0\n(1 rows)\n"}
+    one = {"objection_id": "O001", "label": "INCONCLUSIVE", "quoted_result_line": None}
+    got = hc.check_rulings("```json\n" + json.dumps({"rulings": [one]}) + "\n```", results)
+    assert got["O001"]["label"] == "INCONCLUSIVE" and got["O001"]["downgraded"] is None
+
+
+def test_render_result_keeps_one_line_per_row() -> None:
+    text = hc.render_result(("a",), [("x\ny",), ("p\rq",)])
+    assert text.splitlines() == ["a", "x\\ny", "p\\rq", "(2 rows)"]
+
+
+def test_parse_legs_statuses_and_exact_text_dedupe(tmp_path: Path) -> None:
+    rd = hc.RunDir(tmp_path / "r")
+    objs = [
+        {"spec": "S1", "kill": None, "confirming_query": "SELECT 1"},
+        {"spec": "S1", "kill": "yes", "confirming_query": "SELECT 1"},
+        {"spec": "S1", "kill": True, "confirming_query": "   "},
+        {"spec": "S1", "kill": True, "confirming_query": "SELECT  count(*)\nFROM wx_quotes"},
+        {"spec": "S1", "kill": True, "confirming_query": "\n SELECT  count(*)\nFROM wx_quotes "},
+        "not an object",
+    ]
+    sha = rd.write("red_team", "redteam/legs/Gemini.txt", _fence({"objections": objs}))
+    legs_status, out, queries = hc._parse_legs(rd, {"Gemini": sha}, ["S1"])
+    assert legs_status == {"Gemini": "PARSED"}
+    assert [o["status"] for o in out] == [
+        "NO_KILL_CLAIM", "NO_KILL_CLAIM", "UNTESTABLE", "TESTED", "TESTED", "INVALID",
+    ]  # fmt: skip
+    assert out[3]["query_id"] == out[4]["query_id"] == "Q001" and len(queries) == 1
+
+
+def test_recorded_fixture_holding_another_request_is_a_miss(tmp_path: Path) -> None:
+    req = hc.LlmRequest("generator", "m", "s", "p")
+    path = hc.save_llm_fixture(tmp_path, req, "reply")
+    body = json.loads(path.read_text(encoding="utf-8"))
+    body["request"]["prompt"] = "something else"
+    path.chmod(0o644)
+    path.write_text(json.dumps(body), encoding="utf-8")
+    with pytest.raises(hc.FixtureMiss):
+        hc.RecordedHuntLLM(tmp_path).generate(req)
+
+
+def test_live_panel_nonzero_exit_fails_even_with_a_well_formed_reply(tmp_path: Path) -> None:
+    def runner(argv: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(argv, 1, json.dumps(_shim_reply()), "")
+
+    with pytest.raises(hc.PanelError):
+        hc.LivePanelRedTeam(panel_dir=tmp_path, runner=runner).consult(
+            hc.ConsultRequest(question="q", context="c")
+        )
+
+
+def test_cycle_a_mechanism_warning_does_not_refuse_and_no_refuted_fails_the_batch(
+    tmp_path: Path,
+) -> None:
+    """WARN_GRAVEYARD_MECHANISM is reported, not refused; a panel whose legs are all
+    unparseable is PANEL_QUORUM_FAILED (fold 2 T2a): nothing survives, nothing is buried,
+    the spec is retryable and the batch FAILS."""
+    build_packet(tmp_path / "packets")
+    survivor = spec("wx-survivor", logic="running max >= floor + 2")
+    prior = tmp_path / "prior_mech.jsonl"
+    row = {"id": "old:G1", "domain": "weather", "mechanism": MECH["wx-survivor"].upper(),
+           "outcome": "NON_PASS", "stage": "red_team"}  # fmt: skip
+    prior.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    rt = hc.FakeRedTeam({lab: f"[ERROR] {lab} raised: x" for lab in LABELS})
+    llm = hc.FakeHuntLLM(generate=generator_text([survivor]), adjudicate=adjudicate_text)
+    res = hc.run_cycle(
+        tmp_path / "packets" / WEEK / "weather", tmp_path / "r" / "c1", llm=llm, redteam=rt,
+        generator_model="g", adjudicator_model="a", graveyard_extra=[prior],
+    )  # fmt: skip
+    val = json.loads((res.run_dir / "generate" / "validation.json").read_text())
+    assert val["specs"][0]["problems"] == ["WARN_GRAVEYARD_MECHANISM:old:G1"]
+    assert val["specs"][0]["refused"] is False
+    assert (res.run_dir / "graveyard.jsonl").read_text() == ""
+    assert res.summary["panel_quorum_failed"] is True
+    assert res.summary["retryable"] == ["wx-survivor"]
+    assert len(rt.calls) == 1 and [r.role for r in llm.calls] == ["generator"]
+    report = (res.run_dir / "report.md").read_text()
+    assert "Adjudication: not run (PANEL_QUORUM_FAILED: parseable legs 0 of 7)" in report
+    assert "panel outage, not a verdict" in report
+    assert "Batch check (>= 1 REFUTED): FAIL" in report
+    assert res.summary["batch_check_passed"] is False
+
+
+def test_check_rulings_never_accepts_the_header_line_or_a_non_list() -> None:
+    results = {"O001": "what | n\ndates | 1\n(1 rows)\n"}
+    hdr = {"objection_id": "O001", "label": "CONFIRMED", "quoted_result_line": "what | n"}
+    got = hc.check_rulings("```json\n" + json.dumps({"rulings": [hdr]}) + "\n```", results)
+    assert got["O001"]["downgraded"] == "QUOTE_NOT_IN_RESULT"
+    got = hc.check_rulings("```json\n" + json.dumps({"rulings": "x"}) + "\n```", results)
+    assert got["O001"]["downgraded"] == "UNPARSEABLE_REPLY"
+
+
+def test_preflight_without_legs_json_is_legs_incomplete(tmp_path: Path) -> None:
+    rd = hc.RunDir(tmp_path / "r")
+    rd.write("red_team", "redteam/panel_raw.md", "raw")
+    rd.write("red_team", "redteam/legs/Gemini.txt", "leg")
+    with pytest.raises(hc.AdjudicationRefused) as e:
+        hc._preflight_raw(rd, 7)
+    assert e.value.code == "LEGS_INCOMPLETE"
+
+
+# ── review fixes (fix_C): each test reproduced its finding red before the fix ────
+
+EMPTY_LEG = _fence({"objections": []})
+
+
+def _one_survivor() -> str:
+    return generator_text([spec("wx-survivor", logic="running max >= floor + 2")])
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _runner(
+    stdout: str, rc: int = 0, stderr: str = "", calls: list[dict[str, Any]] | None = None
+) -> Any:
+    def runner(argv: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
+        if calls is not None:
+            calls.append(kw)
+        return subprocess.CompletedProcess(argv, rc, stdout, stderr)
+
+    return runner
+
+
+def _good_shim_stdout() -> str:
+    return json.dumps(_shim_reply(legs={lab: EMPTY_LEG for lab in LABELS}))
+
+
+# F1 RAW-BEFORE-PARSE
+
+
+def test_fixc_live_panel_raw_stdout_is_on_disk_before_a_shape_error(tmp_path: Path) -> None:
+    legs: dict[str, Any] = {lab: EMPTY_LEG for lab in LABELS}
+    legs["Kimi"] = None  # a shape error: the shim answered, the parse must fail
+    stdout = json.dumps({"rendered": "## External Consultation (7 paid legs)", "legs": legs})
+    rt = hc.LivePanelRedTeam(panel_dir=tmp_path, runner=_runner(stdout, stderr="leg warn"))
+    with pytest.raises(hc.PanelError):
+        run(tmp_path, gen=_one_survivor(), redteam=rt)
+    run_dir = tmp_path / "runs" / "2026-W42-c1"
+    m = {r["path"]: r for r in _manifest(run_dir)}
+    raw = "redteam/shim/attempt-1.stdout.txt"
+    assert raw in m and (run_dir / raw).read_text(encoding="utf-8") == stdout
+    assert m[raw]["sha256"] == _sha(stdout)
+    rec = json.loads((run_dir / "redteam/shim/attempt-1.json").read_text(encoding="utf-8"))
+    assert rec["returncode"] == 0 and rec["stderr"] == "leg warn"
+    assert rec["stdout_sha256"] == _sha(stdout)
+    assert m[raw]["seq"] < m["redteam/shim/attempt-1.json"]["seq"]
+    # resuming the same run dir never pays again: the recorded answer is re-parsed
+    calls: list[dict[str, Any]] = []
+    rt2 = hc.LivePanelRedTeam(panel_dir=tmp_path, runner=_runner(_good_shim_stdout(), calls=calls))
+    with pytest.raises(hc.PanelError):
+        run(tmp_path, gen=_one_survivor(), redteam=rt2)
+    assert calls == []
+
+
+def test_fixc_a_paid_failed_panel_call_is_recorded_and_never_repaid(tmp_path: Path) -> None:
+    rt = hc.LivePanelRedTeam(panel_dir=tmp_path, runner=_runner('{"error": "x"}', rc=1, stderr="E"))
+    with pytest.raises(hc.PanelError):
+        run(tmp_path, gen=_one_survivor(), redteam=rt)
+    run_dir = tmp_path / "runs" / "2026-W42-c1"
+    rec = json.loads((run_dir / "redteam/shim/attempt-1.json").read_text(encoding="utf-8"))
+    assert rec["returncode"] == 1 and rec["stderr"] == "E"
+    calls: list[dict[str, Any]] = []
+    rt2 = hc.LivePanelRedTeam(panel_dir=tmp_path, runner=_runner(_good_shim_stdout(), calls=calls))
+    with pytest.raises(hc.PanelError, match="PANEL_ALREADY_CALLED"):
+        run(tmp_path, gen=_one_survivor(), redteam=rt2)
+    assert calls == []
+
+
+def test_fixc_a_refused_before_spending_panel_call_may_be_retried(tmp_path: Path) -> None:
+    refused = json.dumps({"error": "SELECTION"})
+    rt = hc.LivePanelRedTeam(panel_dir=tmp_path, runner=_runner(refused, rc=3))
+    with pytest.raises(hc.PanelError):
+        run(tmp_path, gen=_one_survivor(), redteam=rt)
+    calls: list[dict[str, Any]] = []
+    rt2 = hc.LivePanelRedTeam(panel_dir=tmp_path, runner=_runner(_good_shim_stdout(), calls=calls))
+    res, _, _ = run(tmp_path, gen=_one_survivor(), redteam=rt2)
+    assert len(calls) == 1 and (res.run_dir / "report.md").is_file()
+    assert (res.run_dir / "redteam/shim/attempt-1.json").is_file()
+    assert (res.run_dir / "redteam/shim/attempt-2.stdout.txt").is_file()
+
+
+# F2 RED-TEAM FAIL-CLOSED
+
+
+def _k_parseable(k: int) -> dict[str, str]:
+    return {lab: EMPTY_LEG if i < k else f"[ERROR] {lab} raised: x" for i, lab in enumerate(LABELS)}
+
+
+def test_fixc_min_parseable_legs_is_five_of_seven() -> None:
+    assert hc.MIN_PARSEABLE_LEGS == 5 and hc.REQUIRED_LEGS == 7
+
+
+@pytest.mark.parametrize("k", [0, 4])
+def test_fixc_too_few_parseable_legs_kills_the_batch(tmp_path: Path, k: int) -> None:
+    llm = hc.FakeHuntLLM(generate=_one_survivor(), adjudicate=adjudicate_text)
+    res, _, _ = run(tmp_path, llm=llm, redteam=hc.FakeRedTeam(_k_parseable(k)))
+    assert res.summary["survivors"] == [] and res.summary["retryable"] == ["wx-survivor"]
+    assert "wx-survivor" not in _graveyard_rows(res.run_dir)
+    report = (res.run_dir / "report.md").read_text(encoding="utf-8")
+    assert f"parseable legs {k} of 7" in report and "PANEL_QUORUM_FAILED" in report
+    assert [r.role for r in llm.calls] == ["generator"]
+
+
+def test_fixc_five_parseable_legs_is_enough(tmp_path: Path) -> None:
+    res, _, _ = run(tmp_path, gen=_one_survivor(), redteam=hc.FakeRedTeam(_k_parseable(5)))
+    assert res.summary["survivors"] == ["wx-survivor"]
+    assert "parseable legs 5 of 7" in (res.run_dir / "report.md").read_text(encoding="utf-8")
+
+
+def test_fixc_an_error_leg_is_unparseable_even_with_a_json_fence() -> None:
+    leg = "[ERROR] Grok raised: x\n" + EMPTY_LEG
+    assert hc.parse_objections(leg) is None
+    assert hc.parse_objections("  \n" + leg) is None
+    assert hc.parse_objections(EMPTY_LEG) == []
+
+
+# F3 RUN-DIR LOCK
+
+
+def test_fixc_a_second_run_on_a_locked_run_dir_refuses_before_any_call(tmp_path: Path) -> None:
+    import threading
+
+    entered, release = threading.Event(), threading.Event()
+    calls: list[int] = []
+
+    class Slow(hc.FakeRedTeam):
+        def _hold(self) -> None:
+            calls.append(1)
+            if len(calls) == 1:  # only the first caller blocks
+                entered.set()
+                release.wait(30)
+
+        def consult_raw(self, req: hc.ConsultRequest) -> Any:
+            self._hold()
+            return super().consult_raw(req)
+
+        def consult(self, req: hc.ConsultRequest) -> hc.ConsultResult:
+            self._hold()
+            return super().consult(req)
+
+    errors: list[BaseException] = []
+
+    def first() -> None:
+        try:
+            run(tmp_path, gen=_one_survivor(), redteam=Slow({lab: EMPTY_LEG for lab in LABELS}))
+        except BaseException as exc:  # pragma: no cover - surfaced below
+            errors.append(exc)
+
+    build_packet(tmp_path / "packets")
+    graveyard_extra(tmp_path)
+    t = threading.Thread(target=first)
+    t.start()
+    try:
+        assert entered.wait(30)
+        second_llm = hc.FakeHuntLLM(generate=_one_survivor())
+        with pytest.raises(hc.CycleError) as e:
+            run(tmp_path, llm=second_llm, redteam=Slow({lab: EMPTY_LEG for lab in LABELS}))
+        assert e.value.code == "RUN_DIR_LOCKED"
+        assert second_llm.calls == []
+    finally:
+        release.set()
+        t.join(30)
+    assert errors == [] and len(calls) == 1
+    # the lock is released when the cycle ends: a re-run resumes
+    run(tmp_path, gen=_one_survivor(), redteam=hc.FakeRedTeam({lab: EMPTY_LEG for lab in LABELS}))
+
+
+# F4 RESUME
+
+
+@pytest.mark.parametrize(
+    "crash_at",
+    [
+        "redteam/panel_raw.md",
+        "redteam/legs/Kimi.txt",
+        "redteam/legs.json",
+        # T4: the panel is paid and its raw legs are on disk; the verdict is not yet.
+        "adjudicate/objections.json",
+        "adjudicate/verdicts.json",
+        "graveyard.jsonl",
+        "report.md",
+    ],
+)
+def test_fixc_a_crash_between_red_team_writes_resumes_without_paying(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, crash_at: str
+) -> None:
+    original = hc.RunDir.write
+
+    def crashing(self: hc.RunDir, stage: str, rel: str, text: str) -> str:
+        if rel == crash_at:
+            raise KeyboardInterrupt(f"crash before {rel}")
+        return original(self, stage, rel, text)
+
+    monkeypatch.setattr(hc.RunDir, "write", crashing)
+    first = hc.FakeRedTeam(make_legs)
+    with pytest.raises(KeyboardInterrupt):
+        run(tmp_path, redteam=first)
+    assert len(first.calls) == 1
+    monkeypatch.setattr(hc.RunDir, "write", original)
+    rt = hc.FakeRedTeam(make_legs)
+    res, _, _ = run(tmp_path, redteam=rt)
+    assert rt.calls == []  # the consult is paid exactly once over both runs
+    straight, _, _ = run(tmp_path, parent="straight")
+    for name in ("report.md", "graveyard.jsonl", "adjudicate/verdicts.json", "redteam/legs.json"):
+        assert (res.run_dir / name).read_bytes() == (straight.run_dir / name).read_bytes()
+
+
+# F5 ADJUDICATION evidence lines
+
+
+def test_fixc_the_row_count_footer_is_not_evidence() -> None:
+    results = {"O001": hc.render_result(("n",), [(0,)])}
+    for quote in ("(1 rows)", "n"):
+        one = {"objection_id": "O001", "label": "CONFIRMED", "quoted_result_line": quote}
+        got = hc.check_rulings("```json\n" + json.dumps({"rulings": [one]}) + "\n```", results)
+        assert got["O001"]["label"] == "INCONCLUSIVE", quote
+        assert got["O001"]["downgraded"] == "QUOTE_NOT_IN_RESULT"
+    one = {"objection_id": "O001", "label": "CONFIRMED", "quoted_result_line": "0"}
+    got = hc.check_rulings("```json\n" + json.dumps({"rulings": [one]}) + "\n```", results)
+    assert got["O001"]["label"] == "CONFIRMED"
+
+
+def test_fixc_a_refused_query_has_no_quotable_line() -> None:
+    results = {"O001": "REFUSED SQL_ERROR: no such column: x\n"}
+    one = {
+        "objection_id": "O001", "label": "CONFIRMED",
+        "quoted_result_line": "REFUSED SQL_ERROR: no such column: x",
+    }  # fmt: skip
+    got = hc.check_rulings("```json\n" + json.dumps({"rulings": [one]}) + "\n```", results)
+    assert got["O001"]["downgraded"] == "QUOTE_NOT_IN_RESULT"
+
+
+# F6 OBJECTION SQL DEDUPE
+
+
+def test_fixc_sql_dedupe_keys_on_the_exact_text(tmp_path: Path) -> None:
+    rd = hc.RunDir(tmp_path / "r")
+    a = "SELECT count(*) AS n FROM wx_quotes WHERE series = 'a  b'"
+    b = "SELECT count(*) AS n FROM wx_quotes WHERE series = 'a b'"
+    objs = [
+        {"spec": "S1", "kill": True, "confirming_query": a},
+        {"spec": "S1", "kill": True, "confirming_query": b},
+        {"spec": "S1", "kill": True, "confirming_query": f"  {b}\n"},
+    ]
+    sha = rd.write("red_team", "redteam/legs/Gemini.txt", _fence({"objections": objs}))
+    _, out, queries = hc._parse_legs(rd, {"Gemini": sha}, ["S1"])
+    assert sorted(queries.values()) == sorted([a, b])
+    assert out[0]["query_id"] != out[1]["query_id"] == out[2]["query_id"]
+
+
+# F7 SECRETS
+
+
+def test_fixc_live_panel_env_is_an_allowlist(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    secrets = {
+        "KALSHI_TEST_SECRET": "k", "ANTHROPIC_API_KEY": "a", "ALPACA_API_SECRET_KEY": "p",
+        "SLACK_BOT_TOKEN": "s", "DB_PASSWORD": "d", "OPENAI_API_KEY": "o",
+        "SIBYL_DASHBOARD_ADMIN_KEY": "x",
+    }  # fmt: skip
+    for k, v in {**secrets, "GEMINI_API_KEY": "g", "MOONSHOT_API_KEY": "m"}.items():
+        monkeypatch.setenv(k, v)
+    calls: list[dict[str, Any]] = []
+    hc.LivePanelRedTeam(
+        panel_dir=tmp_path, runner=_runner(_good_shim_stdout(), calls=calls)
+    ).consult(hc.ConsultRequest(question="q", context="c"))
+    env = calls[0].get("env")
+    assert isinstance(env, dict)
+    assert not set(secrets) & set(env)
+    assert env["GEMINI_API_KEY"] == "g" and env["MOONSHOT_API_KEY"] == "m"
+    assert env["PATH"] == __import__("os").environ["PATH"]
+    allowed = set(hc.PANEL_ENV_BASE) | set(hc.PANEL_KEY_NAMES)
+    assert set(env) <= allowed
+
+
+def test_fixc_panel_key_names_are_exactly_the_servers() -> None:
+    import ast
+
+    tree = ast.parse((hc.PANEL_DIR / "server.py").read_text(encoding="utf-8"))
+    names: tuple[str, ...] = ()
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == "_KEY_NAMES" for t in node.targets
+        ):
+            names = tuple(ast.literal_eval(node.value))
+    assert names and tuple(hc.PANEL_KEY_NAMES) == names
+    assert "ANTHROPIC_API_KEY" not in hc.PANEL_KEY_NAMES + hc.PANEL_ENV_BASE
+    assert "OPENAI_API_KEY" not in hc.PANEL_KEY_NAMES + hc.PANEL_ENV_BASE
+
+
+# F8 GRAVEYARD semantics
+
+
+def test_fixc_a_prose_void_spec_does_not_bury_its_fingerprint(tmp_path: Path) -> None:
+    res, _, _ = run(tmp_path)
+    gy = _graveyard_rows(res.run_dir)
+    uncited = gy["wx-uncited"]
+    assert uncited["stage"] == "spec_validate" and uncited["fingerprint"] is None
+    assert uncited["unburied_fingerprint"] == hs.spec_fingerprint(batch_specs()[2])
+    # the same trade with its citation fixed is not refused by the graveyard
+    fixed = dict(batch_specs()[2], mechanism="A quote survives 40 seconds (P001).")
+    assert hs.spec_fingerprint(fixed) == uncited["unburied_fingerprint"]
+    res2 = hc.run_cycle(
+        tmp_path / "packets" / WEEK / "weather",
+        tmp_path / "runs2" / "c2",
+        llm=hc.FakeHuntLLM(generate=generator_text([fixed])),
+        redteam=hc.FakeRedTeam({lab: EMPTY_LEG for lab in LABELS}),
+        generator_model="g",
+        adjudicator_model="a",
+        graveyard_extra=[res.run_dir / "graveyard.jsonl"],
+    )
+    val = json.loads((res2.run_dir / "generate" / "validation.json").read_text())
+    assert hs.refusals(val["specs"][0]["problems"]) == []
+    assert res2.summary["survivors"] == ["wx-uncited"]
+
+
+def test_fixc_a_dry_survivor_is_not_a_graveyard_row(tmp_path: Path) -> None:
+    res, _, _ = run(tmp_path)
+    gy = _graveyard_rows(res.run_dir)
+    assert "wx-survivor" not in gy
+    index = GraveyardIndex.load(SEED_PATH, [res.run_dir / "graveyard.jsonl"])
+    assert hs.spec_fingerprint(batch_specs()[0]) not in index.fingerprints
+    # specs killed on evidence ARE buried
+    assert gy["wx-killed"]["fingerprint"] == hs.spec_fingerprint(batch_specs()[4])
+    assert gy["wx-confirmed"]["fingerprint"] == hs.spec_fingerprint(batch_specs()[1])
+    assert hs.spec_fingerprint(batch_specs()[4]) in index.fingerprints
+    report = (res.run_dir / "report.md").read_text(encoding="utf-8")
+    assert "- G1 wx-survivor: dry_survivor" in report
+
+
+# F10 KILL_QUERY_SHAPE stays enforced (pinned by test_kill_decision_* and
+# test_cycle_kill_query_shape_and_sandbox_refusals_void_the_spec).
+
+
+# F11 LiveHuntLLM timeout
+
+
+def test_fixc_live_llm_scopes_the_cli_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+
+    seen: list[str | None] = []
+
+    class C(_Client):
+        def __init__(self, **kw: Any) -> None:
+            seen.append(os.environ.get("SIBYL_CLAUDE_CLI_TIMEOUT"))
+            super().__init__(**kw)
+
+        def create(self, **kw: Any) -> _Resp:
+            seen.append(os.environ.get("SIBYL_CLAUDE_CLI_TIMEOUT"))
+            return super().create(**kw)
+
+    assert hc.GENERATOR_TIMEOUT_S == 900.0
+    monkeypatch.setenv("SIBYL_CLAUDE_CLI_TIMEOUT", "120")
+    llm = hc.LiveHuntLLM(client_factory=C)
+    llm.generate(hc.LlmRequest("generator", "m", "s", "p"))
+    assert seen == ["900", "900"] and os.environ["SIBYL_CLAUDE_CLI_TIMEOUT"] == "120"
+    monkeypatch.delenv("SIBYL_CLAUDE_CLI_TIMEOUT")
+    seen.clear()
+
+    class Boom(C):
+        def create(self, **kw: Any) -> _Resp:
+            raise RuntimeError("cli died")
+
+    with pytest.raises(RuntimeError):
+        hc.LiveHuntLLM(client_factory=Boom).adjudicate(hc.LlmRequest("adjudicator", "m", "s", "p"))
+    assert seen == ["900"] and "SIBYL_CLAUDE_CLI_TIMEOUT" not in os.environ
+
+
+# ── fix_C sweep: each kills a mutant of the fixes that survived the first sweep ──
+
+
+def test_fixc_a_multiline_refusal_has_no_quotable_line() -> None:
+    # kills quotable-no-footer-check: only a render_result table (footer last) has rows
+    results = {"O001": "REFUSED SQL_ERROR: near x\nsecond line\nthird line\n"}
+    one = {"objection_id": "O001", "label": "CONFIRMED", "quoted_result_line": "second line"}
+    got = hc.check_rulings("```json\n" + json.dumps({"rulings": [one]}) + "\n```", results)
+    assert got["O001"]["downgraded"] == "QUOTE_NOT_IN_RESULT"
+
+
+def test_fixc_a_bad_kill_query_shape_does_not_bury_the_fingerprint(tmp_path: Path) -> None:
+    # kills bury-kq-any-reason: only KILLED_BY_KILL_QUERY buries at the kill_query stage
+    shape = spec("wx-survivor", logic="a", kill_query="SELECT count(*) AS n FROM wx_quotes")
+    res, _, _ = run(tmp_path, gen=generator_text([shape]))
+    row = _graveyard_rows(res.run_dir)["wx-survivor"]
+    assert (row["stage"], row["reason_code"]) == ("kill_query", "KILL_QUERY_SHAPE")
+    assert row["fingerprint"] is None and row["unburied_fingerprint"] == hs.spec_fingerprint(shape)
+    assert hc.buries_fingerprint("kill_query", "KILLED_BY_KILL_QUERY")
+    assert hc.buries_fingerprint("adjudicate", "DEPENDENCE")
+    for stage, reason in (
+        ("kill_query", "KILL_QUERY_SHAPE"), ("spec_validate", "KILLED_BY_KILL_QUERY"),
+        ("red_team", hc.PANEL_QUORUM_FAILED), ("spec_validate", "UNCITED_NUMBER"),
+    ):  # fmt: skip
+        assert not hc.buries_fingerprint(stage, reason)
+
+
+def test_fixc_an_unmanifested_derived_file_is_raw_tampered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # kills derive-rewrite: a planted file where a derived one goes is tampering, not data
+    original = hc.RunDir.write
+
+    def crashing(self: hc.RunDir, stage: str, rel: str, text: str) -> str:
+        if rel == "redteam/panel_raw.md":
+            raise KeyboardInterrupt("crash")
+        return original(self, stage, rel, text)
+
+    monkeypatch.setattr(hc.RunDir, "write", crashing)
+    with pytest.raises(KeyboardInterrupt):
+        run(tmp_path)
+    monkeypatch.setattr(hc.RunDir, "write", original)
+    run_dir = tmp_path / "runs" / "2026-W42-c1"
+    (run_dir / "redteam" / "panel_raw.md").write_text("planted", encoding="utf-8")
+    with pytest.raises(hc.AdjudicationRefused) as e:
+        run(tmp_path)
+    assert e.value.code == "RAW_TAMPERED"
+
+
+def test_fixc_a_consistently_edited_derived_file_and_manifest_is_raw_tampered(
+    tmp_path: Path,
+) -> None:
+    # kills derive-no-sha-check: the derivation from the recorded stdout is the oracle
+    run_dir = _crash_in_adjudicate(tmp_path)
+    raw = run_dir / "redteam" / "panel_raw.md"
+    raw.chmod(0o644)
+    raw.write_text("edited", encoding="utf-8")
+    man = run_dir / "manifest.jsonl"
+    rows = [json.loads(x) for x in man.read_text().splitlines()]
+    for r in rows:
+        if r["path"] == "redteam/panel_raw.md":
+            r["sha256"] = _sha("edited")
+    man.write_text("".join(json.dumps(r, sort_keys=True) + "\n" for r in rows), encoding="utf-8")
+    with pytest.raises(hc.AdjudicationRefused) as e:
+        run(tmp_path)
+    assert e.value.code == "RAW_TAMPERED"
+
+
+def test_fixc_a_nonzero_exit_with_a_well_formed_reply_still_fails(tmp_path: Path) -> None:
+    # kills nonzero-not-raised: the shim's exit 5 (every leg errored) carries legs too
+    stdout = json.dumps(
+        _shim_reply(error="ALL_LEGS_ERRORED", legs={lab: "[ERROR] x" for lab in LABELS})
+    )
+    rt = hc.LivePanelRedTeam(panel_dir=tmp_path, runner=_runner(stdout, rc=5))
+    with pytest.raises(hc.PanelError, match="exited 5"):
+        run(tmp_path, gen=_one_survivor(), redteam=rt)
+    assert not (tmp_path / "runs" / "2026-W42-c1" / "report.md").exists()
+
+
+# Re-check: run_cycle drives the batch validator and bounds the seen ranges by the packet
+
+
+def _empty_panel() -> hc.FakeRedTeam:
+    return hc.FakeRedTeam({lab: EMPTY_LEG for lab in LABELS})
+
+
+def test_cycle_refuses_the_second_spec_of_a_duplicate_fingerprint(tmp_path: Path) -> None:
+    first = spec("wx-survivor", logic="running max >= floor + 2")
+    twin = copy.deepcopy(first)
+    twin["name"] = "wx-survivor-twin"
+    assert hs.spec_fingerprint(twin) == hs.spec_fingerprint(first)
+    res, _, _ = run(tmp_path, gen=generator_text([first, twin]), redteam=_empty_panel())
+    v = json.loads((res.run_dir / "generate" / "validation.json").read_text())
+    assert [s["refused"] for s in v["specs"]] == [False, True]
+    assert v["specs"][1]["problems"][0].startswith("DUPLICATE_IN_BATCH:G1 ")
+    assert res.summary["survivors"] == ["wx-survivor"]
+
+
+def test_cycle_refuses_data_seen_after_the_packets_train_end(tmp_path: Path) -> None:
+    late = spec("wx-survivor", logic="running max >= floor + 2")
+    late["provenance"]["inspired_by_data_seen"] = [{"start": "2026-10-12", "end": "2026-10-12"}]
+    res, _, rt = run(tmp_path, gen=generator_text([late]), redteam=_empty_panel())
+    v = json.loads((res.run_dir / "generate" / "validation.json").read_text())
+    assert v["specs"][0]["refused"] is True
+    problems = v["specs"][0]["problems"]
+    assert any(p.startswith("SEEN_NOT_A_RANGE:item 0 2026-10-12..2026-10-12") for p in problems)
+    assert rt.calls == [] and res.summary["survivors"] == []
+
+
+def test_cycle_accepts_data_seen_up_to_the_train_end(tmp_path: Path) -> None:
+    edge = spec("wx-survivor", logic="running max >= floor + 2")
+    edge["provenance"]["inspired_by_data_seen"] = [{"start": "2026-10-01", "end": TE}]
+    res, _, _ = run(tmp_path, gen=generator_text([edge]), redteam=_empty_panel())
+    v = json.loads((res.run_dir / "generate" / "validation.json").read_text())
+    assert v["specs"][0]["problems"] == [] and res.summary["survivors"] == ["wx-survivor"]
+
+
+def test_panel_quorum_failure_is_retryable_and_never_buried(tmp_path: Path) -> None:  # T2a
+    rt = hc.FakeRedTeam({lab: f"[ERROR] {lab} raised: x" for lab in LABELS})
+    res, _, _ = run(tmp_path, gen=_one_survivor(), redteam=rt)
+    assert res.summary["panel_quorum_failed"] is True and res.summary["survivors"] == []
+    assert (res.run_dir / "graveyard.jsonl").read_text() == ""
+    # a retry in a new run dir is not refused by anything the outage left behind
+    retry, _, rt2 = run(tmp_path, gen=_one_survivor(), redteam=_empty_panel(), run_name="c2")
+    assert len(rt2.calls) == 1 and retry.summary["survivors"] == ["wx-survivor"]
+    assert retry.summary["panel_quorum_failed"] is False and retry.summary["retryable"] == []
+
+
+def test_panel_env_keeps_what_the_legs_need() -> None:  # T2b
+    # The codex (OpenAI) leg authenticates from HOME / CODEX_HOME; the six paid legs read
+    # their keys from this env, because server.py's walk-up .env is found only when the
+    # tool dir sits under a checkout that has one (a worktree has none).
+    src = {"HOME": "/h", "CODEX_HOME": "/h/.codex", "PATH": "/bin", "TMPDIR": "/t"}
+    src |= {k: "v" for k in hc.PANEL_KEY_NAMES}
+    env = hc.panel_env(src)
+    assert {"HOME", "CODEX_HOME", "PATH", "TMPDIR", *hc.PANEL_KEY_NAMES} <= set(env)
+    assert env["HOME"] == "/h" and env["CODEX_HOME"] == "/h/.codex"
