@@ -138,11 +138,16 @@ def main(argv: Sequence[str] | None = None, *, db: view.Db | None = None) -> int
         since=args.since,
         until=args.until,
     )
-    paths = view.write_view(v, args.out_dir)
+    scored: tuple[list[dict[str, Any]], dict[str, int]] | None = None
     if args.with_outcomes:
+        # Read and score the results BEFORE writing anything: a failed read must not leave
+        # fresh decisions beside an earlier run's outcomes.
         tickers = sorted({t for d in v.decisions for t in d["tickers"]})
         results = db.fetch_all_dicts(RESULTS_SQL, (tickers,)) if tickers else []
-        out, census = view.outcome_rows(results, tickers=tickers)
+        scored = view.outcome_rows(results, tickers=tickers)
+    paths = view.write_view(v, args.out_dir)
+    if scored is not None:
+        out, census = scored
         paths["outcomes"] = view._jsonl(args.out_dir / "outcomes.jsonl", out)
         (args.out_dir / "outcomes_census.json").write_text(
             json.dumps(census, sort_keys=True) + "\n"

@@ -9,6 +9,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 SPEC = importlib.util.spec_from_file_location(
     "build_nfl_props_view",
     Path(__file__).resolve().parents[3] / "scripts" / "hunt" / "build_nfl_props_view.py",
@@ -155,11 +157,43 @@ def test_a_stale_outcomes_file_refuses_an_outcome_blind_run(tmp_path):
     assert db.calls == []
 
 
+def test_a_failed_results_read_writes_no_view_files(tmp_path):
+    """Panel r1 F2: with --with-outcomes the results are read before anything is written, so
+    a failed read cannot leave fresh decisions beside an earlier run's outcomes."""
+    (tmp_path / "outcomes.jsonl").write_text('{"settled_side": "NO", "ticker": "OLD"}\n')
+
+    class _Boom(Exception):
+        pass
+
+    class _FailingDb(_Db):
+        def fetch_all_dicts(self, query: str, params: Any = None) -> list[dict[str, Any]]:
+            if query == mod.RESULTS_SQL:
+                self.calls.append((query, params))
+                raise _Boom("db timeout")
+            return super().fetch_all_dicts(query, params)
+
+    db = _FailingDb()
+    with pytest.raises(_Boom):
+        mod.main(
+            [
+                "--since",
+                "2026-10-15T00:00:00Z",
+                "--until",
+                "2026-10-22T00:00:00Z",
+                "--out-dir",
+                str(tmp_path),
+                "--with-outcomes",
+            ],
+            db=db,
+        )
+    assert any(q == mod.RESULTS_SQL for q, _ in db.calls)  # it got as far as the results
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["outcomes.jsonl"]
+    assert "OLD" in (tmp_path / "outcomes.jsonl").read_text()
+
+
 def test_the_files_load_in_the_hunt_harness(tmp_path):
     """The schema pin against e2's readers (scripts/hunt/run_spec.py, PR #2621). Skipped
     until that script is in the tree, then it fails the moment either side renames a field."""
-    import pytest
-
     run_spec = Path(__file__).resolve().parents[3] / "scripts" / "hunt" / "run_spec.py"
     if not run_spec.exists():
         pytest.skip("scripts/hunt/run_spec.py (the hunt harness, #2621) is not in this tree")

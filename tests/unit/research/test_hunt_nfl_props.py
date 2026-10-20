@@ -117,11 +117,20 @@ def test_two_players_in_one_event_are_two_ladders():
 # --- guard 2: Δ is the same read --------------------------------------------------------
 
 
-@pytest.mark.parametrize(("gap_s", "kept"), [(5, True), (6, False)])
-def test_a_ladder_whose_rungs_are_more_than_5_s_apart_is_excluded_and_counted(gap_s, kept):
+#: One microsecond, the finest step a timestamp carries: each bound is pinned at the exact
+#: instant from both sides, so a constant moved by any fraction of a second goes red.
+TICK = timedelta(microseconds=1)
+
+
+@pytest.mark.parametrize(
+    ("gap", "kept"),
+    [(timedelta(seconds=5), True), (timedelta(seconds=5) + TICK, False)],
+)
+def test_a_ladder_whose_rungs_are_more_than_5_s_apart_is_excluded_and_counted(gap, kept):
+    assert view.DELTA_LADDER_S == 5.0
     snaps = [
         _snap(_hour(22), strike=174.5),
-        _snap(_hour(22, 7, gap_s), strike=199.5),
+        _snap(_hour(22) + gap, strike=199.5),
         _snap(_hour(22), strike=174.5, player="WASJDANIELS5"),
     ]
     v = _build(snaps)
@@ -130,10 +139,14 @@ def test_a_ladder_whose_rungs_are_more_than_5_s_apart_is_excluded_and_counted(ga
     assert v.census["skew_gt_delta"] == (0 if kept else 1)
 
 
-@pytest.mark.parametrize(("gap_s", "kept"), [(10, True), (11, False)])
-def test_a_series_read_more_than_10_s_from_the_batch_is_excluded_and_counted(gap_s, kept):
+@pytest.mark.parametrize(
+    ("gap", "kept"),
+    [(timedelta(seconds=10), True), (timedelta(seconds=10) + TICK, False)],
+)
+def test_a_series_read_more_than_10_s_from_the_batch_is_excluded_and_counted(gap, kept):
+    assert view.DELTA_SERIES_S == 10.0
     snaps = _anchor_ladder() + _anchor_ladder(
-        _hour(22, 7, gap_s), series="KXNFLRECYDS", player="SFGKITTLE85"
+        _hour(22) + gap, series="KXNFLRECYDS", player="SFGKITTLE85"
     )
     v = _build(snaps)
     series = {r["series"] for r in v.decisions[0]["features"]["rungs"].values()}
@@ -172,6 +185,22 @@ def test_the_anchor_is_the_latest_batch_in_the_window():
     snaps = _anchor_ladder(_hour(21, 20)) + _anchor_ladder(_hour(22), bid=41)
     v = _build(snaps)
     assert v.decisions[0]["features_as_of"] == _hour(22).isoformat()
+
+
+def test_the_anchor_batch_is_the_latest_captured_at_not_the_latest_read():
+    """Panel r1 F3: the anchor batch is the newest captured_at with a read in the window. Here
+    the two orders disagree: the 21:00 bucket is read at 22:14 (the later read) and the 22:00
+    bucket at 22:07 (the later capture). The 22:00 bucket anchors."""
+    old = _anchor_ladder(_hour(22, 14), captured=_hour(21, 0), bid=11)
+    new = _anchor_ladder(_hour(22, 7), captured=_hour(22, 0), bid=22)
+    assert max(r["observed_at"] for r in old) > max(r["observed_at"] for r in new)
+    assert old[0]["captured_at"] < new[0]["captured_at"]
+    v = _build(old + new)
+    (d,) = v.decisions
+    assert d["features_as_of"] == _hour(22, 7).isoformat()
+    assert d["decision_ts"] == _hour(22, 7, 1).isoformat()
+    assert "by captured_at" in v.meta["anchor"]
+    assert "latest hourly batch (by ``captured_at``)" in " ".join((view.__doc__ or "").split())
 
 
 def test_the_anchor_reads_observed_at_not_captured_at():
@@ -297,6 +326,46 @@ def test_a_rung_with_no_later_pre_kickoff_quote_is_counted_no_next_snapshot():
     assert v.per_game[0]["no_next_snapshot"] == 1
 
 
+def _harness_fill(v: view.View, ticker: str, decision_ts: str) -> dict | None:
+    """#2621's ``hunt.next_snapshot`` (cf9177088): the first snapshot at or after
+    ``decision_ts``."""
+    dts = datetime.fromisoformat(decision_ts)
+    rows = sorted((s for s in v.snapshots if s["ticker"] == ticker), key=lambda s: s["observed_at"])
+    return next((s for s in rows if datetime.fromisoformat(s["observed_at"]) >= dts), None)
+
+
+def test_no_next_snapshot_counts_exactly_the_rungs_the_harness_cannot_fill():
+    """Panel r1 F1: the harness fills at the first snapshot at or after decision_ts (the
+    latest anchor read + 1 s), so a quote between a rung's own anchor read and decision_ts
+    is no fill. X is read at 18:07:00, Y at 18:07:08, so decision_ts is 18:07:09; an earlier
+    bucket's straggler for one X rung at 18:07:05 is after X's read but before decision_ts."""
+    snaps = [
+        _snap(_at(18, 7, 0), strike=1.5, player="X", game_key=LATE_KEY),
+        _snap(_at(18, 7, 0), strike=2.5, player="X", game_key=LATE_KEY),
+        _snap(_at(18, 7, 8), strike=1.5, player="Y", game_key=LATE_KEY),
+        _snap(_at(18, 7, 8), strike=2.5, player="Y", game_key=LATE_KEY),
+        _snap(_at(18, 7, 5), strike=1.5, player="X", game_key=LATE_KEY, captured=_at(17, 0)),
+    ]
+    v = _build(snaps, [LATE_GAME])
+    (d,) = v.decisions
+    assert d["decision_ts"] == _at(18, 7, 9).isoformat()
+    unfillable = [t for t in d["tickers"] if _harness_fill(v, t, d["decision_ts"]) is None]
+    assert len(unfillable) == 4
+    assert v.census["no_next_snapshot"] == len(unfillable)
+    assert v.per_game[0]["no_next_snapshot"] == 4
+
+
+def test_a_quote_at_exactly_decision_ts_is_a_fill():
+    """The harness's predicate is ``>=``: a quote stamped exactly decision_ts fills (here a
+    straggler of the earlier 21:00 bucket, so the anchor read stays 22:07:00)."""
+    snaps = _anchor_ladder() + _anchor_ladder(_hour(22, 7, 1), captured=_hour(21, 0))
+    v = _build(snaps)
+    (d,) = v.decisions
+    assert d["decision_ts"] == _hour(22, 7, 1).isoformat()
+    assert all(_harness_fill(v, t, d["decision_ts"]) is not None for t in d["tickers"])
+    assert v.census["no_next_snapshot"] == 0
+
+
 def test_the_export_carries_the_next_snapshot_after_the_decision():
     """The harness fills at the first snapshot at or after decision_ts."""
     snaps = _anchor_ladder() + _anchor_ladder(_hour(23))
@@ -306,16 +375,18 @@ def test_the_export_carries_the_next_snapshot_after_the_decision():
 
 
 def test_the_export_starts_120_s_before_the_earliest_anchor_read():
+    assert view.EXPORT_LEAD_S == 120.0
+    edge = _hour(22, 5, 0)  # exactly 120 s before the 22:07:00 anchor read
     snaps = (
         _anchor_ladder()
         # stragglers of the previous (21:00) batch, so the anchor read stays 22:07:00
-        + [_snap(_hour(22, 5, 0), strike=174.5, captured=_hour(21, 0))]  # 120 s before: kept
-        + [_snap(_hour(22, 4, 59), strike=174.5, captured=_hour(21, 0))]  # 121 s: dropped
+        + [_snap(edge, strike=174.5, captured=_hour(21, 0))]  # 120 s before: kept
+        + [_snap(edge - TICK, strike=174.5, captured=_hour(21, 0))]  # 120 s + 1 us: dropped
     )
     v = _build(snaps)
     stamps = {s["observed_at"] for s in v.snapshots}
-    assert _hour(22, 5, 0).isoformat() in stamps
-    assert _hour(22, 4, 59).isoformat() not in stamps
+    assert edge.isoformat() in stamps
+    assert (edge - TICK).isoformat() not in stamps
 
 
 # --- guard 5: a placeholder kickoff is refused ------------------------------------------
@@ -379,6 +450,27 @@ def test_every_view_declares_the_cadence_bias():
     assert "hourly" in meta["known_biases"][0]
 
 
+def test_every_meta_value_is_its_module_constant():
+    since, until = KICK - timedelta(days=1), KICK + timedelta(days=1)
+    meta = _build(_anchor_ladder(), since=since, until=until).meta
+    assert meta == {
+        "anchor": (
+            "latest hourly batch (by captured_at) with a read whose observed_at is in "
+            f"(kickoff - {view.ANCHOR_MAX_AGE_HOURS:g}h, kickoff - {view.ANCHOR_HOURS:g}h]"
+        ),
+        "delta_ladder_s": view.DELTA_LADDER_S,
+        "delta_series_s": view.DELTA_SERIES_S,
+        "export_lead_s": view.EXPORT_LEAD_S,
+        "census_lookback_hours": view.CENSUS_LOOKBACK_HOURS,
+        "placeholder_share": view.PLACEHOLDER_SHARE,
+        "series": list(SERIES),
+        "since": since.isoformat(),
+        "until": until.isoformat(),
+        "known_biases": list(view.KNOWN_BIASES),
+    }
+    assert "(kickoff - 3h, kickoff - 2h]" in meta["anchor"]
+
+
 # --- guard 8: the view emits no cluster statistic --------------------------------------
 
 
@@ -428,6 +520,22 @@ def test_an_unresolved_player_or_inactive_rung_is_excluded_and_counted():
     assert players == {"SFBPURDY13"}
     assert v.census["unresolved_player_ladders"] == 1
     assert v.census["rung_not_active"] == 1
+    exported = {s["ticker"] for s in v.snapshots}
+    assert exported and exported <= set(v.decisions[0]["tickers"])
+
+
+def test_one_unresolved_rung_excludes_its_whole_ladder_and_is_counted():
+    """A ladder is one player: a single rung with gsis_id NULL excludes every rung of it."""
+    mixed = [
+        _snap(_hour(22), strike=174.5, player="HALF", gsis_id=None),
+        _snap(_hour(22), strike=199.5, player="HALF"),
+    ]
+    v = _build(_anchor_ladder() + mixed)
+    rungs = v.decisions[0]["features"]["rungs"]
+    assert {r["player_key"] for r in rungs.values()} == {"SFBPURDY13"}
+    assert v.census["unresolved_player_ladders"] == 1
+    assert v.per_game[0]["unresolved_player_ladders"] == 1
+    assert not any("HALF" in s["ticker"] for s in v.snapshots)
 
 
 def test_a_game_key_with_no_game_is_counted_no_kickoff():
@@ -443,6 +551,7 @@ def test_only_regular_season_games_in_the_window_are_decided():
     )
     v = _build(snaps, [_game(), early], since=datetime(2026, 10, 15, tzinfo=UTC))
     assert [d["cluster"] for d in v.decisions] == [GAME_ID]
+    assert v.census["out_of_window_game_keys"] == 1
 
 
 def test_a_postseason_game_is_not_decided():

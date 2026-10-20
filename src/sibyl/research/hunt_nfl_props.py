@@ -23,14 +23,14 @@ Every guard is a counted outcome, never a silent drop (``View.census``, ``View.p
    is at most ``DELTA_SERIES_S`` older than its ``decision_ts`` minus 1 s. The capture
    stamps ``observed_at`` once per series response, so within-read skew is bounded by the
    fetch time, not measured.
-3. **Anchor age is bounded.** The anchor is the latest hourly batch with a read in
-   ``(kickoff - 3h, kickoff - 2h]``, by ``observed_at``, never ``captured_at``. A game
-   with none is ``no_anchor``; it never falls back to an older batch. A ladder of that
-   batch with any rung read outside the window is excluded
-   (``anchor_read_outside_window``).
+3. **Anchor age is bounded.** The anchor is the latest hourly batch (by ``captured_at``)
+   with a read whose ``observed_at`` is in ``(kickoff - 3h, kickoff - 2h]``: the window
+   is tested on ``observed_at``, never ``captured_at``. A game with none is
+   ``no_anchor``; it never falls back to an older batch. A ladder of that batch with any
+   rung read outside the window is excluded (``anchor_read_outside_window``).
 4. **Cut at kickoff.** Only quotes with ``observed_at < kickoff`` are exported
-   (``post_kickoff_rows``). A rung with no later pre-kickoff quote is
-   ``no_next_snapshot``.
+   (``post_kickoff_rows``). A rung with no pre-kickoff quote at or after ``decision_ts``
+   (the harness's fill predicate) is ``no_next_snapshot``.
 5. **Placeholder kickoffs** are refused (``placeholder_kickoff``); see
    ``PLACEHOLDER_SHARE``.
 6. **Capture completeness** per game: hourly batches present vs spanned, and batches short
@@ -186,8 +186,8 @@ def build_view(
     """The decisions, snapshots and census for REG games with kickoff in [since, until)."""
     v = View()
     v.meta = {
-        "anchor": f"latest batch with observed_at in (kickoff - {ANCHOR_MAX_AGE_HOURS:g}h, "
-        f"kickoff - {ANCHOR_HOURS:g}h]",
+        "anchor": "latest hourly batch (by captured_at) with a read whose observed_at is in "
+        f"(kickoff - {ANCHOR_MAX_AGE_HOURS:g}h, kickoff - {ANCHOR_HOURS:g}h]",
         "delta_ladder_s": DELTA_LADDER_S,
         "delta_series_s": DELTA_SERIES_S,
         "export_lead_s": EXPORT_LEAD_S,
@@ -289,12 +289,14 @@ def _game(
     if not rungs:
         return per
     seen = max(anchor_at.values())
+    # decision_ts, and the harness's fill predicate: its first snapshot at or after it.
+    fill_from = seen + timedelta(seconds=1)
     start = min(anchor_at.values()) - timedelta(seconds=EXPORT_LEAD_S)
     per["anchor_observed_at"] = _iso(seen)
     v.decisions.append(
         {
             "decision_id": f"{game_id}|T-2h",
-            "decision_ts": _iso(seen + timedelta(seconds=1)),
+            "decision_ts": _iso(fill_from),
             "cluster": game_id,
             "tickers": sorted(rungs),
             "features": {"rungs": rungs},
@@ -305,8 +307,8 @@ def _game(
         (r for r in pre if str(r["ticker"]) in rungs and r["observed_at"] >= start),
         key=lambda r: (str(r["ticker"]), r["observed_at"]),
     )
-    for t, at in anchor_at.items():
-        if not any(str(r["ticker"]) == t and r["observed_at"] > at for r in exported):
+    for t in anchor_at:
+        if not any(str(r["ticker"]) == t and r["observed_at"] >= fill_from for r in exported):
             _count(v, per, "no_next_snapshot")
     v.snapshots.extend(
         {
