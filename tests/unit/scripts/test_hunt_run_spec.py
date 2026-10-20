@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 
 from sibyl.research import hunt
-from tests.unit.research.test_hunt import FWD_CARD, _book, _Db, _spec
+from unit.research.test_hunt import FWD_CARD, _book, _Db, _spec
 
 REPO = Path(__file__).resolve().parents[3]
 SCRIPT = REPO / "scripts" / "hunt" / "run_spec.py"
@@ -93,7 +93,7 @@ def _write_slice(
 
 @pytest.fixture()
 def files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    from tests.unit.research.test_hunt import CARD, _spec
+    from unit.research.test_hunt import CARD, _spec
 
     (tmp_path / "rules.py").write_text(RULES)
     (tmp_path / "spec.json").write_text(json.dumps(_spec()))
