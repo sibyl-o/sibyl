@@ -239,13 +239,21 @@ How the cut works:
 - Clusters are taken in kickoff order; ties are broken by game_id.
 - The T-24h secondary read is cut to the primary read's clusters, plus its own census rows
   inside the span.
-- A game inside the cut with no eligible ladder keeps its skip rows in the census; one past
-  the cut's last cluster is excluded and counted. An unplaceable (`no_kickoff`) row is kept
-  and counted.
+- A game inside the cut with no eligible ladder keeps its skip rows in the census. The
+  rule for a game outside the cut differs by option:
+  - Under `--first-n-clusters`, a game that kicks off after the N-th cluster (ties broken
+    by game_id) is excluded and counted.
+  - Under `--through-week`, every game of weeks ≤ W keeps its census rows, including a
+    census-only game that kicks off after week W's last cluster. A game of a later week is
+    excluded and counted.
+- An unplaceable (`no_kickoff`) row is kept and counted under either option.
 - The cut is recorded in the payload (`cutoff`): the games, the last kickoff, and the count
   of rows outside the cut in each read.
-- The cut applies to the scored rows only. The runner's censuses (`snapshot_census`,
-  `anchor_census`, `crossed_rungs`, `scalar_void`) stay season-wide, and `cutoff` says so.
+- The cut applies to the scored rows only. Every runner census and extras key stays
+  season-wide, and `cutoff.census_scope` says so. For Kalshi these are `snapshot_census`,
+  `anchor_census`, `crossed_rungs`, `scalar_void`, `n_unresolved_rows` and
+  `n_nonbinary_rows`; for sportsbook they are `sportsbook_census`, `crossed_rungs` and
+  `scalar_void`.
 - The T-2h anchor is before kickoff, so no read inside the cut can see a later game.
 
 The first look's cut changes which clusters it reads and nothing else in §2-§4. The week-6

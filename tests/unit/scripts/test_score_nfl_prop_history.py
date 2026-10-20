@@ -1578,7 +1578,10 @@ def test_the_payload_says_its_runner_censuses_are_season_wide():
     rows = [_eligible(gk, gid) for gk, (gid, _) in kick.items()]
     _, _, meta = mod.cut_to_clusters(rows, [], kick, first_n=1)
     assert meta["census_scope"] == (
-        "snapshot_census, anchor_census, crossed_rungs and scalar_void are season-wide, not cut"
+        "every runner census and extras key is season-wide, not cut "
+        "(Kalshi: snapshot_census, anchor_census, crossed_rungs, scalar_void, "
+        "n_unresolved_rows, n_nonbinary_rows; "
+        "sportsbook: sportsbook_census, crossed_rungs, scalar_void)"
     )
 
 

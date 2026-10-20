@@ -817,13 +817,16 @@ def cut_to_clusters(
     A game is a cluster when it has an ELIGIBLE ladder in the primary read; eligibility
     needs a settled result to exist, never its value, so the cut reads no outcome. Ties in
     kickoff are broken by game_id. The secondary (T-24h) read is cut to the primary read's
-    games, so both anchors describe the same clusters. A game inside the cut with no
-    eligible ladder keeps its skip and no_market rows, so the skip census covers the same
-    span; a row whose game cannot be placed (no_kickoff) is kept and counted unplaceable.
+    clusters, plus its own census rows inside the span, so both anchors describe the same
+    clusters. A game inside the cut with no eligible ladder keeps its skip and no_market
+    rows, so the skip census covers the same span; a row whose game cannot be placed
+    (no_kickoff) is kept and counted unplaceable.
 
-    The cut applies to the scored rows only: the runner's censuses (``snapshot_census``,
-    ``anchor_census``, ``crossed_rungs``, ``scalar_void``) stay season-wide, and the cutoff
-    record says so."""
+    The cut applies to the scored rows only: every runner census and extras key stays
+    season-wide (Kalshi: ``snapshot_census``, ``anchor_census``, ``crossed_rungs``,
+    ``scalar_void``, ``n_unresolved_rows``, ``n_nonbinary_rows``; sportsbook:
+    ``sportsbook_census``, ``crossed_rungs``, ``scalar_void``), and the cutoff record says
+    so."""
     if first_n is None and through_week is None:
         return primary, secondary, None
     kickoff_of = {gid: ko for gid, ko in kick.values()}
@@ -868,7 +871,10 @@ def cut_to_clusters(
         "rows_outside_cutoff": len(primary) - len(kept),
         "unplaceable_rows": sum(1 for r in primary if game(r) is None),
         "census_scope": (
-            "snapshot_census, anchor_census, crossed_rungs and scalar_void are season-wide, not cut"
+            "every runner census and extras key is season-wide, not cut "
+            "(Kalshi: snapshot_census, anchor_census, crossed_rungs, scalar_void, "
+            "n_unresolved_rows, n_nonbinary_rows; "
+            "sportsbook: sportsbook_census, crossed_rungs, scalar_void)"
         ),
     }
     kept2 = [r for r in secondary if keep(r)]
@@ -1107,7 +1113,8 @@ def main() -> None:
     ap.add_argument("--out", default=None)
     ap.add_argument("--market-source", choices=("kalshi", "sportsbook"), default="kalshi")
     # Two separate looks (prereg §5, 2026-10-19), never one: both together would be an
-    # unregistered third read, and a non-positive N would slice the read from the end.
+    # unregistered third read. _positive_int rejects any N < 1 before a read starts, so 0
+    # reads nothing at all and a negative N cannot slice the read from the end.
     cut = ap.add_mutually_exclusive_group()
     cut.add_argument(
         "--first-n-clusters",
