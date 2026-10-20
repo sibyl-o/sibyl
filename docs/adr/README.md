@@ -38,8 +38,9 @@ Each ADR captures one significant, hard-to-reverse decision and the reasoning be
 | [029](029-civil-day-basis.md) | A civil day must name its calendar | 2026-09-07 | Accepted |
 | [030](030-claude-md-as-pointer-file.md) | `CLAUDE.md` is a pointer file; facts have one owner; a claim quotes its oracle or carries a tag | 2026-09-10 | Accepted (PR #2168) |
 | [031](031-assert-against-reality.md) | Assert against reality, not only against ourselves | 2026-09-17 | Accepted |
+| [032](032-hunt-error-budget.md) | The hunt's error budget: one α per domain-window, charged before the read | 2026-10-19 | Accepted (operator, 2026-10-19) |
 
-**Next free number: 032.** (014 was skipped — never assigned to a file.)
+**Next free number: 033.** (014 was skipped — never assigned to a file.)
 
 ## Numbering convention
 
@@ -56,3 +57,4 @@ Each ADR captures one significant, hard-to-reverse decision and the reasoning be
 - **Options / volatility posture:** 002 §1 (retire standalone options) → **017 (taxonomy: making/naked-long retired, overlays + relative-value gated)** → 018 (vol-strategy suite roadmap).
 - **OCaml/R quant substrate:** 007 (transport) + 008 (R service) + 009 (differential testing) → 010 (crypto pricing migration) + 012 (deep hedger).
 - **Money & registry truth:** 011 (registry → PG) + 013 (canonical paper ledger).
+- **Research honesty:** 021 (measurement-first) → 023 (falsification bar) → 031 (assert against reality) → **032 (the hunt's error budget: α per domain-window, charged before the read, undecidable specs refused at freeze)**.
