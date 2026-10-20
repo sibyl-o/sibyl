@@ -264,8 +264,8 @@ def load_audit_documents(audit_path: Path) -> list[Document]:
 def load_report_documents(reports_dir: Path) -> list[Document]:
     """Load each ``.md`` file under ``data/llm_reports`` as a Document.
 
-    The whole file body is embedded -- callers should keep these
-    reports under ~32 KB to fit comfortably in nomic's context.
+    The whole file body is indexed; ``RAGIndex.add_documents`` splits
+    it into chunks that fit nomic-embed-text's 2048-token window.
     """
     if not reports_dir.is_dir():
         logger.info("No LLM reports dir at %s -- skipping", reports_dir)
