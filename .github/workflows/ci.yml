@@ -427,32 +427,42 @@ jobs:
   # Postgres and makes no claim about it.)
   #
   # WHY A SEPARATE JOB AND NOT A `tz` DIMENSION ON THE `test` MATRIX.
-  # Runner cost, measured. The two `test` shards run 8-16 min each (median ~13,
-  # per the timeout comment above) on a pool of 8 self-hosted runners that share
-  # ONE NucBox WITH PRODUCTION, and that pool already has a documented
-  # contention tail — one run pinned at the old 25-minute cap on a docs-only
-  # PR. A `tz` dimension would make it 4 jobs and roughly double the heaviest
-  # thing in CI; the repo deliberately went the other way on 2026-05-20,
-  # collapsing 3 shards to 2 for exactly this headroom.
+  # Runner cost, measured. The `test` matrix is now 4 cells (domains plus
+  # non-domains-1..3), each 8-16 min (median ~13, per the timeout comment
+  # above), on a pool of 8 self-hosted runners that share ONE NucBox WITH
+  # PRODUCTION, and that pool already has a documented contention tail — one
+  # run pinned at the old 25-minute cap on a docs-only PR. A `tz` dimension
+  # would make it 8 jobs and double the heaviest thing in CI; one separate job
+  # is still far cheaper than 4 extra cells. (History: on 2026-05-20 the repo
+  # collapsed 3 shards to 2 for exactly this headroom; non-domains has since
+  # been re-split into 3.)
   #
-  # The cost of the shape actually chosen, from a REAL run of this job rather
-  # than from a local estimate — run 34696826667 on gmk-nucbox, 2026-09-12:
+  # HISTORY (2026-09-12), NOT CURRENT COST. The cost of the shape chosen, from
+  # a REAL run of this job rather than from a local estimate — run
+  # 34696826667 on gmk-nucbox, 2026-09-12, when the matrix had two shards. The
+  # selection has grown since; for today's cost see the timeout comment on the
+  # `tz-utc` job below (~12-16 min, #2631):
   #
   #   tz-utc                                   4m21s   (2980 tests, 229s of pytest)
   #   test (domains)                           7m10s
   #   test (non-domains)                      33m25s
   #   -> the two gating shards                40m35s
   #
-  # So this job costs ~4.4 runner-minutes, about a TENTH of the shards it sits
-  # beside. The `tz` matrix dimension it replaces would have cost another
-  # ~40m35s of the same box that runs production. Locally the same selection is
-  # 64s under TZ=UTC / 72s under TZ=America/New_York at -n 2 (2026-09-16).
+  # So on 2026-09-12 this job cost ~4.4 runner-minutes, about a TENTH of the
+  # shards it sat beside (history; no longer true, see above). The `tz` matrix
+  # dimension it replaces would have cost another ~40m35s of the same box that
+  # runs production. Locally the same selection was 64s under TZ=UTC / 72s
+  # under TZ=America/New_York at -n 2 (2026-09-16).
   #
-  # And it is ADVISORY, not required — `gh api .../branches/main/protection`
-  # lists six required contexts and `tz-utc` is not one of them (read again
-  # 2026-09-16, unchanged). A red here does not block a merge until an operator
-  # adds it; see docs/CI_GATES.md, which states that as an open operator action
-  # rather than letting the leg be mistaken for a gate.
+  # It is NOT a required context, but it BLOCKS in practice. `gh api
+  # .../branches/main/protection` lists 8 required contexts (lint, typecheck,
+  # config-validate, ocaml and the 4 `test` cells; read 2026-10-19) and
+  # `tz-utc` is not one of them. But scripts/safe-merge.sh blocks on every
+  # check that is not exactly "pass" except its advisory list, which is
+  # `integration` only, so a red or pending tz-utc blocks a safe-merge (#2631
+  # was exactly that). With the 35-min cap, a hung tz-utc now stalls
+  # safe-merge for up to 35 min, not 15. docs/CI_GATES.md records making it a
+  # required context as an open operator action.
   #
   # WHAT IT RUNS, AND WHY THAT IS NOT A HAND LIST.
   # `scripts/select_tz_sensitive_tests.py` greps tests/unit for the time-basis
@@ -532,25 +542,38 @@ jobs:
     # shrinking. Running the selector on origin/main trees gives 84 files on
     # 09-16 and 121 on 10-19, and 6026 tests.
     #
-    # MEASURED 2026-10-19 over the last 30 CI runs. 21 tz-utc jobs reached
-    # pytest and completed: 6 passed, 1 failed on a real test, and 14 were
-    # killed at the 15-min cap after 15.3-16.0 min. Of the last 12 such jobs,
-    # 1 passed. Parallel-pass (-n 2) times from 9 job logs were 452 / 706 /
-    # 711 / 711 / 744 / 763 / 793 / 839 / 862 s, median 744s (12.4 min). The
-    # 839s and 862s runs are jobs 118381050176 (main) and 118239410468. The
-    # serial pass only collects (`1 skipped, 6033 deselected`, 4-25s). End to
-    # end, the fastest success took 8.1 min (job 118331209329) and the slowest
-    # complete measurement took 16.0 min.
+    # MEASURED 2026-10-19 over the last 40 CI runs. 26 tz-utc jobs reached
+    # pytest and ended: 8 passed, 1 failed on a real test, and 17 were
+    # killed at the 15-min cap after 15.3-16.0 min. Parallel-pass (-n 2) times
+    # from the 11 job logs that printed one were 453 / 706 / 711 / 711 / 744 /
+    # 763 / 793 / 823 / 839 / 859 / 862 s; the median of the 11 that finished
+    # is 763s (12.7 min). The 839s and 862s runs are jobs 118381050176 (main)
+    # and 118239410468. The serial pass only collects (`1 skipped, 6033
+    # deselected`, 4-25s). End to end, the fastest success took 8.1 min (job
+    # 118331209329). In the slowest complete measurement (118239410468) the
+    # pytest step concluded success in 15.3 min and the job was cancelled at
+    # the cap at 16.0 min.
+    #
+    # THESE FIGURES ARE LOWER BOUNDS. 14 of the 25 parallel passes with a
+    # readable log were killed before they printed a result (cut off ~14.5 min
+    # in), so the numbers above describe only the faster subset, and the true
+    # median parallel pass is above ~14 min. This PR's own run (job
+    # 118406648748, cap 35), the first measured without the cap cutting it
+    # off, took 14.35 min end to end.
     #
     # 35 uses the same contention margin as `test`, whose 35 is ~2.2x its
     # slowest success (16 min) and ~4.4x its fastest (8 min). The figures here
     # are the same: 16.0 and 8.1 min. The tail is the contention the `test`
-    # comment describes (fastest 452s vs slowest 862s on an identical 6026-test
-    # selection is 1.9x). Workers stay at -n 2 to match `test`, because the
-    # runners share gmk's 16 cores with the live fleet. Like `test`, this is NOT
-    # a fix for slowness. If the median SUCCESSFUL job passes ~18 min, the
-    # problem has become growth rather than contention, and the answer is to
-    # shard the selection, not to bump this again. Track the median.
+    # comment describes (fastest 452s vs slowest 862s on a near-identical
+    # selection, 121 files and 6022-6026 passed, is 1.9x). Workers stay at -n 2
+    # to match `test`, because the runners share gmk's 16 cores with the live
+    # fleet. Like `test`, this is NOT a fix for slowness, and it still fails a
+    # genuine hang, just later. If the median SUCCESSFUL job passes ~18 min,
+    # the problem has become growth rather than contention, and the answer is
+    # to shard the selection, not to bump this again. That tripwire is NEAR:
+    # the end-to-end median is already ~14-15 min, and past successes are
+    # biased low because only runs under 15 min could succeed. The shard split
+    # is tracked in #2633. Track the median.
     timeout-minutes: 35
     env:
       # The entire point of the job: the one calendar this pool never runs.
