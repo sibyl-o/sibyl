@@ -260,3 +260,22 @@ The first look's cut changes which clusters it reads and nothing else in §2-§4
 look also changes how its checkpoint is reached (by calendar), which is the open question
 above. This entry is recorded before any paired read: on gmk, `reports/nfl_props/` held only
 the two 2026-08-30 reads (listed again 2026-10-19T18:09Z).
+
+**2026-10-20 (the week-6 look is the n = 50 checkpoint, ruled BEFORE the week-6 read):** the
+2026-10-19 "how the first look is cut" entry left one question open for the operator: does
+the week-6 read stand as §2's n = 50 checkpoint, or does n = 50 stay a separate
+`--first-n-clusters 50` read? The operator ruled on 2026-10-20 at 08:25 EDT, verbatim:
+"go on nfl yes week 6 counts". So:
+
+- The week-6 read, `scripts/score_nfl_prop_history.py --through-week 6`, **is** §2's n = 50
+  checkpoint. Its n is the count of clusters in weeks ≤ 6, as recorded in
+  `cutoff.n_clusters`, whether or not that count is exactly 50.
+- There is no separate `--first-n-clusters 50` read.
+- The first look stays `--first-n-clusters 19`, and the n = 100 checkpoint is not changed by
+  this ruling.
+
+This resolves a checkpoint's cut and nothing else in §2-§4. The ruling was given before
+any 2026 regular-season paired read: on gmk, `reports/nfl_props/` held only the two
+2026-08-30 reads (listed 2026-10-20T12:29Z). The first-19 read then ran at
+2026-10-20T16:26Z, before this entry was filed. Its rules are unchanged by this ruling. The
+week-6 read has not run.
