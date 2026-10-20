@@ -1339,3 +1339,272 @@ def test_fmt_ev_renders_none_as_unmeasured_and_floats_with_cents():
     assert mod._fmt_ev(None) == "unmeasured"
     assert mod._fmt_ev(-3.2) == "-3.20¢"
     assert mod._fmt_ev(0.0) == "0.00¢"
+
+
+# --- the first-N / through-week cutoff (prereg §5, 2026-10-19: "First 19, then week 6") ---
+
+_KICK0 = datetime(2026, 9, 13, 17, 0, tzinfo=UTC)
+
+
+def _cut_game(i: int, *, week: int | None = None) -> tuple[str, str]:
+    wk = week if week is not None else 1 + i // 16
+    return f"2026_{wk:02d}_A{i:02d}_H{i:02d}", f"2026-K{i:02d}"
+
+
+def _cut_kick(n: int, **over: float) -> dict[str, tuple[str, datetime]]:
+    kick = {}
+    for i in range(n):
+        gid, gk = _cut_game(i)
+        kick[gk] = (gid, _KICK0 + timedelta(hours=float(over.get(gid, i))))
+    return kick
+
+
+def _eligible(gk: str, gid: str, *, mtb: float = 0.20) -> dict:
+    return {
+        "game_key": gk,
+        "gsis_id": "00-0000001",
+        "stat": "passing_yards",
+        "game_id": gid,
+        "eligible": True,
+        "market_mtb": mtb,
+        "empirical_player_mtb": mtb + 0.01,
+        "market_crps": 1.0,
+        "empirical_player_crps": 1.0,
+        "exec_ev_cents": None,
+    }
+
+
+def test_first_n_keeps_the_first_n_eligible_games_by_kickoff():
+    kick = _cut_kick(25)
+    rows = [_eligible(gk, gid) for gk, (gid, _) in kick.items()]
+    kept, _, meta = mod.cut_to_clusters(rows, [], kick, first_n=19)
+    assert mod.summarise(kept)["n_games"] == 19
+    want = sorted(kick.values(), key=lambda v: (v[1], v[0]))[:19]
+    assert {r["game_id"] for r in kept} == {gid for gid, _ in want}
+    assert meta["first_n_clusters"] == 19
+    assert meta["n_clusters"] == 19
+    assert meta["last_kickoff"] == want[-1][1].isoformat()
+    assert meta["rows_outside_cutoff"] == 6
+
+
+def test_a_kickoff_tie_at_the_cut_is_broken_by_game_id():
+    kick = _cut_kick(3)
+    (g0, _), (g1, _), (g2, _) = kick.values()
+    kick = {gk: (gid, _KICK0) for gk, (gid, _) in kick.items()}  # all three at one kickoff
+    rows = [_eligible(gk, gid) for gk, (gid, _) in kick.items()]
+    kept, _, _ = mod.cut_to_clusters(rows, [], kick, first_n=2)
+    assert {r["game_id"] for r in kept} == set(sorted([g0, g1, g2])[:2])
+
+
+def test_a_game_with_no_eligible_ladder_inside_the_cut_stays_in_the_census():
+    """Its skip and no_market rows are census, not clusters: they stay in the read so the
+    skip counts describe the same span, and they never count toward N."""
+    kick = _cut_kick(4)
+    (gk0, (g0, _)), (gk1, (g1, _)), (gk2, (g2, _)), (gk3, (g3, _)) = kick.items()
+    rows = [
+        _eligible(gk0, g0),
+        {"game_key": gk1, "gsis_id": "x", "stat": "passing_yards", "skip": "no_box_score"},
+        {**_eligible(gk1, g1), "eligible": False},
+        _eligible(gk2, g2),
+        _eligible(gk3, g3),
+    ]
+    kept, _, meta = mod.cut_to_clusters(rows, [], kick, first_n=2)
+    s = mod.summarise(kept)
+    assert s["n_games"] == 2
+    assert s["skips"] == {"no_box_score": 1, "no_market": 1}
+    assert meta["rows_outside_cutoff"] == 1  # only g3's row
+
+
+def test_the_last_chosen_games_census_rows_are_inside_the_cut():
+    """A skipped ladder of the N-th game itself is in the span (the edge is inclusive)."""
+    kick = _cut_kick(3)
+    (gk0, (g0, _)), (gk1, (g1, _)), (gk2, (g2, _)) = kick.items()
+    rows = [
+        _eligible(gk0, g0),
+        _eligible(gk1, g1),
+        {**_eligible(gk1, g1), "eligible": False},  # the 2nd (last chosen) game's no_market
+        _eligible(gk2, g2),
+    ]
+    kept, _, meta = mod.cut_to_clusters(rows, [], kick, first_n=2)
+    assert mod.summarise(kept)["skips"] == {"no_market": 1}
+    assert meta["rows_outside_cutoff"] == 1
+
+
+def test_the_week_cut_keeps_census_rows_inside_its_weeks_only():
+    kick = _cut_kick(40)
+    items = list(kick.items())
+    rows = [_eligible(gk, gid) for gk, (gid, _) in items]
+    rows.append(
+        {"game_key": items[20][0], "gsis_id": "x", "stat": "passing_yards", "skip": "no_box_score"}
+    )  # week 2
+    rows.append(
+        {"game_key": items[35][0], "gsis_id": "x", "stat": "passing_yards", "skip": "no_box_score"}
+    )  # week 3
+    kept, _, _ = mod.cut_to_clusters(rows, [], kick, through_week=2)
+    assert mod.summarise(kept)["skips"] == {"no_box_score": 1}
+
+
+def test_an_unplaceable_row_is_kept_and_counted():
+    """A no_kickoff row has no game and no kickoff: it cannot be placed in kickoff order, so
+    it stays in the skip census, counted as unplaceable."""
+    kick = _cut_kick(2)
+    rows = [_eligible(gk, gid) for gk, (gid, _) in kick.items()]
+    rows.append(
+        {"game_key": "2026-NOPE", "gsis_id": "x", "stat": "passing_yards", "skip": "no_kickoff"}
+    )
+    kept, _, meta = mod.cut_to_clusters(rows, [], kick, first_n=1)
+    assert mod.summarise(kept)["skips"] == {"no_kickoff": 1}
+    assert meta["unplaceable_rows"] == 1
+
+
+def test_through_week_keeps_games_up_to_and_including_that_week():
+    kick = _cut_kick(40)  # weeks 1, 2, 3 (16 games each, 8 in week 3)
+    rows = [_eligible(gk, gid) for gk, (gid, _) in kick.items()]
+    kept, _, meta = mod.cut_to_clusters(rows, [], kick, through_week=2)
+    assert mod.summarise(kept)["n_games"] == 32
+    assert meta["through_week"] == 2
+
+
+def test_the_secondary_read_is_cut_to_the_primary_reads_games():
+    kick = _cut_kick(5)
+    items = list(kick.items())
+    primary = [_eligible(gk, gid) for gk, (gid, _) in items[1:]]  # game 0 not eligible at T-2h
+    secondary = [_eligible(gk, gid) for gk, (gid, _) in items]  # but it is at T-24h
+    kept, kept2, _ = mod.cut_to_clusters(primary, secondary, kick, first_n=2)
+    assert {r["game_id"] for r in kept2} == {r["game_id"] for r in kept}
+    assert items[0][1][0] not in {r["game_id"] for r in kept2}
+
+
+def test_the_cut_never_reads_an_outcome_value():
+    """Selection uses eligibility and kickoff only; the scores (outcome-derived) can move
+    freely without moving the cut."""
+    kick = _cut_kick(10)
+    a = [_eligible(gk, gid, mtb=0.10) for gk, (gid, _) in kick.items()]
+    b = [_eligible(gk, gid, mtb=0.90 - 0.07 * i) for i, (gk, (gid, _)) in enumerate(kick.items())]
+    pick = lambda rows: {r["game_id"] for r in mod.cut_to_clusters(rows, [], kick, first_n=4)[0]}  # noqa: E731
+    assert pick(a) == pick(b)
+
+
+def test_no_cutoff_leaves_the_read_untouched():
+    kick = _cut_kick(5)
+    rows = [_eligible(gk, gid) for gk, (gid, _) in kick.items()]
+    kept, kept2, meta = mod.cut_to_clusters(rows, rows, kick)
+    assert kept == rows and kept2 == rows
+    assert meta is None
+
+
+def test_main_records_the_cutoff_in_the_payload(monkeypatch, tmp_path):
+    out = tmp_path / "paired_read.json"
+    monkeypatch.setattr(mod.SibylDatabase, "from_env", staticmethod(lambda *a, **k: _EmptyDb()))
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "score_nfl_prop_history.py",
+            "--out",
+            str(out),
+            "--label",
+            "first19",
+            "--first-n-clusters",
+            "19",
+        ],
+    )
+    with pytest.raises(SystemExit):
+        mod.main()
+    payload = json.loads(out.read_text(), parse_constant=_no_constants)
+    assert payload["cutoff"]["first_n_clusters"] == 19
+    assert payload["cutoff"]["n_clusters"] == 0
+
+
+def test_main_without_a_cutoff_records_none(monkeypatch, tmp_path):
+    out = tmp_path / "paired_read.json"
+    monkeypatch.setattr(mod.SibylDatabase, "from_env", staticmethod(lambda *a, **k: _EmptyDb()))
+    monkeypatch.setattr(sys, "argv", ["score_nfl_prop_history.py", "--out", str(out)])
+    with pytest.raises(SystemExit):
+        mod.main()
+    assert json.loads(out.read_text(), parse_constant=_no_constants)["cutoff"] is None
+
+
+def test_first_n_follows_kickoff_order_not_game_id_order():
+    """Real ids sort by week and team letters, not by kickoff: the lexically first game
+    here kicks off last, so the first 2 by kickoff are games 1 and 2."""
+    gid0 = _cut_game(0)[0]
+    kick = _cut_kick(3, **{gid0: 30})
+    rows = [_eligible(gk, gid) for gk, (gid, _) in kick.items()]
+    kept, _, meta = mod.cut_to_clusters(rows, [], kick, first_n=2)
+    assert gid0 not in {r["game_id"] for r in kept}
+    assert meta["games"] == [_cut_game(1)[0], _cut_game(2)[0]]
+
+
+def test_a_census_only_game_after_the_edge_is_excluded_and_counted():
+    kick = _cut_kick(4)
+    (gk0, (g0, _)), (gk1, (g1, _)), (gk2, (g2, _)), (gk3, (g3, _)) = kick.items()
+    rows = [
+        _eligible(gk0, g0),
+        _eligible(gk1, g1),
+        {"game_key": gk2, "gsis_id": "x", "stat": "passing_yards", "skip": "no_box_score"},
+        _eligible(gk3, g3),
+    ]
+    kept, _, meta = mod.cut_to_clusters(rows, [], kick, first_n=2)
+    assert mod.summarise(kept)["skips"] == {}
+    assert meta["rows_outside_cutoff"] == 2  # g2's skip row and g3's ladder
+
+
+def test_the_secondary_census_rows_follow_the_span():
+    kick = _cut_kick(3)
+    (gk0, (g0, _)), (gk1, (g1, _)), (gk2, (g2, _)) = kick.items()
+    primary = [_eligible(gk0, g0), _eligible(gk1, g1), _eligible(gk2, g2)]
+    skip = {"gsis_id": "x", "stat": "passing_yards", "skip": "no_anchor"}
+    secondary = [{**skip, "game_key": gk1}, {**skip, "game_key": gk2}]
+    _, kept2, meta = mod.cut_to_clusters(primary, secondary, kick, first_n=2)
+    assert [r["game_key"] for r in kept2] == [gk1]
+    assert meta["secondary_rows_outside_cutoff"] == 1
+
+
+def test_the_week_cut_keeps_a_census_only_game_at_the_end_of_its_last_week():
+    kick = _cut_kick(32)  # weeks 1 and 2, 16 games each
+    items = list(kick.items())
+    rows = [_eligible(gk, gid) for gk, (gid, _) in items[:31]]
+    last_gk = items[31][0]  # week 2's last game: census only, no later eligible game
+    rows.append(
+        {"game_key": last_gk, "gsis_id": "x", "stat": "passing_yards", "skip": "no_box_score"}
+    )
+    kept, _, _ = mod.cut_to_clusters(rows, [], kick, through_week=2)
+    assert mod.summarise(kept)["skips"] == {"no_box_score": 1}
+
+
+def test_the_payload_says_its_runner_censuses_are_season_wide():
+    kick = _cut_kick(2)
+    rows = [_eligible(gk, gid) for gk, (gid, _) in kick.items()]
+    _, _, meta = mod.cut_to_clusters(rows, [], kick, first_n=1)
+    assert meta["census_scope"] == (
+        "every runner census and extras key is season-wide, not cut "
+        "(Kalshi: snapshot_census, anchor_census, crossed_rungs, scalar_void, "
+        "n_unresolved_rows, n_nonbinary_rows; "
+        "sportsbook: sportsbook_census, crossed_rungs, scalar_void)"
+    )
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["--first-n-clusters", "0"],
+        ["--first-n-clusters", "-1"],
+        ["--first-n-clusters", "x"],
+        ["--through-week", "0"],
+        ["--first-n-clusters", "19", "--through-week", "6"],
+    ],
+    ids=["n=0", "n=-1", "n=x", "week=0", "both"],
+)
+def test_an_invalid_cut_exits_2_before_reading(monkeypatch, tmp_path, extra):
+    calls = []
+    monkeypatch.setattr(
+        mod.SibylDatabase, "from_env", staticmethod(lambda *a, **k: calls.append(1))
+    )
+    monkeypatch.setattr(
+        sys, "argv", ["score_nfl_prop_history.py", "--out", str(tmp_path / "x.json"), *extra]
+    )
+    with pytest.raises(SystemExit) as exc:
+        mod.main()
+    assert exc.value.code == 2
+    assert calls == []
