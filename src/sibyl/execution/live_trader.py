@@ -31,6 +31,7 @@ Usage:
 from __future__ import annotations
 
 import asyncio
+import collections
 import functools
 import json
 import logging
@@ -456,6 +457,79 @@ def _wx_split_at_cutoff(
         else:
             kept.append(cid)
     return kept, refused, cutoff
+
+
+#: A gap-filled leg keeps its pass's frozen ``predicted_at`` but takes the quote read on the
+#: poll that fills it, which can be hours later. A quote observed more than this long after
+#: the pass's ``predicted_at`` is not written (#2437 follow-up), so a written quote is at
+#: most 300 s after its predicted_at. (A naive quote time cannot be placed: the cutoff
+#: split refuses it before the cutoff, and the scorer drops a pass at or after it.) The
+#: bound is the builder's own ``_MAX_QUOTE_AGE_S`` ("was the market there at this
+#: predicted_at"), pinned equal by a test; the builder is imported lazily, so the value is
+#: repeated here.
+_WX_MAX_QUOTE_AFTER_S = 300.0
+#: Recordable touches remembered per leg, newest last: 128 polls is about 11.5 h at the
+#: ~5.4 min poll, past the 6.1 h maximum lag measured on gmk. Process-local, like the
+#: snapshot memory: a restart forgets it, and a restart also ends gap-filling. So after a
+#: restart a late leg with no recordable touch since then is skipped, not substituted:
+#: variant B1's cost, measured at 0.001-0.005 per round.
+_WX_TOUCH_MEMORY = 128
+
+
+def _wx_latest_touch(seen: Iterable[Any], at: datetime) -> Any:
+    """The newest remembered touch observed at or before ``at`` (``seen`` is oldest
+    first), or None."""
+    for q in reversed(list(seen)):
+        if q.observed_at <= at:
+            return q
+    return None
+
+
+def _wx_resolve_late_quotes(
+    contract_ids: list[str],
+    predicted_at: datetime,
+    quote_for: Callable[[str], Any],
+    prior_touch: Callable[[str, datetime], Any],
+) -> tuple[list[str], dict[str, Any], list[str], int]:
+    """``(kept, substitutes, skipped, on_time)`` for one event's legs bound for a pass.
+
+    A leg whose quote was observed more than ``_WX_MAX_QUOTE_AFTER_S`` after the pass's
+    ``predicted_at`` takes, instead, that leg's latest remembered touch observed AT OR
+    BEFORE ``predicted_at`` (``prior_touch``): stale, not later than the pass. Measured on
+    v3's scored rounds (variant B3 of the late-quote impact study) the substitution moves
+    every θ's paired lower bound by at most 0.00022 and flips nothing, where dropping the
+    leg moved them by 0.001-0.005. With no such touch the leg is ``skipped``. A kept leg's
+    own quote is at most ``_WX_MAX_QUOTE_AFTER_S`` (300 s) after ``predicted_at``, not
+    necessarily at or before it. A leg with no quote at all is
+    kept: the builder counts it ``no_quote`` and it retries. A leg whose quote time is not
+    tz-aware cannot be placed against ``predicted_at`` and is kept as before this check (the
+    cutoff split refuses it before the cutoff; the scorer drops a pass at or after it); it
+    is not counted on time. ``on_time`` counts legs whose own aware quote is inside the
+    bound. The touch memory behind ``prior_touch`` is process-local, so after a restart a
+    late leg with no recordable touch since then is skipped: variant B1's cost, measured at
+    0.001-0.005 per round. Runs after ``_wx_split_at_cutoff``."""
+    bound = timedelta(seconds=_WX_MAX_QUOTE_AFTER_S)
+    kept: list[str] = []
+    substitutes: dict[str, Any] = {}
+    skipped: list[str] = []
+    on_time = 0
+    for cid in contract_ids:
+        quote = quote_for(cid)
+        if (
+            quote is None
+            or not _wx_aware(quote.observed_at)
+            or quote.observed_at - predicted_at <= bound
+        ):
+            kept.append(cid)
+            on_time += quote is not None and _wx_aware(quote.observed_at)
+            continue
+        prior = prior_touch(cid, predicted_at)
+        if prior is None:
+            skipped.append(cid)
+        else:
+            kept.append(cid)
+            substitutes[cid] = prior
+    return kept, substitutes, skipped, on_time
 
 
 def _ledger_quote_fields(signal: Any) -> tuple[int | None, int | None, datetime | None]:
@@ -7313,6 +7387,7 @@ class LiveTrader:
         from sibyl.domains.weather.baseline_observations import (
             ObservedQuote,
             build_observation_signals,
+            is_recordable_touch,
         )
         from sibyl.domains.weather.parser import WeatherContractParser
 
@@ -7411,10 +7486,27 @@ class LiveTrader:
         # two reads would reach the row the rule passed.
         quotes: dict[str, ObservedQuote | None] = {}
 
+        # Every recordable touch read is remembered per leg, so a late gap-fill can take
+        # the leg's latest touch from at or before its pass instead (_wx_resolve_late_quotes).
+        touches: dict[str, collections.deque[ObservedQuote]] | None = getattr(
+            self, "_weather_touches", None
+        )
+        if touches is None:
+            touches = {}
+            self._weather_touches = touches
+
         def _quote_once(cid: str) -> ObservedQuote | None:
             if cid not in quotes:
-                quotes[cid] = _quote_for(cid)
+                quotes[cid] = q = _quote_for(cid)
+                if q is not None and _wx_aware(q.observed_at) and is_recordable_touch(q):
+                    seen = touches.setdefault(cid, collections.deque(maxlen=_WX_TOUCH_MEMORY))
+                    if not seen or seen[-1].observed_at < q.observed_at:
+                        seen.append(q)
             return quotes[cid]
+
+        def _prior_touch(cid: str, at: datetime) -> ObservedQuote | None:
+            found: ObservedQuote | None = _wx_latest_touch(touches.get(cid, ()), at)
+            return found
 
         now = _wx_baseline_now()
         signals: list[Signal] = []
@@ -7423,8 +7515,15 @@ class LiveTrader:
         #: events with at least one landed leg (a pass that writes nothing has
         #: no snapshot to freeze, and its predicted_at would be a lie).
         minted: dict[_WxEventKey, tuple[tuple[float, float], str, datetime]] = {}
-        refused = failed = 0
+        refused = failed = substituted = no_prior = on_time = 0
         n_pending = sum(len(cids) for cids in pending.values())
+        #: contract -> the touch it takes instead of a late quote (this pass only).
+        pass_subs: dict[str, ObservedQuote] = {}
+
+        def _quote_for_pass(cid: str) -> ObservedQuote | None:
+            sub = pass_subs.get(cid)
+            return sub if sub is not None else _quote_once(cid)
+
         for group, cids in pending.items():
             if group is None:
                 snapshot_key, predicted_at = "unscored", now
@@ -7469,11 +7568,47 @@ class LiveTrader:
                         predicted_at.isoformat(),
                         ", ".join(late),
                     )
+                cids, subs, skipped, timely = _wx_resolve_late_quotes(
+                    cids, predicted_at, _quote_once, _prior_touch
+                )
+                on_time += timely
+                if skipped:
+                    # No touch at or before the pass exists, and a later poll can only bring
+                    # a later quote: final for this forecast, marked observed, logged once.
+                    for cid in skipped:
+                        observed[cid] = fid
+                    no_prior += len(skipped)
+                    logger.warning(
+                        "weather baseline: gen=%s skipped %s leg(s) quoted more than %.0fs "
+                        "after their pass's predicted_at with no earlier touch for %s "
+                        "(predicted_at %s): %s",
+                        generation,
+                        len(skipped),
+                        _WX_MAX_QUOTE_AFTER_S,
+                        group,
+                        predicted_at.isoformat(),
+                        ", ".join(skipped),
+                    )
+                if subs:
+                    substituted += len(subs)
+                    logger.info(
+                        "weather baseline: gen=%s %s late leg(s) for %s take their latest touch "
+                        "at or before predicted_at %s: %s",
+                        generation,
+                        len(subs),
+                        group,
+                        predicted_at.isoformat(),
+                        ", ".join(
+                            f"{cid} (observed {q.observed_at.isoformat()})"
+                            for cid, q in subs.items()
+                        ),
+                    )
+                pass_subs.update(subs)
                 minted[group] = (fid, snapshot_key, predicted_at)
             built, part = build_observation_signals(
                 contract_ids=cids,
                 probability_for=_probability_for,
-                quote_for=_quote_once,
+                quote_for=_quote_for_pass,
                 now=predicted_at,
                 snapshot_key=snapshot_key,
                 # prob_convention (migration 071): THIS caller attests. `_probability_for`
@@ -7483,6 +7618,11 @@ class LiveTrader:
                 # so the model's own attestation cannot reach them.
                 prob_convention_basis=WEATHER_BASELINE_BASIS,
             )
+            for sig in built:
+                if sig.contract_id in pass_subs:
+                    # Not persisted (the ledger keeps no metadata column); the row's own
+                    # quote_observed_at, never predicted_at, carries the substitute's age.
+                    sig.metadata["quote_substituted"] = True
             signals.extend(built)
             for name, count in part.items():
                 funnel[name] = funnel.get(name, 0) + count
@@ -7510,7 +7650,8 @@ class LiveTrader:
             "weather baseline observations: gen=%s scanned=%s written=%s built=%s "
             "unchanged=%s "
             "no_probability=%s no_quote=%s one_sided=%s crossed=%s stale=%s unparseable=%s "
-            "refused_after_cutoff=%s cutoff_check_failed=%s",
+            "refused_after_cutoff=%s late_quote_substituted=%s late_quote_no_prior=%s "
+            "quote_on_time=%s cutoff_check_failed=%s",
             generation,
             funnel.get("scanned", 0),
             written,
@@ -7523,6 +7664,9 @@ class LiveTrader:
             funnel.get("stale_quote", 0),
             funnel.get("unparseable", 0),
             refused,
+            substituted,
+            no_prior,
+            on_time,
             failed,
         )
 
@@ -7540,10 +7684,11 @@ class LiveTrader:
             )
             return
         if written == 0:
-            if refused == n_pending:
-                # Every moved leg was refused at the cutoff, warned above and marked
-                # observed, so "next pass retries" would be false. A failed cutoff
-                # check is not a refusal: those legs do retry, and this still warns.
+            if refused + no_prior == n_pending:
+                # Every moved leg was refused at the cutoff or skipped with no earlier touch,
+                # warned above and marked observed, so "next pass retries" would be false.
+                # A failed cutoff check is not a refusal: those legs do retry, and this
+                # still warns.
                 return
             logger.warning(
                 "weather baseline: gen=%s produced NO observations from %s scanned "
