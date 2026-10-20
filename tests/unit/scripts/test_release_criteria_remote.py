@@ -1129,11 +1129,14 @@ def _wait_for(path: Path, proc: subprocess.Popen) -> int:
 
 
 def _release_all(tmp_path: Path, domains: list[str], proc: subprocess.Popen) -> None:
-    """Free every held stub and reap ``proc``, so a failing test leaves no process tree."""
+    """Free every held stub, then SIGKILL ``proc``'s whole process group (it is started
+    with ``start_new_session``) and reap it, so a failing test leaves no process tree."""
+    import signal
+
     for d in domains:
         (tmp_path / f"release-{d}").touch()
     if proc.poll() is None:
-        proc.kill()
+        os.killpg(proc.pid, signal.SIGKILL)
         proc.wait(timeout=10)
 
 
@@ -1182,7 +1185,7 @@ def test_a_signalled_probe_fails_every_unreported_domain_through_check_r1(
     proc = subprocess.Popen(
         ["bash", "-c", 'source "$0" --v11 --remote local\n' + snippet, str(_SCRIPT)],
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        text=True, cwd=str(_REPO), env=_env(_bin(tmp_path, ssh_rc=0)),
+        text=True, cwd=str(_REPO), env=_env(_bin(tmp_path, ssh_rc=0)), start_new_session=True,
     )  # fmt: skip
     try:
         shell = _probe_shell(_wait_for(tmp_path / f"started-{during}", proc))
@@ -1227,7 +1230,7 @@ def test_a_signalled_probe_prints_its_fail_lines_and_exits_with_the_signals_code
     proc = subprocess.Popen(
         ["bash", str(probe), "r1-coverage", str(repo), "720", "weather", "crypto"],
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        text=True, env={**os.environ, "TMPDIR": str(scratch)},
+        text=True, env={**os.environ, "TMPDIR": str(scratch)}, start_new_session=True,
     )  # fmt: skip
     try:
         _wait_for(tmp_path / "started-weather", proc)
