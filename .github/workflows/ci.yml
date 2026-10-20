@@ -525,12 +525,33 @@ jobs:
     runs-on: self-hosted
     # SEC-1: fork PRs must not run on the prod-host pool.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    # The only real run of this job took 4m21s end to end, of which 229s was
-    # pytest (run 34696826667); locally the same selection is 64s (UTC) / 72s
-    # (ET) at -n 2 with no contention. 15 absorbs the same contention tail the
-    # `test` job documents (an unlucky overlap on the shared NucBox roughly
-    # doubles wall-clock) without hiding a genuine hang.
-    timeout-minutes: 15
+    # 35, not 15 (#2631). The 15 was sized on ONE run, 34696826667
+    # (2026-09-12): 4m21s end to end, 229s of pytest, 2980 tests. The
+    # selection is grep-derived, so it GROWS whenever a time-sensitive test
+    # lands. That growth is intended: the anti-shrink floor guards only against
+    # shrinking. Running the selector on origin/main trees gives 84 files on
+    # 09-16 and 121 on 10-19, and 6026 tests.
+    #
+    # MEASURED 2026-10-19 over the last 30 CI runs. 21 tz-utc jobs reached
+    # pytest and completed: 6 passed, 1 failed on a real test, and 14 were
+    # killed at the 15-min cap after 15.3-16.0 min. Of the last 12 such jobs,
+    # 1 passed. Parallel-pass (-n 2) times from 9 job logs were 452 / 706 /
+    # 711 / 711 / 744 / 763 / 793 / 839 / 862 s, median 744s (12.4 min). The
+    # 839s and 862s runs are jobs 118381050176 (main) and 118239410468. The
+    # serial pass only collects (`1 skipped, 6033 deselected`, 4-25s). End to
+    # end, the fastest success took 8.1 min (job 118331209329) and the slowest
+    # complete measurement took 16.0 min.
+    #
+    # 35 uses the same contention margin as `test`, whose 35 is ~2.2x its
+    # slowest success (16 min) and ~4.4x its fastest (8 min). The figures here
+    # are the same: 16.0 and 8.1 min. The tail is the contention the `test`
+    # comment describes (fastest 452s vs slowest 862s on an identical 6026-test
+    # selection is 1.9x). Workers stay at -n 2 to match `test`, because the
+    # runners share gmk's 16 cores with the live fleet. Like `test`, this is NOT
+    # a fix for slowness. If the median SUCCESSFUL job passes ~18 min, the
+    # problem has become growth rather than contention, and the answer is to
+    # shard the selection, not to bump this again. Track the median.
+    timeout-minutes: 35
     env:
       # The entire point of the job: the one calendar this pool never runs.
       # Everything else here mirrors `test`.
