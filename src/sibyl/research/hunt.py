@@ -1,0 +1,2405 @@
+"""The RSI hunt harness (PLAN.md PR1; ADR-032, the hunt error budget, as adjudicated in
+``.claude/handoff/2026-10-19/adr032/ADJUDICATION_r1.md``).
+
+A ``hunt-spec-1`` trade spec is judged here, and only here:
+
+* **Operator records.** A domain's season (:func:`open_season`) and each validate window
+  (:func:`open_window`: its holdout range, season and unseen cluster count) are OPERATOR
+  rows. No card mints a window: a validate charges only in a recorded window whose range
+  is the card's.
+* **Freeze, then charge.** A spec is refused at freeze when its venue terms were never
+  checked, its bar is compared against an incumbent or is not a real number >= 0, a card
+  number is uncited, a date range is malformed, no ``detectable_effect`` row is decidable,
+  its target effect is not in (0, 5¢], its domain is outside the closed set, its cluster key
+  is undeclared, controls (a)/(b) fail, or the size certificate (c) or the target-power
+  check (d) fails at the alpha it would be charged. ADR-032 §6's refusals (the TRAIN
+  plausibility cap, the margin a bootstrap target needs, a perfect-rule admission's 0 TRAIN
+  failures, and n against the unseen units: the window's for a validate, the season clock
+  for a forward look) go to the graveyard, ``UNDECIDABLE_AT_FREEZE``, with no charge.
+  Otherwise its slot is CHARGED at freeze, through the strict writer, under ONE advisory
+  lock per domain, on a deterministic idempotency key (``hunt-charge:{domain}:{window}:{i}``
+  / ``hunt-fwd:{domain}:{season}:{j}``, the UNIQUE key of migration 063), and n is fixed at
+  that committed alpha. Validate slots spend ``alpha_i = 0.05 * 6 / (pi^2 i^2)`` per
+  (domain, window); forward slots spend ``beta_j`` of the same form per (domain, season).
+* **No look-ahead.** The rule sees, per decision, only quotes observed STRICTLY before
+  ``decision_ts`` and no older than ``quote_max_age_s`` (120 s by default); features
+  stamped at or after it, or not stamped at all, refuse the run.
+* **Executable fills.** The NEXT snapshot's ask (the first at or after ``decision_ts``)
+  for the declared size, net of ``kalshi_fee_cents(ask, size)`` (ceil once) and 1¢ per
+  contract. Every no-fill is counted by its reason.
+* **One read, one bit.** VALIDATE reads the holdout's outcomes once, after its committed
+  charge, at that charge's alpha, on exactly the declared n clusters inside the CHARGE's
+  ``bar.window``; FORWARD likewise on decisions after the charge's own registration
+  instant (the hunt clock read under the lock, whose ET day must be the span's start day:
+  no caller instant) and on or after that start day (a shortfall of n is spent, never
+  rerun). The look is one transaction under the domain lock (re-read, read, judge,
+  insert). Every non-PASS outcome (FAIL, a shortfall, an error after the charge) is ONE
+  value, outcome FAIL with reason_code ``HUNT_NON_PASS`` and nothing else; only a PASS
+  carries its bound and n. ``verdicts.recent_failures`` returns a hunt row only at a
+  verdict or graveyard stage (``verdicts.HUNT_VISIBLE_STAGES``), never a charge, season,
+  window or retirement row (ADR-032 §4, §8).
+* **The ledger** is computed from those ``research_verdicts`` rows only, counted by
+  STAGE, read fail-closed (an unreadable ledger refuses, never "0 spent"). A window
+  retires at its 10th charge, its first PASS, or a holdout exposure (a TRAIN slice that
+  reaches into the holdout: HOLDOUT_EXPOSED, no refund).
+* **Calibration.** Controls (a) a venue-identity spec makes 0 trades and FAILs and (b) an
+  oracle PASSes, on TRAIN, every invocation. (c) The LIVE test's size on boundary nulls at
+  the committed alpha, reps = max(2000, ceil(2000/alpha)), must be at most
+  alpha*(1 + 2/sqrt(2000)) at the price band's low, mid and high price (TRAIN's fills must
+  lie in the band); the check at 0.05 is a smoke test. (d) The spec's own target
+  effect planted at its declared n must pass in 80% of 500 reps. Both run the live test
+  at the live B = ceil(10,000/alpha): the test is a function of the sorted cluster gains
+  (fixed seed), so it runs ONCE per distinct multiset the reps visit (memoized), which is
+  the same decision each rep would get and keeps (c) tractable (ADR-032 D2). Results are
+  cached by (statistic code digest, n, price band, rho, size, trades per cluster, level,
+  price); a cached entry counts only if its kind, level, B, reps and limit are the ones
+  asked for, and its ``ok`` is recomputed from its rate. The charge row carries them.
+
+Reuse (PLAN §6): the fee is ``alpha_event_ledger.kalshi_fee_cents``; the bootstrap-t is
+``weather_paired_gate.own_bootstrap_t_lb``; the 1¢ buffer is
+``scripts/score_nfl_prop_history.py`` ``SLIPPAGE_BUFFER_CENTS`` (pinned equal by test);
+its ``game_cluster_bootstrap`` (percentile) and ``executable_ev`` are the templates this
+generalises. Nothing here calls the venue; the CLI writes only to a dev database.
+"""
+
+from __future__ import annotations
+
+import ast
+import dataclasses
+import dis
+import functools
+import hashlib
+import inspect
+import json
+import math
+import textwrap
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime
+from pathlib import Path
+from typing import Any, TypeGuard
+
+import numpy as np
+
+from sibyl.civil import Basis, civil_day
+from sibyl.learning.alpha_event_ledger import kalshi_fee_cents
+from sibyl.research import weather_paired_gate as _wpg
+from sibyl.research.verdicts import HUNT_SUBJECT_KIND, insert_verdict_on, subject_fingerprint
+
+SPEC_VERSION = "hunt-spec-1"
+STAGE_CHARGE = "validate_charge"
+STAGE_FWD_CHARGE = "forward_charge"
+CHARGE_STAGES = frozenset({STAGE_CHARGE, STAGE_FWD_CHARGE})
+STAGE_VALIDATE = "validate"
+STAGE_FORWARD = "forward"
+STAGE_RETIRE = "window_retired"
+STAGE_SEASON = "season_open"
+#: The operator's window record (ADR-032 §3). Never in ``verdicts.HUNT_VISIBLE_STAGES``.
+STAGE_WINDOW = "window_open"
+#: The calendar every hunt date (a holdout range, a season clock, "today") is on: the
+#: Kalshi contract day (US Eastern), since the hunt's units are venue contract days.
+HUNT_DAY_BASIS = Basis.KALSHI_ET
+#: ADR-032 B1: a domain-season's forward family retires after its 10th forward charge.
+MAX_FORWARD_PER_SEASON = 10
+FORWARD_FAMILY_RETIRED = "FORWARD_FAMILY_RETIRED"
+#: The one reason every non-PASS hunt outcome carries (ADR-032 A13).
+NOT_PASSED = "HUNT_NON_PASS"
+#: ADR-032 §8's default charge encoding: outcome INSUFFICIENT with this reason (a charge has
+#: no outcome yet); the ledger counts the charge STAGES, never this outcome.
+CHARGE_OUTCOME = "INSUFFICIENT"
+CHARGE_REASON = "BUDGET_CHARGED_PRE_READ"
+#: ADR-032 §6: a spec with no decidable n (or none at the cluster floor) is refused at
+#: freeze, spends no alpha, and goes to the graveyard with this reason and its table.
+UNDECIDABLE_AT_FREEZE = "UNDECIDABLE_AT_FREEZE"
+STAGE_FREEZE = "freeze"
+#: ADR-032 §6: a claim needs at least 50 independent units (clusters).
+CLUSTER_FLOOR = 50
+HOLDOUT_EXPOSED = "HOLDOUT_EXPOSED"
+#: ADR-032 A6: the closed domain set (an amendment adds one).
+HUNT_DOMAINS = frozenset(
+    {"nfl", "crypto", "economics", "mlb", "nhl", "weather", "equities", "futures"}
+)
+BOOTSTRAP_TEST = "bootstrap_t"
+#: The bootstrap-t's statistic: R = sum T_g / sum m_g, cents per contract (SUM_VS_MEAN.md).
+RATIO_STAT = "ratio_per_contract"
+EXACT_TEST = "exact_binomial_failure_bound"
+TESTS = frozenset({BOOTSTRAP_TEST, EXACT_TEST})
+#: The domain-window's (and domain-season's) whole error budget.
+ALPHA_WINDOW = 0.05
+MAX_VALIDATES_PER_WINDOW = 10
+#: Freeze's slot-claim attempts: each collision means another charge committed in the
+#: family, so a family of at most 10 slots is decided within 11 (ADR-032 A14).
+MAX_CLAIM_ATTEMPTS = MAX_VALIDATES_PER_WINDOW + 1
+#: ADR default: a visible quote older than this at ``decision_ts`` does not count.
+QUOTE_MAX_AGE_S_DEFAULT = 120
+#: Pinned equal to ``scripts/score_nfl_prop_history.py`` SLIPPAGE_BUFFER_CENTS by test.
+SLIPPAGE_BUFFER_CENTS = 1
+#: The live test's resamples: B = ceil(VALIDATE_B_NUMERATOR / alpha) (ADR-032 A20).
+VALIDATE_B_NUMERATOR = 10_000
+#: The live test's fixed seed (its decision is then a function of the gain multiset).
+LIVE_SEED = 0
+#: Size check: reps = max(SIZE_REPS_FLOOR, ceil(SIZE_REPS_FLOOR / alpha)) (ADR-032 A2).
+SIZE_REPS_FLOOR = 2_000
+POWER_REPS = 500
+POWER_FLOOR = 0.80
+#: ADR-032 §6: a spec's planted target is capped at 5¢.
+TARGET_CAP_C = 5.0
+SIDES = ("YES", "NO")
+
+#: Every reason a decision's trade did not fill (counted separately, never merged).
+NO_FILL_REASONS = (
+    "no_visible_quote",  # the ticker had no quote strictly before decision_ts
+    "stale_quote",  # its latest visible quote was older than quote_max_age_s
+    "no_next_snapshot",  # no snapshot at or after decision_ts to fill at
+    "no_ask",  # the fill snapshot had no ask on the traded side
+    "ask_size_short",  # the fill snapshot's ask size was below the declared size
+    "unsettled",  # the ticker has no settled outcome
+)
+
+
+def hunt_day(instant: datetime) -> str:
+    """``instant``'s ISO day on :data:`HUNT_DAY_BASIS` (an aware instant only)."""
+    return civil_day(instant, HUNT_DAY_BASIS).isoformat()
+
+
+def _utcnow() -> datetime:
+    """The hunt's one clock (an aware UTC instant). Nothing in the hunt takes a caller's
+    instant: a forward charge's registration is this clock, read under the lock (tests
+    monkeypatch it)."""
+    return datetime.now(UTC)
+
+
+def hunt_today() -> date:
+    """Today on :data:`HUNT_DAY_BASIS`, by :func:`_utcnow`."""
+    return civil_day(_utcnow(), HUNT_DAY_BASIS)
+
+
+def iso_day(raw: Any, what: str) -> str:
+    """``raw`` parsed as an ISO date and normalized (``YYYY-MM-DD``): every hunt range and
+    clock is compared as a parsed date, never as caller text (``"2026-9-1"`` sorts after
+    ``"2026-09-15"`` as a string). A malformed date refuses."""
+    try:
+        return date.fromisoformat(str(raw)).isoformat()
+    except (TypeError, ValueError):
+        raise SpecRefused(f"{what} {raw!r} is not an ISO date (YYYY-MM-DD)") from None
+
+
+def iso_range(raw: Any, what: str) -> tuple[str, str]:
+    """A ``{start, end}`` mapping as normalized ISO days, start <= end; else refuses."""
+    if not isinstance(raw, Mapping):
+        raise SpecRefused(f"{what} is not a {{start, end}} date range")
+    start, end = iso_day(raw.get("start"), f"{what} start"), iso_day(raw.get("end"), f"{what} end")
+    if start > end:
+        raise SpecRefused(f"{what} [{start}, {end}] has its start after its end")
+    return start, end
+
+
+def alpha_i(i: int) -> float:
+    """The i-th slot's share of a family's budget: ``0.05 * 6 / (pi^2 i^2)`` (online
+    Bonferroni; sums to 0.05). The validate alpha_i and the forward beta_j alike."""
+    if i < 1:
+        raise ValueError(f"slot index must be >= 1, got {i}")
+    return ALPHA_WINDOW * 6.0 / (math.pi**2 * i * i)
+
+
+def b_for(alpha: float, numerator: int) -> int:
+    """Bootstrap resamples for a lower bound at ``alpha``: ``ceil(numerator / alpha)``."""
+    return int(math.ceil(numerator / alpha))
+
+
+class SpecRefused(Exception):
+    """The harness will not judge this spec (or this run): ``reason`` says why."""
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+        super().__init__(reason)
+
+
+# ── data ───────────────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    """One book snapshot of one ticker, as recorded (prices in cents)."""
+
+    ticker: str
+    observed_at: datetime
+    yes_bid: int | None
+    yes_ask: int | None
+    yes_bid_size: int = 0
+    yes_ask_size: int = 0
+
+    def ask(self, side: str) -> tuple[int | None, int]:
+        """The ask to BUY ``side`` and its size: YES at ``yes_ask``; NO at ``100 - yes_bid``
+        (a NO is bought by hitting the YES bid)."""
+        if side == "YES":
+            return self.yes_ask, self.yes_ask_size
+        if self.yes_bid is None:
+            return None, 0
+        return 100 - self.yes_bid, self.yes_bid_size
+
+    @property
+    def mid(self) -> float | None:
+        if self.yes_bid is None or self.yes_ask is None:
+            return None
+        return (self.yes_bid + self.yes_ask) / 2.0
+
+
+@dataclass(frozen=True)
+class Decision:
+    """A decision point: when, which cluster, which tickers it may trade, and the
+    features knowable then (each stamped ``as_of``; any at or after ``decision_ts`` is
+    look-ahead and refuses the run)."""
+
+    decision_id: str
+    decision_ts: datetime
+    cluster: str
+    tickers: tuple[str, ...]
+    features: Mapping[str, Any] = field(default_factory=dict)
+    features_as_of: datetime | None = None
+
+
+@dataclass(frozen=True)
+class DecisionRow:
+    """What the rule sees for one ticker at one decision: the latest visible quote."""
+
+    decision_id: str
+    decision_ts: datetime
+    cluster: str
+    ticker: str
+    quote: Snapshot
+    features: Mapping[str, Any]
+
+
+Rule = Callable[[Sequence[DecisionRow]], Iterable[tuple[str, str, int]]]
+
+
+@dataclass
+class Book:
+    """A data slice: decisions, every ticker's snapshots (sorted), and the settled side
+    per ticker (read only where the harness allows: after the charge, for a holdout)."""
+
+    decisions: list[Decision]
+    snapshots: dict[str, list[Snapshot]]
+
+    def __post_init__(self) -> None:
+        # Sorted however it was built: ``visible_rows`` takes the LAST visible snapshot and
+        # ``next_snapshot`` the FIRST at or after decision_ts, both by observed_at.
+        self.decisions = sorted(self.decisions, key=lambda d: (d.decision_ts, d.decision_id))
+        self.snapshots = {
+            k: sorted(v, key=lambda s: s.observed_at) for k, v in self.snapshots.items()
+        }
+
+    @classmethod
+    def build(cls, decisions: Iterable[Decision], snapshots: Iterable[Snapshot]) -> Book:
+        by: dict[str, list[Snapshot]] = {}
+        for s in snapshots:
+            by.setdefault(s.ticker, []).append(s)
+        return cls(list(decisions), by)
+
+
+# ── no look-ahead: what the rule may see ───────────────────────────────────────
+
+
+def visible_rows(
+    book: Book, decision: Decision, *, quote_max_age_s: float, census: dict[str, int]
+) -> list[DecisionRow]:
+    """The rule's view of one decision: per ticker, its latest snapshot observed STRICTLY
+    before ``decision_ts`` and at most ``quote_max_age_s`` old. A decision whose features
+    are stamped at or after ``decision_ts``, or carry no stamp at all, refuses the run
+    (look-ahead: an unstamped feature can be the settlement itself)."""
+    if decision.features and decision.features_as_of is None:
+        raise SpecRefused(
+            f"look-ahead: decision {decision.decision_id} has unstamped features"
+            " (features_as_of is required)"
+        )
+    if decision.features_as_of is not None and not decision.features_as_of < decision.decision_ts:
+        raise SpecRefused(
+            f"look-ahead: decision {decision.decision_id} features as of "
+            f"{decision.features_as_of.isoformat()} >= decision_ts"
+        )
+    rows: list[DecisionRow] = []
+    for ticker in decision.tickers:
+        seen = [s for s in book.snapshots.get(ticker, []) if s.observed_at < decision.decision_ts]
+        if not seen:
+            census["no_visible_quote"] = census.get("no_visible_quote", 0) + 1
+            continue
+        latest = seen[-1]
+        age = (decision.decision_ts - latest.observed_at).total_seconds()
+        if age > quote_max_age_s:
+            census["stale_quote"] = census.get("stale_quote", 0) + 1
+            continue
+        rows.append(
+            DecisionRow(
+                decision.decision_id,
+                decision.decision_ts,
+                decision.cluster,
+                ticker,
+                latest,
+                decision.features,
+            )
+        )
+    return rows
+
+
+def next_snapshot(book: Book, ticker: str, decision_ts: datetime) -> Snapshot | None:
+    """The fill snapshot: the ticker's FIRST snapshot at or after ``decision_ts`` (the
+    "next" one; never the visible one that triggered the signal)."""
+    for s in book.snapshots.get(ticker, []):
+        if s.observed_at >= decision_ts:
+            return s
+    return None
+
+
+# ── fills and P&L ──────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class Fill:
+    decision_id: str
+    cluster: str
+    ticker: str
+    side: str
+    size: int
+    ask: int
+    fee_cents: int
+    #: The spec's slippage buffer, cents per contract (``trade_rule.slippage_c``, >= 1).
+    buffer: int = SLIPPAGE_BUFFER_CENTS
+
+
+def trade_pnl_cents(fill: Fill, settled_side: str) -> int:
+    """Net cents of one fill held to settlement: ``size * (100 * won - ask) - fee(ask,
+    size) - size * buffer``. The fee is charged ONCE on the order aggregate."""
+    won = 1 if fill.side == settled_side else 0
+    return fill.size * (100 * won - fill.ask) - fill.fee_cents - fill.size * fill.buffer
+
+
+def run_rule(
+    rule: Rule, book: Book, *, quote_max_age_s: float, census: dict[str, int],
+    buffer: int = SLIPPAGE_BUFFER_CENTS, declared_size: int | None = None,
+) -> list[Fill]:  # fmt: skip
+    """Every fill the rule's decisions produce. The rule may trade only a ticker it was
+    shown, on a side in SIDES, at a positive integer size (the spec's declared
+    ``trade_rule.size`` when given); anything else refuses the run (a rule bug is never a
+    no-trade)."""
+    fills: list[Fill] = []
+    for decision in book.decisions:
+        rows = visible_rows(book, decision, quote_max_age_s=quote_max_age_s, census=census)
+        shown = {r.ticker for r in rows}
+        trades = rule(rows)
+        if trades is None:
+            raise SpecRefused("rule returned None (a rule bug is never a no-trade)")
+        for ticker, side, size in trades:
+            if ticker not in shown:
+                raise SpecRefused(f"rule traded {ticker!r}, which it was not shown")
+            if side not in SIDES:
+                raise SpecRefused(f"rule side {side!r} is not YES or NO")
+            if type(size) is not int or size < 1:
+                raise SpecRefused(f"rule size {size!r} is not a positive int")
+            if declared_size is not None and size != declared_size:
+                raise SpecRefused(
+                    f"rule size {size} is not the spec's trade_rule.size {declared_size}"
+                )
+            nxt = next_snapshot(book, ticker, decision.decision_ts)
+            if nxt is None:
+                census["no_next_snapshot"] = census.get("no_next_snapshot", 0) + 1
+                continue
+            ask, ask_size = nxt.ask(side)
+            if ask is None or not 0 < ask < 100:
+                census["no_ask"] = census.get("no_ask", 0) + 1
+                continue
+            if ask_size < size:
+                census["ask_size_short"] = census.get("ask_size_short", 0) + 1
+                continue
+            fills.append(
+                Fill(
+                    decision.decision_id,
+                    decision.cluster,
+                    ticker,
+                    side,
+                    size,
+                    ask,
+                    kalshi_fee_cents(ask, size),
+                    buffer,
+                )
+            )
+    return fills
+
+
+def cluster_pnl(
+    fills: Sequence[Fill], outcomes: Mapping[str, str], census: dict[str, int]
+) -> dict[str, int]:
+    """Net cents per cluster (rows within a cluster summed: PLAN §5 units). A fill whose
+    ticker has no settled side is counted ``unsettled`` and excluded."""
+    out: dict[str, int] = {}
+    for f in fills:
+        side = outcomes.get(f.ticker)
+        if side not in SIDES:
+            census["unsettled"] = census.get("unsettled", 0) + 1
+            continue
+        out[f.cluster] = out.get(f.cluster, 0) + trade_pnl_cents(f, side)
+    return out
+
+
+def cluster_contracts(fills: Sequence[Fill], outcomes: Mapping[str, str]) -> dict[str, int]:
+    """m_g: the settled contracts traded per cluster (the ratio statistic's denominator)."""
+    out: dict[str, int] = {}
+    for f in fills:
+        if outcomes.get(f.ticker) in SIDES:
+            out[f.cluster] = out.get(f.cluster, 0) + f.size
+    return out
+
+
+def cluster_costs(fills: Sequence[Fill], outcomes: Mapping[str, str]) -> dict[str, int]:
+    """Each cluster's whole cost (ask, fee and buffer of its settled fills): what a
+    near-riskless rule loses when a cluster fails."""
+    out: dict[str, int] = {}
+    for f in fills:
+        if outcomes.get(f.ticker) in SIDES:
+            cost = f.size * f.ask + f.fee_cents + f.size * f.buffer
+            out[f.cluster] = out.get(f.cluster, 0) + cost
+    return out
+
+
+# ── the statistic ──────────────────────────────────────────────────────────────
+
+
+def bootstrap_t_lb(gains: np.ndarray, alpha: float, *, b: int, seed: int) -> float | None:
+    """The clustered studentized bootstrap-t lower bound at tail ``alpha``
+    (``weather_paired_gate.own_bootstrap_t_lb``) over ``b`` cluster resamples. None when it
+    cannot be computed (fewer than 2 clusters, or zero se)."""
+    n = int(gains.shape[0])
+    if n < 2:
+        return None
+    rng = np.random.default_rng(seed)
+    idx = rng.integers(0, n, size=(b, n))
+    # Sorted first: cluster order is arbitrary, and sorting makes the bound a function of
+    # the MULTISET of cluster gains (at a fixed seed), which is what lets the size check
+    # memoize one bootstrap per distinct multiset and still run the live test exactly.
+    return _wpg.own_bootstrap_t_lb(np.sort(gains.astype(np.float64)), idx, alpha)
+
+
+def ratio_bootstrap_t_lb(
+    totals: np.ndarray, contracts: np.ndarray, alpha: float, *, b: int, seed: int
+) -> float | None:
+    """The per-contract lower bound of ``R = sum T_g / sum m_g`` (``unit.stat =
+    "ratio_per_contract"``; power/SUM_VS_MEAN.md): a game-level cluster bootstrap-t,
+    studentized by the linearized residuals ``e_g = T_g - R m_g``, ``SE(R) = sqrt(G/(G-1)
+    sum e_g^2) / sum m_g``; ``c`` is the ``1 - alpha`` quantile of ``(R* - R) / SE*``
+    (each replicate by its own SE, a zero-SE replicate scored by sign, ``c`` floored at 0).
+
+    The pairs are sorted first (the bound is a function of the multiset), and with every
+    ``m_g`` equal it IS the plain per-cluster mean's bound divided by m (pinned by test):
+    a constant-m spec is unchanged. None for fewer than 2 clusters or a zero SE."""
+    g = int(totals.shape[0])
+    if g < 2 or contracts.shape[0] != g:
+        return None
+    t = totals.astype(np.float64)
+    m = contracts.astype(np.float64)
+    if (m <= 0).any():
+        raise ValueError("every cluster's contract count must be positive")
+    if np.all(m == m[0]):
+        lb = bootstrap_t_lb(t, alpha, b=b, seed=seed)
+        return None if lb is None else lb / float(m[0])
+    order = np.lexsort((m, t))
+    t, m = t[order], m[order]
+    rng = np.random.default_rng(seed)
+    idx = rng.integers(0, g, size=(b, g))
+    r = float(t.sum() / m.sum())
+    se = math.sqrt(g / (g - 1) * float(((t - r * m) ** 2).sum())) / float(m.sum())
+    if se <= _wpg.ZERO_SE_TOL:
+        return None
+    ts, ms = t[idx], m[idx]
+    r_star = ts.sum(axis=1) / ms.sum(axis=1)
+    e_star = ts - r_star[:, None] * ms
+    se_star = np.sqrt(g / (g - 1) * (e_star**2).sum(axis=1)) / ms.sum(axis=1)
+    tstar = _wpg._studentized(r_star, se_star, r)
+    crit = max(_wpg._quantile(tstar, 1.0 - alpha), 0.0)
+    return float(r - crit * se)
+
+
+def clopper_pearson_upper(k: int, n: int, alpha: float) -> float:
+    """The exact one-sided ``1 - alpha`` upper bound on a binomial rate with ``k``
+    failures in ``n`` (0 failures: ``1 - alpha**(1/n)``, about 3/n at alpha 0.05)."""
+    if n <= 0:
+        return 1.0
+    if k >= n:
+        return 1.0
+
+    def cdf(p: float) -> float:
+        return float(sum(math.comb(n, j) * p**j * (1 - p) ** (n - j) for j in range(k + 1)))
+
+    lo, hi = k / n, 1.0
+    for _ in range(200):
+        mid = (lo + hi) / 2
+        if cdf(mid) > alpha:
+            lo = mid
+        else:
+            hi = mid
+    return hi
+
+
+def exact_failure_bound(gains: np.ndarray, costs: np.ndarray, alpha: float) -> float | None:
+    """A near-riskless rule's bound (PLAN §5: a bootstrap cannot resample a blow-up it
+    never saw): the per-cluster expected net with the failure rate at its Clopper-Pearson
+    upper bound, ``(1 - p_ub) * mean(winning nets) - p_ub * max(cost)``, where a failure is
+    a losing cluster and its loss is the cluster's whole cost, at the LARGEST cluster cost
+    (the losing clusters may be the expensive ones). None with no cluster."""
+    n = int(gains.shape[0])
+    if n == 0:
+        return None
+    k = int((gains < 0).sum())
+    p_ub = clopper_pearson_upper(k, n, alpha)
+    wins = gains[gains >= 0]
+    mean_win = float(wins.mean()) if wins.size else 0.0
+    return (1.0 - p_ub) * mean_win - p_ub * float(costs.max())
+
+
+@dataclass(frozen=True)
+class Judgement:
+    passed: bool
+    lb: float | None
+    n_clusters: int
+    n_trades: int
+    census: dict[str, int]
+
+
+def judge(
+    rule: Rule,
+    book: Book,
+    outcomes: Mapping[str, str],
+    *,
+    test: str,
+    alpha: float,
+    b: int,
+    lb_gt_c: float,
+    quote_max_age_s: float,
+    seed: int = 0,
+    buffer: int = SLIPPAGE_BUFFER_CENTS,
+) -> Judgement:
+    """Run ``rule`` over ``book`` and judge it at ``alpha``. PASS iff the bound exists and
+    exceeds ``lb_gt_c``: cents PER CONTRACT for the bootstrap-t (the ratio statistic),
+    per cluster for the exact bound. Zero-trade clusters are excluded and counted."""
+    census: dict[str, int] = {}
+    fills = run_rule(rule, book, quote_max_age_s=quote_max_age_s, census=census, buffer=buffer)
+    per = cluster_pnl(fills, outcomes, census)
+    traded = {d.cluster for d in book.decisions}
+    census["zero_trade_clusters"] = len(traded - set(per))
+    keys = list(per)
+    gains = np.asarray([per[c] for c in keys], dtype=np.float64)
+    m = cluster_contracts(fills, outcomes)
+    cost = cluster_costs(fills, outcomes)
+    if test == EXACT_TEST:
+        lb = exact_failure_bound(
+            gains, np.asarray([cost[c] for c in keys], dtype=np.float64), alpha
+        )
+    elif test == BOOTSTRAP_TEST:
+        contracts = np.asarray([m[c] for c in keys], dtype=np.float64)
+        lb = ratio_bootstrap_t_lb(gains, contracts, alpha, b=b, seed=seed)
+    else:
+        raise SpecRefused(f"unknown test {test!r}")
+    passed = lb is not None and lb > lb_gt_c
+    return Judgement(passed, lb, len(per), len(fills), census)
+
+
+# ── freeze: refusals and the fingerprint ──────────────────────────────────────
+
+
+def rule_source(rule: Rule) -> str:
+    return inspect.getsource(rule)
+
+
+@functools.lru_cache(maxsize=256)
+def _ast_text(source: str) -> str:
+    """The AST of ``source`` with no line numbers, comments or formatting."""
+    return ast.dump(ast.parse(textwrap.dedent(source)), include_attributes=False)
+
+
+def _rule_state(value: Any, seen: frozenset[int]) -> Any:
+    """A captured value, canonically and TYPE-TAGGED: a function by its own identity, else
+    ``[type, value]`` all the way down (a tuple and a list, an int and a str, are two
+    states, never their shared JSON twin). Only None, bool, int, finite float, str, list,
+    tuple and a dict with str keys have a form; anything else refuses (an unhashable state
+    is an unbound one)."""
+    if inspect.isfunction(value):
+        if id(value) in seen:
+            return {"function": value.__qualname__, "recursive": True}
+        return {"function": _rule_identity(value, seen | {id(value)})}
+    if value is None:
+        return ["None"]
+    tag = f"{type(value).__module__}.{type(value).__qualname__}"
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise SpecRefused(
+                f"rule state {value!r} is not finite: the rule's identity cannot bind it"
+            )
+        return [tag, repr(value)]
+    if isinstance(value, bool | int | str):
+        return [tag, value]
+    if isinstance(value, list | tuple):
+        return [tag, [_rule_state(v, seen) for v in value]]
+    if isinstance(value, dict):
+        if not all(isinstance(k, str) for k in value):
+            raise SpecRefused(
+                f"rule state {tag} has a non-string key: the rule's identity cannot bind it"
+            )
+        return [tag, [[k, _rule_state(value[k], seen)] for k in sorted(value)]]
+    raise SpecRefused(
+        f"rule state {type(value).__name__} is not JSON-serializable: the rule's identity"
+        " cannot bind it"
+    )
+
+
+def _global_names(code: Any) -> set[str]:
+    """The global names ``code`` loads, through its nested code objects."""
+    names = {
+        str(i.argval) for i in dis.get_instructions(code)
+        if i.opname in ("LOAD_GLOBAL", "LOAD_NAME")
+    }  # fmt: skip
+    for const in code.co_consts:
+        if inspect.iscode(const):
+            names |= _global_names(const)
+    return names
+
+
+def _rule_identity(rule: Rule, seen: frozenset[int] = frozenset()) -> str:
+    if not inspect.isfunction(rule):
+        raise SpecRefused(f"the rule {rule!r} is not a plain function")
+    module_lines, _ = inspect.findsource(rule)  # the whole file the function is defined in
+    cells = []
+    for name, cell in zip(rule.__code__.co_freevars, rule.__closure__ or (), strict=True):
+        try:
+            content = cell.cell_contents
+        except ValueError:  # an empty cell
+            cells.append([name, None])
+            continue
+        cells.append([name, _rule_state(content, seen | {id(rule)})])
+    # The VALUES of the globals the rule loads (ADR-032 A17): a constant imported from
+    # another module is in neither the module's AST nor the closure. Modules, classes and
+    # functions are skipped (their code is not a value).
+    bound = []
+    for name in sorted(_global_names(rule.__code__)):
+        if name not in rule.__globals__:
+            continue  # a builtin
+        value = rule.__globals__[name]
+        if inspect.ismodule(value) or inspect.isclass(value) or inspect.isroutine(value):
+            continue
+        bound.append([name, _rule_state(value, seen | {id(rule)})])
+    blob = _canonical({
+        "function": _ast_text(rule_source(rule)),
+        "module": _ast_text("".join(module_lines)),
+        "defaults": _rule_state(list(rule.__defaults__ or ()), seen),
+        "kwdefaults": _rule_state(dict(rule.__kwdefaults__ or {}), seen),
+        "closure": cells,
+        "globals": bound,
+    })  # fmt: skip
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def rule_ast_digest(rule: Rule) -> str:
+    """The rule's identity, the fingerprint's rule part: sha256 over the AST of the rule
+    function AND of its whole source module (a module constant is part of the rule), plus
+    its ``__defaults__``, ``__kwdefaults__``, closure cells and the values of the globals it
+    loads (an imported constant), each type-tagged (a captured function by its own
+    identity; a value with no JSON form, or a dict with a non-string key, refuses). No line
+    numbers, comments or formatting, so a whitespace or comment edit is not a new
+    fingerprint (ADR-032 A17: over-coverage would turn formatting edits into a DoS on the
+    slots). What the rule READS at call time (a file, the environment, a database) is
+    outside the identity: a rule's inputs are its declared rows."""
+    return _rule_identity(rule)
+
+
+def rule_digest(rule: Rule) -> str:
+    """sha256 of the rule's source text, as a spec's ``signal.rule_digest`` declares it."""
+    return hashlib.sha256(rule_source(rule).encode("utf-8")).hexdigest()
+
+
+def _canonical(obj: Any) -> str:
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), default=str)
+
+
+#: The spec fields that can change a trade (ADR-032 A17), with the rule's AST and the
+#: card's window id. Prose (name, mechanism, provenance) is excluded.
+TRADE_FIELDS = ("domain", "population", "decision_time", "signal", "trade_rule", "unit", "bar")
+
+
+def fingerprint_definition(
+    spec: Mapping[str, Any], card: Mapping[str, Any], rule: Rule, kind: str = "validate"
+) -> dict[str, Any]:
+    signal = dict(spec.get("signal") or {})
+    signal.pop("rule_digest", None)  # the AST below is the rule's identity
+    out: dict[str, Any] = {k: spec.get(k) for k in TRADE_FIELDS}
+    out["signal"] = signal
+    out["rule_ast"] = rule_ast_digest(rule)
+    # A forward look's identity excludes the window id (ADR-032 B11): one forward look per
+    # fingerprint per (domain, season), whichever window the spec came through.
+    out["window_id"] = card.get("window_id") if kind == "validate" else None
+    out["season_id"] = card.get("season_id")
+    out["kind"] = kind
+    canonical: dict[str, Any] = json.loads(_canonical(out))  # sorted keys, no formatting
+    return canonical
+
+
+def spec_fingerprint(
+    spec: Mapping[str, Any], card: Mapping[str, Any], rule: Rule, kind: str = "validate"
+) -> str:
+    """The spec's identity in the ledger: one validate per fingerprint, any trade edit a
+    new one (counted again), a prose or formatting edit the same one."""
+    domain = str(spec.get("domain") or "")
+    return subject_fingerprint(
+        subject_kind=HUNT_SUBJECT_KIND,
+        domain=domain,
+        definition=fingerprint_definition(spec, card, rule, kind),
+    )
+
+
+def spec_digest(spec: Mapping[str, Any], card: Mapping[str, Any], rule: Rule) -> str:
+    """sha256 over the spec, the frozen card and the rule's SOURCE: the frozen artifact's
+    byte-identity (two runs of one spec reproduce it), distinct from the fingerprint."""
+    blob = _canonical({"spec": spec, "card": card, "rule_source": rule_source(rule)})
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def _real(x: Any) -> TypeGuard[float]:
+    """A finite int or float, never a bool."""
+    return isinstance(x, int | float) and not isinstance(x, bool) and math.isfinite(x)
+
+
+def _calibration_problems(spec: Mapping[str, Any]) -> list[str]:
+    """ADR-032 A23: the simulation's inputs, each refused when it is not what (c)/(d) can
+    simulate (a band of integer cents in 1..99, lo <= hi; rho in [0, 1]; >= 1 trade per
+    cluster)."""
+    out: list[str] = []
+    cal = spec.get("calibration") or {}
+    band = cal.get("price_band") if isinstance(cal, Mapping) else None
+    if not (
+        isinstance(band, Sequence) and not isinstance(band, str) and len(band) == 2
+        and all(type(x) is int and 1 <= x <= 99 for x in band) and band[0] <= band[1]
+    ):  # fmt: skip
+        out.append(
+            f"calibration.price_band {band!r} is not [lo, hi] integer cents in 1..99, lo <= hi"
+        )
+    rho = cal.get("rho", 0.0) if isinstance(cal, Mapping) else None
+    if not (_real(rho) and 0.0 <= rho <= 1.0):
+        out.append(f"calibration.rho {rho!r} is not a number in [0, 1]")
+    tpc = cal.get("trades_per_cluster", 1) if isinstance(cal, Mapping) else None
+    if type(tpc) is not int or tpc < 1:
+        out.append(f"calibration.trades_per_cluster {tpc!r} is not an int >= 1")
+    age = (spec.get("decision_time") or {}).get("quote_max_age_s", QUOTE_MAX_AGE_S_DEFAULT)
+    if not (_real(age) and age > 0):
+        out.append(f"decision_time.quote_max_age_s {age!r} is not a positive number")
+    return out
+
+
+#: The spec fields read as mappings: any other shape is a refusal line, never a crash.
+_SPEC_MAPPINGS = ("decision_time", "unit", "trade_rule", "signal", "provenance")
+
+
+def freeze_problems(
+    spec: Mapping[str, Any], card: Mapping[str, Any], rule: Rule, rule_ref: str | None = None,
+    *, today: date | None = None,
+) -> list[str]:  # fmt: skip
+    """Why the harness refuses to freeze a spec (empty: it may be frozen). PLAN §4 and
+    ADR-032 §6, §1. ``rule_ref`` is the rule the caller actually loaded (the CLI's
+    ``--rule``): the spec must name it in ``signal.rule_ref``. With ``today``, a data-seen
+    range may not end after it. A problem starting ``UNDECIDABLE_AT_FREEZE`` is a §6 refusal
+    (the graveyard row)."""
+    shapes = [
+        f"spec.{k} {spec.get(k)!r} is not a mapping"
+        for k in _SPEC_MAPPINGS if spec.get(k) and not isinstance(spec.get(k), Mapping)
+    ]  # fmt: skip
+    if card.get("holdout") and not isinstance(card.get("holdout"), Mapping):
+        shapes.append(f"the card's holdout {card.get('holdout')!r} is not a mapping {{start, end}}")
+    if shapes:  # every check below reads these as mappings
+        return shapes
+    problems: list[str] = []
+    if spec.get("spec_version") != SPEC_VERSION:
+        problems.append(f"spec_version is not {SPEC_VERSION}")
+    if spec.get("domain") not in HUNT_DOMAINS:
+        problems.append(f"domain {spec.get('domain')!r} is not in the closed domain set")
+    if not spec.get("venue_terms_checked"):
+        problems.append("venue_terms_checked is empty")
+    bar = spec.get("bar") or {}
+    if not isinstance(bar, Mapping) or not bar:
+        problems.append("no bar")
+        bar = {}
+    elif any(k in bar for k in ("incumbent", "vs_model", "baseline_model")):
+        problems.append("the bar is compared against an incumbent model")
+    if bar.get("test") not in TESTS:
+        problems.append(f"bar.test {bar.get('test')!r} is not one of {sorted(TESTS)}")
+    # H0 is a mean <= 0: a bar below 0 passes boundary nulls far above alpha (ADR-032 A5;
+    # 0.39 vs 0.022 at alpha_1 with -10), so it is a real number >= 0, and exactly 0 for the
+    # exact test, whose bound is per CLUSTER, not per contract (A24).
+    lb_bar = bar.get("lb_gt_c")
+    if not (_real(lb_bar) and lb_bar >= 0):
+        problems.append(f"bar.lb_gt_c {lb_bar!r} is not a real number >= 0")
+    elif bar.get("test") == EXACT_TEST and lb_bar != 0:
+        problems.append(f"bar.lb_gt_c must be 0 for {EXACT_TEST} (its bound is per cluster)")
+    if not str(((spec.get("unit") or {}).get("cluster")) or ""):
+        problems.append("unit.cluster (the cluster key) is not declared")
+    if bar.get("test") == BOOTSTRAP_TEST and (spec.get("unit") or {}).get("stat") != RATIO_STAT:
+        problems.append(
+            f"unit.stat must be {RATIO_STAT!r}: the bootstrap-t tests cents per contract, never"
+            " the raw mean of cluster sums against a per-contract target"
+        )
+    for number in card.get("numbers") or []:
+        if not isinstance(number, Mapping) or not number.get("cite"):
+            problems.append(f"card number {number!r} is uncited")
+    effects = spec.get("detectable_effect") or []
+    for e in effects:
+        decidable = isinstance(e, Mapping) and e.get("decidable") is True
+        if decidable and type(e.get("n_clusters")) is not int:
+            problems.append(f"detectable_effect n_clusters {e.get('n_clusters')!r} is not an int")
+    if not any(
+        isinstance(e, Mapping) and e.get("decidable") is True
+        and int(e.get("n_clusters") or 0) >= CLUSTER_FLOOR
+        for e in effects
+    ):  # fmt: skip
+        problems.append(
+            f"{UNDECIDABLE_AT_FREEZE}: detectable_effect has no decidable n at the"
+            f" {CLUSTER_FLOOR}-cluster floor"
+        )
+    trade = spec.get("trade_rule") or {}
+    slip = trade.get("slippage_c", SLIPPAGE_BUFFER_CENTS)
+    if type(slip) is not int or slip < SLIPPAGE_BUFFER_CENTS:
+        problems.append(f"trade_rule.slippage_c must be an int >= {SLIPPAGE_BUFFER_CENTS} cents")
+    size = trade.get("size", 1)
+    if type(size) is not int or size < 1:
+        problems.append("trade_rule.size must be a positive int")
+    declared_ref = (spec.get("signal") or {}).get("rule_ref")
+    if declared_ref is None:
+        problems.append("signal.rule_ref is required (PLAN §4): the rule the spec is judged with")
+    elif declared_ref != rule_ref:
+        problems.append(f"signal.rule_ref {declared_ref!r} is not the rule loaded ({rule_ref!r})")
+    for item in (spec.get("provenance") or {}).get("inspired_by_data_seen") or []:
+        if not (isinstance(item, Mapping) and item.get("start") and item.get("end")):
+            # M14: a free-text "data seen" entry cannot be checked against the holdout, so
+            # it is refused, never skipped (skipping it admitted PLAN §4's own example).
+            problems.append(
+                f"inspired_by_data_seen entry {item!r} is not a {{start, end}} date range"
+            )
+            continue
+        try:
+            _, seen_end = iso_range(item, "inspired_by_data_seen entry")
+        except SpecRefused as exc:
+            problems.append(exc.reason)
+            continue
+        if today is not None and seen_end > today.isoformat():
+            problems.append(
+                f"inspired_by_data_seen entry ends {seen_end}, after today {today.isoformat()}:"
+                " data not yet seen cannot have inspired a spec"
+            )
+    target = spec.get("target_effect_c")
+    if (
+        not isinstance(target, int | float)
+        or isinstance(target, bool)
+        or not 0 < target <= TARGET_CAP_C
+    ):
+        problems.append(f"target_effect_c must be in (0, {TARGET_CAP_C}] cents")
+    calibration = _calibration_problems(spec)
+    problems += calibration
+    if (
+        not calibration and bar.get("test") == BOOTSTRAP_TEST and _real(target)
+        and type(size) is int and size >= 1 and type(slip) is int
+    ):  # fmt: skip
+        # ADR-032 §6 feasibility: the target must fit the contract's maximum net margin at the
+        # band's dearest price, 100 - hi - fee(hi)/size - slippage; else the rule is
+        # near-riskless and its test is the exact one.
+        hi = int(spec["calibration"]["price_band"][1])
+        margin = 100 - hi - kalshi_fee_cents(hi, size) / size - slip
+        if target > margin:
+            problems.append(
+                f"{UNDECIDABLE_AT_FREEZE}: target_effect_c {target} exceeds the maximum net"
+                f" margin {margin:.4g}c at {hi}c: near-riskless: use the exact test"
+            )
+    declared = (spec.get("signal") or {}).get("rule_digest")
+    if declared is not None and declared != rule_digest(rule):
+        problems.append("signal.rule_digest is not the rule's source digest")
+    hold = card.get("holdout") or {}
+    if not card.get("window_id") or not hold.get("start") or not hold.get("end"):
+        problems.append("the card names no window_id or holdout {start, end}")
+    else:
+        try:
+            iso_range(hold, "the card's holdout")
+        except SpecRefused as exc:
+            problems.append(exc.reason)
+    return problems
+
+
+def quote_max_age(spec: Mapping[str, Any]) -> float:
+    """The spec's ``decision_time.quote_max_age_s``, else the ADR default (120 s)."""
+    raw = (spec.get("decision_time") or {}).get("quote_max_age_s", QUOTE_MAX_AGE_S_DEFAULT)
+    return float(raw)
+
+
+def declared_size(spec: Mapping[str, Any]) -> int:
+    """``trade_rule.size``: the contracts every trade the rule makes must be (ADR-032 §6)."""
+    return int((spec.get("trade_rule") or {}).get("size", 1))
+
+
+def spec_buffer(spec: Mapping[str, Any]) -> int:
+    """``trade_rule.slippage_c``: the slippage buffer in cents per contract (default and
+    floor 1, the pre-registered buffer)."""
+    return int((spec.get("trade_rule") or {}).get("slippage_c", SLIPPAGE_BUFFER_CENTS))
+
+
+def declared_n(spec: Mapping[str, Any]) -> int:
+    """The smallest decidable ``detectable_effect`` n at the cluster floor (the default n a
+    calibration key is built at; freeze sizes the committed n with :func:`_size_n`)."""
+    return declared_ns(spec)[0]
+
+
+# ── controls (a) and (b): every invocation, on the TRAIN slice ─────────────────
+
+
+def venue_identity_rule(rows: Sequence[DecisionRow]) -> list[tuple[str, str, int]]:
+    """Control (a): signal = the market's own mid. Buys YES when mid exceeds the YES ask,
+    NO when 100 - mid exceeds the NO ask: never, on any uncrossed book."""
+    out: list[tuple[str, str, int]] = []
+    for r in rows:
+        mid = r.quote.mid
+        if mid is None:
+            continue
+        yes_ask, _ = r.quote.ask("YES")
+        no_ask, _ = r.quote.ask("NO")
+        if yes_ask is not None and mid > yes_ask:
+            out.append((r.ticker, "YES", 1))
+        elif no_ask is not None and 100 - mid > no_ask:
+            out.append((r.ticker, "NO", 1))
+    return out
+
+
+def oracle_rule(outcomes: Mapping[str, str], *, max_ask: int = 95) -> Rule:
+    """Control (b): reads the verdict and buys the settled side at size 1 wherever its
+    visible ask leaves room after fee and buffer (``max_ask``)."""
+
+    def _oracle(rows: Sequence[DecisionRow]) -> list[tuple[str, str, int]]:
+        out = []
+        for r in rows:
+            side = outcomes.get(r.ticker)
+            if side not in SIDES:
+                continue
+            ask, _ = r.quote.ask(side)
+            if ask is not None and ask <= max_ask:
+                out.append((r.ticker, side, 1))
+        return out
+
+    return _oracle
+
+
+@dataclass(frozen=True)
+class ControlResult:
+    name: str
+    ok: bool
+    detail: str
+
+
+def controls_ab(
+    book: Book, outcomes: Mapping[str, str], *, quote_max_age_s: float, test: str, b: int,
+    buffer: int = SLIPPAGE_BUFFER_CENTS,
+) -> list[ControlResult]:  # fmt: skip
+    """(a) the venue-identity spec makes 0 trades and FAILs; (b) the oracle PASSes. Both at
+    alpha 0.05 on the TRAIN slice, with the spec's own test."""
+    a = judge(
+        venue_identity_rule, book, outcomes, test=test, alpha=0.05, b=b, lb_gt_c=0.0,
+        quote_max_age_s=quote_max_age_s, buffer=buffer,
+    )  # fmt: skip
+    o = judge(
+        oracle_rule(outcomes), book, outcomes, test=test, alpha=0.05, b=b, lb_gt_c=0.0,
+        quote_max_age_s=quote_max_age_s, buffer=buffer,
+    )  # fmt: skip
+    return [
+        ControlResult(
+            "a_venue_identity",
+            a.n_trades == 0 and not a.passed,
+            f"{a.n_trades} trades, passed={a.passed}",
+        ),
+        ControlResult("b_oracle", o.passed, f"{o.n_trades} trades over {o.n_clusters} clusters"),
+    ]
+
+
+# ── controls (c) and (d): simulated with the LIVE test, memoized, cached ───────
+
+
+def statistic_code_digest() -> str:
+    """The calibration cache's key part: the source of every function that computes the
+    statistic, simulates its nulls or decides its verdict, and the zero-SE tolerance."""
+    parts = [
+        inspect.getsource(_wpg.own_bootstrap_t_lb),
+        inspect.getsource(_wpg._studentized),
+        inspect.getsource(_wpg._quantile),
+        inspect.getsource(bootstrap_t_lb),
+        inspect.getsource(ratio_bootstrap_t_lb),
+        inspect.getsource(clopper_pearson_upper),
+        inspect.getsource(exact_failure_bound),
+        inspect.getsource(live_bound),
+        inspect.getsource(simulate_cluster_gains),
+        inspect.getsource(breakeven_p),
+        inspect.getsource(size_check),
+        inspect.getsource(power_check),
+        inspect.getsource(_simulated_rate),
+        inspect.getsource(size_limit),
+        inspect.getsource(size_reps),
+        f"ZERO_SE_TOL={_wpg.ZERO_SE_TOL!r}",
+    ]
+    return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
+
+
+def live_b(alpha: float) -> int:
+    """The live validator's resamples at ``alpha``: B = ceil(10,000 / alpha) (ADR-032 A20)."""
+    return b_for(alpha, VALIDATE_B_NUMERATOR)
+
+
+def live_bound(
+    test: str, gains: np.ndarray, costs: np.ndarray, contracts: np.ndarray, alpha: float
+) -> float | None:
+    """The live test, exactly as VALIDATE and FORWARD run it: the per-contract ratio
+    bootstrap-t at B = ceil(10,000/alpha) over the sorted (T_g, m_g) pairs (seed fixed), or
+    the exact Clopper-Pearson failure bound for a near-riskless rule."""
+    if test == EXACT_TEST:
+        return exact_failure_bound(gains, costs, alpha)
+    return ratio_bootstrap_t_lb(gains, contracts, alpha, b=live_b(alpha), seed=LIVE_SEED)
+
+
+def breakeven_p(price: int, size: int, buffer: int = SLIPPAGE_BUFFER_CENTS) -> float:
+    """The win probability at which buying at ``price`` (cents) for ``size`` contracts nets
+    exactly 0 after the fee and the buffer: the boundary null's ``p*``."""
+    per = price + kalshi_fee_cents(price, size) / size + buffer
+    return per / 100.0
+
+
+def simulate_cluster_gains(
+    rng: np.random.Generator,
+    *,
+    n_clusters: int,
+    trades_per_cluster: int,
+    price: int,
+    size: int,
+    p_win: float,
+    rho: float,
+    buffer: int = SLIPPAGE_BUFFER_CENTS,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """``(gains, costs, contracts)`` per cluster of ``trades_per_cluster`` buys at ``price``,
+    their wins Bernoulli(``p_win``) marginally, correlated within a cluster by a shared Gaussian
+    latent of correlation ``rho`` (the game- or date-level latent of PLAN §5(c)). Rows in a
+    cluster are summed."""
+    from statistics import NormalDist
+
+    thresh = NormalDist().inv_cdf(min(max(p_win, 1e-12), 1 - 1e-12))
+    z = rng.standard_normal((n_clusters, 1))
+    e = rng.standard_normal((n_clusters, trades_per_cluster))
+    wins = (math.sqrt(rho) * z + math.sqrt(1 - rho) * e) < thresh
+    fee = kalshi_fee_cents(price, size)
+    win_net = size * (100 - price) - fee - size * buffer
+    loss_net = -size * price - fee - size * buffer
+    gains = np.where(wins, win_net, loss_net).sum(axis=1).astype(np.float64)
+    cost = trades_per_cluster * (size * price + fee + size * buffer)
+    contracts = np.full(n_clusters, trades_per_cluster * size, dtype=np.float64)
+    return gains, np.full(n_clusters, cost, dtype=np.float64), contracts
+
+
+@dataclass(frozen=True)
+class SimCheck:
+    """One simulated check's result, with what it ran (reported in the calibration output).
+    ``distinct`` is how many distinct cluster-gain multisets the reps visited: the live test
+    ran once per distinct multiset (memoized), at B = ``b``."""
+
+    kind: str  # "size", "size_smoke" or "power"
+    alpha: float
+    b: int
+    reps: int
+    rate: float
+    limit: float
+    distinct: int
+    ok: bool
+    #: The price (cents) the check simulated: (c) runs at the band's low, mid and high.
+    price: int | None = None
+
+
+def size_reps(alpha: float) -> int:
+    """ADR-032 A2: reps = max(2000, ceil(2000/alpha)), at least ~2,000 expected passes."""
+    return max(SIZE_REPS_FLOOR, int(math.ceil(SIZE_REPS_FLOOR / alpha)))
+
+
+def size_limit(alpha: float) -> float:
+    """The size check's pass line: alpha * (1 + 2/sqrt(2000)) (= alpha + 2 SE at the reps
+    above); the window bound then closes, sum_{1..10} alpha_i * 1.045 = 0.0492 <= 0.05."""
+    return alpha * (1.0 + 2.0 / math.sqrt(SIZE_REPS_FLOOR))
+
+
+def _simulated_rate(
+    *, test: str, n: int, price: int, size: int, rho: float, trades_per_cluster: int,
+    alpha: float, p_win: float, reps: int, seed: int, buffer: int = SLIPPAGE_BUFFER_CENTS,
+) -> tuple[float, int]:  # fmt: skip
+    """The live test's pass rate over ``reps`` simulated datasets. The test is a function
+    of the sorted cluster gains, so it runs ONCE per distinct multiset (memoized): the
+    same decision every rep would get, at the live B."""
+    rng = np.random.default_rng(seed)
+    memo: dict[bytes, bool] = {}
+    passes = 0
+    for _ in range(reps):
+        g, c, m = simulate_cluster_gains(
+            rng, n_clusters=n, trades_per_cluster=trades_per_cluster, price=price, size=size,
+            p_win=p_win, rho=rho, buffer=buffer,
+        )  # fmt: skip
+        order = np.lexsort((m, g))
+        key = g[order].tobytes() + m[order].tobytes()
+        hit = memo.get(key)
+        if hit is None:
+            lb = live_bound(test, g, c, m, alpha)
+            hit = memo[key] = lb is not None and lb > 0.0
+        passes += int(hit)
+    return passes / reps, len(memo)
+
+
+def size_check(
+    *, test: str, n: int, price: int, size: int, rho: float, trades_per_cluster: int,
+    alpha: float, reps: int | None = None, smoke: bool = False, seed: int = 0,
+    buffer: int = SLIPPAGE_BUFFER_CENTS,
+) -> SimCheck:  # fmt: skip
+    """(c) the LIVE test's size at ``alpha`` on boundary nulls (net EV exactly 0, Bernoulli
+    with a shared latent), at the spec's declared n: observed size <= alpha*(1 + 2/sqrt(2000))
+    over reps = max(2000, ceil(2000/alpha)). A result charged at alpha_i counts only after
+    this has passed AT alpha_i; the check at 0.05 is a smoke test, never a certificate."""
+    reps = size_reps(alpha) if reps is None else reps
+    rate, distinct = _simulated_rate(
+        test=test, n=n, price=price, size=size, rho=rho, trades_per_cluster=trades_per_cluster,
+        alpha=alpha, p_win=breakeven_p(price, size, buffer), reps=reps, seed=seed, buffer=buffer,
+    )  # fmt: skip
+    limit = size_limit(alpha)
+    return SimCheck("size_smoke" if smoke else "size", alpha, live_b(alpha), reps, rate, limit,
+                    distinct, rate <= limit, price)  # fmt: skip
+
+
+def power_check(
+    *, test: str, n: int, price: int, size: int, rho: float, trades_per_cluster: int,
+    alpha: float, target_c: float, reps: int = POWER_REPS, seed: int = 1,
+    buffer: int = SLIPPAGE_BUFFER_CENTS,
+) -> SimCheck:  # fmt: skip
+    """(d) the spec's OWN capped target effect (``target_c`` cents per contract, <= 5¢,
+    ADR-032 §6) planted at its declared n is recovered in at least 80% of ``reps`` at the
+    committed alpha; else the spec is refused at freeze. A Clopper-Pearson (perfect-rule)
+    spec has no cents target: it plants a 0-failure rule at n and requires it to pass
+    (ADR-032 B4; its power at a nonzero failure rate is disclosed, not gated)."""
+    if test == EXACT_TEST:
+        p1 = 1.0
+    else:
+        p1 = min(breakeven_p(price, size, buffer) + target_c / 100.0, 1.0)
+    rate, distinct = _simulated_rate(
+        test=test, n=n, price=price, size=size, rho=rho, trades_per_cluster=trades_per_cluster,
+        alpha=alpha, p_win=p1, reps=reps, seed=seed, buffer=buffer,
+    )  # fmt: skip
+    return SimCheck("power", alpha, live_b(alpha), reps, rate, POWER_FLOOR, distinct,
+                    rate >= POWER_FLOOR, price)  # fmt: skip
+
+
+@dataclass(frozen=True)
+class CalibrationKey:
+    statistic_digest: str
+    test: str
+    n: int
+    price_band: tuple[int, int]
+    rho: float
+    size: int
+    trades_per_cluster: int
+    #: The spec's cluster definition (``unit.cluster``) and payoff model (ADR-032 B5).
+    cluster: str = ""
+    payoff_digest: str = ""
+    buffer: int = SLIPPAGE_BUFFER_CENTS
+
+    def text(self) -> str:
+        return _canonical(self.__dict__)
+
+
+class CalibrationCache:
+    """(c) and (d) results by (statistic code digest, n, price band, latent rho, ...), the
+    level and the price, in a JSON file. A hit counts only after :func:`_cached` has checked
+    it is the check asked for; a changed statistic misses."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def _load(self) -> dict[str, Any]:
+        try:
+            return dict(json.loads(self.path.read_text()))
+        except (OSError, ValueError):
+            return {}
+
+    def get(self, key: str) -> dict[str, Any] | None:
+        hit = self._load().get(key)
+        return dict(hit) if isinstance(hit, Mapping) else None
+
+    def put(self, key: str, value: Mapping[str, Any]) -> None:
+        data = self._load()
+        data[key] = dict(value)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, indent=1, sort_keys=True))
+        tmp.replace(self.path)
+
+
+def payoff_digest(
+    price_band: tuple[int, int], size: int, trades_per_cluster: int,
+    buffer: int = SLIPPAGE_BUFFER_CENTS,
+) -> str:  # fmt: skip
+    """The payoff model a calibration simulated: the price band, the size, the trades per
+    cluster, the fee function's and the P&L function's source and the buffer."""
+    from sibyl.learning import alpha_event_ledger as ael
+
+    blob = _canonical({
+        "band": price_band, "size": size, "tpc": trades_per_cluster,
+        "buffer": buffer, "fee": inspect.getsource(ael.kalshi_fee_cents),
+        "pnl": inspect.getsource(trade_pnl_cents),
+    })  # fmt: skip
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def declared_ns(spec: Mapping[str, Any]) -> list[int]:
+    """Every decidable ``detectable_effect`` n, ascending: the candidates freeze sizes n
+    from at the committed alpha (the smallest that passes (c) and (d))."""
+    ns = sorted(
+        int(e["n_clusters"])
+        for e in spec.get("detectable_effect") or []
+        if isinstance(e, Mapping) and e.get("decidable") is True
+        and int(e["n_clusters"]) >= CLUSTER_FLOOR
+    )  # fmt: skip
+    if not ns:
+        raise SpecRefused(
+            f"detectable_effect has no decidable n at the {CLUSTER_FLOOR}-cluster floor"
+        )
+    return ns
+
+
+def calibration_key(spec: Mapping[str, Any], n: int | None = None) -> CalibrationKey:
+    """The cache key of a spec's (c)/(d) checks, from its ``calibration`` block
+    (``price_band`` [lo, hi] in cents, latent ``rho``, ``trades_per_cluster``), its trade
+    size, its test, its cluster definition, its payoff model and ``n`` (default: the first
+    decidable n). The level and its B are part of each check's cache entry."""
+    cal = spec.get("calibration") or {}
+    band = cal.get("price_band")
+    if not (isinstance(band, Sequence) and len(band) == 2):
+        raise SpecRefused("calibration.price_band [lo, hi] is required")
+    pb = (int(band[0]), int(band[1]))
+    size = declared_size(spec)
+    tpc = int(cal.get("trades_per_cluster", 1))
+    buffer = spec_buffer(spec)
+    return CalibrationKey(
+        statistic_digest=statistic_code_digest(),
+        test=str((spec.get("bar") or {}).get("test")),
+        n=declared_n(spec) if n is None else n,
+        price_band=pb,
+        rho=float(cal.get("rho", 0.0)),
+        size=size,
+        trades_per_cluster=tpc,
+        cluster=str((spec.get("unit") or {}).get("cluster") or ""),
+        payoff_digest=payoff_digest(pb, size, tpc, buffer),
+        buffer=buffer,
+    )
+
+
+def _checked_hit(
+    hit: Mapping[str, Any], *, kind: str, alpha: float, price: int, reps_min: int
+) -> SimCheck | None:
+    """A cached check counts only when it IS the check asked for (ADR-032 A7): its kind,
+    level, live B, price and limit are the requested ones and it ran at least the required
+    reps; its ``ok`` is recomputed from its rate, never read. Anything else is recomputed."""
+    try:
+        c = SimCheck(**hit)
+    except TypeError:
+        return None
+    limit = POWER_FLOOR if kind == "power" else size_limit(alpha)
+    if (
+        c.kind != kind or c.alpha != alpha or c.b != live_b(alpha) or c.price != price
+        or c.limit != limit or not _real(c.rate) or type(c.reps) is not int or c.reps < reps_min
+    ):  # fmt: skip
+        return None
+    ok = c.rate >= limit if kind == "power" else c.rate <= limit
+    return dataclasses.replace(c, ok=ok)
+
+
+def _cached(
+    cache: CalibrationCache | None, key: str, run: Callable[[], SimCheck], *, kind: str,
+    alpha: float, price: int, reps_min: int,
+) -> SimCheck:  # fmt: skip
+    if cache is not None and (hit := cache.get(key)) is not None:
+        checked = _checked_hit(hit, kind=kind, alpha=alpha, price=price, reps_min=reps_min)
+        if checked is not None:
+            return checked
+    out = run()
+    if cache is not None:
+        cache.put(key, out.__dict__)
+    return out
+
+
+def band_prices(price_band: tuple[int, int]) -> list[int]:
+    """The prices (c) certifies: the band's low, mid and high (ADR-032 A15)."""
+    lo, hi = price_band
+    return sorted({lo, (lo + hi) // 2, hi})
+
+
+def calibrate(
+    key: CalibrationKey,
+    *,
+    alpha: float,
+    target_c: float,
+    cache: CalibrationCache | None,
+    reps_override: int | None = None,
+    power_reps: int = POWER_REPS,
+) -> list[SimCheck]:
+    """The smoke size check at 0.05, the size CERTIFICATE at the committed ``alpha`` at the
+    band's low, mid and high price, and the power check of the spec's target at the mid:
+    each computed lazily per level and price and cached by key. ``reps_override`` and
+    ``power_reps`` are for this function's own tests: :func:`freeze` takes neither, and a
+    cached short run never counts at the full reps."""
+    mid = (key.price_band[0] + key.price_band[1]) // 2
+    common: dict[str, Any] = {
+        "test": key.test, "n": key.n, "size": key.size, "rho": key.rho,
+        "trades_per_cluster": key.trades_per_cluster, "buffer": key.buffer,
+    }  # fmt: skip
+    tag = f"{key.text()}|reps={reps_override}"
+
+    def need(a: float) -> int:
+        return size_reps(a) if reps_override is None else reps_override
+
+    out = [
+        _cached(cache, f"{tag}|size@0.05|B={live_b(0.05)}|p={mid}", lambda: size_check(
+            **common, price=mid, alpha=0.05, reps=reps_override, smoke=True),
+            kind="size_smoke", alpha=0.05, price=mid, reps_min=need(0.05)),
+    ]  # fmt: skip
+    for price in band_prices(key.price_band):
+        out.append(_cached(
+            cache, f"{tag}|size@{alpha!r}|B={live_b(alpha)}|p={price}",
+            functools.partial(size_check, **common, price=price, alpha=alpha, reps=reps_override),
+            kind="size", alpha=alpha, price=price, reps_min=need(alpha),
+        ))  # fmt: skip
+    out.append(_cached(
+        cache, f"{tag}|power@{alpha!r}|B={live_b(alpha)}|t={target_c!r}|r={power_reps}|p={mid}",
+        lambda: power_check(**common, price=mid, alpha=alpha, target_c=target_c, reps=power_reps),
+        kind="power", alpha=alpha, price=mid, reps_min=power_reps,
+    ))  # fmt: skip
+    return out
+
+
+# ── the ledger: research_verdicts rows, by STAGE, read fail-closed ─────────────
+
+_LEDGER_COLUMNS = (
+    "subject_fingerprint", "stage", "outcome", "reason_code", "reason_detail", "bar", "verdict_id",
+)  # fmt: skip
+_LEDGER_ROWS = f"""
+    SELECT {", ".join(_LEDGER_COLUMNS)}
+    FROM research_verdicts
+    WHERE subject_kind = %s AND domain = %s
+"""  # noqa: S608 — the columns are constants
+_LOCK = "SELECT pg_advisory_xact_lock(hashtext(%s))"
+
+
+def domain_lock(domain: str) -> str:
+    """The ONE advisory lock of a domain's hunt ledger (ADR-032 A9): every charge, window
+    and season write, and every look, takes it before its locked re-read, so a check that
+    spans families (a holdout vs a forward span) runs under the lock that orders them."""
+    return f"hunt:{domain}"
+
+
+def _json_field(raw: Any) -> dict[str, Any]:
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return {}
+    return dict(raw) if isinstance(raw, Mapping) else {}
+
+
+def _read_ledger(cur: Any, domain: str) -> list[dict[str, Any]]:
+    """Every hunt row of ``domain``, on the caller's cursor. NOT fail-soft: an error raises
+    (ADR-032 A12: an unreadable ledger is never "nothing spent")."""
+    cur.execute(_LEDGER_ROWS, (HUNT_SUBJECT_KIND, domain))
+    return [dict(zip(_LEDGER_COLUMNS, row, strict=True)) for row in cur.fetchall()]
+
+
+@dataclass(frozen=True)
+class LedgerState:
+    charges: int
+    passed: bool
+    exposed: bool
+    charged_fingerprints: frozenset[str]
+
+    @property
+    def retired(self) -> bool:
+        return self.charges >= MAX_VALIDATES_PER_WINDOW or self.passed or self.exposed
+
+
+def window_state(rows: Iterable[Mapping[str, Any]], window: str) -> LedgerState:
+    """A validate window's spend from its rows: charges counted by STAGE (never outcome:
+    ABANDONED has its ordinary meaning elsewhere), retired by its 10th charge, its first
+    PASS, or a HOLDOUT_EXPOSED row (no refund)."""
+    charges, passed, exposed, fps = 0, False, False, set()
+    for r in rows:
+        d = _json_field(r.get("reason_detail"))
+        if d.get("window") != window:
+            continue
+        if r.get("stage") == STAGE_CHARGE:
+            charges += 1
+            fps.add(str(r.get("subject_fingerprint")))
+        elif r.get("stage") == STAGE_VALIDATE and r.get("outcome") == "PASS":
+            passed = True
+        elif r.get("stage") == STAGE_RETIRE and r.get("reason_code") == HOLDOUT_EXPOSED:
+            exposed = True
+    return LedgerState(charges, passed, exposed, frozenset(fps))
+
+
+def season_charges(rows: Iterable[Mapping[str, Any]], season: str) -> tuple[int, frozenset[str]]:
+    """A domain-season's committed forward charges (by stage) and their fingerprints."""
+    n, fps = 0, set()
+    for r in rows:
+        if (
+            r.get("stage") == STAGE_FWD_CHARGE
+            and _json_field(r.get("reason_detail")).get("season") == season
+        ):
+            n += 1
+            fps.add(str(r.get("subject_fingerprint")))
+    return n, frozenset(fps)
+
+
+def family_k(rows: Iterable[Mapping[str, Any]]) -> int:
+    """ADR-032 §7: K = the specs with a COMMITTED charge row (validate or forward). Freeze
+    refusals and screen kills are not K (they are the graveyard's k of n)."""
+    return len({str(r.get("subject_fingerprint")) for r in rows if r.get("stage") in CHARGE_STAGES})
+
+
+@dataclass(frozen=True)
+class Window:
+    """An operator-opened validate window (ADR-032 §3): its holdout range (the TRAIN /
+    holdout split), its season, and the unseen units (clusters) its holdout holds. ``status``
+    is ``open`` as recorded; a later close record is its own row, never an edit of this one."""
+
+    window: str
+    start: str  # ISO date
+    end: str  # ISO date
+    season: str
+    units: int
+    status: str = "open"
+
+
+def windows_of(rows: Iterable[Mapping[str, Any]]) -> dict[str, Window]:
+    """Every recorded window of the domain, by id. A malformed record refuses (it was
+    written by :func:`open_window`, which parses everything it writes)."""
+    out: dict[str, Window] = {}
+    for r in rows:
+        if r.get("stage") != STAGE_WINDOW:
+            continue
+        d = _json_field(r.get("reason_detail"))
+        start, end = iso_range(d.get("holdout"), f"window record {d.get('window')!r}")
+        units = d.get("units")
+        if not d.get("window") or type(units) is not int:
+            raise SpecRefused(f"malformed window_open record {d!r}")
+        out[str(d["window"])] = Window(str(d["window"]), start, end, str(d.get("season")),
+                                       units, str(d.get("status") or "open"))  # fmt: skip
+    return out
+
+
+def _prior_windows(rows: list[dict[str, Any]], window: str) -> list[tuple[str, str]]:
+    """Every OTHER window's holdout range: its operator record, and the ``bar.window`` any
+    charge row carries."""
+    out = [(w.start, w.end) for w in windows_of(rows).values() if w.window != window]
+    for r in rows:
+        if r.get("stage") != STAGE_CHARGE:
+            continue
+        if _json_field(r.get("reason_detail")).get("window") == window:
+            continue
+        w = _json_field(r.get("bar")).get("window")
+        if w:
+            out.append(iso_range(w, "a charge row's bar.window"))
+    return out
+
+
+def _window_problem(rows: list[dict[str, Any]], window: str, start: str, end: str) -> str | None:
+    """ADR-032 §3 / A5: a window's holdout range is disjoint from, and later than, every
+    prior window's (dates parsed, never compared as caller text)."""
+    for _, prior_end in _prior_windows(rows, window):
+        if prior_end >= start:
+            return (
+                f"window {window} [{start}, {end}] is not later than a prior window"
+                f" ending {prior_end}"
+            )
+    return None
+
+
+# ── the strict writes ──────────────────────────────────────────────────────────
+
+
+def _insert(cur: Any, **fields: Any) -> int | None:
+    """The STRICT writer (verdicts.insert_verdict_on): an error raises; None means the
+    idempotency key (a slot) is already taken."""
+    return insert_verdict_on(
+        cur,
+        subject_kind=HUNT_SUBJECT_KIND,
+        source="sibyl.research.hunt",
+        write_trigger=fields.pop("write_trigger", "hunt"),
+        **fields,
+    )
+
+
+def _not_passed_row(
+    cur: Any, *, fp: str, name: str, domain: str, definition: Mapping[str, Any], stage: str,
+    key: str, written_by: str, charge_id: Any,
+) -> int | None:  # fmt: skip
+    """Every non-PASS outcome (FAIL, INSUFFICIENT, a shortfall, a crash) as ONE value:
+    outcome FAIL, reason_code ``HUNT_NON_PASS`` (ADR-032 §4), visible as that one value to
+    ``recent_failures``. The only detail is the charge it binds to (§8), which is the same
+    whatever happened; no bound, n, effect, runtime or B, in any column. Nothing else
+    reports it either: no log line tells a crash from a FAIL (ADR-032 A13)."""
+    return _insert(
+        cur, subject_id=name, domain=domain, definition=definition, outcome="FAIL", stage=stage,
+        reason_code=NOT_PASSED, idempotency_key=key, written_by=written_by,
+        reason_detail={"charge_verdict_id": charge_id},
+    )  # fmt: skip
+
+
+def record_holdout_exposure(
+    db: Any, *, domain: str, window: str, written_by: str, why: str
+) -> None:
+    """ADR-032 A7: a read of a window's holdout rows outside a charged validate retires the
+    window (HOLDOUT_EXPOSED), with no refund. ``why`` is kept off the row (one reason)."""
+    del why  # logged by the caller only; the row carries the reason code alone
+    with db.transaction() as conn, conn.cursor() as cur:
+        _insert(
+            cur, subject_id=f"window:{window}", domain=domain, definition={"window": window},
+            outcome="ABANDONED", stage=STAGE_RETIRE, reason_code=HOLDOUT_EXPOSED,
+            idempotency_key=f"hunt-exposed:{domain}:{window}", written_by=written_by,
+            reason_detail={"window": window},
+        )  # fmt: skip
+
+
+# ── SEASONS: operator-recorded, one open per domain (ADR-032 B2) ───────────────
+
+
+@dataclass(frozen=True)
+class Season:
+    season: str
+    clock_end: str  # ISO date: the season clock; the season is open through this date
+
+
+def open_season_of(rows: Iterable[Mapping[str, Any]], today: date) -> Season | None:
+    """The domain's OPEN season: its recorded season whose clock has not passed. None when
+    no season is open (then nothing may be charged: fail-closed)."""
+    open_: list[Season] = []
+    for r in rows:
+        if r.get("stage") != STAGE_SEASON:
+            continue
+        d = _json_field(r.get("reason_detail"))
+        if not (d.get("season") and d.get("clock_end")):
+            continue
+        clock = iso_day(d["clock_end"], f"season {d['season']!r} clock")
+        if clock >= today.isoformat():
+            open_.append(Season(str(d["season"]), clock))
+    return max(open_, key=lambda x: x.clock_end) if open_ else None
+
+
+def open_season(
+    db: Any, *, domain: str, season: str, clock_end: str, opened_by: str, today: date
+) -> Season:
+    """Record a domain's season (an OPERATOR action, ADR-032 B2): an identifier never
+    derived from, or equal to, a window id, with its clock. At most one season per domain
+    is open: a new one opens only after the previous season's clock has passed."""
+    if domain not in HUNT_DOMAINS:
+        raise SpecRefused(f"domain {domain!r} is not in the closed domain set")
+    clock_end = iso_day(clock_end, "the season clock")  # a malformed clock refuses
+    if not season or clock_end < today.isoformat():
+        raise SpecRefused("a season needs an id and a clock that has not passed")
+    with db.transaction() as conn, conn.cursor() as cur:
+        cur.execute(_LOCK, (domain_lock(domain),))
+        rows = _read_ledger(cur, domain)
+        windows = {str(_json_field(r.get("reason_detail")).get("window")) for r in rows}
+        if season in windows:
+            raise SpecRefused(f"season {season!r} is a window id: a season is never a window")
+        current = open_season_of(rows, today)
+        if current is not None:
+            raise SpecRefused(
+                f"season {current.season!r} is open until {current.clock_end}: one at a time"
+            )
+        if any(
+            r.get("stage") == STAGE_SEASON
+            and _json_field(r.get("reason_detail")).get("season") == season
+            for r in rows
+        ):
+            raise SpecRefused(f"season {season!r} was already recorded")
+        _insert(
+            cur, subject_id=f"season:{season}", domain=domain, definition={"season": season},
+            outcome="ABANDONED", stage=STAGE_SEASON, reason_code="season_open",
+            idempotency_key=f"hunt-season:{domain}:{season}", written_by=opened_by,
+            write_trigger="operator", reason_detail={"season": season, "clock_end": clock_end,
+                                                     "opened": today.isoformat()},
+        )  # fmt: skip
+    return Season(season, clock_end)
+
+
+def open_window(
+    db: Any, *, domain: str, window: str, start: str, end: str, season: str, units: int,
+    opened_by: str, today: date,
+) -> Window:  # fmt: skip
+    """Record a validate window (an OPERATOR action, ADR-032 §3): its holdout range, its
+    season and the unseen units (clusters) the holdout holds, which bound a validate's n
+    (§6). Under the domain lock: the dates parse and start <= end; the range is later than,
+    and disjoint from, every prior window, and disjoint from every charged forward span;
+    ``season`` is the domain's open season; the id is new and is never a season id. Only a
+    recorded window is ever charged, and only with this range."""
+    if domain not in HUNT_DOMAINS:
+        raise SpecRefused(f"domain {domain!r} is not in the closed domain set")
+    if not window or not isinstance(window, str):
+        raise SpecRefused("a window needs a window id")
+    lo, hi = iso_range({"start": start, "end": end}, f"window {window}'s holdout")
+    if type(units) is not int or units < 1:
+        raise SpecRefused(f"units {units!r} is not an int >= 1 (the holdout's unseen clusters)")
+    with db.transaction() as conn, conn.cursor() as cur:
+        cur.execute(_LOCK, (domain_lock(domain),))
+        rows = _read_ledger(cur, domain)
+        seasons = {
+            str(_json_field(r.get("reason_detail")).get("season"))
+            for r in rows if r.get("stage") == STAGE_SEASON
+        }  # fmt: skip
+        if window in seasons:  # (the season named must be open, so it is recorded)
+            raise SpecRefused(f"window {window!r} is a season id: a window is never a season")
+        current = open_season_of(rows, today)
+        if current is None or current.season != season:
+            raise SpecRefused(
+                f"season {season!r} is not the domain's open season"
+                f" ({current.season if current else 'none open'})"
+            )
+        if window in windows_of(rows):
+            raise SpecRefused(f"window {window!r} was already recorded")
+        problem = _window_problem(rows, window, lo, hi)
+        if problem:
+            raise SpecRefused(problem)
+        for s0, e0 in _spans(rows, STAGE_FWD_CHARGE, "span"):
+            if s0 <= hi and e0 >= lo:
+                raise SpecRefused(
+                    f"window {window}'s holdout [{lo}, {hi}] overlaps a charged forward span"
+                    f" [{s0}, {e0}]: a holdout must be unread"
+                )
+        _insert(
+            cur, subject_id=f"window:{window}", domain=domain, definition={"window": window},
+            outcome="ABANDONED", stage=STAGE_WINDOW, reason_code="window_open",
+            idempotency_key=f"hunt-window:{domain}:{window}", written_by=opened_by,
+            write_trigger="operator", reason_detail={
+                "window": window, "holdout": {"start": lo, "end": hi}, "season": season,
+                "units": units, "status": "open", "opened": today.isoformat(),
+            },
+        )  # fmt: skip
+    return Window(window, lo, hi, season, units)
+
+
+# ── FREEZE: refusals, controls, calibration at the candidate alpha, the charge ─
+
+
+@dataclass(frozen=True)
+class FreezeReceipt:
+    """A frozen, charged spec: its slot ``i`` (or forward ``j``), the committed alpha, the
+    n it was sized at, and the calibration it was admitted on."""
+
+    kind: str  # "validate" or "forward"
+    digest: str
+    fingerprint: str
+    slot: int
+    alpha: float
+    n: int
+    controls: list[ControlResult]
+    calibration: list[SimCheck]
+
+
+class _ForwardFamilyRetired(Exception):
+    pass
+
+
+class AlreadyCharged(SpecRefused):
+    """This fingerprint already holds its window's charge: resume its look with
+    :func:`receipt_for` when it has no verdict (a crash between charge and look)."""
+
+
+def _schedule(slot: int) -> float:
+    return alpha_i(slot)  # beta_j has the same form: 0.05 * 6 / (pi^2 j^2)
+
+
+def _size_n(
+    spec: Mapping[str, Any], *, alpha: float, cache: CalibrationCache | None,
+    fits: Callable[[int], str | None] | None = None,
+) -> tuple[int | None, list[SimCheck], list[dict[str, Any]], list[str]]:  # fmt: skip
+    """n at ``alpha``: the smallest declared decidable n that fits the unseen units
+    (``fits`` returns why it does not, §6) and whose size certificate and target power both
+    pass there (ADR-032 A9, B6: n is computed at the alpha the charge commits). An n that
+    does not fit is skipped, never calibrated, so a larger reachable n is still tried.
+    Returns n (None if none passes), its checks, every calibrated n's checks (A26), and
+    why each skipped n did not fit."""
+    target = float(spec["target_effect_c"])
+    last: list[SimCheck] = []
+    tried: list[dict[str, Any]] = []
+    short: list[str] = []
+    for n in declared_ns(spec):
+        why = fits(n) if fits is not None else None
+        if why:
+            short.append(why)
+            continue
+        last = calibrate(calibration_key(spec, n), alpha=alpha, target_c=target, cache=cache)
+        tried.append({"n": n, "checks": [c.__dict__ for c in last]})
+        if all(c.ok for c in last):
+            return n, last, tried, short
+    return None, last, tried, short
+
+
+def train_problems(spec: Mapping[str, Any], rule: Rule, train: Book,
+                   train_outcomes: Mapping[str, str]) -> list[str]:  # fmt: skip
+    """ADR-032 §6 on TRAIN, before any charge. The spec's OWN rule runs once on TRAIN and
+    must trade only the declared size (a size bug found after the alpha is spent is too
+    late; a rule bug raises). Then: its fills lie inside ``calibration.price_band`` (where
+    (c) certified the test, A15); the target is at most min(5¢, 0.5 x the TRAIN estimate
+    ``R = sum T_g / sum m_g``), so an estimate <= 0 admits no target (plausibility); and a
+    perfect-rule (exact test) admission has >= 1 traded TRAIN cluster and 0 losing ones.
+    Every refusal but the band is ``UNDECIDABLE_AT_FREEZE`` (the graveyard)."""
+    fills = run_rule(
+        rule, train, quote_max_age_s=quote_max_age(spec), census={},
+        buffer=spec_buffer(spec), declared_size=declared_size(spec),
+    )  # fmt: skip
+    problems: list[str] = []
+    lo, hi = (int(x) for x in spec["calibration"]["price_band"])
+    outside = sorted({f.ask for f in fills if not lo <= f.ask <= hi})
+    if outside:
+        problems.append(
+            f"TRAIN fills at {outside[:5]}c lie outside calibration.price_band [{lo}, {hi}]:"
+            " the size certificate does not cover them"
+        )
+    per = cluster_pnl(fills, train_outcomes, {})
+    contracts = sum(cluster_contracts(fills, train_outcomes).values())
+    target = float(spec["target_effect_c"])
+    if contracts == 0:
+        problems.append(
+            f"{UNDECIDABLE_AT_FREEZE}: the rule settles no TRAIN trade, so there is no TRAIN"
+            " estimate to cap the target at"
+        )
+    else:
+        r_train = sum(per.values()) / contracts
+        cap = min(TARGET_CAP_C, 0.5 * r_train)
+        if target > cap:
+            problems.append(
+                f"{UNDECIDABLE_AT_FREEZE}: target_effect_c {target} exceeds min(5, 0.5 x the"
+                f" TRAIN estimate {r_train:.4g}c) = {cap:.4g}c"
+            )
+    if str(spec["bar"]["test"]) == EXACT_TEST:
+        # >= 1 traded cluster is the estimate's own condition above (no settled contract,
+        # no cluster); here, 0 of them may lose.
+        losing = sum(1 for g in per.values() if g < 0)
+        if losing:
+            problems.append(
+                f"{UNDECIDABLE_AT_FREEZE}: a perfect-rule admission needs >= 1 traded TRAIN"
+                f" cluster and 0 losing ones ({losing} of {len(per)} lost)"
+            )
+    return problems
+
+
+def _record_undecidable(
+    db: Any, spec: Mapping[str, Any], card: Mapping[str, Any], rule: Rule, kind: str,
+    written_by: str, *, checks: list[dict[str, Any]], slot: int | None,
+    why: Sequence[str] = (),
+) -> None:  # fmt: skip
+    """ADR-032 §6: a spec with no decidable n spends no alpha and goes to the graveyard as
+    ABANDONED, ``UNDECIDABLE_AT_FREEZE``, with its ``detectable_effect`` table, why, and
+    (when it got that far) every tried n's checks at the candidate slot. TRAIN-only and
+    simulation evidence: nothing here depends on the holdout. Only a closed-set domain is
+    written."""
+    domain = str(spec.get("domain") or "")
+    if domain not in HUNT_DOMAINS:
+        return
+    try:
+        fp = spec_fingerprint(spec, card, rule, kind)
+        definition = fingerprint_definition(spec, card, rule, kind)
+    except Exception:  # noqa: BLE001 — a spec too malformed to fingerprint has no row
+        return
+    with db.transaction() as conn, conn.cursor() as cur:
+        _insert(
+            cur, subject_id=str(spec.get("name") or fp[:12]), domain=domain,
+            definition=definition, outcome="ABANDONED", stage=STAGE_FREEZE,
+            reason_code=UNDECIDABLE_AT_FREEZE, written_by=written_by, write_trigger="freeze",
+            idempotency_key=f"hunt-undecidable:{fp}:{slot}",
+            reason_detail={
+                "detectable_effect": list(spec.get("detectable_effect") or []),
+                "slot": slot, "checks": checks, "why": list(why),
+            },
+        )  # fmt: skip
+
+
+def _undecidable(problems: Sequence[str]) -> list[str]:
+    return [p for p in problems if p.startswith(UNDECIDABLE_AT_FREEZE)]
+
+
+def _availability_problem(
+    spec: Mapping[str, Any], *, kind: str, n: int, record: Window | None, clock: str
+) -> str | None:
+    """ADR-032 §6: n may not exceed the unseen units available to the charge: the window's
+    recorded holdout units for a validate; for a forward look, the admitting
+    ``detectable_effect`` row's ``n_reached_by`` (ISO date) must not be after the season
+    clock."""
+    if kind == "validate":
+        units = record.units if record is not None else 0
+        if n > units:
+            return (
+                f"{UNDECIDABLE_AT_FREEZE}: n {n} exceeds the window's {units} unseen holdout units"
+            )
+        return None
+    row = next(
+        (e for e in spec.get("detectable_effect") or []
+         if isinstance(e, Mapping) and e.get("decidable") is True and e.get("n_clusters") == n),
+        None,
+    )  # fmt: skip
+    try:
+        reached = iso_day((row or {}).get("n_reached_by"), f"detectable_effect n={n} n_reached_by")
+    except SpecRefused as exc:
+        return f"{UNDECIDABLE_AT_FREEZE}: {exc.reason}"
+    if reached > clock:
+        return (
+            f"{UNDECIDABLE_AT_FREEZE}: n {n} is reached by {reached} (n_reached_by), after the"
+            f" season clock {clock}"
+        )
+    return None
+
+
+def _validate_window(
+    rows: list[dict[str, Any]], *, window: str, season: str, lo: str, hi: str
+) -> Window:
+    """The operator's record of a validate's window (ADR-032 §3): it must exist, be in the
+    card's season, and its range must BE the card's holdout. No card mints a window."""
+    record = windows_of(rows).get(window)
+    if record is None:
+        raise SpecRefused(
+            f"window {window!r} has no window_open record: the operator opens a window"
+            " (run_spec.py --open-window); a card never mints one"
+        )
+    if record.season != season:
+        raise SpecRefused(
+            f"window {window!r} is recorded in season {record.season!r}, not {season!r}"
+        )
+    if (record.start, record.end) != (lo, hi):
+        raise SpecRefused(
+            f"the card's holdout [{lo}, {hi}] is not window {window}'s record"
+            f" [{record.start}, {record.end}]"
+        )
+    return record
+
+
+def freeze(
+    spec: Mapping[str, Any],
+    card: Mapping[str, Any],
+    rule: Rule,
+    *,
+    train: Book,
+    train_outcomes: Mapping[str, str],
+    db: Any,
+    cache: CalibrationCache | None,
+    kind: str = "validate",
+    today: date | None = None,
+    rule_ref: str | None = None,
+    written_by: str = "hunt_harness",
+) -> FreezeReceipt:
+    """Freeze ``spec`` and CHARGE its slot (ADR-032 §2, §6, A8, A9, B1, B2, B7, B8). In order:
+
+    1. the freeze refusals (a §6 one, to the graveyard); a validate's window must be an
+       operator record whose range is the card's holdout, and a card of EITHER kind naming
+       a recorded window must carry that record's range (checked before the exposure
+       check, so no card's own range retires a real window); the TRAIN slice may not touch
+       the holdout (a TRAIN decision inside the range retires the window, HOLDOUT_EXPOSED);
+    2. controls (a) and (b) on TRAIN, then the spec's own rule on TRAIN and §6's TRAIN
+       checks (:func:`train_problems`);
+    3. the CANDIDATE slot from the ledger, read fail-closed: ``i`` in the (domain, window)
+       for ``kind='validate'``, ``j`` in the (domain, season) for ``kind='forward'`` (at
+       most 10, then FORWARD_FAMILY_RETIRED); the card's season must be the domain's OPEN
+       season; a window's holdout may not overlap any forward span already charged, and a
+       forward span (today through the season clock) may not overlap any holdout;
+    4. n at the candidate's alpha: the smallest declared n that fits the unseen units and
+       passes the size certificate and the target-power check there (an n that does not
+       fit is skipped; none left is §6, to the graveyard);
+    5. under the domain's advisory lock, re-read; a moved slot or a taken idempotency key
+       (another freeze won the race) goes back to 3, so the checks rerun at the new alpha.
+       Else the slot is claimed through the STRICT writer. A forward charge records its
+       registration instant, the hunt clock (:func:`_utcnow`, never a caller's) read under
+       the lock, and refuses unless that instant's ET day IS ``today`` (the span start the
+       firewall checked): its look reads only after it, and never before ``span.start``.
+
+    Every refusal raises SpecRefused before any charge."""
+    if kind not in ("validate", "forward"):
+        raise ValueError(kind)
+    today = today or hunt_today()
+    problems = freeze_problems(spec, card, rule, rule_ref, today=today)
+    if problems:
+        if _undecidable(problems):
+            _record_undecidable(db, spec, card, rule, kind, written_by, checks=[], slot=None,
+                                why=_undecidable(problems))  # fmt: skip
+        raise SpecRefused("; ".join(problems))
+    domain = str(spec["domain"])
+    window = str(card["window_id"])
+    lo, hi = iso_range(card["holdout"], "the card's holdout")
+    hold = {"start": lo, "end": hi}
+    season = str(card.get("season_id") or "")
+    if not season:
+        raise SpecRefused("the card names no season_id (an operator-recorded season)")
+    with db.transaction() as conn, conn.cursor() as cur:
+        recorded = _read_ledger(cur, domain)
+    if kind == "validate":
+        _validate_window(recorded, window=window, season=season, lo=lo, hi=hi)
+    else:
+        _card_matches_record(recorded, window=window, lo=lo, hi=hi)
+    exposed = [d.decision_id for d in train.decisions if lo <= hunt_day(d.decision_ts) <= hi]
+    if exposed:
+        record_holdout_exposure(
+            db, domain=domain, window=window, written_by=written_by,
+            why=f"TRAIN decisions inside the holdout: {exposed[:3]}",
+        )  # fmt: skip
+        raise SpecRefused(
+            f"{HOLDOUT_EXPOSED}: the TRAIN slice reads the holdout; window {window} retired"
+        )
+    seen = (spec.get("provenance") or {}).get("inspired_by_data_seen") or []
+    if kind == "validate" and _overlaps(seen, lo, hi):
+        raise SpecRefused("inspired_by_data_seen overlaps the holdout: FORWARD only")
+    test = str(spec["bar"]["test"])
+    controls = controls_ab(
+        train, train_outcomes, quote_max_age_s=quote_max_age(spec), test=test, b=live_b(0.05),
+        buffer=spec_buffer(spec),
+    )  # fmt: skip
+    bad = [c.name for c in controls if not c.ok]
+    if bad:
+        raise SpecRefused("calibration failed: " + ", ".join(bad))
+    trained = train_problems(spec, rule, train, train_outcomes)
+    if trained:
+        if _undecidable(trained):
+            _record_undecidable(db, spec, card, rule, kind, written_by, checks=[], slot=None,
+                                why=_undecidable(trained))  # fmt: skip
+        raise SpecRefused("; ".join(trained))
+    fp = spec_fingerprint(spec, card, rule, kind)
+    digest = spec_digest(spec, card, rule)
+    definition = fingerprint_definition(spec, card, rule, kind)
+    name = str(spec.get("name") or digest[:12])
+
+    def family_retired() -> SpecRefused:
+        with db.transaction() as conn, conn.cursor() as cur:
+            _insert(
+                cur, subject_id=name, domain=domain, definition=definition,
+                outcome="ABANDONED", stage=STAGE_FWD_CHARGE + "_refused",
+                reason_code=FORWARD_FAMILY_RETIRED, written_by=written_by,
+                idempotency_key=f"hunt-fwd-retired:{domain}:{season}:{fp}",
+                reason_detail={"season": season},
+            )  # fmt: skip
+        return SpecRefused(
+            f"{FORWARD_FAMILY_RETIRED}: season {season} has its "
+            f"{MAX_FORWARD_PER_SEASON} forward charges"
+        )
+
+    for _ in range(MAX_CLAIM_ATTEMPTS):
+        with db.transaction() as conn, conn.cursor() as cur:
+            rows = _read_ledger(cur, domain)
+        try:
+            slot, clock, record = _next_slot(rows, kind=kind, window=window, season=season, fp=fp,
+                                             hold=hold, today=today)  # fmt: skip
+        except _ForwardFamilyRetired:
+            raise family_retired() from None
+        a = _schedule(slot)
+        n, checks, tried, short = _size_n(
+            spec, alpha=a, cache=cache,
+            fits=lambda m: _availability_problem(spec, kind=kind, n=m, record=record, clock=clock),
+        )  # fmt: skip
+        if n is None:
+            if not tried and short:  # no declared n fits the unseen units: none calibrated
+                _record_undecidable(db, spec, card, rule, kind, written_by, checks=tried,
+                                    slot=slot, why=short[:1])  # fmt: skip
+                raise SpecRefused(short[0])
+            failed = [f"{c.kind}@{c.alpha:.4g}" for c in checks if not c.ok]
+            why = f"{UNDECIDABLE_AT_FREEZE}: calibration failed: " + ", ".join(failed)
+            _record_undecidable(db, spec, card, rule, kind, written_by, checks=tried, slot=slot,
+                                why=[why, *short])  # fmt: skip
+            raise SpecRefused(why)
+        admitted = [c.__dict__ for c in checks]  # the pre-read simulation facts (A7)
+        try:
+            with db.transaction() as conn, conn.cursor() as cur:
+                cur.execute(_LOCK, (domain_lock(domain),))
+                again, _, _ = _next_slot(_read_ledger(cur, domain), kind=kind, window=window,
+                                         season=season, fp=fp, hold=hold, today=today)  # fmt: skip
+                if again != slot:
+                    continue  # another freeze took the slot between the read and the lock
+                vid = _claim(cur, kind=kind, domain=domain, window=window, season=season,
+                             slot=slot, alpha=a, n=n, test=test, lo=lo, hi=hi, clock=clock,
+                             today=today, admitted=admitted, name=name, definition=definition,
+                             written_by=written_by)  # fmt: skip
+                if vid is None:
+                    continue  # the slot was taken (the UNIQUE key): back to 3 at the next alpha
+        except _ForwardFamilyRetired:
+            raise family_retired() from None
+        return FreezeReceipt(kind, digest, fp, slot, a, n, controls, checks)
+    raise SpecRefused("could not claim a slot (contended)")
+
+
+def _card_matches_record(rows: list[dict[str, Any]], *, window: str, lo: str, hi: str) -> None:
+    """A card naming a RECORDED window (either kind) carries that record's range: a card
+    never speaks for a real window with a range no record holds (so its own range can
+    never retire it, HOLDOUT_EXPOSED). An unrecorded id is the card's own."""
+    record = windows_of(rows).get(window)
+    if record is not None and (record.start, record.end) != (lo, hi):
+        raise SpecRefused(
+            f"the card's holdout [{lo}, {hi}] is not window {window}'s record"
+            f" [{record.start}, {record.end}]"
+        )
+
+
+def _claim(
+    cur: Any, *, kind: str, domain: str, window: str, season: str, slot: int, alpha: float,
+    n: int, test: str, lo: str, hi: str, clock: str, today: date,
+    admitted: list[dict[str, Any]], name: str, definition: dict[str, Any], written_by: str,
+) -> int | None:  # fmt: skip
+    """Write the charge row under the lock (the strict writer; None: the key was taken).
+    A forward charge's registration instant is the hunt clock, read HERE, and its ET day
+    must be ``today``: the span start the firewall checked is the day the look reads from
+    (a caller can neither backdate the cutoff nor register on another day)."""
+    a = alpha
+    if kind == "validate":
+        slot_key = f"hunt-charge:{domain}:{window}:{slot}"
+        detail: dict[str, Any] = {"alpha": a, "n": n, "window": window, "i": slot,
+                                  "season": season, "calibration": admitted}  # fmt: skip
+        bar: dict[str, Any] = {"alpha": a, "slot": slot, "test": test,
+                               "window": {"start": lo, "end": hi}}  # fmt: skip
+    else:
+        at = _utcnow()
+        if at.tzinfo is None or at.utcoffset() is None:
+            raise SpecRefused(f"the hunt clock gave {at!r}, an instant with no zone")
+        if hunt_day(at) != today.isoformat():
+            raise SpecRefused(
+                f"the hunt clock's ET day {hunt_day(at)} is not today {today.isoformat()}:"
+                " a forward charge registers on the day its span starts"
+            )
+        stamp = at.astimezone(UTC).isoformat()
+        slot_key = f"hunt-fwd:{domain}:{season}:{slot}"
+        detail = {"alpha": a, "n": n, "season": season, "j": slot,
+                  "registered": today.isoformat(), "registered_at": stamp,
+                  "clock_end": clock, "calibration": admitted}  # fmt: skip
+        span = {"start": today.isoformat(), "end": clock, "start_ts": stamp}
+        bar = {"season": season, "alpha": a, "slot": slot, "test": test, "span": span}
+    return _insert(
+        cur, subject_id=name, domain=domain, definition=definition, outcome=CHARGE_OUTCOME,
+        stage=STAGE_CHARGE if kind == "validate" else STAGE_FWD_CHARGE,
+        reason_code=CHARGE_REASON, idempotency_key=slot_key, written_by=written_by,
+        write_trigger="freeze", reason_detail=detail, bar=bar,
+    )  # fmt: skip
+
+
+def _spans(rows: Iterable[Mapping[str, Any]], stage: str, field: str) -> list[tuple[str, str]]:
+    """Every ``stage`` row's ``bar.{field}`` range. A row whose range is missing or has a
+    missing bound refuses, never skipped (as :func:`windows_of` refuses a malformed record):
+    a skipped span is a firewall that reads nothing."""
+    return [
+        iso_range(_json_field(r.get("bar")).get(field), f"a {stage} row's bar.{field}")
+        for r in rows if r.get("stage") == stage
+    ]  # fmt: skip
+
+
+def _next_slot(
+    rows: list[dict[str, Any]], *, kind: str, window: str, season: str, fp: str,
+    hold: Mapping[str, Any], today: date,
+) -> tuple[int, str, Window | None]:  # fmt: skip
+    """The candidate slot, the open season's clock and (for a validate) the window's
+    operator record, or SpecRefused."""
+    lo, hi = str(hold["start"]), str(hold["end"])
+    current = open_season_of(rows, today)
+    if current is None or current.season != season:
+        raise SpecRefused(
+            f"season {season!r} is not the domain's open season"
+            f" ({current.season if current else 'none open'}): nothing is charged"
+        )
+    if kind == "validate":
+        record = _validate_window(rows, window=window, season=season, lo=lo, hi=hi)
+        state = window_state(rows, window)
+        # Before retirement: a charge already committed (its window's 10th, say) is resumed
+        # by receipt_for, never stranded behind the retirement its own charge caused.
+        if fp in state.charged_fingerprints:
+            raise AlreadyCharged(
+                "this fingerprint was already charged: one validate per fingerprint"
+            )
+        if state.retired:
+            raise SpecRefused(
+                f"window {window} is retired ({state.charges} charges, passed={state.passed},"
+                f" exposed={state.exposed})"
+            )
+        problem = _window_problem(rows, window, record.start, record.end)
+        if problem:
+            raise SpecRefused(problem)
+        for s0, e0 in _spans(rows, STAGE_FWD_CHARGE, "span"):
+            if s0 <= record.end and e0 >= record.start:
+                raise SpecRefused(
+                    f"window {window}'s holdout [{lo}, {hi}] overlaps a charged forward span"
+                    f" [{s0}, {e0}]: a holdout must be unread"
+                )
+        return state.charges + 1, current.clock_end, record
+    n, fps = season_charges(rows, season)
+    if fp in fps:
+        raise SpecRefused("this fingerprint already has a forward charge this season")
+    span = (today.isoformat(), current.clock_end)
+    holdouts = [(lo, hi), *_spans(rows, STAGE_CHARGE, "window"),
+                *[(w.start, w.end) for w in windows_of(rows).values()]]  # fmt: skip
+    for s0, e0 in holdouts:
+        if s0 <= span[1] and e0 >= span[0]:
+            raise SpecRefused(
+                f"the forward span [{span[0]}, {span[1]}] overlaps a declared holdout [{s0}, {e0}]"
+            )
+    if n >= MAX_FORWARD_PER_SEASON:
+        raise _ForwardFamilyRetired
+    return n + 1, current.clock_end, None
+
+
+def _overlaps(seen: Iterable[Any], start: str, end: str) -> bool:
+    for item in seen:
+        if isinstance(item, Mapping) and item.get("start") and item.get("end"):
+            s0, e0 = iso_range(item, "inspired_by_data_seen entry")
+            if s0 <= end and e0 >= start:
+                return True
+    return False
+
+
+# ── VALIDATE and FORWARD: read once, after the committed charge ────────────────
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """A PASS carries its bound and n; every other outcome is the pass bit ONLY."""
+
+    passed: bool
+    lb: float | None = None
+    n_clusters: int | None = None
+
+    def public(self) -> dict[str, Any]:
+        if not self.passed:
+            return {"pass": False}
+        return {"pass": True, "lb": self.lb, "n_clusters": self.n_clusters}
+
+
+def _committed_charge(
+    rows: Iterable[Mapping[str, Any]], fp: str, stage: str
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The fingerprint's ONE committed charge row: its ``reason_detail`` (with the row's id,
+    which a result binds to, §8) and its ``bar``."""
+    mine = [r for r in rows if r.get("stage") == stage and str(r.get("subject_fingerprint")) == fp]
+    if len(mine) != 1:
+        raise SpecRefused(f"no committed {stage} row for this fingerprint ({len(mine)} found)")
+    detail = _json_field(mine[0].get("reason_detail"))
+    # A result binds to its charge (ADR-032 §8): the row's id travels on the verdict.
+    detail["charge_verdict_id"] = mine[0].get("verdict_id")
+    return detail, _json_field(mine[0].get("bar"))
+
+
+def _registration(charge: Mapping[str, Any]) -> datetime:
+    """A forward charge's own registration instant (its ``registered_at``): fail-closed."""
+    raw = charge.get("registered_at")
+    try:
+        at = datetime.fromisoformat(str(raw))
+    except (TypeError, ValueError):
+        raise SpecRefused(f"the forward charge records no registration instant ({raw!r})") from None
+    if at.tzinfo is None:
+        raise SpecRefused(f"the forward charge's registration instant {raw!r} has no zone")
+    return at
+
+
+def _lazy(book: Book | Callable[[], Book]) -> Callable[[], Book]:
+    return (lambda: book) if isinstance(book, Book) else book
+
+
+def _judge_once(
+    spec: Mapping[str, Any], card: Mapping[str, Any], rule: Rule, receipt: FreezeReceipt, *,
+    load_book: Callable[[], Book], read_outcomes: Callable[[], Mapping[str, str]], db: Any,
+    stage: str, charge_stage: str, key: str, written_by: str,
+) -> Verdict:  # fmt: skip
+    """The one read, in ONE transaction under the domain lock (ADR-032 A8): re-read the
+    ledger, re-check the committed charge (fail-closed), refuse a second look, take the
+    range from the CHARGE (a validate's ``bar.window``, which the card must match; a forward
+    look's registration instant), then build the book, read the outcomes, judge at the
+    COMMITTED alpha on exactly the declared n clusters, and write the verdict. A forward
+    look also counts no decision before its charge's ``bar.span.start`` day (the span the
+    firewall checked); a charge without one refuses with no row. Fewer than n clusters, a
+    FAIL or any error after the read is the same one non-PASS bit; the alpha
+    stays spent. A verdict insert that finds the key taken (a concurrent look won) returns
+    nothing."""
+    domain = str(spec["domain"])
+    fp = spec_fingerprint(spec, card, rule, receipt.kind)
+    if fp != receipt.fingerprint:
+        raise SpecRefused("the spec, card or rule changed since freeze")
+    definition = fingerprint_definition(spec, card, rule, receipt.kind)
+    name = str(spec.get("name") or fp[:12])
+    with db.transaction() as conn, conn.cursor() as cur:
+        cur.execute(_LOCK, (domain_lock(domain),))
+        rows = _read_ledger(cur, domain)
+        charge, charge_bar = _committed_charge(rows, fp, charge_stage)
+        if any(r.get("stage") == stage and str(r.get("subject_fingerprint")) == fp for r in rows):
+            raise SpecRefused(f"this fingerprint already has a {stage} verdict: one look")
+        a = float(charge["alpha"])
+        n = int(charge["n"])
+        # The units that count (ADR-032 B9), from the CHARGE: a validate reads only decisions
+        # inside its charged window; a forward look only those after its registration.
+        if receipt.kind == "validate":
+            lo, hi = iso_range(charge_bar.get("window"), "the charge's bar.window")
+            if iso_range(card.get("holdout"), "the card's holdout") != (lo, hi):
+                raise SpecRefused(
+                    f"the card's holdout is not the charged window [{lo}, {hi}]: the look"
+                    " reads the charged window only"
+                )
+
+            def counts(d: Decision) -> bool:
+                return lo <= hunt_day(d.decision_ts) <= hi
+        else:
+            after = _registration(charge)
+            clock = iso_day(charge.get("clock_end"), "the forward charge's clock")
+            span = charge_bar.get("span")
+            if not isinstance(span, Mapping):
+                raise SpecRefused("the forward charge records no bar.span: nothing is read")
+            first = iso_day(span.get("start"), "the forward charge's bar.span.start")
+
+            def counts(d: Decision) -> bool:
+                day = hunt_day(d.decision_ts)
+                return d.decision_ts > after and first <= day <= clock
+
+        try:
+            full = load_book()
+            book = Book([d for d in full.decisions if counts(d)], full.snapshots)
+            outcomes = read_outcomes()
+            bar = spec["bar"]
+            census: dict[str, int] = {}
+            fills = run_rule(
+                rule, book, quote_max_age_s=quote_max_age(spec), census=census,
+                buffer=spec_buffer(spec), declared_size=declared_size(spec),
+            )  # fmt: skip
+            per = cluster_pnl(fills, outcomes, census)
+            # Exactly the declared n (fixed at freeze): the first n clusters in decision order.
+            order = list(dict.fromkeys(d.cluster for d in book.decisions))
+            clusters = [c for c in order if c in per][:n]
+            if len(clusters) < n:
+                verdict = Verdict(False)
+            else:
+                gains = np.asarray([per[c] for c in clusters], dtype=np.float64)
+                cost, m = cluster_costs(fills, outcomes), cluster_contracts(fills, outcomes)
+                costs = np.asarray([cost[c] for c in clusters], dtype=np.float64)
+                contracts = np.asarray([m[c] for c in clusters], dtype=np.float64)
+                lb = live_bound(str(bar["test"]), gains, costs, contracts, a)
+                ok = lb is not None and lb > float(bar["lb_gt_c"])
+                verdict = Verdict(ok, lb if ok else None, n if ok else None)
+        except Exception:  # noqa: BLE001 — a crash after the charge is the same non-PASS bit
+            verdict = Verdict(False)
+        if verdict.passed:
+            vid = _insert(
+                cur, subject_id=name, domain=domain, definition=definition, outcome="PASS",
+                stage=stage, reason_code="lb_above_bar", idempotency_key=key,
+                written_by=written_by, n_observations=verdict.n_clusters,
+                reason_detail={
+                    **charge, "pass": True, "lb": verdict.lb, "n_clusters": verdict.n_clusters,
+                },
+            )  # fmt: skip
+        else:
+            vid = _not_passed_row(cur, fp=fp, name=name, domain=domain, definition=definition,
+                                  stage=stage, key=key, written_by=written_by,
+                                  charge_id=charge.get("charge_verdict_id"))  # fmt: skip
+        if vid is None:
+            raise SpecRefused("a concurrent look won: this look's verdict was not recorded")
+    return verdict
+
+
+def validate(
+    spec: Mapping[str, Any], card: Mapping[str, Any], rule: Rule, receipt: FreezeReceipt, *,
+    holdout: Book | Callable[[], Book], read_holdout_outcomes: Callable[[], Mapping[str, str]],
+    db: Any, written_by: str = "hunt_harness",
+) -> Verdict:  # fmt: skip
+    """VALIDATE: the frozen spec's one read of its window's sealed holdout, at the alpha_i
+    its charge row committed at freeze, inside the charge's ``bar.window``. ``holdout`` may
+    be a loader, called inside the look (a crash building it is the one non-PASS bit). The
+    ONLY reader of holdout outcomes (ADR-032 A7)."""
+    if receipt.kind != "validate":
+        raise SpecRefused("not a validate receipt")
+    return _judge_once(
+        spec, card, rule, receipt, load_book=_lazy(holdout), read_outcomes=read_holdout_outcomes,
+        db=db, stage=STAGE_VALIDATE, charge_stage=STAGE_CHARGE, written_by=written_by,
+        key=f"hunt-validate:{receipt.fingerprint}",
+    )  # fmt: skip
+
+
+def forward_look(
+    spec: Mapping[str, Any], card: Mapping[str, Any], rule: Rule, receipt: FreezeReceipt, *,
+    book: Book | Callable[[], Book], read_outcomes: Callable[[], Mapping[str, str]], db: Any,
+    written_by: str = "hunt_harness",
+) -> Verdict:  # fmt: skip
+    """FORWARD: one look at the declared n, on decisions AFTER the forward charge's own
+    registration instant (read from the charge row, never from the caller), at the beta_j
+    it committed. A shortfall of n is the non-PASS bit, spent, never rerun (ADR-032 A10)."""
+    if receipt.kind != "forward":
+        raise SpecRefused("not a forward receipt")
+    return _judge_once(
+        spec, card, rule, receipt, load_book=_lazy(book), read_outcomes=read_outcomes, db=db,
+        stage=STAGE_FORWARD, charge_stage=STAGE_FWD_CHARGE, written_by=written_by,
+        key=f"hunt-forward:{receipt.fingerprint}",
+    )  # fmt: skip
+
+
+def receipt_for(
+    db: Any, spec: Mapping[str, Any], card: Mapping[str, Any], rule: Rule, kind: str = "validate"
+) -> FreezeReceipt:
+    """The receipt of a COMMITTED, UNREAD charge, rebuilt from its row (ADR-032 A12): a
+    crash between the charge and its look must not strand the one bit. Refuses when the
+    fingerprint has no committed charge or already has its verdict."""
+    if kind not in ("validate", "forward"):
+        raise ValueError(kind)
+    domain = str(spec.get("domain") or "")
+    fp = spec_fingerprint(spec, card, rule, kind)
+    with db.transaction() as conn, conn.cursor() as cur:
+        rows = _read_ledger(cur, domain)
+    charge_stage = STAGE_CHARGE if kind == "validate" else STAGE_FWD_CHARGE
+    charge, _ = _committed_charge(rows, fp, charge_stage)
+    stage = STAGE_VALIDATE if kind == "validate" else STAGE_FORWARD
+    if any(r.get("stage") == stage and str(r.get("subject_fingerprint")) == fp for r in rows):
+        raise SpecRefused(f"this fingerprint already has a {stage} verdict: one look")
+    checks = [SimCheck(**c) for c in charge.get("calibration") or []]
+    slot = int(charge["i"] if kind == "validate" else charge["j"])
+    return FreezeReceipt(kind, spec_digest(spec, card, rule), fp, slot, float(charge["alpha"]),
+                         int(charge["n"]), [], checks)  # fmt: skip
+
+
+@dataclass(frozen=True)
+class Preflight:
+    """A dry freeze: everything up to the charge, at a prospective ``slot``, writing
+    nothing. ``refused`` names why the spec would not freeze."""
+
+    digest: str
+    fingerprint: str
+    slot: int
+    alpha: float
+    controls: list[ControlResult]
+    calibration: list[SimCheck]
+    refused: str | None
+    n: int | None = None
+
+
+def preflight(
+    spec: Mapping[str, Any], card: Mapping[str, Any], rule: Rule, *, train: Book,
+    train_outcomes: Mapping[str, str], cache: CalibrationCache | None, slot: int = 1,
+    rule_ref: str | None = None, today: date | None = None,
+) -> Preflight:  # fmt: skip
+    """Freeze's checks without the ledger or the charge: the refusals, controls (a) and
+    (b) on TRAIN, the spec's rule on TRAIN with §6's TRAIN checks (as freeze runs them), and
+    (c)/(d) at ``alpha_i(slot)``. Read-only (nothing is written)."""
+    digest = spec_digest(spec, card, rule)
+    problems = freeze_problems(spec, card, rule, rule_ref, today=today or hunt_today())
+    fp = spec_fingerprint(spec, card, rule) if not problems else ""
+    a = alpha_i(slot)
+    if problems:
+        return Preflight(digest, fp, slot, a, [], [], "; ".join(problems))
+    controls = controls_ab(
+        train, train_outcomes, quote_max_age_s=quote_max_age(spec),
+        test=str(spec["bar"]["test"]), b=live_b(0.05), buffer=spec_buffer(spec),
+    )  # fmt: skip
+    try:
+        trained = train_problems(spec, rule, train, train_outcomes)
+    except SpecRefused as exc:
+        trained = [exc.reason]
+    n, checks, _, _ = _size_n(spec, alpha=a, cache=cache)
+    bad = (
+        [c.name for c in controls if not c.ok]
+        + trained
+        + [f"{c.kind}@{c.alpha:.4g}" for c in checks if not c.ok]
+    )
+    return Preflight(digest, fp, slot, a, controls, checks,
+                     ("calibration failed: " + ", ".join(bad)) if bad else None, n)  # fmt: skip

@@ -57,11 +57,13 @@ card) plus the PR3 rules below. Each problem is ``"<CODE>:<detail>"``; a code st
   beyond DESIGN's list because the harness judges at the first decidable row's
   ``n_clusters`` (``hunt.declared_n``), so a floor on ``n_for_target`` alone fails open.
 - **V7** ``SPEC_VERSION``, ``DOMAIN``, ``BAR_MISSING``, ``BAR_INCUMBENT``, ``BAR_TEST``
-  (exactly one value of :data:`TESTS`, never compound), ``BAR_LB`` (``bar.lb_gt_c``, when
-  present, a finite number >= 0; the harness passes on LB > lb_gt_c, so a negative bar
-  fails open), ``SIGNAL_NOT_MAPPING`` (``signal`` is a mapping), ``VENUE_TERMS_UNVERIFIED``
-  (``venue_terms_checked`` is literal ``True`` or a non-empty list of ``T###`` ids that
-  resolve in the spec's domain, AND the domain's terms card is not [UNVERIFIED]).
+  (exactly one value of :data:`TESTS`, never compound), ``BAR_LB`` (``bar.lb_gt_c`` is
+  required, a finite number >= 0, and exactly 0 for :data:`EXACT_TEST`, whose bound is per
+  cluster; the harness passes on LB > lb_gt_c, so a negative bar fails open, and its
+  ``freeze_problems`` refuses a missing one, ADR-032 A5/A24), ``SIGNAL_NOT_MAPPING``
+  (``signal`` is a mapping), ``VENUE_TERMS_UNVERIFIED`` (``venue_terms_checked`` is
+  literal ``True`` or a non-empty list of ``T###`` ids that resolve in the spec's domain,
+  AND the domain's terms card is not [UNVERIFIED]).
 - **V8** ``KILL_QUERY``: one ``SELECT`` (or leading ``WITH ... SELECT``), at most one
   trailing ``;``, no comments, no write/PRAGMA/ATTACH keyword ANYWHERE in the text (string
   literals included: fail closed), and the query tokenised (strings, quoted names,
@@ -94,7 +96,7 @@ from typing import Any, Protocol, TypeGuard, runtime_checkable
 
 from sibyl.civil import Basis, civil_day
 from sibyl.learning.alpha_event_ledger import kalshi_fee_cents
-from sibyl.research.verdicts import subject_fingerprint
+from sibyl.research.verdicts import HUNT_SUBJECT_KIND, subject_fingerprint
 
 # ── constants shared with the PR1 harness (pinned equal by test) ──────────────
 
@@ -113,7 +115,6 @@ TARGET_CAP_C = 5.0
 QUOTE_MAX_AGE_S_DEFAULT = 120
 #: The spec fields that can change a trade; prose is excluded from the fingerprint.
 TRADE_FIELDS = ("domain", "population", "decision_time", "signal", "trade_rule", "unit", "bar")
-HUNT_SUBJECT_KIND = "hunt_spec"
 #: The harness's day basis (``hunt.HUNT_DAY_BASIS``): the default ``as_of`` is today on it.
 HUNT_DAY_BASIS = Basis.KALSHI_ET
 
@@ -577,10 +578,11 @@ def _bar_problems(spec: Mapping[str, Any]) -> list[str]:
     test = bar.get("test")
     if not isinstance(test, str) or test not in TESTS:
         problems.append(f"BAR_TEST:{test!r} is not exactly one of {sorted(TESTS)}")
-    if "lb_gt_c" in bar:
-        lb = bar["lb_gt_c"]
-        if not _is_number(lb) or not math.isfinite(lb) or lb < 0:
-            problems.append(f"BAR_LB:bar.lb_gt_c {lb!r} is not a finite number >= 0")
+    lb = bar.get("lb_gt_c")
+    if not _is_number(lb) or not math.isfinite(lb) or lb < 0:
+        problems.append(f"BAR_LB:bar.lb_gt_c {lb!r} is not a finite number >= 0")
+    elif test == EXACT_TEST and lb != 0:
+        problems.append(f"BAR_LB:bar.lb_gt_c must be 0 for {EXACT_TEST} (its bound is per cluster)")
     return problems
 
 

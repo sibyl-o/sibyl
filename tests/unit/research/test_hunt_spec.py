@@ -702,7 +702,7 @@ def test_v7_missing_bar_is_refused(bar: Any) -> None:
 
 @pytest.mark.parametrize("key", ["incumbent", "vs_model", "baseline_model"])
 def test_v7_incumbent_bar_is_refused(key: str) -> None:
-    bar = {"name": "x", "test": "bootstrap_t", key: "v7"}
+    bar = {"name": "x", "test": "bootstrap_t", "lb_gt_c": 0.0, key: "v7"}
     assert _codes(_problems(_spec(bar=bar))) == {"BAR_INCUMBENT"}
 
 
@@ -997,6 +997,8 @@ HARNESS_TO_CODE = [
     ("trade_rule.slippage_c", "TRADE_RULE"),
     ("trade_rule.size", "TRADE_RULE"),
     ("inspired_by_data_seen entry", "SEEN_NOT_A_RANGE"),
+    ("bar.lb_gt_c", "BAR_LB"),
+    ("calibration.price_band", "CALIBRATION"),
 ]
 #: Harness problems that need the rule function itself (its digest, or the --rule the CLI
 #: loaded); the generator stage has no rule, so the pin skips exactly these two.
@@ -1746,8 +1748,23 @@ def test_bar_lb_non_negative_is_accepted(lb: float) -> None:
     assert _problems(_spec(bar=bar)) == []
 
 
-def test_bar_lb_absent_is_the_harness_default() -> None:
-    assert _problems(_spec(bar={"name": "b", "test": "bootstrap_t"})) == []
+def test_bar_lb_absent_is_refused_as_the_harness_refuses_it() -> None:
+    # ADR-032 A5: the harness's freeze_problems refuses a bar with no lb_gt_c, so the
+    # generator stage must too (else every such spec is refused at freeze).
+    assert _codes(_problems(_spec(bar={"name": "b", "test": "bootstrap_t"}))) == {"BAR_LB"}
+
+
+@pytest.mark.parametrize("lb", [0.01, 1, 1.5])
+def test_bar_lb_must_be_exactly_zero_for_the_exact_test(lb: float) -> None:
+    # A24: the exact test's bound is per CLUSTER, not per contract.
+    bar = {"name": "b", "test": "exact_binomial_failure_bound", "lb_gt_c": lb}
+    assert _codes(_problems(_spec(bar=bar))) == {"BAR_LB"}
+
+
+@pytest.mark.parametrize("lb", [0, 0.0])
+def test_bar_lb_zero_is_accepted_for_the_exact_test(lb: float) -> None:
+    bar = {"name": "b", "test": "exact_binomial_failure_bound", "lb_gt_c": lb}
+    assert _problems(_spec(bar=bar)) == []
 
 
 AS_OF = date(2026, 10, 19)
@@ -1848,6 +1865,7 @@ def test_generator_addendum_states_the_kill_query_result_shape_and_tables() -> N
         "must read at least one sandbox table", "wx_quotes", "wx_verdicts", "nfl_games",
         "nfl_snapshots", "nfl_results",
         "no other top-level field", "spelled-out", "slippage_c", "lb_gt_c",
+        '"lb_gt_c" (required', "exactly 0 when the test is",
         "2020-01-01", "duplicate",
     ]  # fmt: skip
     missing = [n for n in needles if n not in addendum]
