@@ -375,6 +375,26 @@ def _rag_index_path() -> Path:
     return Path.cwd() / "data" / "rag_index" / "v1.pkl"
 
 
+# A hit's ``text`` goes verbatim into the /sibyl ask chat prompt. Since the
+# index chunks long documents (2026-10-19) a hit can be a 100k-char commit or a
+# 21k-char weekly letter that used to be skipped. Before that, an indexed doc
+# had to fit nomic-embed-text's 2048 tokens; the longest such doc measured on
+# 2026-10-19 (live Ollama 0.40.4) is commit 42d16dc6caad, 8,410 chars / 1,993
+# tokens (next: 4959a33026bb, 8,183 / 1,970). 8,500 keeps both whole. It is a
+# measured bound on that corpus, not a guarantee: a sparser doc can fit 2048
+# tokens in more chars, and is then cut here with a marker.
+RAG_HIT_MAX_CHARS = 8500
+
+
+def _cap_hit_text(text: str) -> str:
+    if len(text) <= RAG_HIT_MAX_CHARS:
+        return text
+    return (
+        text[:RAG_HIT_MAX_CHARS]
+        + f"\n[... truncated: first {RAG_HIT_MAX_CHARS} of {len(text)} chars shown]"
+    )
+
+
 def rag_search(query: str, k: int = 5) -> list[dict[str, Any]]:
     """Semantic search over Sibyl's RAG index.
 
@@ -391,8 +411,9 @@ def rag_search(query: str, k: int = 5) -> list[dict[str, Any]]:
     -------
     list of dict
         ``[{"id": str, "source_type": str, "text": str, "score": float},
-        ...]``. Empty list when the index is missing or the query is
-        empty — never raises.
+        ...]``. ``text`` is capped at ``RAG_HIT_MAX_CHARS`` with a
+        trailing ``[... truncated: ...]`` marker. Empty list when the
+        index is missing or the query is empty — never raises.
     """
     if not query or not query.strip():
         return []
@@ -426,7 +447,7 @@ def rag_search(query: str, k: int = 5) -> list[dict[str, Any]]:
             {
                 "id": doc.id,
                 "source_type": doc.source_type,
-                "text": doc.text,
+                "text": _cap_hit_text(doc.text or ""),
                 "score": float(score),
             }
         )

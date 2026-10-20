@@ -704,6 +704,42 @@ class TestPerIdentityContainment:
         again = _tick(root, store_dir, recorder=_Recorder(), now=_NOW + 900.0)
         assert again.eligible == 1
 
+    def test_a_claude_AUTH_failure_is_loud_errors_and_a_named_page(self, tmp_path: Path) -> None:
+        """2026-10-19: the shepherd's claude_cli client 401'd on gmk (latent:
+        no verdict had been eligible). The tick's existing containment is the
+        fail-loud — ERROR log, `errors` → exit 1 → OnFailure alarm, and one
+        page — and the typed transport error NAMES the cause in that page."""
+        from sibyl.claude_cli import ClaudeCliAuthError
+
+        class _AuthFailingInvoke(_FakeInvoke):
+            def __call__(self, prompt: str) -> _CliResponse:
+                self.recorder.note("claude draft")
+                raise ClaudeCliAuthError(
+                    'claude CLI exited 1: {"api_error_status":401,'
+                    '"result":"Failed to authenticate"}'
+                )
+
+        root = tmp_path / "repo"
+        store_dir = tmp_path / "ledger"
+        _seed_repo(root)
+        _seed_verdict(store_dir, _v())
+        recorder = _Recorder()
+        transport = _FakeTransport(recorder)
+
+        stats = _tick(
+            root,
+            store_dir,
+            recorder=recorder,
+            transport=transport,
+            invoke=_AuthFailingInvoke(recorder),
+        )
+
+        assert (stats.errors, stats.prs, stats.eligible) == (1, 0, 1)
+        [(headline, body)] = transport.sent
+        assert "draft failed" in headline
+        assert "ClaudeCliAuthError" in body
+        assert "401" in body
+
     def test_a_lint_failure_is_contained_the_same_way(self, tmp_path: Path) -> None:
         root = tmp_path / "repo"
         store_dir = tmp_path / "ledger"

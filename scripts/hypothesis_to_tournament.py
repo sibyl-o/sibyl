@@ -86,6 +86,9 @@ SUPPORTED_ORIGINS = frozenset({"weekly_synthesis", "feature_drift", "alpha_decay
 # claim_next hands the released ticket straight back).
 PAPER_INTAKE_ORIGIN = "paper_intake"
 READER_TICKET_SKIP = "reader_ticket"
+#: The skip reason of a ticket whose domain's tournament hit max_active earlier in this
+#: drain: held claimed, released at the end (never failed), and no registration tried.
+DOMAIN_AT_CAPACITY_SKIP = "domain_at_capacity"
 
 # Origins whose HYPOTHESIS tickets PROPOSE features (a structured
 # feature_additions/feature_subset). These get emission-time catalog validation
@@ -707,14 +710,41 @@ def run(
     """
     outcomes: list[MaterializeOutcome] = []
     held_for_release: list[int] = []
+    # A domain whose tournament is at capacity is skipped for the rest of this drain, never
+    # the whole drain (2026-10-19: crypto at 10/10 with a ticket queued since 2026-07-11
+    # stopped every domain, 0 challengers on each of three nights). Its tickets are held
+    # claimed, so claim_next cannot hand them back, and released at the end, budget-free.
+    held_at_capacity: list[int] = []
+    full_domains: dict[str, int] = {}  # domain -> its tickets skipped at capacity
+    claimed_per_domain: dict[str, int] = {}
+    spent = 0
     try:
-        for _ in range(max_spawn):
+        while spent < max_spawn:
             ticket = queue.claim_next(
                 kinds=["HYPOTHESIS"],
                 worker_id="auto:hypothesis_to_tournament",
             )
             if ticket is None:
                 break
+            domain = str((ticket.payload or {}).get("domain") or "")
+            claimed_per_domain[domain] = claimed_per_domain.get(domain, 0) + 1
+            if domain in full_domains:
+                # No registration can succeed in this drain, so none is attempted, and
+                # the skip spends none of max_spawn (a full domain's backlog must not eat
+                # the budget the other domains' tickets need).
+                full_domains[domain] += 1
+                held_at_capacity.append(int(ticket.ticket_id))
+                outcomes.append(
+                    MaterializeOutcome(
+                        ticket_id=int(ticket.ticket_id),
+                        challenger_name=None,
+                        tournament_run_ticket_id=None,
+                        skipped=True,
+                        skip_reason=f"{DOMAIN_AT_CAPACITY_SKIP}:{domain}",
+                    )
+                )
+                continue
+            spent += 1
             outcome = materialize_one(
                 ticket,
                 tournament=tournament,
@@ -745,24 +775,32 @@ def run(
             # Transient skips (e.g. complete_failed) keep retrying.
             if outcome.skipped and not dry_run:
                 reason = outcome.skip_reason or "skipped"
-                # Capacity full: release THIS ticket back to the queue (no progress
-                # lost) and STOP the drain — nothing else can register until a slot
-                # frees (the weekly round runner's prune_underperformers). Use
-                # release(), NOT fail(retry=True): capacity is a not-our-fault stop,
-                # so it must not consume the retry budget. The #840 budget guard
-                # made fail(retry=True) dead-letter a ticket after _MAX_RETRIES, and
-                # this converter runs DAILY while slots only free WEEKLY — so the
-                # oldest convertible hypothesis was dead-lettered in ~3 days, before
-                # any slot freed (re-audit 2026-06-10). release() leaves retry_count
-                # untouched so the ticket waits indefinitely for a real slot.
+                # Capacity full (2026-10-19): mark THIS ticket's domain full for the
+                # rest of the drain, HOLD the ticket claimed (a release now would make
+                # it the oldest queued ticket again, re-claimed at once), refund the
+                # attempt to max_spawn (nothing was spawned), and CONTINUE with every
+                # other domain; the domain's later tickets are held without a
+                # registration attempt. Every hold is released in `finally` (a raise
+                # mid-drain included). Use release(), NOT fail(retry=True): capacity is
+                # a not-our-fault stop, so it must not consume the retry budget. The
+                # #840 budget guard made fail(retry=True) dead-letter a ticket after
+                # _MAX_RETRIES, and this converter runs DAILY while slots only free
+                # WEEKLY (the round runner's prune_underperformers) — so the oldest
+                # convertible hypothesis was dead-lettered in ~3 days, before any slot
+                # freed (re-audit 2026-06-10). release() leaves retry_count untouched so
+                # the ticket waits indefinitely for a real slot.
                 if reason.startswith("register_failed:max_active"):
-                    try:
-                        queue.release(outcome.ticket_id, note=reason)
-                    except Exception as exc:  # noqa: BLE001 — best-effort
-                        logger.warning("capacity release failed for %d: %s", outcome.ticket_id, exc)
+                    full_domains[domain] = full_domains.get(domain, 0) + 1
+                    held_at_capacity.append(outcome.ticket_id)
                     outcomes.append(outcome)
-                    logger.info("tournament at capacity — stopping drain (%s)", reason)
-                    break
+                    spent -= 1
+                    logger.info(
+                        "tournament at capacity: skipping domain %r for the rest of this "
+                        "drain (%s)",
+                        domain,
+                        reason,
+                    )
+                    continue
                 # Permanent structural mismatches → terminal-fail so the drain
                 # advances (failed tickets are operator-requeueable). invalid_spec
                 # is a malformed payload that won't fix itself on retry.
@@ -783,6 +821,24 @@ def run(
                     )
             outcomes.append(outcome)
     finally:
+        # Capacity holds go back to the queue budget-free (release(), never fail(retry=
+        # True): slots free weekly and the converter runs daily, so a retry budget would
+        # dead-letter the oldest convertible hypothesis before a slot frees; re-audit
+        # 2026-06-10). In finally, like the reader's tickets: an exception mid-drain must
+        # not strand them claimed.
+        for tid in held_at_capacity:
+            try:
+                queue.release(tid, note="register_failed:max_active (domain at capacity)")
+            except Exception as exc:  # noqa: BLE001 — the stale reclaimer is the backstop
+                logger.warning("capacity release failed for %d: %s", tid, exc)
+        for dom, n_skipped in sorted(full_domains.items()):
+            logger.info(
+                "%s: %d of %d ticket(s) skipped, tournament at capacity (released, retry "
+                "budget untouched)",
+                dom or "<no domain>",
+                n_skipped,
+                claimed_per_domain.get(dom, 0),
+            )
         # finally (panel 2026-08-05): a mid-drain exception must not strand the
         # reader's tickets in `claimed` — the stale reclaimer would recover them
         # at the cost of retry budget, which this path promises not to spend.

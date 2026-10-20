@@ -356,6 +356,74 @@ def test_kickoff_index_keys_on_the_eastern_game_date():
     assert idx["2026-SEP10-SFLAR"] == ("2026_01_SF_LA", datetime(2026, 9, 11, 0, 20, tzinfo=UTC))
 
 
+#: Read from gmk 2026-10-19 (nfl_prop_ladder_snapshots, games): Kalshi spells Washington
+#: WAS in its tickers (0 of 120 prop game_keys use WSH), while the odds writer
+#: (teams.FULL_NAME_TO_CODE) stamps WSH (11 of 142 historical sportsbook keys).
+_WAS_TICKER = "KXNFLPASSYDS-26OCT19WASSF-SFBPURDY13-175"
+_WAS_GAME = {
+    "game_id": "2026_06_WAS_SF",
+    "season": 2026,
+    "week": 6,
+    "home_team": "SF",
+    "away_team": "WAS",
+    "kickoff": datetime(2026, 10, 20, 0, 15, tzinfo=UTC),
+}
+
+
+def test_a_kalshi_washington_ladder_finds_its_kickoff():
+    """PR0: the kickoff join used the odds writer's WSH for Washington, so every Kalshi
+    ladder of a Washington game (6 of 94 regular-season game_keys on gmk, 2026-10-19) was
+    skipped as ``no_kickoff``. The game_key comes from the production ticker parser."""
+    from sibyl.domains.nfl_props.parser import parse_prop_ticker
+    from sibyl.domains.nfl_props.series import load_series
+
+    parsed = parse_prop_ticker(_WAS_TICKER, load_series())
+    assert parsed is not None
+    assert parsed.game_key == "2026-OCT19-WASSF"
+    home = {
+        "game_id": "2026_04_IND_WAS",
+        "season": 2026,
+        "week": 4,
+        "home_team": "WAS",
+        "away_team": "IND",
+        "kickoff": datetime(2026, 10, 4, 13, 30, tzinfo=UTC),
+    }
+    idx = mod.kickoff_index(_FakeDb({"FROM games": [_WAS_GAME, home]}), season=2026)
+    assert idx[parsed.game_key] == ("2026_06_WAS_SF", datetime(2026, 10, 20, 0, 15, tzinfo=UTC))
+    # Washington at home: one of the 6 game_keys gmk could not join on 2026-10-19
+    assert idx["2026-OCT04-INDWAS"] == (
+        "2026_04_IND_WAS",
+        datetime(2026, 10, 4, 13, 30, tzinfo=UTC),
+    )
+
+
+def test_the_sportsbook_washington_key_still_finds_its_kickoff():
+    """The odds writer's spelling keeps joining (the frozen §1(b) sportsbook read), and the
+    two spellings are the only keys the game gets."""
+    idx = mod.kickoff_index(_FakeDb({"FROM games": [_WAS_GAME]}), season=2026)
+    assert set(idx) == {"2026-OCT19-WASSF", "2026-OCT19-WSHSF"}
+    assert idx["2026-OCT19-WSHSF"] == idx["2026-OCT19-WASSF"]
+
+
+def test_a_washington_ladder_is_scored_not_skipped_as_no_kickoff():
+    """Drive the consumer: ``score_all`` on a Washington ladder keyed by the venue's
+    spelling reaches the box-score check instead of stopping at ``no_kickoff``."""
+    idx = mod.kickoff_index(_FakeDb({"FROM games": [_WAS_GAME]}), season=2026)
+    key = mod.LadderKey("2026-OCT19-WASSF", "00-0000001", "passing_yards", "KXNFLPASSYDS")
+    rows = mod.score_all(
+        {key: [_row(_WAS_GAME["kickoff"] - timedelta(hours=3), 174.5, 60, 64)]},
+        idx,
+        {},
+        {},
+        anchor_hours=2.0,
+        stat="passing_yards",
+        unit="yards",
+        prior_mean=220.0,
+        prior_sd=60.0,
+    )
+    assert [r.get("skip") for r in rows] == ["no_box_score"]
+
+
 def _odds(ts, book, line, over, under, *, game_key=GAME_KEY, gsis_id="00-0000001"):
     return {
         "captured_at": ts,

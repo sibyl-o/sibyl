@@ -323,16 +323,6 @@ ALLOWLIST: dict[str, list[tuple[str, str]]] = {
             _BOUNDED,
         ),
     ],
-    "scripts/openclaw_healthcheck.sh": [
-        (
-            "loaded=$(printf '%s\\n' \"$doctor_out\" | grep -E '^\\│ +Loaded:' | head -1 | awk '{print $3}')",
-            _NO_ERREXIT,
-        ),
-        (
-            "errors=$(printf '%s\\n' \"$doctor_out\" | grep -E '^\\│ +Errors:' | head -1 | awk '{print $3}')",
-            _NO_ERREXIT,
-        ),
-    ],
     "scripts/openclaw_patch.sh": [
         (
             "grep -rnE 'mcp__\\*|mcp__openclaw__\\*' \"$DIST_ROOT\" 2>/dev/null | head -10",
