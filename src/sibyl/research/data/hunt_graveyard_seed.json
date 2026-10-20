@@ -1,0 +1,161 @@
+{
+  "seed_version": "graveyard-seed-0",
+  "built_utc": "2026-10-19T17:13:27Z",
+  "digests_reverified_utc": "2026-10-19T17:24:22Z",
+  "digests_reverified_how": "sha256 of every program_digests / record_sha256 / input_digests file under .claude/handoff/2026-10-19/ recomputed (22 of 22 OK); every frozen-program digest found in its frozen/MANIFEST.md (H1 v2 block 4 of 4, H3 5 of 5); program_key recomputed from program_digests (4 of 4)",
+  "subject_kind": "hunt_spec",
+  "digest_view_for_generator": "PLAN §3: fingerprint + mechanism + kill reason/stage + pass bit ONLY. Fields kill_evidence, program_digests and record_* are for the ledger/audit and must not reach the generator packet for any row past freeze (ADR-032 A13). All four rows are pre-alpha (screen/freeze), so reason and stage may be shown.",
+  "rows": [
+    {
+      "graveyard_no": 1,
+      "id": "nfl-crossed-rungs",
+      "aka": "design A's 'H1' (design_data-first.md §6); NOT PLAN §7 H1",
+      "domain": "nfl",
+      "fingerprint": null,
+      "fingerprint_status": "not computable: the harness fingerprint (e2 sibyl.research.hunt.spec_fingerprint = verdicts.subject_fingerprint(kind='hunt_spec', domain, fingerprint_definition(spec, card, rule))) needs a canonical hunt-spec-1 JSON (TRADE_FIELDS), the card's window_id/season_id and the rule function's AST digest; this row has none of them. Write the row with the fingerprint the harness computes once the spec is canonicalised, or keep it keyed by program_key.",
+      "program_digests": {
+        "rsi_hunt/design_data_first/q_h1_coherence.sql": "80812ba8925a7ec639b02bba92f16bfdc323f4d6fa0bc012b337dae2cd4934b3"
+      },
+      "program_key": "50f267d467a410d8ac0c2f54eefa1917ab1424574e66b2dda2f1f0a93b6e8e79",
+      "program_frozen": false,
+      "mechanism": "Adjacent rungs of one NFL player-prop ladder are separate books, so a thin maker might quote P(>=k+1) above P(>=k); buying YES@k at ask_k plus NO@k+1 at 100-bid_{k+1} then pays >=100 in every state.",
+      "stage_killed": "sql_kill",
+      "stage_note": "zero-alpha structural screen on TRAIN (PLAN §5 layer 1); no freeze, no alpha",
+      "outcome_bit": "non-PASS",
+      "outcome": "FAIL",
+      "reason_code": "NO_NET_EDGE_AFTER_FEES",
+      "reason_code_status": "PROPOSED (no screen-kill vocabulary exists in ADR-032 or the e2 harness)",
+      "kill_evidence": {
+        "x_of_n": "24 of 1,926,629 adjacent two-sided rung pairs crossed with size on both legs; 0 of 1,926,629 at >=3c gross",
+        "raw_row": "adjacent_pairs 1926629 | crossed_pairs 44 | crossed_sized 24 | crossed_ge3c 0 | games_with_crossed 22 | med_gross_c 1 | med_exec_size 1",
+        "query": "rsi_hunt/design_data_first/q_h1_coherence.sql",
+        "run_utc": "2026-10-19T14:03:48Z (gmk, design agent A; quoted from design_data-first.md:237, not re-run)",
+        "derived": "every sized cross is <=2c gross (crossed_ge3c = 0); two taker legs cost >=2c in whole-cent fees (>=1c each) plus a 1c buffer per leg, so net <= -2c on every sized cross [derived, not computed by the query]"
+      },
+      "record_path": ".claude/handoff/2026-10-19/rsi_hunt/design_data-first.md §6 'H1' (lines ~226-245); PLAN.md §7 'Already in the graveyard (row #1)'",
+      "record_sha256": {
+        "rsi_hunt/design_data-first.md": "ca6497e785694f7efaf6dc819a550e9c20e24208d220ea5651cc1cf7cf5a8636",
+        "rsi_hunt/PLAN.md": "db51b688d30b8ddae85c84b2a1f82cf536895d4c80dcdba5a5d6514e34e17507"
+      },
+      "retest": "do not retest (PLAN §7, Grok leg)",
+      "record_root": ".claude/handoff/2026-10-19/ (all program_digests / record_sha256 / input_digests keys are relative to it)",
+      "program_key_label": "program_key: sha256 of the sorted '<sha256>  <basename>' lines of program_digests; a dedup key, not a spec fingerprint"
+    },
+    {
+      "graveyard_no": 2,
+      "id": "hunt-h1-survival-v2",
+      "aka": "PLAN §7 H1, weather certain-cell latency (PLAN §4 example spec wx-certain-cell-latency-v1)",
+      "domain": "weather",
+      "fingerprint": null,
+      "fingerprint_status": "not computable: the harness fingerprint (e2 sibyl.research.hunt.spec_fingerprint = verdicts.subject_fingerprint(kind='hunt_spec', domain, fingerprint_definition(spec, card, rule))) needs a canonical hunt-spec-1 JSON (TRADE_FIELDS), the card's window_id/season_id and the rule function's AST digest; this row has none of them. Write the row with the fingerprint the harness computes once the spec is canonicalised, or keep it keyed by program_key. The PLAN §4 example spec JSON exists but its rule_ref/rule_digest are placeholders and no card window_id exists.",
+      "program_digests": {
+        "hunt_h1/frozen/h1_geometry.sql": "ebf6c770232232f48919a41954af7ddbaab53f59653eb7880d3ecee906f1789d",
+        "hunt_h1/frozen/h1_survival.py": "5dd4cc1982eb523147a119fd7c131a484a86bf2b841f1d8ca365f0c472bae9f5",
+        "hunt_h1/frozen/run_h1.sh": "6dca54eb8e9a0b28df8a768fda421a3df2e0255771f0e2a4910d3901b36d3aa7",
+        "hunt_h1/frozen/CHANGES.md": "3db2b25f82dd83907e33f552ae68153615dfa55f27abf1f73151d40d666508ad"
+      },
+      "program_key": "074cbc25e5cdd810be094329c536a686869c9b7406efa69622c26a38b74a2ffb",
+      "program_frozen": true,
+      "frozen_at_utc": "2026-10-19T16:14:42Z (v2 block in frozen/MANIFEST.md; v1 1192a12e... superseded)",
+      "mechanism": "After a public METAR makes a weather cell certain, a stale maker quote with size stays on the certain side below 100 - fee - 1c for longer than our snapshot-to-order latency.",
+      "stage_killed": "train_screen",
+      "stage_note": "the SQL/program kill query of PLAN §2 step [2] on TRAIN (target days 10-07..10-17); survival only, no P&L, no settlement read; alpha-free",
+      "outcome_bit": "non-PASS",
+      "outcome": "FAIL",
+      "reason_code": "NO_SUPPLY_AT_LATENCY",
+      "reason_code_status": "PROPOSED (H1_RESULT.md names the verdict 'KILLED' / NO-GO 'no capacity at our latency' but assigns no reason_code)",
+      "kill_evidence": {
+        "x_of_n": "0 of 24 clusters (series x target date), 0 of 50 scorable triggers; 0 at every checkpoint incl. the obs instant",
+        "query": "hunt_h1/frozen/run_h1.sh -> h1_geometry.sql + h1_survival.py (single permitted full run)",
+        "run_utc": "2026-10-19T16:23:51Z (runs/20261019T162351Z_full)",
+        "output_sha256": "bdcc668651ecc0abab5a734b6d76e18f7671e9a398d0fbda30c32e0e466940a6"
+      },
+      "record_path": ".claude/handoff/2026-10-19/hunt_h1/H1_RESULT.md",
+      "record_sha256": {
+        "hunt_h1/H1_RESULT.md": "8d31f9ab5c4c61b60cb1e75b1fe039393493422307cadbe380a50c7d24d1b006",
+        "hunt_h1/frozen/MANIFEST.md": "0e02a524a19ee6ac899728b148f1484520c22318b912f8ad49fc5375f446e834"
+      },
+      "reopen_only_on": "a sub-hourly observation source, 20-series venue geometry, or a real-data positive control (H1_RESULT §8)",
+      "record_root": ".claude/handoff/2026-10-19/ (all program_digests / record_sha256 / input_digests keys are relative to it)",
+      "program_key_label": "program_key: sha256 of the sorted '<sha256>  <basename>' lines of program_digests; a dedup key, not a spec fingerprint"
+    },
+    {
+      "graveyard_no": 3,
+      "id": "hunt-h3-supply-v1",
+      "aka": "PLAN §7 H3, NFL thin rung vs liquid-rung curve",
+      "domain": "nfl",
+      "fingerprint": null,
+      "fingerprint_status": "not computable: the harness fingerprint (e2 sibyl.research.hunt.spec_fingerprint = verdicts.subject_fingerprint(kind='hunt_spec', domain, fingerprint_definition(spec, card, rule))) needs a canonical hunt-spec-1 JSON (TRADE_FIELDS), the card's window_id/season_id and the rule function's AST digest; this row has none of them. Write the row with the fingerprint the harness computes once the spec is canonicalised, or keep it keyed by program_key.",
+      "program_digests": {
+        "h3_prep/frozen/q01_pregame_dump.sql": "95cea9fed03daffe7a4d83288fb2c66f7fbda247c10e0047117bb652f4838b6e",
+        "h3_prep/frozen/v1_qualifying_per_game.sql": "45d81c2614e819ff987212c5199841b32a4e840a2f440279d885bf9603ded52b",
+        "h3_prep/frozen/v2_anchor_dump.sql": "76a729231c09bf91dceaa62e94eecf1be39320e1296de07a67a9895d342d4ddb",
+        "h3_prep/frozen/a06_anchor_t2h_supply.py": "0b8f8f323fde46bf8cb1a21d8171601f4cbaddb613031693ea9576c9914656e3",
+        "h3_prep/frozen/v2_firing.py": "3977f47c08a88d83504d7ca0e1035c731d7a8e4f2e937f576868eee901424939"
+      },
+      "program_key": "12c93b39327b145c4d673a405e15a9065709b5960590cd574762c5c926817b50",
+      "program_frozen": true,
+      "frozen_at_utc": "2026-10-19T16:57:26Z (frozen/MANIFEST.md); fresh re-run 20261019T165814Z byte-identical",
+      "mechanism": "Within one player-stat ladder, a thin (wide-spread) rung lags the PAVA/logit curve fitted to the liquid rungs around it by more than spread + fee + 1c.",
+      "stage_killed": "freeze",
+      "stage_note": "outcome-blind trade-supply census; refused at freeze because no detectable_effect row is decidable this season; alpha-free",
+      "outcome_bit": "non-PASS",
+      "outcome": "INSUFFICIENT",
+      "reason_code": "UNDECIDABLE_AT_FREEZE",
+      "reason_code_status": "ADR-032 §6 code; H3_RESULT.md states stage='freeze', outcome='INSUFFICIENT'",
+      "kill_evidence": {
+        "x_of_n": "0 of 92 seen 2026 REG games with >=1 trade at T-2h (0 of 92 at T-1h; 0 of 28 in the a06 spec window); POWER row 8 needs 173 games with >=3 traded ladders vs <=179 forward games",
+        "query": "h3_prep/frozen/{q01_pregame_dump.sql->a06_anchor_t2h_supply.py, v2_anchor_dump.sql->v2_firing.py, v1_qualifying_per_game.sql}",
+        "run_utc": "2026-10-19T16:58:19Z..16:58:28Z (frozen/runs/20261019T165814Z_rerun)"
+      },
+      "record_path": ".claude/handoff/2026-10-19/h3_prep/H3_RESULT.md",
+      "record_sha256": {
+        "h3_prep/H3_RESULT.md": "5514a336c5c20e0238793494257efa086bbbbe2a0c046a4c1dca18ebcd3f0d51",
+        "h3_prep/frozen/MANIFEST.md": "c72fcfaf0e345ad6ce10a2ffb96677450abfa039eebfc1f7636977a87acaee75"
+      },
+      "reopen_only_on": "denser near-kickoff capture, or a different fair-value source (sportsbook lines = a new spec) (H3_RESULT §7)",
+      "record_root": ".claude/handoff/2026-10-19/ (all program_digests / record_sha256 / input_digests keys are relative to it)",
+      "program_key_label": "program_key: sha256 of the sorted '<sha256>  <basename>' lines of program_digests; a dedup key, not a spec fingerprint"
+    },
+    {
+      "graveyard_no": 4,
+      "graveyard_no_status": "PROPOSED: no record numbers H5. PLAN §5 says every screen writes a graveyard row, so it is one; #2 (PLAN §14) and #3 (H3_RESULT) are already fixed in records, so H5 appends as #4 although its run (p11 out mtime 2026-10-19T15:54:29Z) predates H1's",
+      "id": "h5-weather-partition-coherence",
+      "aka": "PLAN §7 H5",
+      "domain": "weather",
+      "fingerprint": null,
+      "fingerprint_status": "not computable: the harness fingerprint (e2 sibyl.research.hunt.spec_fingerprint = verdicts.subject_fingerprint(kind='hunt_spec', domain, fingerprint_definition(spec, card, rule))) needs a canonical hunt-spec-1 JSON (TRADE_FIELDS), the card's window_id/season_id and the rule function's AST digest; this row has none of them. Write the row with the fingerprint the harness computes once the spec is canonicalised, or keep it keyed by program_key.",
+      "program_digests": {
+        "power/weather/q09_event_legs.sql": "2d32588977e9a1adc1e0377e511c68223fa77f059b1c359233a9fd1181312440",
+        "power/weather/p11_h5_partition.py": "70c2f86ab720fe52ebfc33c78b7c45ee1b46c572764b902c668e4286fbcde0dd",
+        "power/weather/q04_cohort_rows.sql": "297cc6f3df4ac0ef4ac1724d4222e74167fde5c6613eebd0b989a93c0c5cc16b"
+      },
+      "program_key": "6ef8df5aa04cf533626d12a3100feda93c3bfa4a142a39c7bf0ce5845c62fdc0",
+      "program_frozen": false,
+      "input_digests": {
+        "power/weather/q04_cohort_rows.csv": "5f189fc2bf0543595509fc1845734c2d9b56e55110c32e88843929ee00c74b34",
+        "power/weather/q09_event_legs.csv": "03565a68517ce1c9ce85f8dce6167fc8596b5ae6ae6e2be2fce6575325a34d7c"
+      },
+      "mechanism": "A weather event's cells are a mutually exclusive partition, so if the sum of YES asks (or of NO-implied costs) is below the guaranteed payoff net of fees and buffer, buying the whole partition is an arbitrage.",
+      "stage_killed": "sql_kill",
+      "stage_note": "zero-alpha structural count kill (POWER row 4; ADR-032 table: 'count kill, no alpha', exempt)",
+      "outcome_bit": "non-PASS",
+      "outcome": "FAIL",
+      "reason_code": "NO_NET_EDGE_AFTER_FEES",
+      "reason_code_status": "PROPOSED (same vocabulary gap as #1)",
+      "kill_evidence": {
+        "x_of_n": "0 of 776 complete partition passes (195 clusters) are net arbitrage at size 1 or 10; gross sum(ask)<100 on 11 of 776",
+        "raw": "passes complete 776 | gross_yes_cross 11 | gross_no_cross 226 | passes 1635 | sum_ask min/median/max 97/106.0/144; no arb_yes_net_*/arb_no_net_* key printed, i.e. Counter value 0 (p11 prints only keys it incremented)",
+        "query": "power/weather/q04_cohort_rows.sql (15:46:59Z) + q09_event_legs.sql (fetched_at < 2026-10-19T15:00Z) -> p11_h5_partition.py",
+        "caveats": "touch-only cohort quotes: displayed size is NOT in the input (p11 docstring), 5 cohort series, target dates 09-07..10-18; program never frozen",
+        "output_sha256": "def1da7c2d1032090fb1ce39f9fd1aa3f0524d320d08047442bf2104c50bbc8c"
+      },
+      "record_path": ".claude/handoff/2026-10-19/power/POWER.md §1 row 4; power/SUMMARY.md line 11; PLAN.md §13 'H5 is dead (0 of 776)'",
+      "record_sha256": {
+        "power/POWER.md": "8e8a099f1e22f43a1c4b57b15d8fde1a7529eb7728cf2f0175d5425f4899c5d0"
+      },
+      "record_root": ".claude/handoff/2026-10-19/ (all program_digests / record_sha256 / input_digests keys are relative to it)",
+      "program_key_label": "program_key: sha256 of the sorted '<sha256>  <basename>' lines of program_digests; a dedup key, not a spec fingerprint"
+    }
+  ]
+}

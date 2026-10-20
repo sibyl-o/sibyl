@@ -795,6 +795,93 @@ def summarise(rows: list[Row], *, model: str = "empirical_player") -> Row:
     }
 
 
+def _positive_int(raw: str) -> int:
+    value = int(raw)
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"must be a positive integer, got {raw!r}")
+    return value
+
+
+def cut_to_clusters(
+    primary: list[Row],
+    secondary: list[Row],
+    kick: Mapping[str, tuple[str, datetime]],
+    *,
+    first_n: int | None = None,
+    through_week: int | None = None,
+) -> tuple[list[Row], list[Row], Row | None]:
+    """Cut a read to the first ``first_n`` game clusters in kickoff order, or to the games
+    of weeks ``<= through_week`` (prereg §5, 2026-10-19: the operator's "First 19, then week
+    6"). With neither, the read is returned untouched and the cutoff is None.
+
+    A game is a cluster when it has an ELIGIBLE ladder in the primary read; eligibility
+    needs a settled result to exist, never its value, so the cut reads no outcome. Ties in
+    kickoff are broken by game_id. The secondary (T-24h) read is cut to the primary read's
+    clusters, plus its own census rows inside the span, so both anchors describe the same
+    clusters. A game inside the cut with no eligible ladder keeps its skip and no_market
+    rows, so the skip census covers the same span; a row whose game cannot be placed
+    (no_kickoff) is kept and counted unplaceable.
+
+    The cut applies to the scored rows only: every runner census and extras key stays
+    season-wide (Kalshi: ``snapshot_census``, ``anchor_census``, ``crossed_rungs``,
+    ``scalar_void``, ``n_unresolved_rows``, ``n_nonbinary_rows``; sportsbook:
+    ``sportsbook_census``, ``crossed_rungs``, ``scalar_void``), and the cutoff record says
+    so."""
+    if first_n is None and through_week is None:
+        return primary, secondary, None
+    kickoff_of = {gid: ko for gid, ko in kick.values()}
+
+    def game(r: Row) -> str | None:
+        gid = r.get("game_id")
+        if gid is not None:
+            return str(gid)
+        gk = kick.get(str(r.get("game_key")))
+        return None if gk is None else gk[0]
+
+    def in_weeks(g: str) -> bool:
+        return through_week is None or _season_week_of(g)[1] <= through_week
+
+    ordered = sorted(
+        {g for r in primary if r.get("eligible") and (g := game(r)) is not None and in_weeks(g)},
+        key=lambda g: (kickoff_of[g], g),
+    )
+    chosen = ordered if first_n is None else ordered[:first_n]
+    picked = set(chosen)
+    edge = (kickoff_of[chosen[-1]], chosen[-1]) if chosen else None
+
+    def keep(r: Row) -> bool:
+        g = game(r)
+        if g is None:
+            return True
+        if not in_weeks(g):
+            return False
+        if r.get("eligible"):
+            return g in picked
+        if first_n is None:
+            return True
+        return edge is not None and (kickoff_of[g], g) <= edge
+
+    kept = [r for r in primary if keep(r)]
+    meta: Row = {
+        "first_n_clusters": first_n,
+        "through_week": through_week,
+        "n_clusters": len(chosen),
+        "games": chosen,
+        "last_kickoff": None if edge is None else edge[0].isoformat(),
+        "rows_outside_cutoff": len(primary) - len(kept),
+        "unplaceable_rows": sum(1 for r in primary if game(r) is None),
+        "census_scope": (
+            "every runner census and extras key is season-wide, not cut "
+            "(Kalshi: snapshot_census, anchor_census, crossed_rungs, scalar_void, "
+            "n_unresolved_rows, n_nonbinary_rows; "
+            "sportsbook: sportsbook_census, crossed_rungs, scalar_void)"
+        ),
+    }
+    kept2 = [r for r in secondary if keep(r)]
+    meta["secondary_rows_outside_cutoff"] = len(secondary) - len(kept2)
+    return kept, kept2, meta
+
+
 _SCALAR_SQL = """
 SELECT r.ticker, r.event_ticker, r.result, r.expiration_value, r.settlement_value, r.close_time,
        s.gsis_id, s.game_key, s.stat, MAX(s.last_price) AS last_price
@@ -1025,6 +1112,22 @@ def main() -> None:
     ap.add_argument("--label", default="preseason")
     ap.add_argument("--out", default=None)
     ap.add_argument("--market-source", choices=("kalshi", "sportsbook"), default="kalshi")
+    # Two separate looks (prereg §5, 2026-10-19), never one: both together would be an
+    # unregistered third read. _positive_int rejects any N < 1 before a read starts, so 0
+    # reads nothing at all and a negative N cannot slice the read from the end.
+    cut = ap.add_mutually_exclusive_group()
+    cut.add_argument(
+        "--first-n-clusters",
+        type=_positive_int,
+        default=None,
+        help="read only the first N game clusters in kickoff order (prereg §5, 2026-10-19)",
+    )
+    cut.add_argument(
+        "--through-week",
+        type=_positive_int,
+        default=None,
+        help="read only the games of weeks <= W (prereg §5, 2026-10-19)",
+    )
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO)
     from sibyl.domains.nfl_props.series import load_series
@@ -1056,6 +1159,9 @@ def main() -> None:
         )
     else:
         rows, rows2, extras = _run_sportsbook(db, inp, season=args.season, anchors=anchors)
+    rows, rows2, payload["cutoff"] = cut_to_clusters(
+        rows, rows2, inp.kick, first_n=args.first_n_clusters, through_week=args.through_week
+    )
     payload.update(extras)
     payload.update(summarise(rows))
     payload["secondary_anchor"] = {

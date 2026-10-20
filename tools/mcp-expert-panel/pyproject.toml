@@ -27,4 +27,6 @@ constraint-dependencies = [
 addopts = ""
 # testpaths is an ALLOWLIST: a new test file that is not listed here is silently not
 # collected, and its "green" run means nothing. Add the file when you add the tests.
-testpaths = ["test_server.py", "test_check_frontier_models.py", "test_gemini_key.py"]
+testpaths = [
+    "test_server.py", "test_check_frontier_models.py", "test_gemini_key.py", "test_panel_cli.py",
+]

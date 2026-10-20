@@ -1,0 +1,820 @@
+"""scripts/hunt/build_packets.py: drive main() with a fake gmk runner (no ssh, no DB).
+
+The fake answers each committed query by its file name with canned psql ``-At``
+output (one JSON value per line), the shape the real runner returns.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import random
+import re
+import subprocess
+import sys
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from sibyl.research.hunt_packets import PacketIndex
+from sibyl.research.hunt_sandbox import TrainSandbox
+
+REPO = Path(__file__).resolve().parents[3]
+_spec = importlib.util.spec_from_file_location(
+    "hunt_build_packets", REPO / "scripts" / "hunt" / "build_packets.py"
+)
+assert _spec is not None and _spec.loader is not None
+bp = importlib.util.module_from_spec(_spec)
+sys.modules["hunt_build_packets"] = bp
+_spec.loader.exec_module(bp)
+
+TE = "2026-10-18"
+AS_OF = "2026-10-19T17:00Z"
+
+
+# ---- canned query results ------------------------------------------------------------
+def _wx_fact(series: str, side: str, ttc: str, **over: Any) -> dict[str, Any]:
+    row = {
+        "series": series, "side": side, "band": "01-05", "ttc": ttc, "n_quotes": 40,
+        "n_tickers": 20, "n_clusters": 12, "n_two_sided": 40, "sp_p10": 1, "sp_p50": 1,
+        "sp_p90": 2, "age_p10": 5, "age_p50": 15, "age_p90": 30, "fee1_p50": 1,
+        "fee10_pc_p50": 0.3, "n_settled_quotes": 40, "n_settled_tickers": 20,
+        "side_win_rate_q": 0.025, "mean_px_settled": 2.93, "max_cluster_date": "2026-10-18",
+    }  # fmt: skip
+    row.update(over)
+    return row
+
+
+def _nfl_fact(series: str, side: str, ttc: str, **over: Any) -> dict[str, Any]:
+    row = _wx_fact(series, side, ttc)
+    for k in ("age_p10", "age_p50", "age_p90"):
+        del row[k]
+    row.update(sz_p10=1, sz_p50=10, sz_p90=200, lag_p50=700, lag_p99=2500)
+    row.update(over)
+    return row
+
+
+def _slc(**over: Any) -> dict[str, Any]:
+    row = {
+        "series": "KXHIGHMIA", "side": "yes", "geom": "between", "n_tickets": 63,
+        "n_contracts": 62, "n_weeks": 12, "first_day": "2026-07-19", "last_day": "2026-09-28",
+        "loss_p50": 2550, "loss_sum": 314760, "pp_p50": 0.8018, "recurring": True,
+        "max_target_date": "2026-09-28",
+    }  # fmt: skip
+    row.update(over)
+    return row
+
+
+def _adc() -> dict[str, Any]:
+    return {
+        "domain": "weather", "model": "weather_validator", "n_tickets": 11, "n_weeks": 4,
+        "first_day": "2026-08-16", "last_day": "2026-09-19", "ic_delta_p50": -0.0795,
+        "current_ic_p50": 0.1, "baseline_ic_p50": 0.18, "recurring": True,
+        "max_day": "2026-09-19",
+    }  # fmt: skip
+
+
+def _canned(domain: str) -> dict[str, list[Any]]:
+    if domain == "weather":
+        return {
+            "wx_facts.sql": [
+                _wx_fact("*ALL", "YES", "*ALL"),
+                _wx_fact("*ALL", "NO", "*ALL", n_clusters=5),
+                _wx_fact("KXHIGHNY", "YES", "b:0-6h"),
+            ],
+            "wx_terms.sql": [
+                {
+                    "series": "KXHIGHNY",
+                    "n": 40,
+                    "td_first": "2026-08-15",
+                    "td_last": "2026-10-18",
+                    "ex_ticker": "KXHIGHNY-26AUG15-B70.5",
+                    "geom": "between",
+                    "src": "TWC",
+                    "station_code": "CLINYC",
+                    "template": "If the highest temperature at Central Park (CLINYC) is between #-#°",
+                    "example_text": "If the highest temperature at Central Park (CLINYC) is between 70-71°",
+                }  # fmt: skip
+            ],
+            "wx_coverage.sql": [
+                {
+                    "series": "*ALL",
+                    "rows_train": 10,
+                    "train_quarantined": 0,
+                    "train_no_touch": 0,
+                    "train_not_two_sided": 0,
+                    "train_quote_n": 12,
+                    "train_quote_late": 1,
+                    "train_quote_stale": 3,
+                    "train_tickers": 2,
+                    "train_tickers_settled": 2,
+                    "train_clusters": 2,
+                    "train_clusters_settled": 2,
+                    "td_min": "2026-09-07",
+                    "max_cluster_date": "2026-10-18",
+                }
+            ],  # fmt: skip
+            "wx_inputs.sql": [
+                {
+                    "wx_cohort_rows": 10,
+                    "wx_cohort_md5": "ab",
+                    "vd_weather_rows": 3,
+                    "vd_weather_max_fetched_at": "2026-10-19T12:00:00.000000",
+                    "max_cluster_date": "2026-10-18",
+                }
+            ],  # fmt: skip
+            "anomalies_slc.sql": [_slc(), _slc(series="KXHIGHCHI", recurring=False)],
+            "anomalies_adc.sql": [_adc()],
+            "hunt_windows.sql": [],
+            "wx_export_quotes.sql": [
+                [
+                    "p1",
+                    "KXHIGHNY-26OCT18-B70.5",
+                    "KXHIGHNY-26OCT18",
+                    "KXHIGHNY",
+                    "2026-10-18",
+                    "2026-10-18T15:00:00.000000Z",
+                    "2026-10-18T14:59:50.000000Z",
+                    3,
+                    4,
+                    10,
+                    9.0,
+                ],
+                [
+                    "p2",
+                    "KXHIGHNY-26OCT17-B70.5",
+                    "KXHIGHNY-26OCT17",
+                    "KXHIGHNY",
+                    "2026-10-17",
+                    "2026-10-17T15:00:00.000000Z",
+                    "2026-10-17T14:59:40.000000Z",
+                    95,
+                    97,
+                    20,
+                    9,
+                ],
+            ],  # fmt: skip
+            "wx_export_verdicts.sql": [
+                [
+                    "KXHIGHNY-26OCT18-B70.5",
+                    "KXHIGHNY-26OCT18",
+                    "KXHIGHNY",
+                    "2026-10-18",
+                    "no",
+                    "68",
+                    "between",
+                    "If ... between 70-71°",
+                ],
+                [
+                    "KXHIGHNY-26OCT17-B70.5",
+                    "KXHIGHNY-26OCT17",
+                    "KXHIGHNY",
+                    "2026-10-17",
+                    "yes",
+                    "70",
+                    "between",
+                    "If ... between 70-71°",
+                ],
+            ],  # fmt: skip
+        }
+    return {
+        "nfl_facts.sql": [_nfl_fact("*ALL", "YES", "*ALL"), _nfl_fact("KXNFLREC", "NO", "a:<0h")],
+        "nfl_coverage.sql": [
+            {
+                "series": "*ALL",
+                "tickers_train": 5,
+                "settled_yn": 4,
+                "scalar": 1,
+                "no_result_row": 0,
+                "max_cluster_date": "2026-10-13",
+            }
+        ],  # fmt: skip
+        "nfl_inputs.sql": [
+            {"nfl_results_rows": 5, "nfl_results_md5": "cd", "max_cluster_date": "2026-10-12"}
+        ],
+        "hunt_windows.sql": [],
+        "anomalies_slc.sql": [],
+        "anomalies_adc.sql": [],
+        "nfl_export_games.sql": [
+            [
+                "2026-OCT12-BUFNE",
+                "2026_06_BUF_NE",
+                6,
+                "BUF",
+                "NE",
+                "2026-10-12T17:00:00Z",
+                "2026-10-12",
+            ],
+        ],  # fmt: skip
+        "nfl_export_snapshots.sql": [
+            [
+                "KXNFLREC-26OCT12BUFNE-X-5",
+                "KXNFLREC",
+                "rec",
+                "X",
+                "2026-OCT12-BUFNE",
+                4.5,
+                "2026-10-12T16:00:05.000000Z",
+                "2026-10-12T16:00:00Z",
+                59,
+                40,
+                45,
+                10,
+                12,
+                44,
+                100,
+                50,
+            ],
+            [
+                "KXNFLREC-26OCT12BUFNE-X-6",
+                "KXNFLREC",
+                "rec",
+                "X",
+                "2026-OCT12-BUFNE",
+                5,
+                "2026-10-12T16:00:05.000000Z",
+                "2026-10-12T16:00:00Z",
+                59,
+                30,
+                35,
+                10,
+                12,
+                33,
+                100,
+                50,
+            ],
+        ],  # fmt: skip
+        "nfl_export_results.sql": [
+            [
+                "KXNFLREC-26OCT12BUFNE-X-5",
+                "KXNFLREC-26OCT12BUFNE",
+                "yes",
+                None,
+                "2026-10-13T03:00:00Z",
+                "2026-10-12",
+            ],
+        ],  # fmt: skip
+    }
+
+
+class FakeRunner:
+    """Answers each query from canned rows; records every call."""
+
+    def __init__(self, data: dict[str, list[Any]], *, shuffle_seed: int | None = None) -> None:
+        self.data = data
+        self.calls: list[dict[str, Any]] = []
+        self.rng = random.Random(shuffle_seed) if shuffle_seed is not None else None
+
+    def __call__(self, *, name: str, sql: str, variables: Mapping[str, str], timeout_s: int) -> str:
+        self.calls.append({"name": name, "sql": sql, "variables": dict(variables),
+                           "timeout_s": timeout_s})  # fmt: skip
+        rows = list(self.data[name])
+        if self.rng is not None:
+            self.rng.shuffle(rows)
+        return "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
+
+
+def _argv(out: Path, domain: str = "weather", **over: str | None) -> list[str]:
+    args: dict[str, str | None] = {
+        "--domain": domain, "--week": "2026-W43", "--train-end": TE, "--as-of": AS_OF,
+        "--out": str(out),
+    }  # fmt: skip
+    args.update(over)
+    argv: list[str] = []
+    for k, v in args.items():
+        if v is not None:
+            argv += [k, v]
+    return argv
+
+
+# ---- happy path ----------------------------------------------------------------------
+@pytest.mark.parametrize("domain", ["weather", "nfl"])
+def test_build_writes_a_loadable_packet_and_sandbox(
+    tmp_path: Path, domain: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = FakeRunner(_canned(domain))
+    assert bp.main(_argv(tmp_path, domain), runner=fake) == 0
+    summary = json.loads(capsys.readouterr().out)
+    d = tmp_path / "2026-W43" / domain
+    assert summary["dir"] == str(d)
+    idx = PacketIndex.load(d)
+    assert idx.domains == frozenset({domain})
+    if domain == "weather":
+        assert idx.has("P001") and idx.has("P003") and idx.has("T001") and not idx.has("P004")
+        assert idx.terms_unverified == {"weather": False}
+        assert idx.anomaly_ids == frozenset({"A001", "A002"})
+        assert idx.sandbox_tables == frozenset({"wx_quotes", "wx_verdicts"})
+        assert summary["sandbox_rows"] == {"wx_quotes": 2, "wx_verdicts": 2}
+    else:
+        assert idx.has("P002") and not idx.has("T001")
+        assert idx.terms_unverified == {"nfl": True}
+        assert idx.sandbox_tables == frozenset({"nfl_games", "nfl_snapshots", "nfl_results"})
+    with TrainSandbox.open(idx.sandbox_paths[domain]) as sb:
+        table = sorted(idx.sandbox_tables)[0]
+        _, rows = sb.run(f"SELECT count(*) FROM {table}")
+        assert rows[0][0] >= 1
+    graveyard = json.loads((d / "graveyard.json").read_text(encoding="utf-8"))
+    assert {r["outcome"] for r in graveyard["rows"]} == {"NON_PASS"}
+    assert len(graveyard["rows"]) == 2  # two seed rows per domain
+
+
+def test_every_query_is_bound_by_variables_and_wrapped_read_only(tmp_path: Path) -> None:
+    fake = FakeRunner(_canned("nfl"))
+    assert bp.main(_argv(tmp_path, "nfl"), runner=fake) == 0
+    assert {c["name"] for c in fake.calls} == set(_canned("nfl"))
+    for c in fake.calls:
+        assert c["variables"] == {"train_end": TE, "as_of": "2026-10-19T17:00:00Z",
+                                  "domain": "nfl", "window_h": "24",
+                                  "max_quote_age_s": "120"}  # fmt: skip
+        assert c["timeout_s"] == 300
+        assert TE not in c["sql"] and "2026-10-19" not in c["sql"]
+        script = bp.read_only_script(c["sql"], c["timeout_s"])
+        assert script.startswith("BEGIN READ ONLY;\nSET LOCAL statement_timeout = '300s';\n")
+        assert script.endswith(";\nROLLBACK;\n")
+
+
+def test_weather_queries_get_the_120s_timeout(tmp_path: Path) -> None:
+    fake = FakeRunner(_canned("weather"))
+    assert bp.main(_argv(tmp_path), runner=fake) == 0
+    assert {c["timeout_s"] for c in fake.calls} == {120}
+
+
+def test_two_builds_from_shuffled_server_output_are_byte_identical(tmp_path: Path) -> None:
+    for i, seed in enumerate((1, 2)):
+        fake = FakeRunner(_canned("weather"), shuffle_seed=seed)
+        assert bp.main(_argv(tmp_path / f"b{i}"), runner=fake) == 0
+    a, b = (tmp_path / f"b{i}" / "2026-W43" / "weather" for i in (0, 1))
+    for name in ("data_card.json", "terms_card.json", "anomalies.json", "graveyard.json",
+                 "packet.json", "train.sqlite"):  # fmt: skip
+        assert (a / name).read_bytes() == (b / name).read_bytes(), name
+    assert (a / "build_meta.json").read_bytes() != b""
+
+
+# ---- refusals: nothing written ---------------------------------------------------------
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"--train-end": None},
+        {"--as-of": None},
+        {"--as-of": "2026-10-18T23:00Z"},
+        {"--train-end": "2026-10-32"},
+        {"--week": "../escape"},
+    ],
+)
+def test_refusals_exit_2_without_calling_gmk_or_writing(
+    tmp_path: Path, over: dict[str, str | None]
+) -> None:
+    fake = FakeRunner(_canned("weather"))
+    assert bp.main(_argv(tmp_path, **over), runner=fake) == 2
+    assert fake.calls == []
+    assert list(tmp_path.iterdir()) == []
+
+
+def _refused_with(tmp_path: Path, domain: str, data: dict[str, list[Any]]) -> None:
+    fake = FakeRunner(data)
+    assert bp.main(_argv(tmp_path, domain), runner=fake) == 2
+    assert not (tmp_path / "2026-W43" / domain).exists()
+    leftovers = (
+        [p for p in (tmp_path / "2026-W43").rglob("*")] if (tmp_path / "2026-W43").exists() else []
+    )
+    assert leftovers == []
+
+
+def test_a_fact_row_after_train_end_refuses(tmp_path: Path) -> None:
+    data = _canned("weather")
+    data["wx_facts.sql"].append(_wx_fact("KXHIGHCHI", "YES", "*ALL", max_cluster_date="2026-10-19"))
+    _refused_with(tmp_path, "weather", data)
+
+
+def test_an_exported_quote_after_train_end_refuses(tmp_path: Path) -> None:
+    data = _canned("weather")
+    row = list(data["wx_export_quotes.sql"][0])
+    row[4] = "2026-10-19"
+    data["wx_export_quotes.sql"].append(row)
+    _refused_with(tmp_path, "weather", data)
+
+
+def test_an_exported_quote_observed_after_its_decision_refuses(tmp_path: Path) -> None:
+    data = _canned("weather")
+    row = list(data["wx_export_quotes.sql"][0])
+    row[6] = "2026-10-18T15:00:01.000000Z"
+    data["wx_export_quotes.sql"] = [row]
+    _refused_with(tmp_path, "weather", data)
+
+
+def test_a_verdict_after_train_end_refuses(tmp_path: Path) -> None:
+    data = _canned("weather")
+    row = list(data["wx_export_verdicts.sql"][0])
+    row[3] = "2026-10-19"
+    data["wx_export_verdicts.sql"].append(row)
+    _refused_with(tmp_path, "weather", data)
+
+
+def test_an_nfl_snapshot_at_or_after_kickoff_refuses(tmp_path: Path) -> None:
+    data = _canned("nfl")
+    row = list(data["nfl_export_snapshots.sql"][0])
+    row[8] = -1
+    data["nfl_export_snapshots.sql"].append(row)
+    _refused_with(tmp_path, "nfl", data)
+
+
+def test_an_nfl_snapshot_of_a_non_train_game_refuses(tmp_path: Path) -> None:
+    data = _canned("nfl")
+    row = list(data["nfl_export_snapshots.sql"][0])
+    row[4] = "2026-OCT19-KCLV"
+    data["nfl_export_snapshots.sql"].append(row)
+    _refused_with(tmp_path, "nfl", data)
+
+
+def test_an_nfl_game_or_result_after_train_end_refuses(tmp_path: Path) -> None:
+    data = _canned("nfl")
+    data["nfl_export_games.sql"].append(
+        ["2026-OCT19-KCLV", "g2", 7, "KC", "LV", "2026-10-20T00:15:00Z", "2026-10-19"]
+    )
+    _refused_with(tmp_path, "nfl", data)
+    data = _canned("nfl")
+    data["nfl_export_results.sql"].append(
+        ["t2", "e2", "no", None, "2026-10-20T03:00:00Z", "2026-10-19"]
+    )
+    _refused_with(tmp_path, "nfl", data)
+
+
+def test_an_anomaly_or_coverage_row_after_train_end_refuses(tmp_path: Path) -> None:
+    data = _canned("weather")
+    data["anomalies_slc.sql"].append(_slc(series="KXHIGHLAX", max_target_date="2026-10-19"))
+    _refused_with(tmp_path, "weather", data)
+    data = _canned("weather")
+    data["wx_coverage.sql"][0]["max_cluster_date"] = "2026-10-19"
+    _refused_with(tmp_path, "weather", data)
+
+
+def test_a_wrongly_typed_export_value_refuses(tmp_path: Path) -> None:
+    data = _canned("weather")
+    row = list(data["wx_export_quotes.sql"][0])
+    row[7] = "3"
+    data["wx_export_quotes.sql"] = [row]
+    _refused_with(tmp_path, "weather", data)
+
+
+def test_an_existing_packet_dir_refuses(tmp_path: Path) -> None:
+    (tmp_path / "2026-W43" / "weather").mkdir(parents=True)
+    fake = FakeRunner(_canned("weather"))
+    assert bp.main(_argv(tmp_path), runner=fake) == 2
+    assert fake.calls == []
+
+
+def test_non_json_psql_output_is_an_error_and_writes_nothing(tmp_path: Path) -> None:
+    class Bad(FakeRunner):
+        def __call__(self, **kw: Any) -> str:  # type: ignore[override]
+            return "BEGIN\n" if kw["name"] == "wx_terms.sql" else super().__call__(**kw)
+
+    assert bp.main(_argv(tmp_path), runner=Bad(_canned("weather"))) == 1
+    assert not (tmp_path / "2026-W43" / "weather").exists()
+
+
+# ---- the transport -------------------------------------------------------------------
+def test_ssh_runner_pipes_sql_on_stdin_with_bound_variables() -> None:
+    seen: dict[str, Any] = {}
+
+    def fake_run(argv: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
+        seen["argv"], seen["kw"] = argv, kw
+        return subprocess.CompletedProcess(argv, 0, stdout='{"a":1}\n', stderr="")
+
+    run = bp.psql_runner(["ssh", "-o", "BatchMode=yes", "gmk"], run=fake_run)
+    out = run(name="q", sql="SELECT 1", variables={"train_end": TE, "as_of": "2026-10-19T17:00:00Z"},
+              timeout_s=120)  # fmt: skip
+    assert out == '{"a":1}\n'
+    argv = seen["argv"]
+    assert argv[:4] == ["ssh", "-o", "BatchMode=yes", "gmk"] and len(argv) == 5
+    remote = argv[4]
+    assert remote.startswith("docker exec -i sibyl-db-1 psql -U sibyl -d sibyl -X -q -A -t")
+    assert "-v ON_ERROR_STOP=1" in remote
+    assert "-v as_of=2026-10-19T17:00:00Z -v train_end=2026-10-18" in remote
+    assert "SELECT" not in remote
+    assert seen["kw"]["input"] == bp.read_only_script("SELECT 1", 120)
+    assert seen["kw"]["timeout"] == 120 + bp.TRANSPORT_SLACK_S
+
+
+@pytest.mark.parametrize(
+    "variables",
+    [{"train_end": "2026-10-18; rm -rf /"}, {"train_end": "x'y"}, {"Bad-Name": "1"},
+     {"as_of": "2026-10-19 17:00"}],
+)  # fmt: skip
+def test_runner_refuses_unsafe_variables(variables: dict[str, str]) -> None:
+    def never(*a: Any, **k: Any) -> subprocess.CompletedProcess[str]:
+        raise AssertionError("must not run")
+
+    run = bp.psql_runner(["ssh", "gmk"], run=never)
+    with pytest.raises(bp.hp.PacketRefused):
+        run(name="q", sql="SELECT 1", variables=variables, timeout_s=1)
+
+
+def test_runner_nonzero_exit_is_a_build_error() -> None:
+    def failing(argv: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(argv, 3, stdout="", stderr="ERROR: boom")
+
+    run = bp.psql_runner([], run=failing)
+    with pytest.raises(bp.BuildError, match="boom"):
+        run(name="q", sql="SELECT 1", variables={}, timeout_s=1)
+
+
+# ---- the committed SQL ------------------------------------------------------------------
+SQL_FILES = sorted(p.name for p in (REPO / "scripts" / "hunt" / "sql").glob("*.sql"))
+
+
+def test_every_query_the_builder_runs_is_committed() -> None:
+    used = set(_canned("weather")) | set(_canned("nfl"))
+    assert used == set(SQL_FILES)
+
+
+@pytest.mark.parametrize("name", SQL_FILES)
+def test_committed_sql_is_one_select_bound_to_train_end_and_as_of(name: str) -> None:
+    body = bp.load_sql(name)
+    assert ":'train_end'" in body
+    if name != "hunt_windows.sql":  # the ledger read is deliberately NOT pinned to as_of
+        assert ":'as_of'" in body
+    assert not re.search(r"\b(now|current_date|current_timestamp)\b", body, re.I)
+    if "nfl_prop_market_results" in body:
+        # The upsert rewrites fetched_at on every re-sweep: results filter on settled_at.
+        assert "fetched_at" not in body and "settled_at < p.as_of" in body
+
+
+def test_load_sql_refuses_a_second_statement_and_a_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(bp, "SQL_DIR", tmp_path)
+    (tmp_path / "a.sql").write_text("SELECT 1; DELETE FROM x", encoding="utf-8")
+    (tmp_path / "b.sql").write_text("WITH x AS (SELECT 1) UPDATE y SET a=1", encoding="utf-8")
+    (tmp_path / "c.sql").write_text("-- comment\nINSERT INTO x VALUES (1)", encoding="utf-8")
+    (tmp_path / "d.sql").write_text("SELECT 1; SELECT 2", encoding="utf-8")
+    (tmp_path / "e.sql").write_text("-- x\nSELECT 1;\n", encoding="utf-8")
+    for n in ("a.sql", "b.sql", "c.sql", "d.sql"):
+        with pytest.raises(bp.BuildError):
+            bp.load_sql(n)
+    assert bp.load_sql("e.sql") == "SELECT 1"
+
+
+# ---- PR3 review fixes ------------------------------------------------------------------
+# 1: HOLDOUT LEAK. nfl_inputs.sql / wx_inputs.sql read post-train_end rows (review
+# mk_inputs_leak.py). Every query now emits its cluster date and the builder scans every
+# emitted card row, data_card.inputs included.
+@pytest.mark.parametrize("domain", ["weather", "nfl"])
+def test_an_inputs_row_whose_cluster_date_is_after_train_end_refuses(
+    tmp_path: Path, domain: str
+) -> None:
+    data = _canned(domain)
+    name = "wx_inputs.sql" if domain == "weather" else "nfl_inputs.sql"
+    data[name][0]["max_cluster_date"] = "2026-10-19"
+    _refused_with(tmp_path, domain, data)
+
+
+@pytest.mark.parametrize("domain", ["weather", "nfl"])
+def test_an_inputs_row_without_a_cluster_date_refuses(tmp_path: Path, domain: str) -> None:
+    data = _canned(domain)
+    name = "wx_inputs.sql" if domain == "weather" else "nfl_inputs.sql"
+    del data[name][0]["max_cluster_date"]
+    _refused_with(tmp_path, domain, data)
+
+
+def test_every_committed_query_declares_the_column_that_carries_its_cluster_date() -> None:
+    assert set(bp.CLUSTER_DATE_COLUMN) == set(SQL_FILES)
+    for name, col in bp.CLUSTER_DATE_COLUMN.items():
+        body = bp.load_sql(name)
+        if col is not None:
+            assert re.search(rf"\bAS {col}\b", body), (name, col)
+
+
+@pytest.mark.parametrize("name", ["nfl_inputs.sql", "wx_inputs.sql"])
+def test_the_inputs_queries_restrict_to_train_clusters(name: str) -> None:
+    body = bp.load_sql(name)
+    assert "<= p.train_end" in body
+    if name == "nfl_inputs.sql":
+        # NFL cluster = game: results join the tickers of TRAIN games (ET kickoff date).
+        assert "America/New_York" in body and "JOIN" in body
+    else:
+        # Both CTEs (ledger cohort and venue_determination) carry the target-date predicate.
+        assert body.count("<= p.train_end") >= 2
+
+
+# F1 (tau): max quote age 120 s for the weather data card and the sandbox export
+def _quote(observed: str) -> list[Any]:
+    return ["p9", "KXHIGHNY-26OCT16-B70.5", "KXHIGHNY-26OCT16", "KXHIGHNY", "2026-10-16",
+            "2026-10-16T15:00:00.000000Z", observed, 3, 4, 0, 9.0]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("observed", "ok"),
+    [
+        ("2026-10-16T12:00:00.000000Z", False),  # 3 h old substitute
+        ("2026-10-16T14:57:59.000000Z", False),  # 121 s
+        ("2026-10-16T14:58:00.000000Z", True),  # 120 s
+    ],
+)
+def test_an_exported_quote_older_than_120_s_refuses(
+    tmp_path: Path, observed: str, ok: bool
+) -> None:
+    data = _canned("weather")
+    data["wx_export_quotes.sql"].append(_quote(observed))
+    if ok:
+        assert bp.main(_argv(tmp_path), runner=FakeRunner(data)) == 0
+    else:
+        _refused_with(tmp_path, "weather", data)
+
+
+def test_quote_age_is_bound_into_the_weather_sql_and_declared_on_the_card(tmp_path: Path) -> None:
+    for name in ("wx_facts.sql", "wx_export_quotes.sql", "wx_coverage.sql"):
+        assert ":'max_quote_age_s'" in bp.load_sql(name), name
+    fake = FakeRunner(_canned("weather"))
+    assert bp.main(_argv(tmp_path), runner=fake) == 0
+    assert {c["variables"]["max_quote_age_s"] for c in fake.calls} == {"120"}
+    card = json.loads(
+        (tmp_path / "2026-W43" / "weather" / "data_card.json").read_text(encoding="utf-8")
+    )
+    assert card["max_quote_age_s"] == 120
+    assert card["quote_exclusions"] == {"late": "1 of 12", "stale": "3 of 12"}
+
+
+# 7a: train_end must be before every opened holdout window (ledger read, fail closed)
+def _window(start: Any, end: Any = "2026-11-30") -> dict[str, Any]:
+    return {"window_id": "wx-w1", "stage": "validate_charge", "start": start, "end": end}
+
+
+@pytest.mark.parametrize("start", ["2026-10-18", "2026-10-01", None, "soon"])
+def test_train_end_on_or_after_an_open_window_start_refuses(tmp_path: Path, start: Any) -> None:
+    data = _canned("weather")
+    data["hunt_windows.sql"] = [_window("2026-12-01"), _window(start)]
+    fake = FakeRunner(data)
+    assert bp.main(_argv(tmp_path), runner=fake) == 2
+    assert [c["name"] for c in fake.calls] == ["hunt_windows.sql"]  # checked FIRST
+    assert not (tmp_path / "2026-W43").exists()
+
+
+def test_a_window_starting_after_train_end_builds(tmp_path: Path) -> None:
+    data = _canned("nfl")
+    data["hunt_windows.sql"] = [_window("2026-10-19")]
+    assert bp.main(_argv(tmp_path, "nfl"), runner=FakeRunner(data)) == 0
+
+
+def test_an_unreadable_window_ledger_writes_nothing(tmp_path: Path) -> None:
+    class Down(FakeRunner):
+        def __call__(self, **kw: Any) -> str:  # type: ignore[override]
+            if kw["name"] == "hunt_windows.sql":
+                raise bp.BuildError("hunt_windows.sql: psql exited 2: relation does not exist")
+            return super().__call__(**kw)
+
+    fake = Down(_canned("weather"))
+    assert bp.main(_argv(tmp_path), runner=fake) == 1
+    assert fake.calls == []
+    assert not (tmp_path / "2026-W43").exists()
+
+
+def test_the_window_query_reads_hunt_charge_rows_of_the_domain() -> None:
+    from sibyl.research import hunt_spec as hs
+
+    body = bp.load_sql("hunt_windows.sql")
+    assert "FROM research_verdicts" in body and f"'{hs.HUNT_SUBJECT_KIND}'" in body
+    assert "'validate_charge'" in body and ":'domain'" in body
+    assert "bar" in body and "'window'" in body
+
+
+# 7b: the NFL export window is a declared card field
+@pytest.mark.parametrize("hours", [None, "48"])
+def test_nfl_export_window_is_declared_on_the_data_card(tmp_path: Path, hours: str | None) -> None:
+    argv = _argv(tmp_path, "nfl") + (["--nfl-window-hours", hours] if hours else [])
+    assert bp.main(argv, runner=FakeRunner(_canned("nfl"))) == 0
+    card = json.loads(
+        (tmp_path / "2026-W43" / "nfl" / "data_card.json").read_text(encoding="utf-8")
+    )
+    assert card["export_window_h"] == int(hours or 24)
+
+
+# 4: the manifest hashes a logical dump of the sandbox, not its file bytes
+def test_packet_manifest_hashes_the_sandbox_dump_not_the_file(tmp_path: Path) -> None:
+    assert bp.main(_argv(tmp_path), runner=FakeRunner(_canned("weather"))) == 0
+    d = tmp_path / "2026-W43" / "weather"
+    pk = json.loads((d / "packet.json").read_text(encoding="utf-8"))
+    assert pk["sandbox"]["dump_sha256"] == TrainSandbox.dump_sha256(d / "train.sqlite")
+    assert "file_sha256" not in pk["sandbox"]
+    body = {k: v for k, v in pk.items() if k not in ("content_sha256", "sandbox_file_sha256")}
+    assert pk["content_sha256"] == bp.hp.content_sha256(body)
+
+
+# ---- fold 2 T1: the holdout guard, driven through to what the models are shown --------
+def _what_the_models_see(out: Path, domain: str) -> list[str]:
+    """Run a DRY cycle on every packet the build wrote and return the generator prompt.
+
+    The red-team context embeds ``data_card`` and ``terms_card`` only, both of which are in
+    the generator prompt (pinned by test_hunt_cycle's
+    test_cycle_requests_carry_the_committed_prompts_and_packets_only), so the prompt is the
+    superset of packet text that any model sees."""
+    from sibyl.research import hunt_cycle as hc
+
+    seen: list[str] = []
+    for i, d in enumerate(sorted(out.glob(f"*/{domain}"))):
+        llm = hc.FakeHuntLLM(generate="no specs this week", adjudicate=lambda r: "")
+        hc.run_cycle(d, out / "runs" / f"c{i}", llm=llm, redteam=hc.FakeRedTeam({}),
+                     generator_model="g", adjudicator_model="a")  # fmt: skip
+        seen += [r.prompt for r in llm.calls]
+    return seen
+
+
+def _leaky(domain: str, cluster_date: str) -> dict[str, list[Any]]:
+    data = _canned(domain)
+    name = "wx_inputs.sql" if domain == "weather" else "nfl_inputs.sql"
+    data[name][0]["max_cluster_date"] = cluster_date
+    # the sentinel rides an allowlisted column (fold r1 A5 refuses an extra column)
+    md5 = "wx_cohort_md5" if domain == "weather" else "nfl_results_md5"
+    data[name][0][md5] = "HOLDOUT-ROW-7f3a"
+    return data
+
+
+@pytest.mark.parametrize("domain", ["weather", "nfl"])
+def test_a_post_train_end_row_never_reaches_a_model(tmp_path: Path, domain: str) -> None:
+    rc = bp.main(_argv(tmp_path, domain), runner=FakeRunner(_leaky(domain, "2026-10-19")))
+    prompts = _what_the_models_see(tmp_path, domain)
+    assert not [p for p in prompts if "HOLDOUT-ROW-7f3a" in p]
+    assert rc == 2 and prompts == []
+
+
+@pytest.mark.parametrize("domain", ["weather", "nfl"])
+def test_a_train_end_day_row_reaches_the_generator(tmp_path: Path, domain: str) -> None:
+    # the other side of the boundary: train_end itself is TRAIN
+    assert bp.main(_argv(tmp_path, domain), runner=FakeRunner(_leaky(domain, TE))) == 0
+    prompts = _what_the_models_see(tmp_path, domain)
+    assert len(prompts) == 1 and "HOLDOUT-ROW-7f3a" in prompts[0]
+
+
+# ---- panel round 1 fold (A2, A5, A11) -------------------------------------------------
+@pytest.mark.parametrize("domain", ["weather", "nfl"])
+@pytest.mark.parametrize("kind", ["inputs", "coverage"])
+def test_r1_a5_an_extra_inputs_or_coverage_column_refuses(
+    tmp_path: Path, domain: str, kind: str
+) -> None:
+    data = _canned(domain)
+    prefix = "wx" if domain == "weather" else "nfl"
+    data[f"{prefix}_{kind}.sql"][0]["holdout_win_rate"] = 0.93
+    _refused_with(tmp_path, domain, data)
+
+
+@pytest.mark.parametrize("domain", ["weather", "nfl"])
+def test_r1_a5_the_allowlists_are_the_columns_the_committed_sql_emits(domain: str) -> None:
+    from sibyl.research import hunt_packets as hp
+
+    prefix = "wx" if domain == "weather" else "nfl"
+    for kind, cols in (("inputs", hp.INPUTS_COLUMNS), ("coverage", hp.COVERAGE_COLUMNS)):
+        name = f"{prefix}_{kind}.sql"
+        assert set(_canned(domain)[name][0]) == set(cols[domain]), name
+        body = bp.load_sql(name)
+        for col in cols[domain]:
+            assert re.search(rf"\bAS {col}\b", body), (name, col)
+
+
+def _cte(body: str, name: str) -> str:
+    m = re.search(rf"(?m)^{name} AS \((.*?)(?=^[a-z_]+ AS \(|^SELECT )", body, re.S)
+    assert m, (name, body[:200])
+    return m.group(1)
+
+
+@pytest.mark.parametrize(
+    ("file", "cte"),
+    [("wx_facts.sql", "v"), ("wx_coverage.sql", "v"), ("anomalies_slc.sql", "v"),
+     ("nfl_facts.sql", "r"), ("nfl_coverage.sql", "r")],
+)  # fmt: skip
+def test_r1_a5_every_venue_and_result_cte_carries_a_train_predicate(file: str, cte: str) -> None:
+    body = _cte(bp.load_sql(file), cte)
+    if cte == "v":
+        assert "split_part(requested_ticker,'-',2)" in body and "<= p.train_end" in body
+    else:  # a result counts only for a ticker of a TRAIN game (the nfl_inputs rule)
+        assert re.search(r"ticker IN \(SELECT ticker FROM [a-z_]+\)", body), body
+
+
+def test_r1_a11_load_sql_refuses_a_psql_meta_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(bp, "SQL_DIR", tmp_path)
+    (tmp_path / "m.sql").write_text("SELECT 1\n  \\! touch /tmp/x\n", encoding="utf-8")
+    (tmp_path / "n.sql").write_text("\\set x 1\nSELECT 1\n", encoding="utf-8")
+    for n in ("m.sql", "n.sql"):
+        with pytest.raises(bp.BuildError, match="meta-command"):
+            bp.load_sql(n)
+
+
+def test_r1_a11_coverage_rows_reach_the_card_sorted_whatever_the_server_order(
+    tmp_path: Path,
+) -> None:
+    data = _canned("weather")
+    row = data["wx_coverage.sql"][0]
+    data["wx_coverage.sql"] = [{**row, "series": "KXHIGHNY"}, row, {**row, "series": "KXHIGHCHI"}]
+    assert bp.main(_argv(tmp_path), runner=FakeRunner(data)) == 0
+    card = json.loads((tmp_path / "2026-W43" / "weather" / "data_card.json").read_text())
+    assert [r["series"] for r in card["coverage"]] == ["*ALL", "KXHIGHCHI", "KXHIGHNY"]
+
+
+def test_r1_a2_every_exported_table_fits_the_sandbox_column_cap() -> None:
+    from sibyl.research.hunt_sandbox import MAX_RESULT_COLUMNS
+
+    for specs in bp.EXPORTS.values():
+        for spec in specs:
+            assert len(spec.columns) <= MAX_RESULT_COLUMNS, spec.table
