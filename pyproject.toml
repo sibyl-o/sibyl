@@ -107,7 +107,7 @@ ops = [
     # AsyncSocketModeHandler fails with a MISLEADING "slack_bolt is not
     # installed" (found 2026-07-28 when first starting sibyl-slack-app in
     # prod; the service had never actually run before).
-    "aiohttp>=3.9",
+    "aiohttp>=3.14.4",
     # PromQL whitelist + query plumbing for the Phase D NLQ agent.
     "prometheus-api-client>=0.7.2",
 ]
