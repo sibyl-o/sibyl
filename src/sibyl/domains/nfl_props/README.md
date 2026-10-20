@@ -102,10 +102,14 @@ disappears into an average.
   `nfl_props`. If a future phase registers it, it must sit AHEAD of `nfl` in
   parser precedence — `nfl`'s `NFL_PREFIXES`/`can_handle` currently `.startswith("KXNFL")`
   and would otherwise claim every prop ticker and fail to parse it.
-- **Kalshi team codes ≠ nflreadr codes for 3 clubs.** `KALSHI_TEAM_CODES =
-  VALID_TEAMS | {"JAC", "WSH"}` in `parser.py` — Kalshi tickers use `JAC`/`WSH`
-  while `VALID_TEAMS` has `JAX`/`WAS`; `players.py` converts via
-  `sibyl.domains.nfl.teams.team_for_db` before querying `rosters_weekly`.
+- **Kalshi prop team codes ≠ nflreadr codes for 2 clubs.** Kalshi prop tickers spell
+  Jacksonville `JAC` and the Rams `LAR`, but Washington `WAS`, the nflreadr form (gmk
+  2026-10-19: 0 of 120 prop game_keys use `WSH`, 7 use `WAS`). `KALSHI_TEAM_CODES =
+  VALID_TEAMS | {"JAC", "WSH"}` in `parser.py` keeps `WSH` accepted defensively;
+  `players.py` converts via `sibyl.domains.nfl.teams.team_for_db` before querying
+  `rosters_weekly`. The odds writer (`teams.FULL_NAME_TO_CODE`) stamps `WSH`, so a
+  sportsbook game_key joins a Kalshi one for Washington only through
+  `scripts/score_nfl_prop_history.py::kickoff_index`, which indexes both spellings.
 - **`rosters_weekly` is not weekly** (spec risk #5) — it holds ~4-6 season
   snapshots, not one per week. `PlayerResolver` resolves against the LATEST
   `week` in the ticker's season for that team (`_ROSTER_SQL` is

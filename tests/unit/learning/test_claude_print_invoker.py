@@ -180,3 +180,161 @@ class TestRecordProviderUse:
         assert data["by_provider"]["ollama"]["ok"] == 1
         # last_call reflects the most recent attempt
         assert data["last_call"]["provider"] == "ollama"
+
+
+class _OkResp:
+    def __init__(self, text: str = "from ollama") -> None:
+        self._body = json.dumps({"response": text}).encode("utf-8")
+
+    def read(self):
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+class TestOllamaContextGuard:
+    """#ksicap: a prompt larger than num_ctx is refused, never silently truncated.
+
+    10-17 trip 4099: a 1,274,388-char prompt reached Ollama with num_ctx 16384;
+    the server logged ``truncating input prompt limit=16384 prompt=696477`` and
+    analysed a 16k-token fragment until the 15-min timeout.
+    """
+
+    def test_bound_over_counts_the_observed_10_17_prompt(self):
+        # Observed: 1,274,388 prompt chars -> 696,477 qwen2.5 tokens.
+        assert cpi.max_prompt_tokens("x" * 1_274_388) >= 696_477
+
+    def test_bound_is_utf8_bytes(self):
+        assert cpi.max_prompt_tokens("") == 0
+        assert cpi.max_prompt_tokens("abc") == 3
+        assert cpi.max_prompt_tokens("\u65e5") == 3
+
+    def test_num_ctx_sent_is_the_module_constant(self):
+        seen: list[dict] = []
+
+        def _fake_urlopen(req, timeout):
+            seen.append(json.loads(req.data.decode("utf-8")))
+            return _OkResp()
+
+        with patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+            assert cpi.call_ollama("small", refuse_over_context=True) == "from ollama"
+        assert seen[0]["options"]["num_ctx"] == cpi.OLLAMA_NUM_CTX == 16384
+
+    def test_largest_prompt_that_fits_is_sent(self):
+        limit_tokens = cpi.OLLAMA_NUM_CTX - cpi.OLLAMA_OUTPUT_RESERVE_TOKENS
+        max_chars = limit_tokens  # one byte per ASCII char (fold F2: a byte bound)
+        assert cpi.ollama_context_overflow("x" * max_chars) is None
+        with patch("urllib.request.urlopen", return_value=_OkResp()) as mock_open:
+            assert cpi.call_ollama("x" * max_chars, refuse_over_context=True) == "from ollama"
+        mock_open.assert_called_once()
+
+    def test_one_char_over_is_refused_without_http(self, caplog):
+        limit_tokens = cpi.OLLAMA_NUM_CTX - cpi.OLLAMA_OUTPUT_RESERVE_TOKENS
+        max_chars = limit_tokens
+        reason = cpi.ollama_context_overflow("x" * (max_chars + 1))
+        assert reason is not None and reason.startswith("prompt_exceeds_context")
+        with (
+            patch("urllib.request.urlopen") as mock_open,
+            caplog.at_level("WARNING", logger="sibyl.learning.claude_print_invoker"),
+        ):
+            assert cpi.call_ollama("x" * (max_chars + 1), refuse_over_context=True) is None
+        mock_open.assert_not_called()
+        assert "prompt_exceeds_context" in caplog.text
+
+    def test_prompt_that_fills_num_ctx_leaves_no_reply_room_and_is_refused(self):
+        # 16,000 bytes: under num_ctx 16384 but over num_ctx minus the
+        # 2048-token reply reserve.
+        assert cpi.OLLAMA_OUTPUT_RESERVE_TOKENS == 2048
+        assert cpi.ollama_context_overflow("x" * 16_000) is not None
+
+    def test_guard_is_opt_in_for_other_callers(self):
+        # Control: callers that did not opt in keep today's behaviour.
+        with patch("urllib.request.urlopen", return_value=_OkResp()) as mock_open:
+            assert cpi.call_ollama("x" * 1_000_000) == "from ollama"
+        mock_open.assert_called_once()
+
+    def test_call_llm_forwards_the_flag_to_ollama(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        with (
+            patch("sibyl.learning.claude_print_invoker.call_claude", return_value=None),
+            patch(
+                "sibyl.learning.claude_print_invoker.call_ollama", return_value=None
+            ) as mock_ollama,
+        ):
+            cpi.call_llm("p", refuse_ollama_over_context=True)
+            cpi.call_llm("p")
+        assert mock_ollama.call_args_list[0].kwargs["refuse_over_context"] is True
+        assert mock_ollama.call_args_list[1].kwargs["refuse_over_context"] is False
+
+
+class TestOllamaGuardIsAStrictBound:
+    """Fold F2: chars / 1.5 is not a lower bound on qwen2.5 tokens.
+
+    Measured with the qwen2.5-7B tokenizer on trip 4099's sections (21,504 chars
+    each, all admitted by the 1.5 floor): pnl_history indent-2 JSON 14,870
+    tokens, compact JSON 16,049, a run of digits 21,504 (qwen splits digits one
+    token each). Byte-level BPE never emits more tokens than UTF-8 bytes, so
+    the Ollama guard counts bytes.
+    """
+
+    def test_a_digit_run_that_fills_the_chars_floor_is_refused(self):
+        # 21,504 chars was the largest prompt the 1.5 floor admitted; as digits
+        # it is 21,504 qwen tokens, over num_ctx itself.
+        assert cpi.ollama_context_overflow("7" * 21_504) is not None
+
+    def test_limit_is_counted_in_utf8_bytes(self):
+        limit = cpi.OLLAMA_NUM_CTX - cpi.OLLAMA_OUTPUT_RESERVE_TOKENS
+        assert cpi.ollama_context_overflow("7" * limit) is None
+        assert cpi.ollama_context_overflow("7" * (limit + 1)) is not None
+        # A 3-byte character counts as 3.
+        assert cpi.ollama_context_overflow("日" * (limit // 3)) is None
+        assert cpi.ollama_context_overflow("日" * (limit // 3 + 1)) is not None
+
+    def test_reason_names_the_byte_bound(self):
+        reason = cpi.ollama_context_overflow("7" * 20_000)
+        assert reason is not None
+        assert reason.startswith("prompt_exceeds_context: bytes=20000 > limit=14336")
+        assert "max_tokens" not in reason
+
+
+class TestOllamaRefusalIsNamed:
+    """Fold F1: a refusal is not an Ollama failure and must reach the caller by name."""
+
+    def test_call_llm_labels_a_refusal(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        with (
+            patch("sibyl.learning.claude_print_invoker.call_claude", return_value=None),
+            patch("urllib.request.urlopen") as mock_open,
+        ):
+            out, provider = cpi.call_llm("x" * 20_000, refuse_ollama_over_context=True)
+        mock_open.assert_not_called()
+        assert out is None
+        assert provider == cpi.OLLAMA_REFUSED_PROVIDER == "ollama_refused"
+        stats = json.loads((tmp_path / "data" / "llm_provider_stats.json").read_text())
+        # Ollama was never called, so it is not counted as an Ollama failure.
+        assert "ollama" not in stats["by_provider"]
+        assert stats["by_provider"]["ollama_refused"]["fail"] == 1
+
+    def test_a_prompt_that_fits_still_fails_as_none(self, tmp_path, monkeypatch):
+        # Control: a real Ollama failure keeps the "none" label and the counter.
+        monkeypatch.chdir(tmp_path)
+        with (
+            patch("sibyl.learning.claude_print_invoker.call_claude", return_value=None),
+            patch("sibyl.learning.claude_print_invoker.call_ollama", return_value=None),
+        ):
+            out, provider = cpi.call_llm("small", refuse_ollama_over_context=True)
+        assert (out, provider) == (None, "none")
+        stats = json.loads((tmp_path / "data" / "llm_provider_stats.json").read_text())
+        assert stats["by_provider"]["ollama"]["fail"] == 1
+
+
+class TestPanelR1Bound:
+    def test_a_lone_surrogate_is_counted_not_raised(self):
+        # Panel r1 (Kimi): strict utf-8 encoding raised UnicodeEncodeError
+        # inside call_llm on a lone surrogate; it now counts as 3 bytes.
+        assert cpi.max_prompt_tokens("\ud800") == 3
+        assert cpi.ollama_context_overflow("\ud800" * 5_000) is not None

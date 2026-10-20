@@ -196,3 +196,67 @@ are untouched by it.
 *(none — filling the §1 table at LOCK is the transition this document
 anticipates, not an amendment; amendments are changes to §2-§4 discovered
 after LOCK)*
+
+**2026-10-19 (instrument fix BEFORE the first Kalshi paired read, PR0 of the hunt plan):**
+the scorer's kickoff join (`scripts/score_nfl_prop_history.py::kickoff_index`) spelled
+Washington `WSH`, the odds writer's code (`teams.FULL_NAME_TO_CODE`). Kalshi's own tickers
+spell it `WAS` (e.g. `KXNFLPASSYDS-26OCT19WASSF-SFBPURDY13-175`; 0 of 120 distinct prop
+`game_key`s use `WSH`). So every Kalshi ladder of a Washington game was skipped as
+`no_kickoff`: **6 of 94** regular-season `game_key`s on gmk (2026-10-19, read-only SQL over
+`nfl_prop_ladder_snapshots` and `games`), all of them Washington games. A Washington game is
+now indexed under both spellings. Re-measured on the same rows: **94 of 94** regular-season
+Kalshi keys join, the sportsbook read's keys still join **142 of 142**, and **0** keys collide
+across games. Preseason stays **0 of 26** `game_key`s joinable, the structural gap §1 fill
+note 1 records (nflverse carries no preseason schedule); that is not changed here.
+
+This corrects a measurement defect in the instrument. It changes none of the §2-§4 mechanics
+(unit, cluster, anchors, eligibility, metric, bar, checkpoints, STOP rules). It is recorded
+**before** any n=19/50/100 read: on gmk, `reports/nfl_props/` held only the two 2026-08-30
+reads when it was written (listed 2026-10-19T16:37Z). No regular-season paired read had been
+run there, so no read had yet been made with the defect.
+
+**2026-10-19 (how the first look is cut, decided BEFORE the first Kalshi paired read):** §2's
+checkpoints are "n = 19 / 50 / 100 game clusters", with looks "after weeks 3, 6". By
+2026-10-19 the season had passed week 6, and neither look had run; the scorer could only
+read every settled cluster at once. The operator chose, on 2026-10-19, verbatim:
+"First 19, then week 6 (Recommended)". So:
+
+- **The first look** (§4's primary STOP, "the FIRST Kalshi paired read (n = 19 game
+  clusters)") reads the **first 19 game clusters in kickoff order**:
+  `scripts/score_nfl_prop_history.py --first-n-clusters 19`.
+- **The week-6 look follows it as a separate read**: `--through-week 6`. It reads every
+  cluster of weeks ≤ 6, with its n as recorded in `cutoff.n_clusters`. That is a calendar
+  cut, where §2 says "settled-game count controls, not the calendar".
+  - **OPEN, for the operator, to be ruled before the week-6 read runs:** does the week-6
+    read stand as §2's n = 50 checkpoint, or does n = 50 stay a separate
+    `--first-n-clusters 50` read?
+- The two options are mutually exclusive, and each takes a positive integer. Anything else
+  exits 2 before any read.
+
+How the cut works:
+- A game is a cluster when it has an eligible ladder in the primary T-2h read. Eligibility
+  needs a settled result to exist, never its value, so the cut reads no outcome.
+- Clusters are taken in kickoff order; ties are broken by game_id.
+- The T-24h secondary read is cut to the primary read's clusters, plus its own census rows
+  inside the span.
+- A game inside the cut with no eligible ladder keeps its skip rows in the census. The
+  rule for a game outside the cut differs by option:
+  - Under `--first-n-clusters`, a game that kicks off after the N-th cluster (ties broken
+    by game_id) is excluded and counted.
+  - Under `--through-week`, every game of weeks ≤ W keeps its census rows, including a
+    census-only game that kicks off after week W's last cluster. A game of a later week is
+    excluded and counted.
+- An unplaceable (`no_kickoff`) row is kept and counted under either option.
+- The cut is recorded in the payload (`cutoff`): the games, the last kickoff, and the count
+  of rows outside the cut in each read.
+- The cut applies to the scored rows only. Every runner census and extras key stays
+  season-wide, and `cutoff.census_scope` says so. For Kalshi these are `snapshot_census`,
+  `anchor_census`, `crossed_rungs`, `scalar_void`, `n_unresolved_rows` and
+  `n_nonbinary_rows`; for sportsbook they are `sportsbook_census`, `crossed_rungs` and
+  `scalar_void`.
+- The T-2h anchor is before kickoff, so no read inside the cut can see a later game.
+
+The first look's cut changes which clusters it reads and nothing else in §2-§4. The week-6
+look also changes how its checkpoint is reached (by calendar), which is the open question
+above. This entry is recorded before any paired read: on gmk, `reports/nfl_props/` held only
+the two 2026-08-30 reads (listed again 2026-10-19T18:09Z).
