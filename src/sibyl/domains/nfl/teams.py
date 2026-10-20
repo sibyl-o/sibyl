@@ -60,11 +60,13 @@ _TO_DB: dict[str, str] = {
     "WSH": "WAS",
 }
 
-# The Odds API's full team names -> Kalshi team codes (JAC/WSH/LAR, matching
-# KALSHI_TEAM_CODES in nfl_props/parser.py — NOT the JAX/WAS canonical form
-# above). Feeds odds_props.enrich_lines' game_key construction, which must
-# join nfl_prop_ladder_snapshots.game_key (Kalshi-code AWAYHOME blobs)
-# directly, and team_for_db() (which expects Kalshi-form input).
+# The Odds API's full team names -> the ODDS WRITER's team codes (JAC/WSH/LAR). These
+# match Kalshi's prop tickers for JAC and LAR but NOT for Washington: Kalshi spells it WAS
+# (gmk 2026-10-19: 0 of 120 prop game_keys use WSH; 11 of 142 sportsbook keys do). Keep
+# "WSH": the stored sportsbook game_keys depend on it. Feeds odds_props.enrich_lines'
+# game_key construction and team_for_db(). A sportsbook game_key therefore does NOT join
+# nfl_prop_ladder_snapshots.game_key directly for Washington games; it joins through
+# scripts/score_nfl_prop_history.py::kickoff_index, which indexes both spellings.
 FULL_NAME_TO_CODE: dict[str, str] = {
     "Arizona Cardinals": "ARI",
     "Atlanta Falcons": "ATL",

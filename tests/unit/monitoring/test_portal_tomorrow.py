@@ -23,6 +23,8 @@ from typing import Any
 
 import pytest
 
+from ._book_registry import required_rows
+
 
 @pytest.fixture()
 def project_root(tmp_path: Path) -> Path:
@@ -174,9 +176,11 @@ class TestTomorrowComposerHappy:
             "sibyl.monitoring.decision_support.list_active_halts",
             lambda **kwargs: [_FakeHalt()],
         )
-        # read_paper_states is allowed to return empty.
-        # It takes ``venues`` as the reader does (#2582 reads both venues).
-        monkeypatch.setattr(DashboardDataReader, "read_paper_states", lambda self, **_kw: [])
+        # read_paper_states returns a clean row for every book that requires a
+        # checkpoint (#2583: a required book with no row is unread, never zero books).
+        # It takes ``venues`` and ``missing`` as the reader does (#2582, #2583).
+        rows = required_rows()
+        monkeypatch.setattr(DashboardDataReader, "read_paper_states", lambda self, **_kw: rows)
 
         # 6. Promotion queue — stub ModelRegistry + AutopilotConfig.
         from sibyl.models.registry import ModelEntry

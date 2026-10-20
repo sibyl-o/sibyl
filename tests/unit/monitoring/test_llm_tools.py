@@ -24,6 +24,10 @@ def llm_tools_module(tmp_path, monkeypatch):
     return llm_tools
 
 
+def _cap_hit_text_len(module, n: int) -> int:
+    return len(module._cap_hit_text("x" * n))
+
+
 # ---------------------------------------------------------------------------
 # PromQL whitelist
 # ---------------------------------------------------------------------------
@@ -230,6 +234,54 @@ class TestRagSearch:
             assert set(hit.keys()) == {"id", "source_type", "text", "score"}
         assert out[0]["id"] == "abc"
         assert out[0]["score"] == pytest.approx(0.93)
+
+    def test_long_hit_text_is_capped_with_a_marker(self, llm_tools_module, tmp_path, monkeypatch):
+        """The chunked index can return a 100k-char doc; the chat prompt gets a bounded slice."""
+        from sibyl.research.rag_index import Document
+
+        cap = llm_tools_module.RAG_HIT_MAX_CHARS
+        at_cap = "a" * cap
+        over = "b" * (cap + 1)
+
+        class _FakeIdx:
+            def search(self, query, k):
+                return [
+                    (0.9, Document(id="over", source_type="commit", text=over)),
+                    (0.8, Document(id="at", source_type="report", text=at_cap)),
+                ]
+
+        idx_path = tmp_path / "idx.pkl"
+        idx_path.write_bytes(b"")
+        monkeypatch.setenv("SIBYL_RAG_INDEX_PATH", str(idx_path))
+        with patch("sibyl.research.rag_index.RAGIndex.load", return_value=_FakeIdx()):
+            out = llm_tools_module.rag_search("q", k=2)
+
+        # 8,410 chars is the longest commit measured (2026-10-19, live Ollama
+        # 0.40.4) that fit nomic's 2048 tokens and so was returnable before
+        # chunking; 8,183 is the next. The cap must leave both whole.
+        assert cap == 8500
+        assert _cap_hit_text_len(llm_tools_module, 8410) == 8410
+        assert _cap_hit_text_len(llm_tools_module, 8183) == 8183
+        assert out[0]["text"].startswith("b" * cap)
+        assert "b" * (cap + 1) not in out[0]["text"]
+        assert out[0]["text"].endswith(f"[... truncated: first {cap} of {cap + 1} chars shown]")
+        assert out[1]["text"] == at_cap  # exactly at the cap: untouched
+        assert set(out[0].keys()) == {"id", "source_type", "text", "score"}
+
+    def test_a_hit_with_no_text_does_not_raise(self, llm_tools_module, tmp_path, monkeypatch):
+        """rag_search never raises: a stored doc whose text is None comes back as ""."""
+        from sibyl.research.rag_index import Document
+
+        class _FakeIdx:
+            def search(self, query, k):
+                return [(0.9, Document(id="none", source_type="commit", text=None))]
+
+        idx_path = tmp_path / "idx.pkl"
+        idx_path.write_bytes(b"")
+        monkeypatch.setenv("SIBYL_RAG_INDEX_PATH", str(idx_path))
+        with patch("sibyl.research.rag_index.RAGIndex.load", return_value=_FakeIdx()):
+            out = llm_tools_module.rag_search("q", k=1)
+        assert out == [{"id": "none", "source_type": "commit", "text": "", "score": 0.9}]
 
     def test_empty_query_returns_empty(self, llm_tools_module):
         assert llm_tools_module.rag_search("") == []

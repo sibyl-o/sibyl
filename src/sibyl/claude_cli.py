@@ -38,8 +38,17 @@ and nothing else changes.
 
 **Requirements (CLI mode)**
 - ``claude`` binary on PATH (override with ``SIBYL_CLAUDE_CLI_BIN``).
-- An authenticated Claude Code session (``claude login`` once; auth is
-  cached under ``~/.claude/``).
+- An authenticated Claude Code session: ``CLAUDE_CODE_OAUTH_TOKEN`` (a
+  ``claude setup-token`` credential, in ``/etc/sibyl/env`` on gmk) when it is
+  set, otherwise the login cached under ``~/.claude/``.
+
+**The subprocess env is an allowlist** (``_invoke``): PATH, HOME, TERM and
+the CLI's own subscription credential ``CLAUDE_CODE_OAUTH_TOKEN`` — nothing
+else. A compromised prompt must not reach trading secrets (ALPACA_*,
+KALSHI_*, …), and the API-key names (``ANTHROPIC_API_KEY`` & co.) stay out
+because they would switch the CLI to per-call API billing. An auth failure
+raises :class:`ClaudeCliAuthError` (a ``RuntimeError``) so a caller can tell a
+credential that will not self-heal from a transient model error.
 """
 
 from __future__ import annotations
@@ -48,6 +57,7 @@ import json
 import logging
 import os
 import random
+import re
 import signal
 import subprocess
 import time
@@ -70,6 +80,52 @@ logger = logging.getLogger(__name__)
 # terminal states a STRICT structured-output caller accepts as complete.
 _TRUNCATION_STOP_REASONS = frozenset({"max_tokens", "model_context_window_exceeded"})
 _STRICT_ACCEPT_STOP_REASONS = frozenset({"end_turn", "refusal"})
+
+#: The CLI's own subscription credential — the ONLY name passed through to the
+#: subprocess beyond PATH/HOME/TERM. Without it the CLI falls back to
+#: ``~/.claude/.credentials.json``; on gmk that login expired 2026-09-13 with no
+#: refresh token, and every caller of this module 401'd (2026-10-19 diagnosis).
+_CLI_CREDENTIAL_ENV = "CLAUDE_CODE_OAUTH_TOKEN"
+
+#: Auth phrases the CLI prints that ``_AUTH_PATTERNS`` (billing/API-key
+#: wording) does not cover — the gmk 401 read "Failed to authenticate. API
+#: Error: 401 OAuth access token has expired".
+_CLI_AUTH_PHRASES = ("failed to authenticate", "oauth access token", "not logged in")
+
+
+class ClaudeCliAuthError(RuntimeError):
+    """The CLI rejected its credential (HTTP 401/403, or the CLI's own auth /
+    billing wording). Unlike a rate limit or an overload this will not heal on
+    retry, so callers that fall back silently on ``RuntimeError`` should treat
+    it as an operator-visible failure."""
+
+
+#: A bare HTTP auth status in the CLI's own error text ("API Error: 403
+#: Forbidden"), which would otherwise rank as the overload pattern "api error".
+_CLI_AUTH_STATUS_RE = re.compile(r"\bapi error:?\s*40[13]\b")
+
+
+def _is_auth_failure(stdout: str, stderr: str) -> bool:
+    """True when a FAILED run's CLI-authored text says the credential was
+    rejected. Only CLI text is read: stderr, an ``is_error`` envelope's
+    ``result``, or stdout that is not a JSON envelope at all. A non-error
+    envelope's ``result`` is the model's own prose and is never scanned."""
+    try:
+        envelope = json.loads(stdout.strip()) if stdout.strip() else None
+    except (json.JSONDecodeError, ValueError):
+        envelope = None
+    if isinstance(envelope, dict):
+        if envelope.get("api_error_status") in (401, 403, "401", "403"):
+            return True
+        cli_out = str(envelope.get("result") or "") if envelope.get("is_error") else ""
+    else:
+        cli_out = stdout
+    text = f"{cli_out} {stderr}".lower()
+    return (
+        _matches(text, _AUTH_PATTERNS)
+        or any(p in text for p in _CLI_AUTH_PHRASES)
+        or _CLI_AUTH_STATUS_RE.search(text) is not None
+    )
 
 
 @dataclass
@@ -259,13 +315,20 @@ class ClaudeCliClient:
         if model:
             cmd.extend(["--model", model])
         # Scrub environment so a compromised prompt can't exfiltrate
-        # secrets (ALPACA_*, KALSHI_*, etc.). PATH + HOME are all the CLI
-        # needs to locate its config + binaries.
+        # secrets (ALPACA_*, KALSHI_*, etc.). PATH + HOME locate the CLI's
+        # config + binaries; the CLI's own subscription credential is the one
+        # secret it needs (the process authenticates with it either way —
+        # before 2026-09-13 it read the same class of credential from
+        # ~/.claude). ANTHROPIC_API_KEY & co. stay OUT: they would bill the
+        # per-call API instead of the subscription.
         safe_env = {
             "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
             "HOME": os.environ.get("HOME", ""),
             "TERM": "dumb",
         }
+        credential = os.environ.get(_CLI_CREDENTIAL_ENV)
+        if credential:
+            safe_env[_CLI_CREDENTIAL_ENV] = credential
         if self._bare:
             # Auto-memory loads INDEPENDENTLY of --setting-sources (panel
             # HIGH, confirmed live: the user's MEMORY.md — on the deploy
@@ -300,12 +363,21 @@ class ClaudeCliClient:
                 # diagnosis (an empty max_tokens cut says "truncated", not
                 # "no usable reply") — attempt-3 forensics ride the message.
                 return self._parse_response(out, model=model, max_tokens=max_tokens)
+            # An auth failure is typed (still a RuntimeError, same message) so
+            # callers can surface it instead of silently falling back. It
+            # outranks the transient wording the same text can carry — a bare
+            # stderr "Failed to authenticate. API Error: 401" matches the
+            # overload pattern "api error" — so it is never retried.
+            auth_failure = _is_auth_failure(out, err)
+            if auth_failure:
+                kind = "hard_error"
+            exc_type = ClaudeCliAuthError if auth_failure else RuntimeError
             if policy is None:
                 if rc != 0:
-                    raise RuntimeError(f"claude CLI exited {rc}: {(err or out or '')[:500]}")
-                raise RuntimeError(f"claude CLI returned no usable reply: {detail}")
+                    raise exc_type(f"claude CLI exited {rc}: {(err or out or '')[:500]}")
+                raise exc_type(f"claude CLI returned no usable reply: {detail}")
             if kind == "hard_error":
-                raise RuntimeError(f"claude CLI hard error: {detail}")
+                raise exc_type(f"claude CLI hard error: {detail}")
 
             last_detail = detail or kind
             if attempt + 1 >= attempts:

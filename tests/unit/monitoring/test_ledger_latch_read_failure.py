@@ -35,6 +35,8 @@ from typing import Any
 
 import pytest
 
+from ._book_registry import seed_registry
+
 HORIZONS = ("30d", "60d", "90d", "120d", "250d")
 
 
@@ -92,7 +94,11 @@ def _ks_ckpt(*, triggered: bool) -> str:
 
 @pytest.fixture()
 def project_root(tmp_path: Path) -> Path:
+    """A healthy fleet: every registered book's checkpoint, armed (#2583: the halt readers
+    read a required book with no checkpoint as unread, so an empty ``data/`` is no longer
+    one). Each test then writes, breaks or patches the books it is about."""
     (tmp_path / "data").mkdir()
+    seed_registry(tmp_path)
     return tmp_path
 
 
@@ -292,6 +298,7 @@ def test_the_row_is_unreadable_and_names_the_checkpoint(project_root, text, why)
 def test_a_checkpoint_that_is_a_directory_is_unreadable(client, project_root):
     """An OSError other than the file's absence (IsADirectoryError here) is a read failure."""
     _ledger(project_root)
+    _ckpt_path(project_root).unlink()  # the fleet fixture's armed checkpoint
     _ckpt_path(project_root).mkdir()
     row = _rows(project_root)["equities_30d"]
     assert row["state_unreadable"].startswith(
@@ -351,6 +358,7 @@ def test_own_latch_keeps_its_three_outcomes(project_root):
 
     by_key = {b.key: b for b in BOOKS}
     data = project_root / "data"
+    _ckpt_path(project_root).unlink()  # the fleet fixture's armed checkpoint
     assert own_latch(by_key["equities_30d"], data, True) is None  # absent: #2583's case
     _checkpoint(project_root, _ks_ckpt(triggered=True))
     assert own_latch(by_key["equities_30d"], data, None) is True
@@ -386,6 +394,7 @@ def test_the_other_own_latch_readers_survive_an_unreadable_checkpoint(client, pr
 def test_strategies_reads_an_unreadable_checkpoint_of_a_book_with_no_state(client, project_root):
     """No ledger and no residual snapshot (state None): the strategies table still lists
     every book, the latch unknown (the page's whole book loop sits in one try)."""
+    (project_root / "data" / "equities_value_60d_ledger.json").unlink()  # the fleet's
     _checkpoint(project_root, "{not json", "60d")
     rows = {r["strategy"]: r for r in client.get("/api/strategies").json()["strategies"]}
     assert rows["paper_equities_60d"]["state"] == "state file missing"
@@ -449,17 +458,21 @@ def test_the_alpaca_snapshot_with_an_unpersisted_latch_stays_clean(
     assert _halts(client) == {"halts": [], "count": 0, "available": True}
 
 
-def test_an_absent_ledger_checkpoint_is_no_read_failure_here(client, project_root, monkeypatch):
-    """DOCUMENTED LIMIT, not an endorsement: a priced ledger with NO checkpoint file reads
-    latch None, readable. A missing required checkpoint is #2583's named row; this reader
-    refuses only a file that EXISTS and cannot be read. On gmk 2026-10-17 all five
-    checkpoints exist. Flip this test when #2583 lands."""
+def test_an_absent_ledger_checkpoint_is_missing_to_the_halt_readers(
+    client, project_root, monkeypatch
+):
+    """FLIPPED by #2583 (was this file's documented limit): a priced ledger with NO
+    checkpoint file is, to the halt readers, its named ``state_missing`` row, so C4 is
+    unmeasured. Every other consumer's reader (the default) is unchanged: latch None,
+    readable, its NAV shown (reader-wide visibility is a follow-up)."""
     _ledger(project_root)
+    _ckpt_path(project_root).unlink()  # the fleet fixture's armed checkpoint
     row = _rows(project_root)["equities_30d"]
     assert (row["kill_switch_latch"], row.get("state_unreadable")) == (None, None)
     assert isinstance(row["equity_cents"], int)
     c4 = _c4(client, project_root, monkeypatch)
-    assert (c4["ready"], c4["streak_measured"]) == (True, True)
+    assert (c4["ready"], c4["streak_measured"]) == (None, False)
+    assert c4["reason"].endswith("book checkpoint(s) not read: equities_30d")
 
 
 def test_a_tripped_book_beside_an_unreadable_checkpoint_is_still_listed(client, project_root):
