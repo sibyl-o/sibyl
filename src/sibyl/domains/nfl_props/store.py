@@ -1,4 +1,4 @@
-"""Typed rows + idempotent PG writers for the prop observer (migration 064).
+"""Typed rows + idempotent PG writers for the prop observer (migrations 064, 075).
 
 Writers take a ``db`` with ``get_connection()`` (``sibyl.db.SibylDatabase``)
 so unit tests inject a fake; nothing here opens its own connection.
@@ -6,6 +6,8 @@ so unit tests inject a fake; nothing here opens its own connection.
 
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import astuple, dataclass
 from datetime import datetime
 
@@ -108,6 +110,48 @@ ON CONFLICT (ticker) DO UPDATE SET
 # terminal one, an empty `event_ticker` never overwrites a known one, and every nullable
 # column keeps its existing value when the incoming one is NULL.
 
+
+@dataclass(frozen=True)
+class MarketTerms:
+    """One market's rules text as one listing response showed it (migration 075).
+
+    ``rules_primary`` / ``rules_secondary`` are the venue's strings verbatim, ``None`` when
+    the key was absent or the value not a string. ``observed_at`` is that response's read
+    time; :func:`write_terms` sends it as both ``observed_at`` and ``last_seen_at``.
+    """
+
+    ticker: str
+    event_ticker: str | None
+    rules_primary: str | None
+    rules_secondary: str | None
+    observed_at: datetime
+
+
+def rules_sha256(rules_primary: str | None, rules_secondary: str | None) -> str:
+    """THE identity of one version of a market's terms (migration 075's ``rules_sha256``).
+
+    sha256 hex of ``json.dumps([rules_primary, rules_secondary], ensure_ascii=False)``
+    encoded UTF-8. The JSON list keeps ``None`` (``null``) apart from ``""`` and the two
+    fields apart from each other (``("ab", "")`` is not ``("a", "b")``). Computed here and
+    nowhere else.
+    """
+    payload = json.dumps([rules_primary, rules_secondary], ensure_ascii=False)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+_TERMS_SQL = """
+INSERT INTO nfl_prop_market_terms
+    (ticker, event_ticker, rules_primary, rules_secondary, rules_sha256, observed_at, last_seen_at)
+VALUES %s
+ON CONFLICT (ticker, rules_sha256) DO UPDATE SET
+    last_seen_at = GREATEST(nfl_prop_market_terms.last_seen_at, EXCLUDED.last_seen_at)
+"""
+# The conflict key is the text's identity, so a repeat sighting of the SAME text only moves
+# last_seen_at forward. observed_at (the first sighting) and the text are never rewritten:
+# a changed text has a different rules_sha256 and lands as a second row for the ticker,
+# which is the only record that the venue edited it (the API serves the current text only).
+# GREATEST, not EXCLUDED: an older read landing late must not move last_seen_at backwards.
+
 _UNRESOLVED_SQL = """
 INSERT INTO nfl_props_unresolved_players (season, team, player_key, reason)
 VALUES (%s, %s, %s, %s)
@@ -171,3 +215,42 @@ def write_unresolved(db, season: int, team: str, player_key: str, reason: str) -
         with conn.cursor() as cur:
             cur.execute(_UNRESOLVED_SQL, (season, team, player_key, reason))
         conn.commit()
+
+
+def write_terms(db, rows: list[MarketTerms]) -> int:
+    """Upsert rules-text versions into ``nfl_prop_market_terms``; returns rows SENT.
+
+    Its own connection and commit, so a failure here cannot roll back the snapshots the
+    capture committed before calling it. The return is the number of distinct
+    (ticker, rules_sha256) rows sent: new versions plus refreshed ``last_seen_at``.
+    """
+    if not rows:
+        return 0
+    for r in rows:
+        if r.observed_at.tzinfo is None:
+            raise ValueError(f"naive observed_at for {r.ticker}")
+    # One statement cannot DO UPDATE the same row twice (see write_snapshots), so merge a
+    # repeat inside the batch, keeping its first sighting and its last.
+    merged: dict[tuple[str, str], list] = {}
+    for r in rows:
+        key = (r.ticker, rules_sha256(r.rules_primary, r.rules_secondary))
+        if key in merged:
+            cur_row = merged[key]
+            cur_row[5] = min(cur_row[5], r.observed_at)
+            cur_row[6] = max(cur_row[6], r.observed_at)
+        else:
+            merged[key] = [
+                r.ticker,
+                r.event_ticker,
+                r.rules_primary,
+                r.rules_secondary,
+                key[1],
+                r.observed_at,
+                r.observed_at,
+            ]
+    batch = [tuple(v) for v in merged.values()]
+    with db.get_connection() as conn:
+        with conn.cursor() as cur:
+            execute_values(cur, _TERMS_SQL, batch, page_size=max(len(batch), 1))
+        conn.commit()
+    return len(batch)

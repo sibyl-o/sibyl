@@ -32,8 +32,10 @@ from sibyl.domains.nfl_props.series import PropSeries, load_series, series_for_s
 from sibyl.domains.nfl_props.store import (
     LadderSnapshot,
     MarketResult,
+    MarketTerms,
     write_results,
     write_snapshots,
+    write_terms,
     write_unresolved,
 )
 from sibyl.exchanges.kalshi.auth import KalshiAuth
@@ -51,6 +53,12 @@ class CaptureStats:
     results_swept: int = 0
     rotated_out: int = 0
     sweep_errors: int = 0
+    # rules text -> nfl_prop_market_terms (migration 075). NON-FATAL by design: the
+    # snapshots are committed first, and a terms failure is logged and counted here,
+    # never raised and never in the exit code.
+    terms_written: int = 0  # distinct (ticker, rules_sha256) rows sent
+    terms_missing: int = 0  # parsed markets carrying neither rules field: no row
+    terms_failed: int = 0  # rows lost to a failed terms write
 
 
 @dataclass
@@ -83,6 +91,7 @@ async def capture_once(
 ) -> CaptureStats:
     stats = CaptureStats()
     rows: list[LadderSnapshot] = []
+    terms: list[MarketTerms] = []
     cache: dict[str, str | None] = {}
     # TWO stamps (Ruling 31). `stamp` is the hour-truncated BUCKET: it is the PK's
     # idempotency key, so a re-run inside the hour conflicts instead of duplicating.
@@ -98,7 +107,9 @@ async def capture_once(
     # so tests pin exact stamps; None = the real clock.
     tick = clock or (lambda: datetime.now(UTC))
     for s in series_for_season(series, season):
-        markets = await client.get_markets(series_ticker=s, status=status)
+        # The ONE opt-in caller of the listing's rules text: the default listing is pinned
+        # byte-identical because kalshi_reindex.py hashes it (see parse_market_listing).
+        markets = await client.get_markets(series_ticker=s, status=status, with_rules=True)
         read_at = tick()
         for m in markets:
             stats.markets += 1
@@ -140,7 +151,30 @@ async def capture_once(
                     source="live",
                 )
             )
+            rp, rs = m.get("rules_primary"), m.get("rules_secondary")
+            if rp is None and rs is None:
+                stats.terms_missing += 1
+            else:
+                terms.append(
+                    MarketTerms(
+                        ticker=t.raw,
+                        event_ticker=str(m.get("event_ticker") or t.event_ticker),
+                        rules_primary=rp,
+                        rules_secondary=rs,
+                        observed_at=read_at,
+                    )
+                )
     stats.written = write_snapshots(db, rows)
+    # AFTER the snapshots commit, on its own connection: the terms are a record beside
+    # the capture, and a failure to write them (075 not applied, a bad row) must not cost
+    # the hour's quotes. Logged and counted, never raised.
+    try:
+        stats.terms_written = write_terms(db, terms)
+    except Exception:  # noqa: BLE001 — non-fatal by design; counted in terms_failed
+        stats.terms_failed = len(terms)
+        logger.exception("terms write failed for %d rows; snapshots are committed", len(terms))
+    if stats.terms_missing:
+        logger.warning("%d listed markets carried no rules text", stats.terms_missing)
     return stats
 
 

@@ -563,3 +563,173 @@ def test_main_folds_sweep_errors_into_the_exit_code(monkeypatch, caplog):
 
     assert code == 1
     assert any("sweep_errors=2" in r.getMessage() for r in caplog.records)
+
+
+# ── rules text → nfl_prop_market_terms (migration 075) ───────────────────────────────────
+
+_T1 = "KXNFLPASSYDS-26SEP10SFLAR-SFBPURDY13-350"
+_T2 = "KXNFLPASSYDS-26SEP10SFLAR-SFBPURDY13-300"
+_EV = "KXNFLPASSYDS-26SEP10SFLAR"
+_RP = "If Brock Purdy records 350+ passing yards in the game, then the market resolves to Yes."
+_RS = "Stats are official as provided by the league."
+
+
+def _terms_capture(monkeypatch, markets, *, terms_writer=None, read_at=None):
+    """capture_once over one series, recording the write ORDER and the get_markets kwargs."""
+    events: list = []
+    seen_kw: list = []
+
+    async def _markets(*, series_ticker, status=None, **kw):
+        seen_kw.append(kw)
+        return [dict(m) for m in markets] if series_ticker == "KXNFLPASSYDS" else []
+
+    client = MagicMock()
+    client.get_markets = AsyncMock(side_effect=_markets)
+    db = FakeDb()
+    db.terms = []
+
+    def _snaps(d, rows):
+        events.append("snapshots")
+        d.snaps.extend(rows)
+        return len(rows)
+
+    def _terms(d, rows):
+        events.append("terms")
+        d.terms.extend(rows)
+        return len(rows)
+
+    monkeypatch.setattr(mod, "write_snapshots", _snaps)
+    monkeypatch.setattr(mod, "write_terms", terms_writer or _terms)
+    monkeypatch.setattr(mod, "write_unresolved", lambda d, *a: None)
+    resolver = MagicMock()
+    resolver.resolve = lambda t: "00-0037834"
+    stamp = read_at or datetime(2026, 9, 8, 15, 7, 31, tzinfo=UTC)
+    stats = asyncio.run(
+        mod.capture_once(
+            client,
+            db,
+            series=load_series(),
+            season=2026,
+            now=datetime(2026, 9, 8, 15, 7, 30, tzinfo=UTC),
+            resolver=resolver,
+            clock=lambda: stamp,
+        )
+    )
+    return stats, db, events, seen_kw
+
+
+def _rules_mkt(ticker, rp=_RP, rs=_RS):
+    m = _mkt(ticker, _EV, 8, 9)
+    m.update(rules_primary=rp, rules_secondary=rs)
+    return m
+
+
+def test_the_results_sweep_does_not_ask_for_rules_text(monkeypatch):
+    """Decided, not forgotten: every swept ticker was first seen on the OPEN listing,
+    which recorded its terms every hour it was listed. The sweep reads closed markets for
+    their verdict only, so it keeps the default listing (no ``with_rules``)."""
+
+    class Db(FakeDb):
+        def fetch_all_dicts(self, q, p=None):
+            return [{"ticker": _T1, "first_seen": datetime(2026, 9, 1, tzinfo=UTC)}]
+
+    client = MagicMock()
+    client.get_market = AsyncMock(return_value={"ticker": _T1, "result": ""})
+    monkeypatch.setattr(mod, "write_results", lambda d, rows: len(rows))
+    asyncio.run(mod.sweep_results(client, Db(), now=datetime(2026, 9, 14, tzinfo=UTC)))
+    assert client.get_market.await_args.args == (_T1,)
+    assert client.get_market.await_args.kwargs == {}
+
+
+def test_capture_requests_rules_and_writes_terms_after_snapshots(monkeypatch):
+    stats, db, events, seen_kw = _terms_capture(monkeypatch, [_rules_mkt(_T1)])
+    assert seen_kw and all(kw.get("with_rules") is True for kw in seen_kw)
+    assert events == ["snapshots", "terms"]  # the snapshots commit FIRST
+    (row,) = db.terms
+    assert (row.ticker, row.event_ticker, row.rules_primary, row.rules_secondary) == (
+        _T1,
+        _EV,
+        _RP,
+        _RS,
+    )
+    # the response read time, not the hour bucket and not the run start
+    assert row.observed_at == datetime(2026, 9, 8, 15, 7, 31, tzinfo=UTC)
+    assert (stats.terms_written, stats.terms_missing, stats.terms_failed) == (1, 0, 0)
+    assert stats.written == 1
+
+
+def test_a_market_with_neither_rules_field_writes_no_terms_row_and_is_counted(monkeypatch):
+    stats, db, _, _ = _terms_capture(
+        monkeypatch, [_rules_mkt(_T1, rp=None, rs=None), _rules_mkt(_T2, rp=None, rs="")]
+    )
+    # (None, None) is skipped; (None, "") is the venue saying something, and is kept
+    assert [r.ticker for r in db.terms] == [_T2]
+    assert (stats.terms_written, stats.terms_missing, stats.terms_failed) == (1, 1, 0)
+    assert stats.written == 2  # the snapshot of the text-less market is still written
+
+
+def test_a_failing_terms_write_leaves_the_snapshots_written_and_is_counted(monkeypatch, caplog):
+    def boom(d, rows):
+        raise RuntimeError('relation "nfl_prop_market_terms" does not exist')
+
+    with caplog.at_level(logging.ERROR, logger="nfl_props.capture"):
+        stats, db, events, _ = _terms_capture(
+            monkeypatch, [_rules_mkt(_T1), _rules_mkt(_T2)], terms_writer=boom
+        )
+    assert events == ["snapshots"]
+    assert [s.ticker for s in db.snaps] == [_T1, _T2] and stats.written == 2
+    assert (stats.terms_written, stats.terms_failed) == (0, 2)
+    assert any("terms write failed" in r.getMessage() for r in caplog.records)
+    assert mod.exit_code(stats, in_season=True) == 0  # non-fatal by design
+
+
+# A fake that models the table's identity, so "twice" and "changed" can be driven through
+# capture_once with no database. It applies the semantics the SQL is PINNED to (one row per
+# (ticker, rules_sha256); a repeat moves last_seen_at forward and nothing else): see
+# tests/unit/domains/nfl_props/test_store.py for the SQL pin, and
+# tests/integration/domains/nfl_props/test_market_terms_pg.py for the same two cases on a
+# real PostgreSQL, where the ON CONFLICT clause itself is what runs.
+class _TermsTable:
+    def __init__(self):
+        self.rows: dict[tuple[str, str], dict] = {}
+
+    def write(self, d, rows):
+        from sibyl.domains.nfl_props.store import rules_sha256
+
+        for r in rows:
+            key = (r.ticker, rules_sha256(r.rules_primary, r.rules_secondary))
+            if key in self.rows:
+                cur = self.rows[key]
+                cur["last_seen_at"] = max(cur["last_seen_at"], r.observed_at)
+            else:
+                self.rows[key] = {
+                    "rules_primary": r.rules_primary,
+                    "rules_secondary": r.rules_secondary,
+                    "observed_at": r.observed_at,
+                    "last_seen_at": r.observed_at,
+                }
+        return len(rows)
+
+
+def test_the_same_text_twice_is_one_row_with_last_seen_advanced(monkeypatch):
+    table = _TermsTable()
+    t0 = datetime(2026, 9, 8, 15, 7, 31, tzinfo=UTC)
+    t1 = datetime(2026, 9, 8, 16, 7, 33, tzinfo=UTC)
+    _terms_capture(monkeypatch, [_rules_mkt(_T1)], terms_writer=table.write, read_at=t0)
+    _terms_capture(monkeypatch, [_rules_mkt(_T1)], terms_writer=table.write, read_at=t1)
+    (row,) = table.rows.values()
+    assert (row["observed_at"], row["last_seen_at"]) == (t0, t1)
+
+
+def test_a_changed_text_is_a_second_row(monkeypatch):
+    table = _TermsTable()
+    t0 = datetime(2026, 9, 8, 15, 7, 31, tzinfo=UTC)
+    t1 = datetime(2026, 9, 8, 16, 7, 33, tzinfo=UTC)
+    _terms_capture(monkeypatch, [_rules_mkt(_T1)], terms_writer=table.write, read_at=t0)
+    _terms_capture(
+        monkeypatch, [_rules_mkt(_T1, rs=_RS + " Amended.")], terms_writer=table.write, read_at=t1
+    )
+    assert sorted((r["rules_secondary"], r["observed_at"]) for r in table.rows.values()) == [
+        (_RS, t0),
+        (_RS + " Amended.", t1),
+    ]
