@@ -283,3 +283,137 @@ def test_write_results_dedupes_the_batch_on_ticker_last_wins(monkeypatch) -> Non
     assert len(rows) == 1
     # astuple order == MarketResult field order; `result` is field index 2
     assert rows[0][2] == "yes"
+
+
+# ── nfl_prop_market_terms (migration 075) ────────────────────────────────────────────────
+
+
+def _terms(**kw):
+    from sibyl.domains.nfl_props.store import MarketTerms
+
+    base = dict(
+        ticker="KXNFLPASSYDS-26SEP10SFLAR-SFBPURDY13-350",
+        event_ticker="KXNFLPASSYDS-26SEP10SFLAR",
+        rules_primary="If Brock Purdy records 350+ passing yards, then the market resolves Yes.",
+        rules_secondary="",
+        observed_at=datetime(2026, 9, 8, 15, 7, 30, tzinfo=UTC),
+    )
+    base.update(kw)
+    return MarketTerms(**base)
+
+
+def test_rules_sha256_is_sha256_of_the_json_pair_and_tells_null_from_empty() -> None:
+    """The definition migration 075 documents, re-derived here from hashlib."""
+    import hashlib
+    import json
+
+    from sibyl.domains.nfl_props.store import rules_sha256
+
+    def ref(rp, rs):
+        payload = json.dumps([rp, rs], ensure_ascii=False).encode("utf-8")
+        return hashlib.sha256(payload).hexdigest()
+
+    for rp, rs in [("a", "b"), ("a", None), (None, "b"), ("", None), (None, ""), ("é°", "x")]:
+        assert rules_sha256(rp, rs) == ref(rp, rs)
+    assert rules_sha256("a", None) != rules_sha256("a", "")  # NULL is not ""
+    assert rules_sha256("a", "b") != rules_sha256("a", "c")  # the SECOND field counts
+    assert rules_sha256("ab", "") != rules_sha256("a", "b")  # no concatenation collision
+    assert rules_sha256("a", "b") != rules_sha256("b", "a")
+    # ensure_ascii=False: the UTF-8 of the text itself, not its \\u escapes
+    assert rules_sha256("°", None) == hashlib.sha256('["°", null]'.encode()).hexdigest()
+
+
+def test_terms_upsert_only_ever_advances_last_seen_at() -> None:
+    """The DO UPDATE assigns exactly one column, last_seen_at, through GREATEST: the
+    text and observed_at are the FIRST sighting and are never rewritten."""
+    import re
+
+    from sibyl.domains.nfl_props.store import _TERMS_SQL
+
+    sql = " ".join(_TERMS_SQL.split())
+    assert "ON CONFLICT (ticker, rules_sha256) DO UPDATE SET" in sql
+    set_clause = sql.split("DO UPDATE SET", 1)[1]
+    assigned = re.findall(r"(\w+)\s*=(?!=)", set_clause)
+    assert assigned == ["last_seen_at"]
+    assert (
+        "last_seen_at = GREATEST(nfl_prop_market_terms.last_seen_at, EXCLUDED.last_seen_at)"
+        in set_clause
+    )
+    assert "WHERE" not in set_clause
+
+
+def test_terms_field_order_is_the_sql_column_order() -> None:
+    from sibyl.domains.nfl_props.store import _TERMS_SQL
+
+    columns = _TERMS_SQL.split("(", 1)[1].split(")", 1)[0]
+    assert [c.strip() for c in columns.split(",")] == [
+        "ticker",
+        "event_ticker",
+        "rules_primary",
+        "rules_secondary",
+        "rules_sha256",
+        "observed_at",
+        "last_seen_at",
+    ]
+
+
+def test_write_terms_ships_hash_and_both_stamps_and_commits(monkeypatch) -> None:
+    from sibyl.domains.nfl_props.store import rules_sha256, write_terms
+
+    calls: list = []
+    monkeypatch.setattr(
+        "sibyl.domains.nfl_props.store.execute_values",
+        lambda cur, sql, rows, page_size=500: calls.append((sql, list(rows), page_size)),
+    )
+    db = FakeDb()
+    row = _terms()
+    assert write_terms(db, [row]) == 1
+    sql, rows, page_size = calls[0]
+    assert rows == [
+        (
+            row.ticker,
+            row.event_ticker,
+            row.rules_primary,
+            row.rules_secondary,
+            rules_sha256(row.rules_primary, row.rules_secondary),
+            row.observed_at,
+            row.observed_at,
+        )
+    ]
+    assert page_size == 1 and db.conn.committed
+
+
+def test_write_terms_merges_a_repeat_inside_one_batch_keeping_both_ends(monkeypatch) -> None:
+    """A DO UPDATE cannot touch one row twice in a statement (the paginated-overlap case
+    write_snapshots documents): one row per (ticker, hash), first and last sighting kept."""
+    from sibyl.domains.nfl_props.store import write_terms
+
+    calls: list = []
+    monkeypatch.setattr(
+        "sibyl.domains.nfl_props.store.execute_values",
+        lambda cur, sql, rows, page_size=500: calls.append(list(rows)),
+    )
+    early = datetime(2026, 9, 8, 15, 7, 30, tzinfo=UTC)
+    late = datetime(2026, 9, 8, 15, 9, 0, tzinfo=UTC)
+    n = write_terms(
+        FakeDb(),
+        [_terms(observed_at=late), _terms(observed_at=early), _terms(rules_secondary="edit")],
+    )
+    assert n == 2
+    first, second = calls[0]
+    assert (first[5], first[6]) == (early, late)
+    assert second[3] == "edit"
+
+
+def test_write_terms_empty_opens_no_connection_and_naive_is_refused() -> None:
+    import pytest
+
+    from sibyl.domains.nfl_props.store import write_terms
+
+    class NoDb:
+        def get_connection(self):
+            raise AssertionError("no rows, no connection")
+
+    assert write_terms(NoDb(), []) == 0
+    with pytest.raises(ValueError, match="naive observed_at"):
+        write_terms(FakeDb(), [_terms(observed_at=datetime(2026, 9, 8, 15, 7, 30))])

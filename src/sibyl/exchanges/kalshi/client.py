@@ -690,6 +690,7 @@ class KalshiClient(MarketClient):
         status: str | None = None,
         tickers: list[str] | None = None,
         limit: int = 100,
+        with_rules: bool = False,
     ) -> list[dict]:
         """List markets with optional filters.
 
@@ -699,6 +700,8 @@ class KalshiClient(MarketClient):
             status: Filter by status ("active", "closed", etc.)
             tickers: Specific market tickers to fetch
             limit: Max results per page (Kalshi max 200)
+            with_rules: Also return ``rules_primary``/``rules_secondary`` verbatim
+                (opt-in; see :func:`parse_market_listing`)
 
         Returns:
             List of parsed market listing dicts.
@@ -722,7 +725,7 @@ class KalshiClient(MarketClient):
             data = await self._request("GET", "/markets", params=params)
 
             for mkt in data.get("markets", []):
-                markets.append(parse_market_listing(mkt))
+                markets.append(parse_market_listing(mkt, with_rules=with_rules))
 
             cursor = data.get("cursor")
             if not cursor or not data.get("markets"):
@@ -730,16 +733,16 @@ class KalshiClient(MarketClient):
 
         return markets
 
-    async def get_market(self, ticker: str) -> dict:
+    async def get_market(self, ticker: str, *, with_rules: bool = False) -> dict:
         """Fetch a single market and return the parsed listing dict.
 
         Unlike `get_market_data`/`get_contract`, this surfaces the full
         `parse_market_listing` shape (bid/ask sizes, scalar-bracket geometry,
         settlement passthroughs) rather than the narrower MarketData/Contract
-        dataclasses.
+        dataclasses. ``with_rules`` is passed through (opt-in rules text).
         """
         data = await self._request("GET", f"/markets/{ticker}")
-        return parse_market_listing(data.get("market", data))
+        return parse_market_listing(data.get("market", data), with_rules=with_rules)
 
     async def get_candlesticks(
         self,
