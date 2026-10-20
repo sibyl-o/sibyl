@@ -48,7 +48,7 @@ from sibyl.learning.prob_convention import ProbConvention, declare
 from sibyl.markets.base import Side
 from sibyl.trading.signal import Signal
 
-__all__ = ["ObservedQuote", "build_observation_signals"]
+__all__ = ["ObservedQuote", "build_observation_signals", "is_recordable_touch"]
 
 #: A quote older than this describes a market that is no longer there. A SECOND
 #: bound, applied on top of the producer's ``fresh`` verdict (see
@@ -255,6 +255,16 @@ def build_observation_signals(
         funnel["recorded"] += 1
 
     return out, funnel
+
+
+def is_recordable_touch(quote: ObservedQuote, max_quote_age_s: float = _MAX_QUOTE_AGE_S) -> bool:
+    """True when :func:`build_observation_signals` would record ``quote`` as a touch: two
+    sided, not crossed, the producer's ``fresh`` verdict and a bounded age, by the same two
+    predicates the builder applies. A caller that remembers touches for later use keeps
+    exactly what the builder would have written."""
+    return _touch_defect(quote.bid, quote.ask) is None and _is_fresh_touch(
+        quote.fresh, quote.age_s, max_quote_age_s
+    )
 
 
 def _is_fresh_touch(fresh: Any, age_s: Any, max_age_s: float) -> bool:
