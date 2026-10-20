@@ -38,6 +38,7 @@ Cost and consistency:
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import hashlib
 import importlib.util
 import json
@@ -91,14 +92,20 @@ _FROZEN_RUNNING = "round running; no stable snapshot"
 _FROZEN_UNKNOWN = "round clock unknown; no stable snapshot"
 
 #: The gate composite, content-addressed: a new state, registry or archived run is a new key.
-_GATE_CACHE = SingleFlightTTL(ttl_seconds=3600.0)
+GATE_TTL_S = 3600.0
+_GATE_CACHE = SingleFlightTTL(ttl_seconds=GATE_TTL_S)
 _ACQUIRE = SingleFlightTTL(ttl_seconds=ACQUIRE_TTL_S)
 #: The operational sections (books, incidents, recorders, post-flip), each read once per
 #: ``ACQUIRE_TTL_S`` for every caller.
 _OPS = SingleFlightTTL(ttl_seconds=ACQUIRE_TTL_S)
-#: In-flight gate computations by cache key, with their event loop: a timed-out one is
-#: awaited again by the next request instead of being started twice.
-_COMPUTES: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Future[Any]]] = {}
+#: Gate computations by cache key, with their event loop: every generation that outlived its
+#: request, running or finished and unclaimed (#2576, ``_bounded_compute``).
+_COMPUTES: dict[str, _Compute] = {}
+#: Every gate computation whose worker thread is still running, timed out or not. A thread
+#: cannot be cancelled, so no request starts one while ``_MAX_GATE_THREADS`` run: hung threads
+#: must never fill the worker pool every other ``to_thread`` read shares.
+_RUNNING: set[asyncio.Future[Any]] = set()
+_MAX_GATE_THREADS = 2
 _LAST_STABLE: dict[str, Any] | None = None
 _LAST_STABLE_LOCK = threading.Lock()
 _SCRIPTS: dict[str, ModuleType] = {}
@@ -111,12 +118,14 @@ _CODE_SHA: str | None = None
 def _reset_rsi_cache(*, acquire_ttl_s: float | None = None) -> None:
     """Test helper — drop every RSI cache and the last stable snapshot (optionally with a
     different acquisition TTL: a negative one makes every read acquire afresh)."""
-    global _LAST_STABLE, _ACQUIRE, _OPS
+    global _LAST_STABLE, _GATE_CACHE, _ACQUIRE, _OPS
     ttl = ACQUIRE_TTL_S if acquire_ttl_s is None else acquire_ttl_s
-    _GATE_CACHE.clear()
+    # Rebuilt, never cleared: ``clear()`` leaves a pending load to land in the next test.
+    _GATE_CACHE = SingleFlightTTL(ttl_seconds=GATE_TTL_S)
     _ACQUIRE = SingleFlightTTL(ttl_seconds=ttl)
     _OPS = SingleFlightTTL(ttl_seconds=ttl)
     _COMPUTES.clear()
+    _RUNNING.clear()
     with _LAST_STABLE_LOCK:
         _LAST_STABLE = None
     with _KS_CACHE_LOCK:
@@ -1205,36 +1214,103 @@ def _gate_sections(project_root: Path, acq: dict[str, Any]) -> dict[str, Any]:
 
 
 class ComputeTimeout(Exception):
-    pass
+    """The gate read is unavailable for this request; the message says why."""
+
+
+@dataclasses.dataclass
+class _Compute:
+    """A key's gate computations in one event loop: each generation still running, or
+    finished and not yet claimed."""
+
+    loop: asyncio.AbstractEventLoop
+    tasks: list[asyncio.Future[Any]] = dataclasses.field(default_factory=list)
+
+
+def _retrieve(task: asyncio.Future[Any]) -> None:
+    """Mark a finished computation's exception retrieved: a generation nobody awaits any more
+    would otherwise make asyncio log "Task exception was never retrieved" when collected."""
+    if not task.cancelled():
+        task.exception()
+
+
+def _start(project_root: Path, acq: dict[str, Any]) -> asyncio.Future[Any]:
+    task = asyncio.ensure_future(asyncio.to_thread(_gate_sections, project_root, acq))
+    _RUNNING.add(task)
+    task.add_done_callback(_RUNNING.discard)
+    task.add_done_callback(_retrieve)
+    return task
+
+
+def _succeeded(task: asyncio.Future[Any]) -> bool:
+    return not task.cancelled() and task.exception() is None
 
 
 async def _bounded_compute(project_root: Path, acq: dict[str, Any]) -> dict[str, Any]:
-    """The gate work in a worker thread, awaited for at most ``COMPUTE_TIMEOUT_S``. A
-    computation that times out keeps running; the next request with the same key awaits that
-    same computation (in the same event loop) instead of starting a second."""
+    """The gate work in a worker thread, awaited for at most ``COMPUTE_TIMEOUT_S``.
+
+    A computation that outlives its request keeps running (a thread cannot be cancelled) and
+    stays on its key's record. The next request with that key, in the same event loop, takes
+    the result of one that has finished. Otherwise it starts one more generation, if fewer
+    than ``_MAX_GATE_THREADS`` gate threads are running, and waits on every running
+    generation of its key, taking the first result. So a hung computation holds nothing, and
+    a slow one still serves the request it finishes in. A key with nothing running and no
+    room to start one is refused at once.
+
+    No result means ``ComputeTimeout`` (timed out or refused, with the reason), or the
+    computation's own exception when every generation the request waited on failed (#2576).
+    """
     key = acq["key"]
     loop = asyncio.get_running_loop()
     entry = _COMPUTES.get(key)
-    task: asyncio.Future[Any]
-    if entry is None or entry[0] is not loop:
-        task = asyncio.ensure_future(asyncio.to_thread(_gate_sections, project_root, acq))
-        _COMPUTES[key] = (loop, task)
-    else:
-        task = entry[1]
+    if entry is None or entry.loop is not loop:
+        entry = _COMPUTES[key] = _Compute(loop)
     for other in [
-        k for k, (lp, t) in _COMPUTES.items() if k != key and (t.done() or lp is not loop)
+        k
+        for k, e in _COMPUTES.items()
+        if k != key and (e.loop is not loop or all(t.done() for t in e.tasks))
     ]:
         _COMPUTES.pop(other, None)
-    try:
-        result: dict[str, Any] = await asyncio.wait_for(
-            asyncio.shield(task), timeout=COMPUTE_TIMEOUT_S
-        )
-    except TimeoutError:
-        raise ComputeTimeout from None
-    except BaseException:
+    failure: BaseException | None = None
+    for task in [t for t in entry.tasks if t.done()]:
+        entry.tasks.remove(task)
+        if _succeeded(task):
+            return _claim(key, entry, task)
+    if len(_RUNNING) < _MAX_GATE_THREADS:
+        entry.tasks.append(_start(project_root, acq))
+    elif not entry.tasks:
         _COMPUTES.pop(key, None)
-        raise
-    _COMPUTES.pop(key, None)
+        raise ComputeTimeout(f"unavailable: {len(_RUNNING)} gate reads are already running")
+    deadline = loop.time() + COMPUTE_TIMEOUT_S
+    while entry.tasks:
+        # ``asyncio.wait`` never cancels what it waits on: on a timeout, or when this request
+        # is cancelled, every generation keeps running and stays on the key's record.
+        done, _ = await asyncio.wait(
+            list(entry.tasks),
+            timeout=max(0.0, deadline - loop.time()),
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        if not done:
+            raise ComputeTimeout(
+                f"timeout: the gate read did not finish in {COMPUTE_TIMEOUT_S:.0f} s"
+            )
+        for task in done:
+            entry.tasks.remove(task)
+        for task in done:
+            if _succeeded(task):
+                return _claim(key, entry, task)
+            failure = task.exception() if not task.cancelled() else asyncio.CancelledError()
+    if _COMPUTES.get(key) is entry:
+        _COMPUTES.pop(key, None)
+    assert failure is not None
+    raise failure
+
+
+def _claim(key: str, entry: _Compute, task: asyncio.Future[Any]) -> dict[str, Any]:
+    """A generation's result, retiring the key's record. Any other generation of the key
+    still running is let go: it stays counted in ``_RUNNING`` until its thread ends."""
+    if _COMPUTES.get(key) is entry:
+        _COMPUTES.pop(key, None)
+    result: dict[str, Any] = task.result()
     return result
 
 
@@ -1914,9 +1990,9 @@ async def build_rsi_weather(project_root: Path, *, now: datetime | None = None) 
             sections = await _GATE_CACHE.get_or_load(
                 acq["key"], lambda: _bounded_compute(project_root, acq)
             )
-        except ComputeTimeout:
+        except ComputeTimeout as exc:
             sections = _error_sections(
-                f"timeout: the gate read did not finish in {COMPUTE_TIMEOUT_S:.0f} s",
+                str(exc),
                 {"state": acq["ident"], "cache_key": acq["key"], "acquired_at": acq["at"]},
             )
         else:

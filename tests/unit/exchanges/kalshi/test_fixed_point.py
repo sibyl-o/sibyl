@@ -2433,3 +2433,193 @@ def test_a_batch_cancel_that_times_out_is_sent_once_and_is_state_unknown():
         ("GET", "/portfolio/orders"),
         ("DELETE", "/portfolio/orders/batched"),
     ]
+
+
+# ══ Rules text: opt-in on the listing parser (NFL prop terms, migration 075) ═══════════════
+#
+# The KXHIGHNY page below is the SAME ENDPOINT (GET /markets) and the SAME PARSER
+# (parse_market_listing) the NFL prop capture uses. It is NOT an NFL sample: no NFL prop
+# bytes have been captured yet, and the first capture run's rows become that fixture.
+
+# parse_market_listing's DEFAULT output for each market on markets_open_kxhighny.json,
+# FROZEN from origin/main 269d18c24 (before with_rules existed). Pinned as data, not by
+# calling the parser twice: kalshi_reindex.py (a live gmk timer) hashes the listing dict's
+# "rules_primary" into its content hash, so a default that grew a key would move every
+# hash it has stored. Any new key, dropped key or changed value fails here.
+_FROZEN_DEFAULT_LISTING: dict[str, dict[str, Any]] = {
+    "KXHIGHNY-26OCT03-T75": {
+        "ticker": "KXHIGHNY-26OCT03-T75",
+        "event_ticker": "KXHIGHNY-26OCT03",
+        "title": "Will the maximum temperature be >75° on Oct 3, 2026?",
+        "status": "active",
+        "market_type": "binary",
+        "yes_bid": 1,
+        "yes_ask": 2,
+        "yes_bid_size": 371,
+        "yes_ask_size": 28,
+        "last_price": 1,
+        "volume": 1918,
+        "open_interest": 1359,
+        "expiry": "2026-10-04T19:00:00Z",
+        "domain": "",
+        "strike_type": "greater",
+        "floor_strike": 75.0,
+        "cap_strike": None,
+        "result": None,
+        "open_time": "2026-10-02T14:00:00Z",
+        "close_time": "2026-10-04T05:00:00Z",
+        "expiration_value": "",
+        "settlement_ts": None,
+        "settlement_value": None,
+    },
+    "KXHIGHNY-26OCT03-T68": {
+        "ticker": "KXHIGHNY-26OCT03-T68",
+        "event_ticker": "KXHIGHNY-26OCT03",
+        "title": "Will the maximum temperature be <68° on Oct 3, 2026?",
+        "status": "active",
+        "market_type": "binary",
+        "yes_bid": 1,
+        "yes_ask": 2,
+        "yes_bid_size": 1252,
+        "yes_ask_size": 192,
+        "last_price": 1,
+        "volume": 271,
+        "open_interest": 268,
+        "expiry": "2026-10-04T19:00:00Z",
+        "domain": "",
+        "strike_type": "less",
+        "floor_strike": None,
+        "cap_strike": 68.0,
+        "result": None,
+        "open_time": "2026-10-02T14:00:00Z",
+        "close_time": "2026-10-04T05:00:00Z",
+        "expiration_value": "",
+        "settlement_ts": None,
+        "settlement_value": None,
+    },
+    "KXHIGHNY-26OCT03-B74.5": {
+        "ticker": "KXHIGHNY-26OCT03-B74.5",
+        "event_ticker": "KXHIGHNY-26OCT03",
+        "title": "Will the maximum temperature be 74-75° on Oct 3, 2026?",
+        "status": "active",
+        "market_type": "binary",
+        "yes_bid": 4,
+        "yes_ask": 5,
+        "yes_bid_size": 83,
+        "yes_ask_size": 23,
+        "last_price": 4,
+        "volume": 732,
+        "open_interest": 570,
+        "expiry": "2026-10-04T19:00:00Z",
+        "domain": "",
+        "strike_type": "between",
+        "floor_strike": 74.0,
+        "cap_strike": 75.0,
+        "result": None,
+        "open_time": "2026-10-02T14:00:00Z",
+        "close_time": "2026-10-04T05:00:00Z",
+        "expiration_value": "",
+        "settlement_ts": None,
+        "settlement_value": None,
+    },
+}
+
+
+def test_the_default_listing_is_byte_for_byte_the_frozen_pre_rules_output():
+    """Same endpoint and parser as the NFL prop capture, NOT an NFL sample.
+
+    The default path (no ``with_rules``) must equal the output frozen from origin/main,
+    key set and values, for every market on the page, and carry no ``rules_*`` key.
+    """
+    markets = _venue("markets_open_kxhighny.json")["markets"]
+    assert [m["ticker"] for m in markets] == list(_FROZEN_DEFAULT_LISTING)
+    for raw in markets:
+        # the venue DID send the text: the default drops it by choice, not by absence
+        assert isinstance(raw["rules_primary"], str) and isinstance(raw["rules_secondary"], str)
+        got = parse_market_listing(raw)
+        assert not [k for k in got if k.startswith("rules")], got.keys()
+        assert list(got) == list(_FROZEN_DEFAULT_LISTING[raw["ticker"]])  # key ORDER too
+        assert got == _FROZEN_DEFAULT_LISTING[raw["ticker"]]
+        assert json.dumps(got, ensure_ascii=False) == json.dumps(
+            _FROZEN_DEFAULT_LISTING[raw["ticker"]], ensure_ascii=False
+        )
+
+
+def test_with_rules_adds_the_venue_text_verbatim_and_nothing_else():
+    """Same endpoint and parser as the NFL prop capture, NOT an NFL sample.
+
+    ``with_rules=True`` is the default output plus exactly ``rules_primary`` and
+    ``rules_secondary``, each the raw JSON string value, compared on the file's own bytes.
+    """
+    raw_text = (VENUE / "markets_open_kxhighny.json").read_text(encoding="utf-8")
+    for raw in json.loads(raw_text)["markets"]:
+        got = parse_market_listing(raw, with_rules=True)
+        assert {k: v for k, v in got.items() if not k.startswith("rules_")} == (
+            _FROZEN_DEFAULT_LISTING[raw["ticker"]]
+        )
+        assert set(got) - set(_FROZEN_DEFAULT_LISTING[raw["ticker"]]) == {
+            "rules_primary",
+            "rules_secondary",
+        }
+        for key in ("rules_primary", "rules_secondary"):
+            assert got[key] == raw[key]
+            # the JSON-escaped form of the value occurs verbatim in the file's bytes
+            assert json.dumps(got[key], ensure_ascii=False) in raw_text
+    assert (
+        "CLINYC"
+        in parse_market_listing(json.loads(raw_text)["markets"][0], with_rules=True)[
+            "rules_primary"
+        ]
+    )
+
+
+@pytest.mark.parametrize(
+    "value", [None, 0, 12.5, True, ["text"], {"text": "x"}], ids=lambda v: repr(v)
+)
+def test_with_rules_a_non_string_value_is_none(value):
+    raw = _venue("markets_open_kxhighny.json")["markets"][0]
+    raw["rules_primary"] = value
+    raw["rules_secondary"] = value
+    got = parse_market_listing(raw, with_rules=True)
+    assert got["rules_primary"] is None and got["rules_secondary"] is None
+
+
+def test_with_rules_an_absent_key_is_none_and_an_empty_string_stays_empty():
+    raw = _venue("markets_open_kxhighny.json")["markets"][0]
+    raw.pop("rules_primary")
+    raw["rules_secondary"] = ""
+    got = parse_market_listing(raw, with_rules=True)
+    assert got["rules_primary"] is None
+    assert got["rules_secondary"] == ""  # "" is the venue's value, not an absence
+
+
+def test_get_markets_with_rules_reaches_the_parser_and_the_default_does_not():
+    """Same endpoint and parser as the NFL prop capture, NOT an NFL sample."""
+    page = dict(_venue("markets_open_kxhighny.json"), cursor="")
+
+    async def run(**kw):
+        client = _client({"/markets": page})
+        try:
+            return await client.get_markets(series_ticker="KXHIGHNY", status="open", **kw)
+        finally:
+            await client.close()
+
+    opted = asyncio.run(run(with_rules=True))
+    default = asyncio.run(run())
+    assert [m["rules_primary"] for m in opted] == [m["rules_primary"] for m in page["markets"]]
+    assert [m["rules_secondary"] for m in opted] == [m["rules_secondary"] for m in page["markets"]]
+    assert default == [_FROZEN_DEFAULT_LISTING[m["ticker"]] for m in page["markets"]]
+
+
+def test_get_market_with_rules_reaches_the_parser_and_the_default_does_not():
+    body = _venue("market_single.json")
+
+    async def run(**kw):
+        client = _client({f"/markets/{TICKER}": body})
+        try:
+            return await client.get_market(TICKER, **kw)
+        finally:
+            await client.close()
+
+    assert asyncio.run(run(with_rules=True))["rules_primary"] == body["market"]["rules_primary"]
+    assert "rules_primary" not in asyncio.run(run())

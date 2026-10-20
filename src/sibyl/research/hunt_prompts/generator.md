@@ -39,7 +39,8 @@ second.
 - `unit`: {"stat": "ratio_per_contract", "cluster" (the cluster key, non-empty),
   "zero_trade_cluster": "excluded_and_counted"}
 - `bar`: {"name", "test": exactly ONE of "bootstrap_t" or "exact_binomial_failure_bound",
-  "lb_gt_c" (a number >= 0)}; never compare against an incumbent model
+  "lb_gt_c" (required: a number >= 0, and exactly 0 when the test is
+  "exact_binomial_failure_bound")}; never compare against an incumbent model
 - `target_effect_c`: cents per contract, > 0 and <= 5.0, and <= 100 - p_max - fee/size -
   slippage_c, where p_max is the top of `calibration.price_band`
 - `calibration` (required): {"price_band": [lo, hi] integer cents in 1..99, "rho",
