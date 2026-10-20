@@ -194,3 +194,25 @@ def test_r1_a1c_a_render_failure_after_the_gather_still_emits_the_legs(
     rc, out = _main(shim, {"question": "q"})
     assert rc == shim.EXIT_AFTER_SPEND and out["error"] == "POST_CONSULT"
     assert set(out["legs"]) == set(LABELS.values()) and out["rendered"] == ""
+
+
+@pytest.mark.parametrize("interrupt", [KeyboardInterrupt(), SystemExit(3)], ids=repr)
+def test_2635_f7_a_base_exception_after_the_gather_still_emits_the_legs(
+    shim: types.ModuleType, monkeypatch: pytest.MonkeyPatch, interrupt: BaseException
+) -> None:
+    # #2635 F7: not an Exception, still after the paid gather: exit 6 with every leg.
+    srv = _fake_server({LABELS[n]: f"{n} says" for n in NAMES})
+
+    def interrupted() -> dict[str, Any]:
+        raise interrupt
+
+    srv._status_payload = interrupted  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "server", srv)
+    try:
+        rc, out = _main(shim, {"question": "q"})
+    except BaseException as exc:  # noqa: BLE001 (an escape would abort the whole session)
+        pytest.fail(f"{type(exc).__name__} escaped main() after the paid gather")
+    assert rc == shim.EXIT_AFTER_SPEND and out["error"] == "POST_CONSULT"
+    assert out["detail"].startswith(type(interrupt).__name__)
+    assert set(out["legs"]) == set(LABELS.values()) and out["rendered"].startswith("## External")
+    assert len(srv.calls) == 1
