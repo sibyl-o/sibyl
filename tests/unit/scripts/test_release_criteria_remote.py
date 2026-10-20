@@ -653,6 +653,11 @@ DISKFULL = (
 )
 
 
+# Wall clock, and well inside the tests' own timeouts (communicate 30/60 s, pytest 60 s),
+# so a broken trap fails on its rows, never on a timeout.
+_HOLD_CAP_S = 20
+
+
 def _checker_repo_from_bytes(
     tmp_path: Path,
     data: bytes | dict[str, bytes],
@@ -669,8 +674,8 @@ def _checker_repo_from_bytes(
 
     With ``hold``, the checker first waits for ``release-<domain>``, so a test decides when
     the domain in flight returns (#2617: the fixed ``sleep 1`` this replaced raced the test's
-    own latency under load). The 60 s cap is a hang guard only; a test always releases the
-    domains it expects to finish."""
+    own latency under load). The ``_HOLD_CAP_S`` (20 s wall-clock) cap is a hang guard only;
+    a test releases every domain, on failure via ``finally``."""
     repo = tmp_path / "repo"
     python = repo / ".venv" / "bin" / "python"
     python.parent.mkdir(parents=True)
@@ -680,8 +685,9 @@ def _checker_repo_from_bytes(
         (tmp_path / f"rc-{d}").write_text(str(r))
     t = shlex.quote(str(tmp_path))
     wait = (
-        f'i=0; while [ ! -e {t}/release-"$3" ] && [ $i -lt 1200 ]; '
-        "do sleep 0.05; i=$((i+1)); done\n"
+        f"end=$(($(date +%s) + {_HOLD_CAP_S})); "
+        f'while [ ! -e {t}/release-"$3" ] && [ "$(date +%s)" -lt "$end" ]; '
+        "do sleep 0.05; done\n"
     )
     python.write_text(
         "#!/bin/sh\n"
@@ -1118,8 +1124,17 @@ def _wait_for(path: Path, proc: subprocess.Popen) -> int:
     deadline = time.monotonic() + 20
     while not path.exists() and time.monotonic() < deadline:
         time.sleep(0.05)
-    assert path.exists(), proc.communicate(timeout=20)
+    assert path.exists(), sorted(p.name for p in path.parent.glob("started-*"))
     return int(path.read_text())
+
+
+def _release_all(tmp_path: Path, domains: list[str], proc: subprocess.Popen) -> None:
+    """Free every held stub and reap ``proc``, so a failing test leaves no process tree."""
+    for d in domains:
+        (tmp_path / f"release-{d}").touch()
+    if proc.poll() is None:
+        proc.kill()
+        proc.wait(timeout=10)
 
 
 def _probe_shell(pid: int) -> int:
@@ -1169,10 +1184,13 @@ def test_a_signalled_probe_fails_every_unreported_domain_through_check_r1(
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, cwd=str(_REPO), env=_env(_bin(tmp_path, ssh_rc=0)),
     )  # fmt: skip
-    shell = _probe_shell(_wait_for(tmp_path / f"started-{during}", proc))
-    os.kill(shell, getattr(signal, f"SIG{sig}"))
-    (tmp_path / f"release-{during}").touch()
-    out, err = proc.communicate(timeout=60)
+    try:
+        shell = _probe_shell(_wait_for(tmp_path / f"started-{during}", proc))
+        os.kill(shell, getattr(signal, f"SIG{sig}"))
+        (tmp_path / f"release-{during}").touch()
+        out, err = proc.communicate(timeout=60)
+    finally:
+        _release_all(tmp_path, domains, proc)
     rows = _check_r1_rows(out, err, domains)
     for d in domains[:cut]:
         assert rows[d] == _R1_PASS, rows
@@ -1211,10 +1229,13 @@ def test_a_signalled_probe_prints_its_fail_lines_and_exits_with_the_signals_code
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, env={**os.environ, "TMPDIR": str(scratch)},
     )  # fmt: skip
-    _wait_for(tmp_path / "started-weather", proc)
-    proc.send_signal(getattr(signal, f"SIG{sig}"))
-    (tmp_path / "release-weather").touch()
-    out, err = proc.communicate(timeout=30)
+    try:
+        _wait_for(tmp_path / "started-weather", proc)
+        proc.send_signal(getattr(signal, f"SIG{sig}"))
+        (tmp_path / "release-weather").touch()
+        out, err = proc.communicate(timeout=30)
+    finally:
+        _release_all(tmp_path, ["weather", "crypto"], proc)
     assert proc.returncode == rc, (proc.returncode, out, err)
     why = f"probe interrupted by signal {sig} (stderr withheld)"
     assert [json.loads(x) for x in out.splitlines()] == [
