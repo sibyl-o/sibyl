@@ -278,7 +278,7 @@ def parse_consult_stdout(stdout: str) -> ConsultResult:
     bad = [label for label in legs if not _LEG_LABEL_RE.match(label)]
     if bad:
         raise PanelError(f"leg labels not usable as file names: {bad}")
-    meta = {k: v for k, v in out.items() if k not in ("legs", "rendered")}
+    meta = _utf8_safe_tree({k: v for k, v in out.items() if k not in ("legs", "rendered")})
     legs = {k: _utf8_safe(v) for k, v in legs.items()}
     return ConsultResult(legs=legs, rendered=_utf8_safe(rendered), meta=meta)
 
@@ -288,6 +288,19 @@ def _utf8_safe(text: str) -> str:
     replaced by ``?``, so a derived leg file is writable as UTF-8. Deterministic: a resume
     re-derives the same text from the recorded stdout."""
     return text.encode("utf-8", errors="replace").decode("utf-8")
+
+
+def _utf8_safe_tree(value: Any) -> Any:
+    """``value`` (parsed JSON) with :func:`_utf8_safe` applied to every string in it, dict
+    keys included, at any depth: ``reply_meta.json`` is derived from it like the legs are
+    (#2635: a surrogate-escaped ``codex`` path in ``status`` crash-looped that derive)."""
+    if isinstance(value, str):
+        return _utf8_safe(value)
+    if isinstance(value, dict):
+        return {_utf8_safe_tree(k): _utf8_safe_tree(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_utf8_safe_tree(v) for v in value]
+    return value
 
 
 def consult_result(raw: RawConsult) -> ConsultResult:

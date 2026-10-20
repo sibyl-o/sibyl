@@ -187,7 +187,12 @@ def main(stdin: TextIO | None = None, stdout: TextIO | None = None) -> int:
             "finished_at": finished,
             "status": server._status_payload(),
         }
-    except Exception as exc:  # noqa: BLE001 (paid: emit, never lose, the legs)
+    # BaseException, not Exception (#2635): a KeyboardInterrupt or SystemExit after the
+    # gather would otherwise print nothing and lose the paid legs. It is not re-raised:
+    # this process exits as soon as main() returns anyway, and re-raising would put an
+    # undocumented exit code (1, 130 or the SystemExit's own) on what is a post-spend reply,
+    # so the caller's record could no longer say "exit 6: paid, legs carried".
+    except BaseException as exc:  # noqa: BLE001 (paid: emit, never lose, the legs)
         return emit(
             {
                 "error": "POST_CONSULT",

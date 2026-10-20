@@ -19,11 +19,13 @@ different stage:
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -1738,6 +1740,62 @@ def test_r1_a1_a_lone_surrogate_leg_is_recorded_and_derived(tmp_path: Path) -> N
     res, _, _ = run(tmp_path, gen=_one_survivor(), redteam=rt, extra=False)
     kimi = (res.run_dir / "redteam/legs/Kimi.txt").read_text(encoding="utf-8")
     assert kimi.startswith("ok ? ") and res.summary["survivors"] == ["wx-survivor"]
+
+
+def test_2635_f2_a_lone_surrogate_in_meta_is_scrubbed_in_keys_and_values(tmp_path: Path) -> None:
+    # #2635 F2: meta is scrubbed like the legs (every string, keys too, at any depth), so
+    # reply_meta.json derives as UTF-8 and the resume re-derives it without a second call.
+    legs = {lab: EMPTY_LEG for lab in LABELS}
+    status = {"binary": "/opt/\udcff/codex", "k\ud800": ["a\udfff", {"n": 1}]}
+    reply = _shim_reply(legs=legs, status=status, **{"top\udcfe": "v\ud801"})
+    stdout = json.dumps(reply, ensure_ascii=True)
+    calls: list[dict[str, Any]] = []
+    rt = hc.LivePanelRedTeam(panel_dir=tmp_path, runner=_runner(stdout, calls=calls))
+    res, _, _ = run(tmp_path, gen=_one_survivor(), redteam=rt, extra=False)
+    run(tmp_path, gen=_one_survivor(), redteam=rt, extra=False)  # the resume is clean too
+    meta = json.loads((res.run_dir / "redteam/reply_meta.json").read_text(encoding="utf-8"))
+    assert meta["status"] == {"binary": "/opt/?/codex", "k?": ["a?", {"n": 1}]}
+    assert meta["top?"] == "v?" and len(calls) == 1
+
+
+def test_2635_f8_a_ctrl_c_during_the_panel_kills_the_whole_process_group(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # #2635 F8: KeyboardInterrupt out of communicate() while a grandchild is alive. On a
+    # KeyboardInterrupt, Popen.__exit__ waits only 0.25 s for the DIRECT child, so without
+    # run_in_new_session's BaseException arm the whole group keeps running (and paying).
+    child = (
+        "import subprocess, sys; "
+        "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+        "print(p.pid, flush=True); p.wait()"
+    )
+    seen: dict[str, Any] = {}
+
+    class _CtrlC(subprocess.Popen):  # type: ignore[type-arg]
+        def communicate(self, input: Any = None, timeout: Any = None) -> Any:  # noqa: A002
+            assert self.stdout is not None
+            seen["child"], seen["grandchild"] = self, int(self.stdout.readline().split()[0])
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(subprocess, "Popen", _CtrlC)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            hc.run_in_new_session([sys.executable, "-c", child], input="", timeout=30.0)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            alive = [] if seen["child"].poll() is not None else ["child"]
+            try:
+                os.kill(seen["grandchild"], 0)
+                alive.append("grandchild")
+            except ProcessLookupError:
+                pass
+            if not alive:
+                break
+            time.sleep(0.05)
+        assert not alive, f"process group {seen['child'].pid} survived Ctrl-C: {alive} alive"
+    finally:
+        with contextlib.suppress(ProcessLookupError, PermissionError, KeyError):
+            os.killpg(seen["child"].pid, signal.SIGKILL)
 
 
 def test_r1_a11_live_panel_timeout_kills_the_whole_process_group() -> None:

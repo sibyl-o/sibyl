@@ -752,8 +752,24 @@ def legacy_listing_price_cents(data: dict, field: str) -> Any:
     return val
 
 
-def parse_market_listing(data: dict) -> dict:
+def _opt_text(data: dict, field: str) -> str | None:
+    """The venue's string value, verbatim; ``None`` when the key is absent or not a string.
+
+    ``""`` stays ``""``: an empty string is something the venue sent, not an absence.
+    """
+    val = data.get(field)
+    return val if isinstance(val, str) else None
+
+
+def parse_market_listing(data: dict, *, with_rules: bool = False) -> dict:
     """Convert Kalshi market JSON to a lightweight dict for scanning.
+
+    ``with_rules=True`` adds ``rules_primary`` and ``rules_secondary``, verbatim (see
+    :func:`_opt_text`). It is OPT-IN, and the default output is pinned byte-identical to
+    the pre-``with_rules`` shape (``test_fixed_point.py``): ``scripts/kalshi_reindex.py``,
+    on a live gmk timer, hashes ``market.get("rules_primary", "")`` of this dict into its
+    content hash, so a default that started carrying the text would move every stored
+    hash at once. Only the NFL prop capture opts in.
 
     Includes key fields for contract discovery without full Contract parsing. Counts come
     from ``*_fp`` (``volume`` is the total ``volume_fp``), floored; an absent or unreadable
@@ -764,7 +780,7 @@ def parse_market_listing(data: dict) -> dict:
     """
     ticker = data.get("ticker", "")
 
-    return {
+    listing = {
         "ticker": ticker,
         "event_ticker": data.get("event_ticker", ""),
         "title": data.get("title", data.get("subtitle", "")),
@@ -794,6 +810,10 @@ def parse_market_listing(data: dict) -> dict:
         "settlement_ts": data.get("settlement_ts"),
         "settlement_value": data.get("settlement_value_dollars"),
     }
+    if with_rules:
+        listing["rules_primary"] = _opt_text(data, "rules_primary")
+        listing["rules_secondary"] = _opt_text(data, "rules_secondary")
+    return listing
 
 
 # ---------------------------------------------------------------------------
