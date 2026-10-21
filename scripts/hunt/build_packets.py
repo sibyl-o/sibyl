@@ -90,6 +90,7 @@ CLUSTER_DATE_COLUMN: dict[str, str | None] = {
     "wx_coverage.sql": "max_cluster_date",
     "wx_inputs.sql": "max_cluster_date",
     "wx_terms.sql": "td_last",
+    "nfl_terms.sql": "td",
     "wx_export_quotes.sql": "target_date",
     "wx_export_verdicts.sql": "target_date",
     "nfl_facts.sql": "max_cluster_date",
@@ -402,7 +403,7 @@ class DomainQueries:
 
 DOMAIN_QUERIES = {
     "weather": DomainQueries("wx_facts.sql", "wx_terms.sql", "wx_coverage.sql", "wx_inputs.sql"),
-    "nfl": DomainQueries("nfl_facts.sql", None, "nfl_coverage.sql", "nfl_inputs.sql"),
+    "nfl": DomainQueries("nfl_facts.sql", "nfl_terms.sql", "nfl_coverage.sql", "nfl_inputs.sql"),
 }
 
 
@@ -452,7 +453,7 @@ def build(
     meta["windows_checked"] = len(windows)
     facts = hp.build_facts(domain, week, session.objects(names.facts), train_end=te)
     term_rows = session.objects(names.terms) if names.terms else []
-    terms = hp.build_terms(domain, week, term_rows, train_end=te)
+    terms = hp.build_terms(domain, week, term_rows, train_end=te, as_of=ao)
     coverage = session.objects(names.coverage)
     hp.assert_train_only(coverage, "max_cluster_date", te, what="coverage", allow_null=True)
     inputs_rows = session.objects(names.inputs)

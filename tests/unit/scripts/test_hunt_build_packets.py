@@ -194,6 +194,7 @@ def _canned(domain: str) -> dict[str, list[Any]]:
         "nfl_inputs.sql": [
             {"nfl_results_rows": 5, "nfl_results_md5": "cd", "max_cluster_date": "2026-10-12"}
         ],
+        "nfl_terms.sql": [],  # no venue text read: the card stays UNVERIFIED
         "hunt_windows.sql": [],
         "anomalies_slc.sql": [],
         "anomalies_adc.sql": [],
@@ -350,6 +351,41 @@ def test_two_builds_from_shuffled_server_output_are_byte_identical(tmp_path: Pat
                  "packet.json", "train.sqlite"):  # fmt: skip
         assert (a / name).read_bytes() == (b / name).read_bytes(), name
     assert (a / "build_meta.json").read_bytes() != b""
+
+
+NFL_TERMS_FIXTURE = REPO / "tests" / "fixtures" / "nfl_terms" / "terms_20261021T231831Z.ndjson"
+
+
+def test_nfl_packet_from_real_terms_rows_lifts_the_terms_gate(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The captured nfl_terms.sql rows (games 2026-10-22/25) under a window that puts them
+    in TRAIN: the card quotes them and PacketIndex reports the domain verified."""
+    data = _canned("nfl")
+    data["nfl_terms.sql"] = [
+        json.loads(ln) for ln in NFL_TERMS_FIXTURE.read_text(encoding="utf-8").splitlines() if ln
+    ]
+    argv = _argv(tmp_path, "nfl", **{"--train-end": "2026-10-25", "--as-of": "2026-10-26T00:00Z"})
+    assert bp.main(argv, runner=FakeRunner(data)) == 0
+    summary = json.loads(capsys.readouterr().out)
+    idx = PacketIndex.load(tmp_path / "2026-W43" / "nfl")
+    assert idx.terms_unverified == {"nfl": False}
+    assert idx.has("T001", domain="nfl") and summary["terms"] > 0
+    card = json.loads((tmp_path / "2026-W43" / "nfl" / "terms_card.json").read_text("utf-8"))
+    assert card["status"] == "rules_primary"
+
+
+def test_nfl_terms_after_train_end_refuse_the_packet(tmp_path: Path) -> None:
+    data = _canned("nfl")
+    data["nfl_terms.sql"] = [
+        json.loads(ln) for ln in NFL_TERMS_FIXTURE.read_text(encoding="utf-8").splitlines() if ln
+    ]
+    # as_of after the capture (2026-10-21 23:07Z), so the rows are visible; train_end
+    # 2026-10-18 is before their games (2026-10-22/25): the Python TRAIN backstop refuses.
+    fake = FakeRunner(data)
+    argv = _argv(tmp_path, "nfl", **{"--as-of": "2026-10-22T00:00Z"})
+    assert bp.main(argv, runner=fake) == 2
+    assert not (tmp_path / "2026-W43" / "nfl").exists()
 
 
 # ---- refusals: nothing written ---------------------------------------------------------
