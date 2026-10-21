@@ -526,6 +526,10 @@ def test_power_passes_at_or_above_eighty_percent(monkeypatch) -> None:
 
 
 def test_calibration_runs_smoke_certificate_and_power_and_is_cached(tmp_path, monkeypatch) -> None:
+    # Test-sized B: at production (B ~ 329k at alpha_1) this ran ~4.1s at -n 0; the cache
+    # keys carry live_b() at call time, so the pin is unchanged. Production B is pinned by
+    # test_resample_counts.
+    monkeypatch.setattr(hunt, "VALIDATE_B_NUMERATOR", 1_000)  # production 10_000
     cache = hunt.CalibrationCache(tmp_path / "cal.json")
     key = hunt.calibration_key(_spec())
     a = hunt.alpha_i(1)
