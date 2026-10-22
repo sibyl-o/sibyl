@@ -16,6 +16,8 @@ import sys
 import textwrap
 from pathlib import Path
 
+import pytest
+
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _SCRIPT = _REPO_ROOT / "scripts" / "check_subprocess_api_leaks.py"
 
@@ -38,6 +40,13 @@ def _scan(src: str) -> list[tuple[int, str]]:
 # --- end-to-end -----------------------------------------------------------
 
 
+# Runs the guard over the whole tree by design, so scoping it would weaken it;
+# it gets its own budget instead of the global 60 s. Measured 2026-10-21 at
+# -n 0 on the Mac: 3.7 s quiet, 15.7 s beside a concurrent pytest run. CI
+# runners share gmk's 16 cores with the production fleet, so a run there is
+# several times slower again: a sibling scan at 3.6 s quiet went past 60 s on
+# #2623. 5x the loaded figure is ~80 s; 180 keeps the same margin as that one.
+@pytest.mark.timeout(180)
 def test_real_repo_exits_clean() -> None:
     """The guard exits 0 against the current tree (every claude call scrubs)."""
     result = subprocess.run(

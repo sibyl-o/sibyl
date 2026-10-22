@@ -278,6 +278,12 @@ def test_scanner_control_catches_every_alias_and_skips_lookalikes() -> None:
     )
 
 
+# Parses every Python file in the tree by design, so scoping it would weaken it; it gets
+# its own budget instead of the global 60 s. Measured 2026-10-21 at -n 0 on the Mac:
+# 3.3 s quiet, 10.1 s beside a concurrent pytest run. CI runners share gmk's 16 cores
+# with the production fleet, so a run there is several times slower again (a sibling
+# scan went past 60 s on #2623). 5x the loaded figure would not clear 60 s, hence 180.
+@pytest.mark.timeout(180)
 def test_tripwire_strategy_halt_file_readers_are_the_ones_the_notes_name() -> None:
     from sibyl.monitoring.slack_app import STRATEGY_HALT_FILE_READERS
 
@@ -317,6 +323,12 @@ def _path_literal_halt_dir(source: str) -> bool:
     return False
 
 
+# Parses every Python file in the tree by design, so scoping it would weaken it; it gets
+# its own budget instead of the global 60 s. Measured 2026-10-21 at -n 0 on the Mac:
+# 2.3 s quiet, 7.0 s beside a concurrent pytest run. CI runners share gmk's 16 cores
+# with the production fleet, so a run there is several times slower again (a sibling
+# scan went past 60 s on #2623). 5x the loaded figure would not clear 60 s, hence 180.
+@pytest.mark.timeout(180)
 def test_tripwire_nothing_else_builds_the_halt_dir_path() -> None:
     found = {_rel(p) for p in _py_files() if _path_literal_halt_dir(p.read_text())}
     assert found == _PATH_LITERAL_HALT_DIR_FILES
@@ -337,6 +349,12 @@ _SH_IPC_HALT_FILES = {
 }
 
 
+# Parses every Python file in the tree by design, so scoping it would weaken it; it gets
+# its own budget instead of the global 60 s. Measured 2026-10-21 at -n 0 on the Mac:
+# 2.3 s quiet, 7.6 s beside a concurrent pytest run. CI runners share gmk's 16 cores
+# with the production fleet, so a run there is several times slower again (a sibling
+# scan went past 60 s on #2623). 5x the loaded figure would not clear 60 s, hence 180.
+@pytest.mark.timeout(180)
 def test_tripwire_no_python_code_reads_the_ipc_halt() -> None:
     readers = set()
     named = set()

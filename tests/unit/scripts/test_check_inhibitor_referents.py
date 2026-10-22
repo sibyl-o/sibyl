@@ -207,6 +207,13 @@ class TestTheIndexUnderstandsTheRealLedger:
 
 
 class TestAgainstTheRealRepo:
+    # Walks the whole repo by design, so scoping it would weaken it; it gets its
+    # own budget instead of the global 60 s. Measured 2026-10-21 at -n 0 on the
+    # Mac: 3.6 s quiet, 11.6 s beside a concurrent pytest run. CI runners share
+    # gmk's 16 cores with the production fleet, so a run there is several times
+    # slower again: this test went past 60 s on #2623's non-domains-1. 5x the
+    # loaded figure sits at about the 60 s that already failed, hence 180.
+    @pytest.mark.timeout(180)
     def test_the_checker_runs_clean_on_this_repo(self) -> None:
         """Currently vacuous on DECLARED citations — nothing uses the marker yet.
 

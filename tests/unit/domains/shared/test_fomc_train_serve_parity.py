@@ -986,9 +986,20 @@ class TestTheEasternDayNamesItsBasis:
 
         Scoped to THIS module on purpose. The repo-wide verdict is CI's job; a
         parity test that a stranger's unrelated new derivation can turn red would
-        teach people to distrust it. The `broken` list is filtered the same way,
-        and the scan is asserted to have actually reached the file, so a rename
-        cannot make this pass by finding nothing.
+        teach people to distrust it. The scan is asserted to have actually reached
+        the file, so a rename cannot make this pass by finding nothing.
+
+        And scoped in what it READS, not only in what it asserts. This used to run
+        ``module.scan(root)`` over all of ``src/sibyl`` and ``scripts`` and then
+        filter to one path — 3.4 s at ``-n 0`` on a quiet Mac (11.3 s beside a
+        concurrent suite), and past the 60 s pytest-timeout in CI, whose runners
+        share gmk's 16 cores with the production fleet (#2644's tz-utc job, run
+        39688522431, 2026-10-21). The scanner's ``_Visitor`` is built per file
+        and keeps no cross-file state, so this module's findings do not depend on
+        any other file in the tree; a temp root holding only the real bytes of
+        this module, at its real relative path, gets exactly the findings the
+        repo-wide scan reported for it. The positive control below uses the same
+        layout, so what it proves the scanner can see is what this test scans.
         """
         import importlib.util
         from pathlib import Path
@@ -1011,14 +1022,48 @@ class TestTheEasternDayNamesItsBasis:
         sys.modules[spec.name] = module
         try:
             spec.loader.exec_module(module)
-            findings, broken = module.scan(root)
+            findings, broken = self._scan_a_tree_holding_only_this_module(module, root)
             self._assert_the_scanner_can_see_this_file(module, root)
         finally:
             sys.modules.pop(spec.name, None)
 
-        assert not [b for b in broken if self.MODULE in str(b)], broken
+        # The tree holds one file, so ANY broken entry is this module's.
+        assert not broken, broken
         here = [f for f in findings if f.path == self.MODULE and f.rule == ".date()"]
         assert not here, f"unnamed civil-day derivation(s) back in calendar.py: {here}"
+
+    def _scan_a_tree_holding_only_this_module(self, module, root, planted=None):
+        """``module.scan`` over a temp root whose only source is this module.
+
+        The real bytes, at the real relative path (the finding's ``path`` is the
+        path relative to the scan root, so the string the assertions match on is
+        unchanged), plus an empty ``scripts/`` because it is a SCAN_ROOT. The copy
+        is checked byte-for-byte against the real file before scanning, so the
+        clean verdict is about the module as committed and not about a stale or
+        empty copy. ``planted`` is appended AFTER that check, for the positive
+        control only.
+        """
+        import hashlib
+        import shutil
+        import tempfile
+        from pathlib import Path
+
+        real = root / self.MODULE
+        assert real.is_file(), f"{self.MODULE} not found — fix MODULE, not the test"
+        with tempfile.TemporaryDirectory() as tmp:
+            probe_root = Path(tmp)
+            target = probe_root / self.MODULE
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(real, target)
+            assert (
+                hashlib.sha256(target.read_bytes()).hexdigest()
+                == hashlib.sha256(real.read_bytes()).hexdigest()
+            )
+            if planted is not None:
+                with target.open("a") as fh:
+                    fh.write(planted)
+            (probe_root / "scripts").mkdir(exist_ok=True)
+            return module.scan(probe_root)
 
     def _assert_the_scanner_can_see_this_file(self, module, root):
         """The positive control, and the load-bearing half of the test above.
@@ -1035,24 +1080,13 @@ class TestTheEasternDayNamesItsBasis:
         latent false failure — it goes red the day the repo has zero findings
         anywhere, which is the day the ratchet has succeeded. This one does not.
         """
-        import shutil
-        import tempfile
-        from pathlib import Path
-
-        with tempfile.TemporaryDirectory() as tmp:
-            probe_root = Path(tmp)
-            target = probe_root / self.MODULE
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(root / self.MODULE, target)
-            with target.open("a") as fh:
-                fh.write("\n\ndef _planted(x):\n    return x.astimezone(None).date()\n")
-            (probe_root / "scripts").mkdir(exist_ok=True)
-
-            planted_findings, planted_broken = module.scan(probe_root)
-            assert not planted_broken, planted_broken
-            planted = [f for f in planted_findings if f.path == self.MODULE and f.rule == ".date()"]
-            assert planted, (
-                "the scanner did not report a deliberately planted `.date()` in "
-                f"{self.MODULE}, so it could not report a real one either — the "
-                "clean assertion in the caller would be vacuous"
-            )
+        planted_findings, planted_broken = self._scan_a_tree_holding_only_this_module(
+            module, root, planted="\n\ndef _planted(x):\n    return x.astimezone(None).date()\n"
+        )
+        assert not planted_broken, planted_broken
+        planted = [f for f in planted_findings if f.path == self.MODULE and f.rule == ".date()"]
+        assert planted, (
+            "the scanner did not report a deliberately planted `.date()` in "
+            f"{self.MODULE}, so it could not report a real one either — the "
+            "clean assertion in the caller would be vacuous"
+        )
