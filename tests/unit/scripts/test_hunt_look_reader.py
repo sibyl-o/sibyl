@@ -435,8 +435,12 @@ def test_rows_have_exactly_the_train_columns_in_train_order() -> None:
 
 
 def test_the_reader_reuses_the_train_specs_not_a_copy() -> None:
-    assert lr.WEATHER_EXPORTS is bp.EXPORTS["weather"]
-    assert lr.bp is sys.modules["hunt_build_packets"]
+    # The SPEC OBJECTS of the build_packets the reader loaded, and that module is the real
+    # scripts/hunt/build_packets.py. Not module identity in sys.modules:
+    # test_hunt_build_packets.py loads its own copy under the same name at collection, so
+    # which copy is registered there depends on the collection order.
+    assert lr.WEATHER_EXPORTS is lr.bp.EXPORTS["weather"]
+    assert Path(lr.bp.__file__).resolve() == (HUNT_SCRIPTS / "build_packets.py").resolve()
 
 
 # ---- the firewall ---------------------------------------------------------------------
