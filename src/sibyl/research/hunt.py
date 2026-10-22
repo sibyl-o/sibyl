@@ -91,6 +91,13 @@ from sibyl.civil import Basis, civil_day
 from sibyl.learning.alpha_event_ledger import kalshi_fee_cents
 from sibyl.research import hunt_nfl_props as _nfl_props
 from sibyl.research import weather_paired_gate as _wpg
+from sibyl.research.hunt_spec import (
+    max_net_margin_c,
+    quote_max_age_ok,
+    rho_ok,
+    spec_mapping_ok,
+    trades_per_cluster_ok,
+)
 from sibyl.research.verdicts import HUNT_SUBJECT_KIND, insert_verdict_on, subject_fingerprint
 
 SPEC_VERSION = "hunt-spec-1"
@@ -836,13 +843,13 @@ def _calibration_problems(spec: Mapping[str, Any]) -> list[str]:
             f"calibration.price_band {band!r} is not [lo, hi] integer cents in 1..99, lo <= hi"
         )
     rho = cal.get("rho", 0.0) if isinstance(cal, Mapping) else None
-    if not (_real(rho) and 0.0 <= rho <= 1.0):
+    if not rho_ok(rho):
         out.append(f"calibration.rho {rho!r} is not a number in [0, 1]")
     tpc = cal.get("trades_per_cluster", 1) if isinstance(cal, Mapping) else None
-    if type(tpc) is not int or tpc < 1:
+    if not trades_per_cluster_ok(tpc):
         out.append(f"calibration.trades_per_cluster {tpc!r} is not an int >= 1")
     age = (spec.get("decision_time") or {}).get("quote_max_age_s", QUOTE_MAX_AGE_S_DEFAULT)
-    if not (_real(age) and age > 0):
+    if not quote_max_age_ok(age):
         out.append(f"decision_time.quote_max_age_s {age!r} is not a positive number")
     return out
 
@@ -862,7 +869,7 @@ def freeze_problems(
     (the graveyard row)."""
     shapes = [
         f"spec.{k} {spec.get(k)!r} is not a mapping"
-        for k in _SPEC_MAPPINGS if spec.get(k) and not isinstance(spec.get(k), Mapping)
+        for k in _SPEC_MAPPINGS if not spec_mapping_ok(spec.get(k))
     ]  # fmt: skip
     if card.get("holdout") and not isinstance(card.get("holdout"), Mapping):
         shapes.append(f"the card's holdout {card.get('holdout')!r} is not a mapping {{start, end}}")
@@ -963,7 +970,7 @@ def freeze_problems(
         # band's dearest price, 100 - hi - fee(hi)/size - slippage; else the rule is
         # near-riskless and its test is the exact one.
         hi = int(spec["calibration"]["price_band"][1])
-        margin = 100 - hi - kalshi_fee_cents(hi, size) / size - slip
+        margin = max_net_margin_c(hi, size, slip)
         if target > margin:
             problems.append(
                 f"{UNDECIDABLE_AT_FREEZE}: target_effect_c {target} exceeds the maximum net"

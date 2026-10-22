@@ -50,7 +50,12 @@ card) plus the PR3 rules below. Each problem is ``"<CODE>:<detail>"``; a code st
   ``trade_rule`` (absent: the harness defaults) is a mapping whose ``size`` (default 1) is
   a positive int and whose ``slippage_c`` (default 1) is an int >= 1 (e2 ``freeze_problems``
   cf9177088). ``TARGET_INFEASIBLE``: target <= 100 - hi - fee/size - slippage_c (ADR-032
-  §6), ``fee = kalshi_fee_cents(hi, size)``.
+  §6), ``fee = kalshi_fee_cents(hi, size)``; and target <= the harness's own float margin
+  (:func:`max_net_margin_c`), which can round one ulp below the exact cap. Freeze parity
+  (audit #12, the predicates ``hunt.freeze_problems`` itself calls): ``CALIBRATION`` also
+  refuses ``calibration.rho`` (default 0) that is not a finite number in [0, 1] and
+  ``calibration.trades_per_cluster`` (default 1) that is not an int >= 1;
+  ``QUOTE_MAX_AGE``: ``decision_time.quote_max_age_s`` (default 120) is a finite number > 0.
 - **V6** ``DETECTABLE_EFFECT``: every row has :data:`EFFECT_COLUMNS` with sane types, and at
   least one row has ``decidable is True``. ``CLUSTER_FLOOR``: every decidable row has
   ``n_for_target >= 50`` and ``n_clusters >= 50`` (ADR-032 §6). ``n_clusters`` is required
@@ -63,7 +68,9 @@ card) plus the PR3 rules below. Each problem is ``"<CODE>:<detail>"``; a code st
   ``freeze_problems`` refuses a missing one, ADR-032 A5/A24), ``SIGNAL_NOT_MAPPING``
   (``signal`` is a mapping), ``VENUE_TERMS_UNVERIFIED`` (``venue_terms_checked`` is
   literal ``True`` or a non-empty list of ``T###`` ids that resolve in the spec's domain,
-  AND the domain's terms card is not [UNVERIFIED]).
+  AND the domain's terms card is not [UNVERIFIED]). Freeze parity (audit #12):
+  ``RULE_REF`` (``signal.rule_ref`` is a non-empty string; presence and type only) and
+  ``DECISION_TIME_NOT_MAPPING`` (a non-empty ``decision_time`` is a mapping).
 - **V8** ``KILL_QUERY``: one ``SELECT`` (or leading ``WITH ... SELECT``), at most one
   trailing ``;``, no comments, no write/PRAGMA/ATTACH keyword ANYWHERE in the text (string
   literals included: fail closed), and the query tokenised (strings, quoted names,
@@ -500,6 +507,65 @@ def _trade_rule(spec: Mapping[str, Any]) -> tuple[int | None, int | None, list[s
     return size, slip, problems
 
 
+# ── freeze parity (audit #12): predicates hunt.freeze_problems calls too ──────
+
+
+def real_number(x: Any) -> TypeGuard[float]:
+    """A finite int or float, never a bool (the harness's ``_real``)."""
+    return isinstance(x, int | float) and not isinstance(x, bool) and math.isfinite(x)
+
+
+def rho_ok(rho: Any) -> bool:
+    """``calibration.rho``: a finite number in [0, 1] (ADR-032 A23)."""
+    return real_number(rho) and 0.0 <= rho <= 1.0
+
+
+def trades_per_cluster_ok(tpc: Any) -> bool:
+    """``calibration.trades_per_cluster``: an int >= 1, never a bool or a float."""
+    return type(tpc) is int and tpc >= 1
+
+
+def quote_max_age_ok(age: Any) -> bool:
+    """``decision_time.quote_max_age_s``: a finite number > 0."""
+    return real_number(age) and age > 0
+
+
+def spec_mapping_ok(value: Any) -> bool:
+    """A spec field the harness reads as a mapping: empty/absent, or a mapping."""
+    return not value or isinstance(value, Mapping)
+
+
+def max_net_margin_c(hi: int, size: int, slip: int) -> float:
+    """The harness's float feasibility margin, ``100 - hi - fee(hi)/size - slippage``."""
+    return 100 - hi - kalshi_fee_cents(hi, size) / size - slip
+
+
+def _simulation_input_problems(spec: Mapping[str, Any]) -> list[str]:
+    """V5 freeze parity: the rho, trades_per_cluster and quote_max_age_s checks of
+    ``hunt._calibration_problems``, same predicates and defaults. A non-mapping
+    ``calibration`` is refused by :func:`_band`, a non-mapping ``decision_time`` by
+    :func:`_freeze_parity_v7_problems`."""
+    problems: list[str] = []
+    cal = spec.get("calibration")
+    if isinstance(cal, Mapping):
+        rho = cal.get("rho", 0.0)
+        if not rho_ok(rho):
+            problems.append(f"CALIBRATION:calibration.rho {rho!r} is not a number in [0, 1]")
+        tpc = cal.get("trades_per_cluster", 1)
+        if not trades_per_cluster_ok(tpc):
+            problems.append(
+                f"CALIBRATION:calibration.trades_per_cluster {tpc!r} is not an int >= 1"
+            )
+    decision = spec.get("decision_time")
+    if isinstance(decision, Mapping):
+        age = decision.get("quote_max_age_s", QUOTE_MAX_AGE_S_DEFAULT)
+        if not quote_max_age_ok(age):
+            problems.append(
+                f"QUOTE_MAX_AGE:decision_time.quote_max_age_s {age!r} is not a positive number"
+            )
+    return problems
+
+
 def _target_problems(spec: Mapping[str, Any]) -> list[str]:
     band, problems = _band(spec)
     size, slip, rule_problems = _trade_rule(spec)
@@ -511,9 +577,11 @@ def _target_problems(spec: Mapping[str, Any]) -> list[str]:
         return problems  # each already refused; no cap to compute
     hi = band[1]
     cap = Fraction(100 - hi - slip) - Fraction(kalshi_fee_cents(hi, size), size)
-    if target > float(cap):
+    # audit #12: the harness compares to its FLOAT margin, which can be one ulp below.
+    bound = min(float(cap), max_net_margin_c(hi, size, slip))
+    if target > bound:
         problems.append(
-            f"TARGET_INFEASIBLE:{target} > {float(cap)} = 100 - {hi} - fee - slippage {slip}"
+            f"TARGET_INFEASIBLE:{target} > {bound} = 100 - {hi} - fee - slippage {slip}"
         )
     return problems
 
@@ -611,6 +679,22 @@ def _identity_problems(spec: Mapping[str, Any], domain: str, packets: PacketInde
         problems.append(f"VENUE_TERMS_UNVERIFIED:venue_terms_checked {checked!r}")
     if packets.terms_unverified.get(domain, True) is not False:
         problems.append(f"VENUE_TERMS_UNVERIFIED:the {domain!r} terms card is [UNVERIFIED]")
+    return problems
+
+
+def _freeze_parity_v7_problems(spec: Mapping[str, Any]) -> list[str]:
+    """V7 freeze parity (audit #12): ``hunt.freeze_problems`` refuses a missing
+    ``signal.rule_ref`` and a non-mapping ``decision_time``. Presence and type only: which
+    rules exist is the hunt_rules catalog's check, not this one."""
+    problems: list[str] = []
+    signal = spec.get("signal")
+    if isinstance(signal, Mapping):  # a non-mapping is SIGNAL_NOT_MAPPING
+        ref = signal.get("rule_ref")
+        if not isinstance(ref, str) or not ref.strip():
+            problems.append(f"RULE_REF:signal.rule_ref {ref!r} is not a non-empty string")
+    decision = spec.get("decision_time")
+    if not spec_mapping_ok(decision):
+        problems.append(f"DECISION_TIME_NOT_MAPPING:decision_time {decision!r} is not a mapping")
     return problems
 
 
@@ -849,8 +933,10 @@ def spec_problems(
     problems += _seen_problems(spec, hunt_today() if as_of is None else as_of)  # V3
     problems += _unit_problems(spec)  # V4
     problems += _target_problems(spec)  # V5
+    problems += _simulation_input_problems(spec)  # V5 freeze parity (audit #12)
     problems += _effect_problems(spec)  # V6
     problems += _identity_problems(spec, domain, packets)  # V7
+    problems += _freeze_parity_v7_problems(spec)  # V7 freeze parity (audit #12)
     problems += _kill_query_problems(spec, domain, packets)  # V8
     return problems
 
