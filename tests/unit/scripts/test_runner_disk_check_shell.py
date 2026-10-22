@@ -1347,8 +1347,24 @@ def test_the_scratch_trap_covers_the_signal_systemd_actually_sends() -> None:
     assert "-name 'run.*'" in body
 
 
+# Wall clock, well inside the test's own timeouts (communicate 30 s), so a broken
+# gate fails on its assertions, never on a hang.
+_DF_HOLD_CAP_S = 20
+
+
+def _process_group_alive(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:  # pragma: no cover - a recycled pgid owned by someone else
+        return False
+    return True
+
+
+@pytest.mark.parametrize("scratch_delay_s", [0, 3], ids=["prompt-scratch", "slow-scratch"])
 def test_a_terminated_probe_exits_instead_of_running_on_without_its_scratch(
-    tmp_path: Path,
+    tmp_path: Path, scratch_delay_s: int
 ) -> None:
     """A signal trap cleans up AND exits, or it is worse than no trap.
 
@@ -1362,19 +1378,52 @@ def test_a_terminated_probe_exits_instead_of_running_on_without_its_scratch(
         RESUMED AFTER SIGNAL — script did not exit; work exists? NO
 
     So this drives the real signal rather than grepping for the trap line.
+
+    The signal is EVENT-gated (#2637, the #2617 class). The test used to fire as
+    soon as a `run.*` scratch dir existed, but the script creates the scratch
+    BEFORE it installs its TERM trap, so under CI load the signal could land in
+    that window and kill bash by the default disposition: `(-15, '', '')`. The
+    gate is now the first `df` call, which the script makes only after the trap
+    is armed: the stub touches `df-started`, then holds until the test touches
+    `df-release` (after the signal), so bash runs the trap once that `df`
+    returns. The `slow-scratch` case holds the scratch-to-trap window open for
+    3 s with a slow `mktemp`, so a gate keyed on the scratch dir again goes red
+    deterministically instead of once in a few hundred CI runs.
     """
     bin_dir = tmp_path / "sbin"
     bin_dir.mkdir()
     _link_core_utils(bin_dir)
     state_dir = tmp_path / "state"
     state_dir.mkdir()
-    # A slow-but-not-endless `df`: the probe calls it several times (the human
-    # table, each mount_of, the byte table), so the process stays alive with a
-    # live $WORK long enough to be signalled. It must not be ONE long sleep —
-    # bash defers a trap until the foreground command it is waiting on returns,
-    # so a 30 s stub would measure the sleep, not the handler.
-    _write(bin_dir / "df", "#!/usr/bin/env bash\nsleep 1\nexit 1\n")
+    started = tmp_path / "df-started"
+    release = tmp_path / "df-release"
+    # The first `df` (the human table) runs after the traps are armed. It reports
+    # in flight, then holds until released — bash defers a trap until the
+    # foreground command it is waiting on returns, so the handler runs as soon as
+    # this returns. The wall-clock cap is a hang guard only; the test releases on
+    # every path, via `finally` on failure.
+    _write(
+        bin_dir / "df",
+        "#!/usr/bin/env bash\n"
+        f"touch {_sh_quote(str(started))}\n"
+        f"end=$(($(date +%s) + {_DF_HOLD_CAP_S}))\n"
+        f'while [ ! -e {_sh_quote(str(release))} ] && [ "$(date +%s)" -lt "$end" ]; '
+        "do sleep 0.05; done\n"
+        "exit 1\n",
+    )
     (bin_dir / "docker").unlink(missing_ok=True)
+    if scratch_delay_s:
+        import shutil
+
+        real_mktemp = shutil.which("mktemp") or "/usr/bin/mktemp"
+        (bin_dir / "mktemp").unlink(missing_ok=True)
+        _write(
+            bin_dir / "mktemp",
+            "#!/usr/bin/env bash\n"
+            f'd=$({_sh_quote(real_mktemp)} "$@") || exit 1\n'
+            f"sleep {scratch_delay_s}\n"
+            'echo "$d"\n',
+        )
 
     e = dict(os.environ)
     e.update(
@@ -1385,26 +1434,41 @@ def test_a_terminated_probe_exits_instead_of_running_on_without_its_scratch(
     )
     e.pop("STATE_DIRECTORY", None)
     proc = subprocess.Popen(
-        ["bash", str(_SCRIPT)], env=e, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
-    )
+        ["bash", str(_SCRIPT)], env=e, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, start_new_session=True,
+    )  # fmt: skip
     try:
-        deadline = time.time() + 20
-        while not list(state_dir.glob("run.*")) and time.time() < deadline:
+        deadline = time.monotonic() + 20
+        while not started.exists() and proc.poll() is None and time.monotonic() < deadline:
             time.sleep(0.05)
+        assert started.exists(), ("df never started; the test proves nothing", proc.poll())
         assert list(state_dir.glob("run.*")), "scratch never appeared; the test proves nothing"
         proc.send_signal(signal.SIGTERM)
-        out, err = proc.communicate(timeout=20)
+        release.touch()
+        out, err = proc.communicate(timeout=30)
     finally:
+        release.touch()
         if proc.poll() is None:  # pragma: no cover - only on a regression
-            proc.kill()
-            proc.communicate()
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate(timeout=10)
+        # The probe has exited; give its group a moment to drain, then record and
+        # reap anything still in it, so a failure never leaves a process tree.
+        deadline = time.monotonic() + 5
+        while _process_group_alive(proc.pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        leftover = _process_group_alive(proc.pid)
+        if leftover:  # pragma: no cover - only on a regression
+            os.killpg(proc.pid, signal.SIGKILL)
     # 128 + SIGTERM: the status the shell would have reported had the signal
-    # been fatal. Anything else means the handler ran and the script carried on.
+    # been fatal. Anything else means the handler ran and the script carried on
+    # (or, -15, that the signal beat the trap and the gate is broken).
     assert proc.returncode == 143, (proc.returncode, out, err)
     # It cleaned up on the way out...
     assert sorted(p.name for p in state_dir.glob("run.*")) == []
     # ...and it did NOT go on to publish a verdict it could no longer support.
     assert "RESULT:" not in out, out
+    # ...and left nothing running in its process group.
+    assert not leftover, "processes outlived the probe in its process group"
 
 
 def test_an_undelivered_recovery_still_rearms_paging(env) -> None:
