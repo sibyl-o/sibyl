@@ -24,6 +24,12 @@ ALLOWED = {
 }
 
 
+# Scans src/sibyl, scripts/ and tools/ by design, so scoping it would weaken it; it gets
+# its own budget instead of the global 60 s. Measured 2026-10-21 at -n 0 on the Mac:
+# 3.3 s quiet, 11.6 s beside a concurrent pytest run. CI runners share gmk's 16 cores
+# with the production fleet, so a run there is several times slower again (a sibling
+# scan went past 60 s on #2623). 5x the loaded figure would not clear 60 s, hence 180.
+@pytest.mark.timeout(180)
 def test_no_module_outside_the_allowlist_imports_the_table():
     offenders = vs.importers_of_table(REPO)
     assert offenders - ALLOWED == set(), (
@@ -32,6 +38,13 @@ def test_no_module_outside_the_allowlist_imports_the_table():
     )
 
 
+# The same whole-tree scan as the test above by design, so scoping it would weaken it;
+# it gets its own budget instead of the global 60 s. Measured 2026-10-21 at -n 0 on the
+# Mac: 3.2 s quiet, 4.3 s beside a concurrent pytest run. CI runners share gmk's 16
+# cores with the production fleet, so a run there is several times slower again (a
+# sibling scan went past 60 s on #2623). 5x the loaded figure would not clear 60 s,
+# hence 180.
+@pytest.mark.timeout(180)
 def test_the_allowlisted_probe_really_imports_it():
     # Positive control: the scan sees a real importer, so an empty result above is not
     # a blind scanner.
