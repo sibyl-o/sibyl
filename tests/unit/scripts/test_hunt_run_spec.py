@@ -127,9 +127,18 @@ def _args(d: Path, rule: str, *extra: str) -> list[str]:
     return [*base, *extra]
 
 
-def test_a_preflight_runs_every_check_and_writes_nothing(files, capsys) -> None:
+def test_a_preflight_runs_every_check_and_writes_nothing(files, capsys, monkeypatch) -> None:
     """No --validate: the refusals, (a), (b) and the REAL (c)/(d) at slot 1, no database.
-    The capped 5¢ target at n=40 has no power: refused at freeze (exit 2)."""
+    The capped 5¢ target at n=40 has no power: refused at freeze (exit 2).
+
+    Test-sized simulation: at the production constants this ran ~9.5s at -n 0 on an M4
+    (138 bootstraps at B ~ 329k plus ~238k simulated reps) and hit the 60s pytest-timeout
+    under CI load (PR #2622, non-domains-1). The two module constants that size (c) are
+    patched to a tenth HERE, so preflight still runs every check through the live code at
+    whatever the module says (no caller knob: ADR-032 A7); their production values are
+    pinned by ``test_resample_counts`` in tests/unit/research/test_hunt.py."""
+    monkeypatch.setattr(hunt, "SIZE_REPS_FLOOR", 200)  # production 2_000
+    monkeypatch.setattr(hunt, "VALIDATE_B_NUMERATOR", 1_000)  # production 10_000
     rc = cli.main(
         _args(files, "buy_yes"), db_factory=lambda: pytest.fail("no db without --validate")
     )
@@ -138,12 +147,17 @@ def test_a_preflight_runs_every_check_and_writes_nothing(files, capsys) -> None:
         "a_venue_identity",
         "b_oracle",
     ]
+    assert out["alpha"] == hunt.alpha_i(1)  # slot 1 (at production, reps = 65_798)
     kinds = [c["kind"] for c in out["calibration"]]
     assert kinds == ["size_smoke", "size", "size", "size", "power"]
     sizes = [c for c in out["calibration"] if c["kind"] == "size"]
     assert sorted(c["price"] for c in sizes) == [30, 51, 72]  # band low, mid and high
     for size in sizes:
-        assert (size["reps"], size["b"]) == (65_798, math.ceil(10_000 / out["alpha"]))
+        # the module's reps and B, read at call time: a caller-side shrink would differ
+        assert (size["reps"], size["b"]) == (
+            math.ceil(200 / out["alpha"]),
+            math.ceil(1_000 / out["alpha"]),
+        )
         assert size["ok"] is True  # the live test holds its size at alpha_1, at each price
     assert rc == 2 and "power" in out["refused"] and out["result"] is None
     assert len(out["digest"]) == 64 and len(out["fingerprint"]) == 64
