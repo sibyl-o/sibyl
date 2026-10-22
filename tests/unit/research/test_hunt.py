@@ -283,7 +283,7 @@ def _spec(**over: Any) -> dict[str, Any]:
         "trade_rule": {"size": 1},
         "unit": {"cluster": "series×target_date", "stat": "ratio_per_contract"},
         "bar": {"name": "venue-net-v1", "test": "bootstrap_t", "lb_gt_c": 0.0},
-        "detectable_effect": [{"n_clusters": 50, "decidable": True, "n_reached_by": "2026-11-30"}],
+        "detectable_effect": [{"n_clusters": 50, "decidable": True, "date_reached": "2026-11-30"}],
         "target_effect_c": 5.0,
         # the fixtures' asks run 31-71c (a 30-70c mid, 2c wide)
         "calibration": {"price_band": [30, 72], "rho": 0.0, "trades_per_cluster": 1},
@@ -1813,14 +1813,33 @@ def test_E6d_a_target_the_margin_cannot_carry_is_refused() -> None:
 def test_a_forward_n_reached_after_the_season_clock_is_undecidable(calibrated, reached, ok) -> None:
     row: dict[str, Any] = {"n_clusters": 50, "decidable": True}
     if reached is not None:
-        row["n_reached_by"] = reached
+        row["date_reached"] = reached
     db = _Db(window=None)
     if ok:
         assert _freeze(db, kind="forward", spec=_spec(detectable_effect=[row])).slot == 1
         return
-    with pytest.raises(SpecRefused, match="n_reached_by"):
+    with pytest.raises(SpecRefused, match="date_reached"):
         _freeze(db, kind="forward", spec=_spec(detectable_effect=[row]))
     _only_the_graveyard_row(db)
+
+
+def test_a_detectable_effect_row_spec_validate_accepts_reaches_the_forward_freeze(
+    calibrated,
+) -> None:
+    """Audit #4: one column name end to end. The row is spec_validate's own baseline row
+    (``test_hunt_spec._spec``), accepted by the real ``spec_problems``; the real forward
+    freeze must read the same date column, never a second name the validator never sees."""
+    from sibyl.research import hunt_spec as hs
+
+    from . import test_hunt_spec as stage
+
+    validated = stage._spec()
+    assert hs.spec_problems(validated, stage.PK, stage.GY) == []
+    (row,) = validated["detectable_effect"]
+    assert set(row) == set(hs.EFFECT_COLUMNS)
+    db = _Db(window=None)
+    frozen = _freeze(db, kind="forward", spec=_spec(detectable_effect=[dict(row)]))
+    assert frozen.slot == 1
 
 
 # A5 / A24: the bar is a real number >= 0 (exactly 0 for the exact test)
@@ -2195,7 +2214,7 @@ def test_signal_rule_ref_is_required() -> None:
      {"calibration": {"rho": 0.0, "trades_per_cluster": 1}},
      {"decision_time": {"quote_max_age_s": "soon"}},
      {"decision_time": {"quote_max_age_s": True}},
-     {"detectable_effect": [{"n_clusters": 50.0, "decidable": True, "n_reached_by": "2026-11-30"}]}],
+     {"detectable_effect": [{"n_clusters": 50.0, "decidable": True, "date_reached": "2026-11-30"}]}],
     ids=["rho-neg", "rho-big", "rho-text", "tpc-0", "tpc-float", "band-0", "band-100",
          "band-reversed", "band-float", "no-band", "age-text", "age-bool", "n-float"],
 )  # fmt: skip
@@ -2231,7 +2250,7 @@ def test_the_graveyard_row_carries_every_tried_n(monkeypatch) -> None:
         return [hunt.SimCheck("power", alpha, 1, 1, 0.1, 0.8, 1, False)]
 
     monkeypatch.setattr(hunt, "calibrate", cal)
-    effects = [{"n_clusters": n, "decidable": True, "n_reached_by": "2026-11-30"} for n in (50, 60)]
+    effects = [{"n_clusters": n, "decidable": True, "date_reached": "2026-11-30"} for n in (50, 60)]
     db = _Db()
     with pytest.raises(SpecRefused, match="UNDECIDABLE_AT_FREEZE"):
         _freeze(db, spec=_spec(detectable_effect=effects))
@@ -2265,7 +2284,7 @@ def test_a_forward_look_counts_nothing_after_the_season_clock(calibrated, monkey
     reg = T0 + timedelta(hours=94)  # 2026-10-19 16:00 UTC
     _set_clock(monkeypatch, reg)
     spec = _spec(
-        detectable_effect=[{"n_clusters": 50, "decidable": True, "n_reached_by": "2026-10-20"}]
+        detectable_effect=[{"n_clusters": 50, "decidable": True, "date_reached": "2026-10-20"}]
     )
     book, truth = _book(50, seed=4, start_h=95)  # 10-19 17:00 UTC .. 10-21 18:00 UTC
     rule = _oracle(truth)
@@ -2449,8 +2468,8 @@ def test_F2_a_forward_card_naming_a_window_with_its_record_still_retires_an_expo
 def test_F3_an_unreachable_n_is_skipped_for_a_reachable_larger_one(calibrated) -> None:
     """X9: n 50 is reached after the clock, n 60 before it: the charge sizes at 60."""
     spec = _spec(detectable_effect=[
-        {"n_clusters": 50, "decidable": True, "n_reached_by": "2027-06-01"},
-        {"n_clusters": 60, "decidable": True, "n_reached_by": "2026-11-30"},
+        {"n_clusters": 50, "decidable": True, "date_reached": "2027-06-01"},
+        {"n_clusters": 60, "decidable": True, "date_reached": "2026-11-30"},
     ])  # fmt: skip
     db = _Db(window=None)
     r = _freeze(db, kind="forward", spec=spec)
@@ -2458,7 +2477,7 @@ def test_F3_an_unreachable_n_is_skipped_for_a_reachable_larger_one(calibrated) -
 
 
 def test_F3_a_validate_skips_an_n_above_the_windows_units(calibrated) -> None:
-    effects = [{"n_clusters": n, "decidable": True, "n_reached_by": "2026-11-30"} for n in (50, 60)]
+    effects = [{"n_clusters": n, "decidable": True, "date_reached": "2026-11-30"} for n in (50, 60)]
     assert _freeze(_Db(units=55), spec=_spec(detectable_effect=effects)).n == 50
     with pytest.raises(SpecRefused, match="UNDECIDABLE_AT_FREEZE.*units"):
         _freeze(_Db(units=49), spec=_spec(detectable_effect=effects))
