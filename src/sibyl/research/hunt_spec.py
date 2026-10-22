@@ -390,7 +390,8 @@ def _exempt_keys(field: str) -> frozenset[str]:
 def _text_problems(text: str, domain: str, packets: PacketIndexLike) -> list[str]:
     problems: list[str] = []
     for sentence in _SENTENCE_SPLIT_RE.split(text):
-        cites = _CITE_RE.findall(sentence)
+        # A ticker's T-cell (``KXHIGHPHX-26JUL12-T105``) is part of an identifier, not a cite.
+        cites = _outside_tickers(_CITE_RE, sentence)
         bad = [c for c in cites if not _resolves(c, domain, packets)]
         problems.extend(f"UNRESOLVED_CITE:{c}" for c in bad)
         if len(bad) == len(cites):

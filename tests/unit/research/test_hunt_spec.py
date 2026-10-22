@@ -1355,6 +1355,38 @@ def test_v1_numbers_beside_a_ticker_token_are_still_numbers(text: str, values: l
         assert f"UNCITED_NUMBER:{v}" in problems
 
 
+_PHX_T105 = "KXHIGHPHX-26JUL12-T105"  # a weather T-cell of 100+ inside a ticker
+
+
+def test_v1_a_t_cell_inside_a_ticker_token_is_not_a_cite() -> None:
+    # Before the ticker exemption reached cite parsing, the ``T105`` after the hyphen was
+    # read as a cite and refused UNRESOLVED_CITE:T105 (tau's ruling on #2657).
+    assert _problems(_spec(mechanism=f"Cell {_PHX_T105} lags.")) == []
+
+
+def test_v1_a_ticker_t_cell_does_not_cover_a_number_beside_it() -> None:
+    # The ticker's T105 is an identifier, not a cite, so it cannot cover the 3: the
+    # sentence has a number and no cite.
+    problems = _problems(_spec(mechanism=f"Cell {_PHX_T105} lags 3c."))
+    assert "UNCITED_NUMBER:3" in problems
+    assert "UNRESOLVED_CITE:T105" not in problems
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # A real T-cell cite beside the ticker still resolves, and still covers the 3.
+        (f"Cell {_PHX_T105} lags 3c (T001).", []),
+        # A real cite that does not resolve is still refused, and covers nothing.
+        (f"Cell {_PHX_T105} lags 3c (T999).", ["UNRESOLVED_CITE:T999", "UNCITED_NUMBER:3"]),
+    ],
+)
+def test_v1_a_real_cite_beside_a_ticker_token_is_still_parsed(
+    text: str, expected: list[str]
+) -> None:
+    assert _problems(_spec(mechanism=text)) == expected
+
+
 def test_v1_allowed_fields_are_pinned_by_value() -> None:
     assert hs.ALLOWED_FIELDS == frozenset(
         {
