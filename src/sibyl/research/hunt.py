@@ -26,7 +26,13 @@ A ``hunt-spec-1`` trade spec is judged here, and only here:
   stamped at or after it, or not stamped at all, refuse the run.
 * **Executable fills.** The NEXT snapshot's ask (the first at or after ``decision_ts``)
   for the declared size, net of ``kalshi_fee_cents(ask, size)`` (ceil once) and 1¢ per
-  contract. Every no-fill is counted by its reason.
+  contract. Every no-fill is counted by its reason. The fill is implied by the spec's
+  canonical ``decision_time`` (:func:`decision_time_problems`, PLAN §20): NFL's ``kickoff``
+  anchor fills at the next snapshot; weather's ``quote_observed_at`` anchor at the
+  TRIGGERING quote (visible AT ``decision_ts``, never a later one), and, since that source
+  records no displayed size, under the declared ``trade_rule.fill_mode =
+  "size_unverified"`` at size 1, which skips the ask-size check only and is carried into
+  the charge, the verdict and the report as ``size_unverified: true``.
 * **One read, one bit.** VALIDATE reads the holdout's outcomes once, after its committed
   charge, at that charge's alpha, on exactly the declared n clusters inside the CHARGE's
   ``bar.window``; FORWARD likewise on decisions after the charge's own registration
@@ -83,6 +89,7 @@ import numpy as np
 
 from sibyl.civil import Basis, civil_day
 from sibyl.learning.alpha_event_ledger import kalshi_fee_cents
+from sibyl.research import hunt_nfl_props as _nfl_props
 from sibyl.research import weather_paired_gate as _wpg
 from sibyl.research.verdicts import HUNT_SUBJECT_KIND, insert_verdict_on, subject_fingerprint
 
@@ -155,6 +162,31 @@ NO_FILL_REASONS = (
     "ask_size_short",  # the fill snapshot's ask size was below the declared size
     "unsettled",  # the ticker has no settled outcome
 )
+#: tau's ruling #2 (PLAN §20): a source with no displayed size (weather) may DECLARE this
+#: ``trade_rule.fill_mode``, at ``trade_rule.size`` = 1 contract only. Its fills skip the
+#: ask-size check (nothing else) and are counted under ``FILLED_SIZE_UNVERIFIED``; the
+#: charge, the verdict and the report carry ``size_unverified: true``. Never inferred from
+#: missing data: without the declaration a sizeless ask is ``ask_size_short``.
+FILL_MODE_SIZE_UNVERIFIED = "size_unverified"
+FILL_MODES = frozenset({FILL_MODE_SIZE_UNVERIFIED})
+FILLED_SIZE_UNVERIFIED = "filled_size_unverified"
+#: tau's canonical ``decision_time`` (PLAN §20, amending ruling #8): EXACTLY these keys, and
+#: per domain the anchor, ``offset_s`` and the fill that anchor implies (no ``fill_at`` key).
+#: Weather: ``quote_observed_at``, offset 0, ``quote_max_age_s`` an int in (0, 120], the
+#: fill is the TRIGGERING quote's ask (the signal is computed from that quote, so filling at
+#: it uses nothing later), and ``trade_rule`` must declare ``fill_mode = "size_unverified"``
+#: at size 1. NFL: ``kickoff`` at -ANCHOR_HOURS, the NEXT snapshot's ask, sized, no
+#: ``fill_mode``. Any other domain has no shape and is refused (:func:`decision_time_problems`).
+DECISION_TIME_KEYS = frozenset({"anchor", "offset_s", "quote_max_age_s"})
+TRIGGER_ANCHOR = "quote_observed_at"
+TRIGGER_MAX_AGE_S = 120
+NFL_ANCHOR = "kickoff"
+NFL_OFFSET_S = -round(_nfl_props.ANCHOR_HOURS * 3600)
+#: domain -> (anchor, offset_s, the fill mode trade_rule must declare: None = none at all)
+DECISION_TIME_SHAPES: dict[str, tuple[str, int, str | None]] = {
+    "weather": (TRIGGER_ANCHOR, 0, FILL_MODE_SIZE_UNVERIFIED),
+    "nfl": (NFL_ANCHOR, NFL_OFFSET_S, None),
+}
 
 
 def hunt_day(instant: datetime) -> str:
@@ -302,25 +334,35 @@ class Book:
 
 
 def visible_rows(
-    book: Book, decision: Decision, *, quote_max_age_s: float, census: dict[str, int]
-) -> list[DecisionRow]:
+    book: Book, decision: Decision, *, quote_max_age_s: float, census: dict[str, int],
+    at_trigger: bool = False,
+) -> list[DecisionRow]:  # fmt: skip
     """The rule's view of one decision: per ticker, its latest snapshot observed STRICTLY
     before ``decision_ts`` and at most ``quote_max_age_s`` old. A decision whose features
     are stamped at or after ``decision_ts``, or carry no stamp at all, refuses the run
-    (look-ahead: an unstamped feature can be the settlement itself)."""
+    (look-ahead: an unstamped feature can be the settlement itself). ``at_trigger`` (the
+    declared trigger-quote fill) admits a quote, and a feature stamp, AT ``decision_ts``
+    too: the trigger quote is observed at the decision; anything later is never seen."""
     if decision.features and decision.features_as_of is None:
         raise SpecRefused(
             f"look-ahead: decision {decision.decision_id} has unstamped features"
             " (features_as_of is required)"
         )
-    if decision.features_as_of is not None and not decision.features_as_of < decision.decision_ts:
+    stamp = decision.features_as_of
+    if stamp is not None and not (
+        stamp <= decision.decision_ts if at_trigger else stamp < decision.decision_ts
+    ):
         raise SpecRefused(
             f"look-ahead: decision {decision.decision_id} features as of "
-            f"{decision.features_as_of.isoformat()} >= decision_ts"
+            f"{stamp.isoformat()} {'>' if at_trigger else '>='} decision_ts"
         )
     rows: list[DecisionRow] = []
     for ticker in decision.tickers:
-        seen = [s for s in book.snapshots.get(ticker, []) if s.observed_at < decision.decision_ts]
+        seen = [
+            s for s in book.snapshots.get(ticker, [])
+            if (s.observed_at <= decision.decision_ts if at_trigger
+                else s.observed_at < decision.decision_ts)
+        ]  # fmt: skip
         if not seen:
             census["no_visible_quote"] = census.get("no_visible_quote", 0) + 1
             continue
@@ -377,15 +419,19 @@ def trade_pnl_cents(fill: Fill, settled_side: str) -> int:
 def run_rule(
     rule: Rule, book: Book, *, quote_max_age_s: float, census: dict[str, int],
     buffer: int = SLIPPAGE_BUFFER_CENTS, declared_size: int | None = None,
+    size_unverified: bool = False, fill_at_trigger: bool = False,
 ) -> list[Fill]:  # fmt: skip
     """Every fill the rule's decisions produce. The rule may trade only a ticker it was
     shown, on a side in SIDES, at a positive integer size (the spec's declared
     ``trade_rule.size`` when given); anything else refuses the run (a rule bug is never a
-    no-trade)."""
+    no-trade). ``size_unverified`` (the spec's declared fill mode, size 1 only) skips the
+    ask-size check and nothing else, and counts each such fill. ``fill_at_trigger`` (the
+    declared weather mode) fills at the visible quote the rule traded, never a later one."""
     fills: list[Fill] = []
     for decision in book.decisions:
-        rows = visible_rows(book, decision, quote_max_age_s=quote_max_age_s, census=census)
-        shown = {r.ticker for r in rows}
+        rows = visible_rows(book, decision, quote_max_age_s=quote_max_age_s, census=census,
+                            at_trigger=fill_at_trigger)  # fmt: skip
+        shown = {r.ticker: r.quote for r in rows}
         trades = rule(rows)
         if trades is None:
             raise SpecRefused("rule returned None (a rule bug is never a no-trade)")
@@ -400,7 +446,12 @@ def run_rule(
                 raise SpecRefused(
                     f"rule size {size} is not the spec's trade_rule.size {declared_size}"
                 )
-            nxt = next_snapshot(book, ticker, decision.decision_ts)
+            if size_unverified and size != 1:
+                raise SpecRefused(f"rule size {size} under size_unverified (size 1 only)")
+            nxt = (
+                shown[ticker] if fill_at_trigger
+                else next_snapshot(book, ticker, decision.decision_ts)
+            )  # fmt: skip
             if nxt is None:
                 census["no_next_snapshot"] = census.get("no_next_snapshot", 0) + 1
                 continue
@@ -408,7 +459,9 @@ def run_rule(
             if ask is None or not 0 < ask < 100:
                 census["no_ask"] = census.get("no_ask", 0) + 1
                 continue
-            if ask_size < size:
+            if size_unverified:
+                census[FILLED_SIZE_UNVERIFIED] = census.get(FILLED_SIZE_UNVERIFIED, 0) + 1
+            elif ask_size < size:
                 census["ask_size_short"] = census.get("ask_size_short", 0) + 1
                 continue
             fills.append(
@@ -576,12 +629,15 @@ def judge(
     quote_max_age_s: float,
     seed: int = 0,
     buffer: int = SLIPPAGE_BUFFER_CENTS,
+    size_unverified: bool = False,
+    fill_at_trigger: bool = False,
 ) -> Judgement:
     """Run ``rule`` over ``book`` and judge it at ``alpha``. PASS iff the bound exists and
     exceeds ``lb_gt_c``: cents PER CONTRACT for the bootstrap-t (the ratio statistic),
     per cluster for the exact bound. Zero-trade clusters are excluded and counted."""
     census: dict[str, int] = {}
-    fills = run_rule(rule, book, quote_max_age_s=quote_max_age_s, census=census, buffer=buffer)
+    fills = run_rule(rule, book, quote_max_age_s=quote_max_age_s, census=census, buffer=buffer,
+                     size_unverified=size_unverified, fill_at_trigger=fill_at_trigger)  # fmt: skip
     per = cluster_pnl(fills, outcomes, census)
     traded = {d.cluster for d in book.decisions}
     census["zero_trade_clusters"] = len(traded - set(per))
@@ -866,6 +922,19 @@ def freeze_problems(
     size = trade.get("size", 1)
     if type(size) is not int or size < 1:
         problems.append("trade_rule.size must be a positive int")
+    if "fill_mode" in trade:
+        mode = trade.get("fill_mode")
+        if not (isinstance(mode, str) and mode in FILL_MODES):
+            problems.append(
+                f"trade_rule.fill_mode {mode!r} is not one of {sorted(FILL_MODES)}"
+                " (omit it for the displayed-size check)"
+            )
+        elif not (type(trade.get("size")) is int and trade.get("size") == 1):
+            problems.append(
+                f"trade_rule.fill_mode {mode!r} needs trade_rule.size declared as 1 contract,"
+                f" got {trade.get('size', '(undeclared)')!r}"
+            )
+    problems += decision_time_problems(spec)
     declared_ref = (spec.get("signal") or {}).get("rule_ref")
     if declared_ref is None:
         problems.append("signal.rule_ref is required (PLAN §4): the rule the spec is judged with")
@@ -937,6 +1006,66 @@ def declared_size(spec: Mapping[str, Any]) -> int:
     return int((spec.get("trade_rule") or {}).get("size", 1))
 
 
+def decision_time_problems(spec: Mapping[str, Any]) -> list[str]:
+    """Why the spec's ``decision_time`` (and the fill it implies) is not its domain's
+    canonical shape (:data:`DECISION_TIME_SHAPES`; empty: it is). The ONE check: freeze runs
+    it, and the cycle's spec_validate calls it. Fail closed: a missing or extra key, an
+    unknown domain, another anchor or offset, a freshness cap outside its bound, or a
+    ``trade_rule.fill_mode`` other than the domain's are each a problem."""
+    dt = spec.get("decision_time")
+    if not isinstance(dt, Mapping):
+        return [
+            f"decision_time {dt!r} is not a mapping {{{', '.join(sorted(DECISION_TIME_KEYS))}}}"
+        ]
+    out: list[str] = []
+    missing, extra = sorted(DECISION_TIME_KEYS - set(dt)), sorted(set(dt) - DECISION_TIME_KEYS)
+    if missing or extra:
+        out.append(f"decision_time keys must be exactly {sorted(DECISION_TIME_KEYS)}"
+                   f" (missing {missing}, not implemented {extra})")  # fmt: skip
+    age = dt.get("quote_max_age_s")
+    if not (type(age) is int and age > 0):
+        out.append(f"decision_time.quote_max_age_s {age!r} is not an int > 0 seconds")
+    domain = spec.get("domain")
+    shape = DECISION_TIME_SHAPES.get(domain) if isinstance(domain, str) else None
+    if shape is None:
+        return [*out, f"domain {domain!r} has no decision_time shape"
+                      f" (only {sorted(DECISION_TIME_SHAPES)})"]  # fmt: skip
+    anchor, offset, mode = shape
+    if dt.get("anchor") != anchor:
+        out.append(f"decision_time.anchor {dt.get('anchor')!r} is not {domain}'s {anchor!r}")
+    off = dt.get("offset_s")
+    if not (type(off) is int and off == offset):
+        out.append(f"decision_time.offset_s {off!r} is not {domain}'s {offset}")
+    if anchor == TRIGGER_ANCHOR and type(age) is int and age > TRIGGER_MAX_AGE_S:
+        out.append(f"decision_time.quote_max_age_s {age} exceeds {TRIGGER_MAX_AGE_S} s for a"
+                   " trigger-quote fill")  # fmt: skip
+    trade = spec.get("trade_rule")
+    declared = trade.get("fill_mode") if isinstance(trade, Mapping) else None
+    if declared != mode:
+        out.append(f"trade_rule.fill_mode {declared!r} is not {domain}'s {mode!r}")
+    return out
+
+
+def fills_at_trigger(spec: Mapping[str, Any]) -> bool:
+    """The spec's anchor implies the trigger-quote fill (weather's ``quote_observed_at``;
+    :func:`decision_time_problems` refuses it in any other domain)."""
+    dt = spec.get("decision_time")
+    return isinstance(dt, Mapping) and dt.get("anchor") == TRIGGER_ANCHOR
+
+
+def size_unverified(spec: Mapping[str, Any]) -> bool:
+    """The spec DECLARES the size-agnostic fill mode (``trade_rule.fill_mode =
+    "size_unverified"``; freeze refuses it at any size but 1). Never inferred from data."""
+    trade = spec.get("trade_rule")
+    return isinstance(trade, Mapping) and trade.get("fill_mode") == FILL_MODE_SIZE_UNVERIFIED
+
+
+def _unverified_detail(spec: Mapping[str, Any]) -> dict[str, Any]:
+    """What a charge or verdict row adds for the mode: ``{"size_unverified": True}``, or
+    nothing (a sized spec's rows are byte-for-byte what they were)."""
+    return {"size_unverified": True} if size_unverified(spec) else {}
+
+
 def spec_buffer(spec: Mapping[str, Any]) -> int:
     """``trade_rule.slippage_c``: the slippage buffer in cents per contract (default and
     floor 1, the pre-registered buffer)."""
@@ -996,17 +1125,20 @@ class ControlResult:
 
 def controls_ab(
     book: Book, outcomes: Mapping[str, str], *, quote_max_age_s: float, test: str, b: int,
-    buffer: int = SLIPPAGE_BUFFER_CENTS,
+    buffer: int = SLIPPAGE_BUFFER_CENTS, size_unverified: bool = False,
+    fill_at_trigger: bool = False,
 ) -> list[ControlResult]:  # fmt: skip
     """(a) the venue-identity spec makes 0 trades and FAILs; (b) the oracle PASSes. Both at
     alpha 0.05 on the TRAIN slice, with the spec's own test."""
     a = judge(
         venue_identity_rule, book, outcomes, test=test, alpha=0.05, b=b, lb_gt_c=0.0,
-        quote_max_age_s=quote_max_age_s, buffer=buffer,
+        quote_max_age_s=quote_max_age_s, buffer=buffer, size_unverified=size_unverified,
+        fill_at_trigger=fill_at_trigger,
     )  # fmt: skip
     o = judge(
         oracle_rule(outcomes), book, outcomes, test=test, alpha=0.05, b=b, lb_gt_c=0.0,
-        quote_max_age_s=quote_max_age_s, buffer=buffer,
+        quote_max_age_s=quote_max_age_s, buffer=buffer, size_unverified=size_unverified,
+        fill_at_trigger=fill_at_trigger,
     )  # fmt: skip
     return [
         ControlResult(
@@ -1541,17 +1673,19 @@ def _insert(cur: Any, **fields: Any) -> int | None:
 
 def _not_passed_row(
     cur: Any, *, fp: str, name: str, domain: str, definition: Mapping[str, Any], stage: str,
-    key: str, written_by: str, charge_id: Any,
+    key: str, written_by: str, charge_id: Any, extra: Mapping[str, Any] | None = None,
 ) -> int | None:  # fmt: skip
     """Every non-PASS outcome (FAIL, INSUFFICIENT, a shortfall, a crash) as ONE value:
     outcome FAIL, reason_code ``HUNT_NON_PASS`` (ADR-032 §4), visible as that one value to
     ``recent_failures``. The only detail is the charge it binds to (§8), which is the same
     whatever happened; no bound, n, effect, runtime or B, in any column. Nothing else
-    reports it either: no log line tells a crash from a FAIL (ADR-032 A13)."""
+    reports it either: no log line tells a crash from a FAIL (ADR-032 A13). ``extra`` is the
+    spec's declared fill mode (``size_unverified``): a property of the SPEC, the same
+    whatever happened, so it tells nothing about the outcome."""
     return _insert(
         cur, subject_id=name, domain=domain, definition=definition, outcome="FAIL", stage=stage,
         reason_code=NOT_PASSED, idempotency_key=key, written_by=written_by,
-        reason_detail={"charge_verdict_id": charge_id},
+        reason_detail={"charge_verdict_id": charge_id, **(extra or {})},
     )  # fmt: skip
 
 
@@ -1745,6 +1879,31 @@ def _size_n(
     return None, last, tried, short
 
 
+def _train_fills(spec: Mapping[str, Any], rule: Rule, train: Book) -> list[Fill]:
+    """The spec's own rule once over TRAIN, as freeze runs it: its quote age, buffer,
+    declared size and fill mode (a rule bug raises SpecRefused)."""
+    return run_rule(
+        rule, train, quote_max_age_s=quote_max_age(spec), census={},
+        buffer=spec_buffer(spec), declared_size=declared_size(spec),
+        size_unverified=size_unverified(spec), fill_at_trigger=fills_at_trigger(spec),
+    )  # fmt: skip
+
+
+def train_estimate(
+    spec: Mapping[str, Any], rule: Rule, train: Book, train_outcomes: Mapping[str, str]
+) -> float | None:
+    """ADR-032 §6's TRAIN estimate ``R = sum T_g / sum m_g``: net cents (after the fee and
+    ``size * slippage_c``) per SETTLED contract, over the spec's own rule's TRAIN fills
+    (:func:`_train_fills`; a fill on an unsettled ticker counts in neither sum). None when
+    no contract settles. Read-only and deterministic: the cap a cycle applies before any
+    alpha, ``min(5, 0.5 * R)``, is the one :func:`train_problems` enforces with it."""
+    fills = _train_fills(spec, rule, train)
+    contracts = sum(cluster_contracts(fills, train_outcomes).values())
+    if contracts == 0:
+        return None
+    return sum(cluster_pnl(fills, train_outcomes, {}).values()) / contracts
+
+
 def train_problems(spec: Mapping[str, Any], rule: Rule, train: Book,
                    train_outcomes: Mapping[str, str]) -> list[str]:  # fmt: skip
     """ADR-032 §6 on TRAIN, before any charge. The spec's OWN rule runs once on TRAIN and
@@ -1754,10 +1913,7 @@ def train_problems(spec: Mapping[str, Any], rule: Rule, train: Book,
     ``R = sum T_g / sum m_g``), so an estimate <= 0 admits no target (plausibility); and a
     perfect-rule (exact test) admission has >= 1 traded TRAIN cluster and 0 losing ones.
     Every refusal but the band is ``UNDECIDABLE_AT_FREEZE`` (the graveyard)."""
-    fills = run_rule(
-        rule, train, quote_max_age_s=quote_max_age(spec), census={},
-        buffer=spec_buffer(spec), declared_size=declared_size(spec),
-    )  # fmt: skip
+    fills = _train_fills(spec, rule, train)
     problems: list[str] = []
     lo, hi = (int(x) for x in spec["calibration"]["price_band"])
     outside = sorted({f.ask for f in fills if not lo <= f.ask <= hi})
@@ -1767,15 +1923,14 @@ def train_problems(spec: Mapping[str, Any], rule: Rule, train: Book,
             " the size certificate does not cover them"
         )
     per = cluster_pnl(fills, train_outcomes, {})
-    contracts = sum(cluster_contracts(fills, train_outcomes).values())
     target = float(spec["target_effect_c"])
-    if contracts == 0:
+    r_train = train_estimate(spec, rule, train, train_outcomes)
+    if r_train is None:
         problems.append(
             f"{UNDECIDABLE_AT_FREEZE}: the rule settles no TRAIN trade, so there is no TRAIN"
             " estimate to cap the target at"
         )
     else:
-        r_train = sum(per.values()) / contracts
         cap = min(TARGET_CAP_C, 0.5 * r_train)
         if target > cap:
             problems.append(
@@ -1959,7 +2114,8 @@ def freeze(
     test = str(spec["bar"]["test"])
     controls = controls_ab(
         train, train_outcomes, quote_max_age_s=quote_max_age(spec), test=test, b=live_b(0.05),
-        buffer=spec_buffer(spec),
+        buffer=spec_buffer(spec), size_unverified=size_unverified(spec),
+        fill_at_trigger=fills_at_trigger(spec),
     )  # fmt: skip
     bad = [c.name for c in controls if not c.ok]
     if bad:
@@ -2023,7 +2179,7 @@ def freeze(
                 vid = _claim(cur, kind=kind, domain=domain, window=window, season=season,
                              slot=slot, alpha=a, n=n, test=test, lo=lo, hi=hi, clock=clock,
                              today=today, admitted=admitted, name=name, definition=definition,
-                             written_by=written_by)  # fmt: skip
+                             written_by=written_by, extra=_unverified_detail(spec))  # fmt: skip
                 if vid is None:
                     continue  # the slot was taken (the UNIQUE key): back to 3 at the next alpha
         except _ForwardFamilyRetired:
@@ -2048,6 +2204,7 @@ def _claim(
     cur: Any, *, kind: str, domain: str, window: str, season: str, slot: int, alpha: float,
     n: int, test: str, lo: str, hi: str, clock: str, today: date,
     admitted: list[dict[str, Any]], name: str, definition: dict[str, Any], written_by: str,
+    extra: Mapping[str, Any] | None = None,
 ) -> int | None:  # fmt: skip
     """Write the charge row under the lock (the strict writer; None: the key was taken).
     A forward charge's registration instant is the hunt clock, read HERE, and its ET day
@@ -2076,6 +2233,7 @@ def _claim(
                   "clock_end": clock, "calibration": admitted}  # fmt: skip
         span = {"start": today.isoformat(), "end": clock, "start_ts": stamp}
         bar = {"season": season, "alpha": a, "slot": slot, "test": test, "span": span}
+    detail.update(extra or {})  # the spec's declared fill mode (size_unverified), if any
     return _insert(
         cur, subject_id=name, domain=domain, definition=definition, outcome=CHARGE_OUTCOME,
         stage=STAGE_CHARGE if kind == "validate" else STAGE_FWD_CHARGE,
@@ -2265,6 +2423,7 @@ def _judge_once(
             fills = run_rule(
                 rule, book, quote_max_age_s=quote_max_age(spec), census=census,
                 buffer=spec_buffer(spec), declared_size=declared_size(spec),
+                size_unverified=size_unverified(spec), fill_at_trigger=fills_at_trigger(spec),
             )  # fmt: skip
             per = cluster_pnl(fills, outcomes, census)
             # Exactly the declared n (fixed at freeze): the first n clusters in decision order.
@@ -2294,7 +2453,8 @@ def _judge_once(
         else:
             vid = _not_passed_row(cur, fp=fp, name=name, domain=domain, definition=definition,
                                   stage=stage, key=key, written_by=written_by,
-                                  charge_id=charge.get("charge_verdict_id"))  # fmt: skip
+                                  charge_id=charge.get("charge_verdict_id"),
+                                  extra=_unverified_detail(spec))  # fmt: skip
         if vid is None:
             raise SpecRefused("a concurrent look won: this look's verdict was not recorded")
     return verdict
@@ -2390,6 +2550,7 @@ def preflight(
     controls = controls_ab(
         train, train_outcomes, quote_max_age_s=quote_max_age(spec),
         test=str(spec["bar"]["test"]), b=live_b(0.05), buffer=spec_buffer(spec),
+        size_unverified=size_unverified(spec), fill_at_trigger=fills_at_trigger(spec),
     )  # fmt: skip
     try:
         trained = train_problems(spec, rule, train, train_outcomes)
