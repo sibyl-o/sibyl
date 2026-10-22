@@ -21,10 +21,16 @@ Packet layout: ``<out>/<week>/<domain>/``
     ``pid`` is a cross-build id (sha256 of ``domain|series|side|band|ttc``, 10 hex).
 ``terms_card.json`` (``hunt-terms-card-1``)
     ``{schema, domain, week, train_end, as_of, status, unverified_items[], notes[],
-    terms[]}``. Each term is ``{id: "T###", pid, ..., values{series, n, td_first,
-    td_last, ex_ticker, geom, src, station_code, template, example_text}}``.
+    terms[]}``. A weather term is ``{id: "T###", pid, ..., values{series, n, td_first,
+    td_last, ex_ticker, geom, src, station_code, template, example_text}}``. An NFL term
+    (``nfl_terms.sql``, :func:`build_nfl_terms`) is one CLAUSE of one template's first
+    ticker: ``values{series, clause, n, td_first, td_last, ex_ticker, ex_observed_at,
+    ex_rules_sha256, template_id, quote}`` (``quote`` is the venue's raw text; the
+    ``threshold`` clause adds ``n_floor_ok, n_suffix_ok, ex_floor_strike, ex_n``; the
+    ``settlement_source`` clause has no quote and states what the text does not name).
     ``status`` is ``rules_primary`` when venue rules text was read, or
-    :data:`TERMS_UNVERIFIED` when none exists (NFL props: no venue terms are stored).
+    :data:`TERMS_UNVERIFIED` when none exists as of ``as_of`` (and, for NFL, when
+    :func:`nfl_terms_problems` finds a gap).
 ``anomalies.json`` (``hunt-anomalies-1``)
     ``{schema, domain, week, train_end, as_of, header, anomalies[]}``; each is
     ``{id: "A###", text, values{}, query}``. Anomalies are PROMPTS, not citable facts.
@@ -202,10 +208,55 @@ _WEATHER_TERMS_UNVERIFIED = [
     "[UNVERIFIED] whether The Weather Company republishes the NWS CLI value for the station",
 ]
 _NFL_TERMS_NOTES = [
-    "No venue terms text is stored for NFL props: venue_determination holds 0 KXNFL "
-    "rows and no other column holds rules text. Any NFL spec must read the venue's "
-    "terms before freeze.",
+    "No venue terms text was read for NFL props: nfl_prop_market_terms (migration 075) "
+    "holds no rules text of a TRAIN ticker observed before as_of. Any NFL spec must read "
+    "the venue's terms before freeze.",
 ]
+#: Notes on an NFL terms card built from rules text.
+_NFL_TERMS_READ_NOTES = [
+    "Venue terms: nfl_prop_market_terms (migration 075), the venue's rules_primary / "
+    "rules_secondary verbatim; per ticker, the LATEST text version observed before as_of; "
+    "TRAIN tickers only (live ladder snapshot of a season-2026 REG game, ET kickoff date "
+    "<= train_end).",
+    "Tickers are grouped into one template per (series, primary, secondary) after replacing "
+    "the player, teams, date and N with placeholders; every quote is the RAW text of the "
+    "template's first ticker (C order), never the grouping form.",
+    "The text is captured from OPEN markets only (first capture 2026-10-21); the text of a "
+    "market settled before then was never stored.",
+]
+#: Gaps the NFL venue text leaves open: listed on every NFL card built from rules text.
+_NFL_TERMS_UNVERIFIED = [
+    "[UNVERIFIED: the venue text names no settlement source] which box score or stats "
+    "provider decides 'recorded'",
+    "[UNVERIFIED: the venue text names no stat-correction policy] whether a later stat "
+    "correction moves a settlement",
+    "[UNVERIFIED: the venue text says only 'originally scheduled for <date>'] postponement, "
+    "suspension and cancellation handling",
+    "[UNVERIFIED: the venue text covers only 'active but never takes a snap'] a player who "
+    "is NOT active (inactive / did not dress)",
+]
+#: Clauses every NFL series' template must yield for the card to lift the gate.
+NFL_REQUIRED_CLAUSES = (
+    "threshold", "originally_scheduled", "active_no_snap", "snap_nullified", "settlement_source",
+)  # fmt: skip
+_NFL_TERM_COLUMNS = (
+    "series", "ticker", "event_ticker", "td", "observed_at", "rules_sha256", "floor_strike",
+    "n_floor_strikes", "rules_primary", "rules_secondary",
+)  # fmt: skip
+_NFL_LEAGUE = r"(?:Pro Football|professional football)"
+_NFL_REFERS = re.compile(
+    r"^The following market refers to (?P<player>.+?) in the (?P<teams>.+?) "
+    + _NFL_LEAGUE
+    + r" game originally scheduled for (?P<date>[A-Z][a-z]{2} \d{1,2}, \d{4})\."
+)
+_NFL_N_PLUS = re.compile(r"\b(\d+)\+")
+_NFL_PRIMARY_END = ", then the market resolves to Yes."
+#: Words that would name a settlement source or a correction policy; any hit in a
+#: template keeps the card UNVERIFIED (an unparsed source clause must be read by a human).
+_NFL_SOURCE_WORDS = re.compile(
+    r"(?i)\b(source|official|statistic\w*|correct\w*|revis\w*|amend\w*|review\w*|"
+    r"provider|box ?score|nfl\.com|elias)\b"
+)
 
 _CITE = re.compile(r"^[PTA]\d{3,}$")
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -591,10 +642,21 @@ def _quote_exclusions(coverage: Sequence[Mapping[str, Any]]) -> dict[str, str]:
 
 # ---- terms -------------------------------------------------------------------------
 def build_terms(
-    domain: str, week: str, rows: Sequence[Mapping[str, Any]], *, train_end: str
+    domain: str,
+    week: str,
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    train_end: str,
+    as_of: str | None = None,
 ) -> list[Fact]:
-    """Number venue-rules templates T001.. by (series, first target date, template hash)."""
+    """Number venue-rules templates T001.. by (series, first target date, template hash).
+
+    NFL rows (``nfl_terms.sql``) go to :func:`build_nfl_terms`, which needs ``as_of``."""
     _domain_ok(domain)
+    if domain == "nfl":
+        if as_of is None:
+            raise PacketRefused("MISSING_AS_OF", "nfl terms are read as of as_of")
+        return build_nfl_terms(week, rows, train_end=train_end, as_of=as_of)
     _check_columns(rows, _TERM_COLUMNS, f"{domain} terms")
     assert_train_only(rows, "td_last", train_end, what=f"{domain} terms")
     ordered = sorted(
@@ -628,9 +690,21 @@ def build_terms(
 def terms_card(
     domain: str, week: str, train_end: str, as_of: str, terms: Sequence[Fact]
 ) -> dict[str, Any]:
-    """A card with no venue-rules rows is :data:`TERMS_UNVERIFIED` (fail closed)."""
+    """A card with no venue-rules rows is :data:`TERMS_UNVERIFIED` (fail closed). An NFL
+    card is also UNVERIFIED when any template lacks a :data:`NFL_REQUIRED_CLAUSES` clause,
+    its threshold check fails on any ticker, or its text mentions a settlement source or
+    correction word (:func:`nfl_terms_problems`)."""
     _domain_ok(domain)
     status = "rules_primary" if terms else TERMS_UNVERIFIED
+    unverified = list(_WEATHER_TERMS_UNVERIFIED) if domain == "weather" else []
+    notes: list[str] = []
+    if domain == "nfl":
+        notes = list(_NFL_TERMS_READ_NOTES if terms else _NFL_TERMS_NOTES)
+        if terms:
+            problems = nfl_terms_problems(terms)
+            if problems:
+                status = TERMS_UNVERIFIED
+            unverified = [*problems, *_NFL_TERMS_UNVERIFIED]
     return {
         "schema": TERMS_CARD_SCHEMA,
         "domain": domain,
@@ -638,10 +712,216 @@ def terms_card(
         "train_end": train_end,
         "as_of": as_of,
         "status": status,
-        "unverified_items": list(_WEATHER_TERMS_UNVERIFIED) if domain == "weather" else [],
-        "notes": list(_NFL_TERMS_NOTES) if domain == "nfl" else [],
+        "unverified_items": unverified,
+        "notes": notes,
         "terms": [t.to_json() for t in terms],
     }
+
+
+# ---- NFL terms -----------------------------------------------------------------------
+def _nfl_latest(rows: Sequence[Mapping[str, Any]], as_of: str) -> list[Mapping[str, Any]]:
+    """Per ticker, the latest text version (by observed_at, then rules_sha256) observed
+    strictly before ``as_of``; a version observed at or after it is invisible."""
+    cutoff = _parse_ts(check_as_of(as_of))
+    assert cutoff is not None
+    latest: dict[str, tuple[datetime, str, Mapping[str, Any]]] = {}
+    for i, row in enumerate(rows):
+        obs = _parse_ts(row["observed_at"])
+        if obs is None:
+            raise PacketRefused("SCHEMA", f"nfl terms row {i}: observed_at {row['observed_at']!r}")
+        if obs >= cutoff:
+            continue
+        key = (obs, str(row["rules_sha256"]))
+        have = latest.get(str(row["ticker"]))
+        if have is None or key > have[:2]:
+            latest[str(row["ticker"])] = (*key, row)
+    return [latest[t][2] for t in sorted(latest)]
+
+
+def check_as_of(as_of: str) -> str:
+    """``as_of`` (``YYYY-MM-DDTHH:MM[:SS]Z``) as ``YYYY-MM-DDTHH:MM:SSZ``; refuses others."""
+    m = _AS_OF.match(as_of)
+    if m is None:
+        raise PacketRefused("BAD_AS_OF", f"{as_of!r} is not YYYY-MM-DDTHH:MM[:SS]Z")
+    return f"{m.group(1)}T{m.group(2)}:{m.group(3)}:{m.group(4) or '00'}Z"
+
+
+def _nfl_template(row: Mapping[str, Any]) -> tuple[str, str]:
+    """The GROUPING form of a ticker's (primary, secondary): player, teams, date and N
+    replaced by placeholders. Never quoted. Text that does not parse groups as itself."""
+    rp, rs = str(row["rules_primary"] or ""), str(row["rules_secondary"] or "")
+    m = _NFL_REFERS.match(rs)
+    if m is None:
+        return rp, rs
+    out = []
+    for text in (rp, rs):
+        for k, ph in (("player", "<PLAYER>"), ("teams", "<TEAMS>"), ("date", "<DATE>")):
+            text = text.replace(m.group(k), ph)
+        out.append(_NFL_N_PLUS.sub("#+", text))
+    return out[0], out[1]
+
+
+def _nfl_threshold_ok(row: Mapping[str, Any]) -> tuple[bool, bool]:
+    """(floor_strike == N - 0.5, N == ticker suffix) for the text's single "N+"."""
+    ns = _NFL_N_PLUS.findall(str(row["rules_primary"] or ""))
+    if len(ns) != 1:
+        return False, False
+    n = int(ns[0])
+    fs, nfs = row["floor_strike"], row["n_floor_strikes"]
+    floor_ok = nfs == 1 and isinstance(fs, int | float) and not isinstance(fs, bool)
+    floor_ok = floor_ok and float(fs) == n - 0.5
+    suffix = str(row["ticker"]).rsplit("-", 1)[-1]
+    return floor_ok, suffix.isdigit() and int(suffix) == n
+
+
+def _nfl_clauses(rp: str, rs: str) -> list[tuple[str, str]]:
+    """(clause, verbatim quote) pairs of one ticker's text, in card order."""
+    out: list[tuple[str, str]] = []
+    if rp.startswith("If ") and rp.endswith(_NFL_PRIMARY_END) and len(_NFL_N_PLUS.findall(rp)) == 1:
+        out.append(("threshold", rp))
+    m = _NFL_REFERS.match(rs)
+    if m is None:
+        return out + [("other", p.strip()) for p in rs.split("\n\n") if p.strip()]
+    player = re.escape(m.group("player"))
+    spans = [("originally_scheduled", m.span())]
+    for clause, pat in (
+        ("active_no_snap", rf"If {player} is active but never takes a snap, the market "
+                           r"settles to the fair market price before game start\."),
+        ("snap_nullified", rf"Once {player} takes at least one snap, even if nullified by "
+                           r"penalty, the market settles based on [^.]+\."),
+    ):  # fmt: skip
+        hit = re.search(pat, rs)
+        if hit is not None:
+            spans.append((clause, hit.span()))
+    spans.sort(key=lambda x: x[1])
+    pos = 0
+    others: list[str] = []
+    for clause, (a, b) in spans:
+        if a < pos:
+            continue
+        others += [p.strip() for p in rs[pos:a].split("\n\n") if p.strip()]
+        out.append((clause, rs[a:b]))
+        pos = b
+    others += [p.strip() for p in rs[pos:].split("\n\n") if p.strip()]
+    return out + [("other", o) for o in others]
+
+
+def build_nfl_terms(
+    week: str, rows: Sequence[Mapping[str, Any]], *, train_end: str, as_of: str
+) -> list[Fact]:
+    """NFL props T### terms from ``nfl_terms.sql`` rows: one template per (series,
+    primary, secondary) grouping form; per template, one term per clause of its first
+    ticker's (C order) RAW text, plus a ``settlement_source`` term stating what the text
+    does not name. Templates are numbered by (series, first game date, template hash)."""
+    _check_columns(rows, _NFL_TERM_COLUMNS, "nfl terms")
+    latest = _nfl_latest(rows, as_of)
+    assert_train_only(latest, "td", train_end, what="nfl terms")
+    groups: dict[tuple[str, str, str], list[Mapping[str, Any]]] = {}
+    for row in latest:
+        groups.setdefault((str(row["series"]), *_nfl_template(row)), []).append(row)
+    order = sorted(
+        groups,
+        key=lambda k: (k[0], min(str(r["td"]) for r in groups[k]), sha256_text(k[1] + "|" + k[2])),
+    )
+    out: list[Fact] = []
+    for key in order:
+        members = sorted(groups[key], key=lambda r: str(r["ticker"]))
+        ex = members[0]
+        series = key[0]
+        n = len(members)
+        checks = [_nfl_threshold_ok(r) for r in members]
+        n_source = sum(
+            1 for r in members
+            if _NFL_SOURCE_WORDS.search(f"{r['rules_primary'] or ''} {r['rules_secondary'] or ''}")
+        )  # fmt: skip
+        base: dict[str, float | int | str] = {
+            "series": series,
+            "n": n,
+            "td_first": str(min(str(r["td"]) for r in members)),
+            "td_last": str(max(str(r["td"]) for r in members)),
+            "ex_ticker": str(ex["ticker"]),
+            "ex_observed_at": str(ex["observed_at"]),
+            "ex_rules_sha256": str(ex["rules_sha256"]),
+            "template_id": _short_id(*key),
+        }
+        head = (
+            f"ex={base['ex_ticker']} observed_at={base['ex_observed_at']} n_tickers={n} "
+            f"games={base['td_first']}..{base['td_last']}"
+        )
+        clauses = _nfl_clauses(str(ex["rules_primary"] or ""), str(ex["rules_secondary"] or ""))
+        seen: dict[str, int] = {}
+        for clause, quote in [*clauses, ("settlement_source", "")]:
+            tid = f"T{len(out) + 1:03d}"
+            seen[clause] = seen.get(clause, 0) + 1
+            values = {**base, "clause": clause}
+            if clause == "settlement_source":
+                values["n_source_mentions"] = n_source
+                values["source_pattern"] = _NFL_SOURCE_WORDS.pattern
+                verdict = (
+                    "[UNVERIFIED: the venue text names no settlement source and no "
+                    f"stat-correction policy]; {n_source} of {n} texts match the source pattern"
+                    if n_source == 0
+                    else f"[UNVERIFIED: {n_source} of {n} texts mention a source or correction "
+                    "word; read them before freeze]"
+                )
+                text = f"{tid} {series} {clause} {head}: {verdict}"
+            else:
+                values["quote"] = quote
+                extra = ""
+                if clause == "threshold":
+                    n_floor = sum(1 for f, _ in checks if f)
+                    n_suffix = sum(1 for _, s in checks if s)
+                    values.update(
+                        n_floor_ok=n_floor, n_suffix_ok=n_suffix,
+                        ex_floor_strike=_value(ex["floor_strike"]),
+                        ex_n=int(_NFL_N_PLUS.findall(quote)[0]),
+                    )  # fmt: skip
+                    extra = (
+                        f' rule: "N+" is stat >= N; floor_strike = N - 0.5 on {n_floor} of {n}; '
+                        f"text N = ticker suffix on {n_suffix} of {n}"
+                    )
+                text = f'{tid} {series} {clause} {head}{extra}: "{quote}"'
+            out.append(
+                Fact(
+                    id=tid,
+                    domain="nfl",
+                    week=week,
+                    text=text,
+                    values=values,
+                    query="nfl_terms.sql",
+                    pid=_short_id(*key, clause, str(seen[clause])),
+                )
+            )
+    return out
+
+
+def nfl_terms_problems(terms: Sequence[Fact]) -> list[str]:
+    """Why an NFL terms card cannot lift the gate (empty: it can). Per template: every
+    :data:`NFL_REQUIRED_CLAUSES` clause is present, the threshold check holds on every
+    ticker, and no text mentions a settlement source or correction word."""
+    by_template: dict[str, list[Fact]] = {}
+    for t in terms:
+        by_template.setdefault(str(t.values.get("template_id")), []).append(t)
+    problems: list[str] = []
+    for group in by_template.values():
+        series = group[0].values.get("series")
+        got = {str(t.values.get("clause")) for t in group}
+        for c in NFL_REQUIRED_CLAUSES:
+            if c not in got:
+                problems.append(f"[UNVERIFIED] {series}: no {c} clause in the venue text")
+        for t in group:
+            v, n = t.values, t.values.get("n")
+            if v.get("clause") == "threshold":
+                for k, what in (("n_floor_ok", "floor_strike = N - 0.5"),
+                                ("n_suffix_ok", "text N = ticker suffix")):  # fmt: skip
+                    if v.get(k) != n:
+                        problems.append(f"[UNVERIFIED] {series}: {what} on {v.get(k)} of {n}")
+            if v.get("clause") == "settlement_source" and v.get("n_source_mentions") != 0:
+                problems.append(
+                    f"[UNVERIFIED] {series}: {v.get('n_source_mentions')} of {n} texts mention "
+                    "a source or correction word"
+                )
+    return problems
 
 
 # ---- anomalies ---------------------------------------------------------------------
