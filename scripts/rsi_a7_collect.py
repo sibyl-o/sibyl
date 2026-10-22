@@ -136,7 +136,15 @@ INSTRUMENT_HASHES = {
     # gmk (both systemd scopes + journal, 2026-10-19T14:24Z). This is the
     # deliberate re-freeze the CI ratchet asks for; a relaunch still drifts
     # driver_sha256 and needs a recorded ruling (SUPERSESSION_RULING_REF).
-    "src/sibyl/claude_cli.py": "138f494744b0d4d0379fc5eb607f85a5bad8845cb821a549bb9bcafa2d966985",
+    # RE-RECORDED AGAIN 2026-10-20 — operator ruling 2026-10-20 11:41 EDT:
+    # "Re-pin, same as #2620 (Recommended)". claude_cli.py now adds USER (only
+    # when set) to its subprocess env allowlist: the macOS keychain login is
+    # keyed on USER, so `claude auth status` under {PATH, HOME, TERM} reported
+    # loggedIn=false (hunt cycle 1's ClaudeCliAuthError on the Mac). Pin
+    # 138f494744b0d4d0379fc5eb607f85a5bad8845cb821a549bb9bcafa2d966985 ->
+    # cbabb3034aaea603acbb268e2c05965e460b3612d75e715c77901301c1f04501.
+    # The signed 977af0f0... value above is still the freeze record.
+    "src/sibyl/claude_cli.py": "cbabb3034aaea603acbb268e2c05965e460b3612d75e715c77901301c1f04501",
 }
 
 #: identity fields the collected ROWS are a function of — drift refuses;
