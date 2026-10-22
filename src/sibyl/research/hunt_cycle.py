@@ -972,8 +972,49 @@ def _open_packet(packet_dir: Path) -> tuple[PacketIndex, str, Path]:
     return packets, domain, sandbox
 
 
+def _sandbox_schema(packet_text: str) -> str:
+    """One line per TRAIN sandbox table, ``table(col TYPE, ...)``, from packet.json's
+    ``sandbox.tables[<table>].columns`` (a list of ``[name, type]`` pairs), tables and
+    columns in packet order. The generator otherwise sees table names only (a kill query
+    named ``v.result``; the column is ``wx_verdicts.venue_result``). Fails closed: a packet
+    with no tables, or any malformed shape, raises; nothing is silently omitted."""
+
+    def bad(detail: str) -> CycleError:
+        return CycleError("SANDBOX_SCHEMA", detail)
+
+    try:
+        packet = json.loads(packet_text)
+    except json.JSONDecodeError as exc:
+        raise bad(f"packet.json is not JSON: {exc}") from exc
+    sandbox = packet.get("sandbox") if isinstance(packet, dict) else None
+    tables = sandbox.get("tables") if isinstance(sandbox, dict) else None
+    if not isinstance(tables, dict) or not tables:
+        raise bad("packet.json has no sandbox.tables")
+    lines = []
+    for table, meta in tables.items():
+        if not isinstance(table, str) or not table.strip():
+            raise bad(f"table name {table!r}")
+        columns = meta.get("columns") if isinstance(meta, dict) else None
+        if not isinstance(columns, list) or not columns:
+            raise bad(f"{table}: no columns list")
+        cols = []
+        for col in columns:
+            if (
+                not isinstance(col, list)
+                or len(col) != 2
+                or not all(isinstance(x, str) and x.strip() for x in col)
+            ):
+                raise bad(f"{table}: column {col!r} is not a [name, type] pair")
+            cols.append(f"{col[0]} {col[1]}")
+        lines.append(f"- {table}({', '.join(cols)})")
+    return "\n".join(lines)
+
+
 def _generator_prompt(cards: Mapping[str, str], graveyard_text: str) -> str:
     return (
+        "SANDBOX SCHEMA (packet.json sandbox.tables; the ONLY tables and columns a "
+        "kill_query can read; SQLite types):\n"
+        f"{_sandbox_schema(cards['packet'])}\n\n"
         "DATA CARD (data_card.json; cite facts as P###):\n"
         f"{cards['data_card'].strip()}\n\n"
         "TERMS CARD (terms_card.json; cite terms as T###):\n"

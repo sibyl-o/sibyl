@@ -782,6 +782,30 @@ def test_a_train_end_day_row_reaches_the_generator(tmp_path: Path, domain: str) 
     assert len(prompts) == 1 and "HOLDOUT-ROW-7f3a" in prompts[0]
 
 
+@pytest.mark.parametrize("domain", ["weather", "nfl"])
+def test_every_sandbox_column_reaches_the_generator_prompt(tmp_path: Path, domain: str) -> None:
+    # cycle 1b attempt 2: every kill query named `v.result`; the column is venue_result.
+    # The generator saw table names only; now every [name, type] pair of the packet's
+    # sandbox.tables is rendered, in packet order, from the packet actually run.
+    assert bp.main(_argv(tmp_path, domain), runner=FakeRunner(_canned(domain))) == 0
+    (d,) = sorted(tmp_path.glob(f"*/{domain}"))
+    tables = json.loads((d / "packet.json").read_text(encoding="utf-8"))["sandbox"]["tables"]
+    (prompt,) = _what_the_models_see(tmp_path, domain)
+    schema = prompt.split("SANDBOX SCHEMA", 1)[1].split("\n\n", 1)[0]
+    expected = {
+        "weather": {"wx_quotes", "wx_verdicts"},
+        "nfl": {"nfl_games", "nfl_snapshots", "nfl_results"},
+    }[domain]
+    assert set(tables) == expected
+    for table, meta in tables.items():
+        missing = [n for n, _ in meta["columns"] if re.search(rf"\b{n}\b", schema) is None]
+        assert missing == [], (table, missing)
+        line = f"- {table}(" + ", ".join(f"{n} {t}" for n, t in meta["columns"]) + ")"
+        assert line in schema.splitlines(), (table, schema)
+    if domain == "weather":
+        assert re.search(r"\bvenue_result TEXT\b", schema)
+
+
 # ---- panel round 1 fold (A2, A5, A11) -------------------------------------------------
 @pytest.mark.parametrize("domain", ["weather", "nfl"])
 @pytest.mark.parametrize("kind", ["inputs", "coverage"])

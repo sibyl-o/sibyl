@@ -39,35 +39,62 @@ second.
 - `unit`: {"stat": "ratio_per_contract", "cluster" (the cluster key, non-empty),
   "zero_trade_cluster": "excluded_and_counted"}
 - `bar`: {"name", "test": exactly ONE of "bootstrap_t" or "exact_binomial_failure_bound",
-  "lb_gt_c" (required: a number >= 0, and exactly 0 when the test is
-  "exact_binomial_failure_bound")}; never compare against an incumbent model
-- `target_effect_c`: cents per contract, > 0 and <= 5.0, and <= 100 - p_max - fee/size -
-  slippage_c, where p_max is the top of `calibration.price_band`
-- `calibration` (required): {"price_band": [lo, hi] integer cents in 1..99, "rho",
-  "trades_per_cluster"}
-- `detectable_effect`: list of rows, each {"n_clusters", "sd_c", "alpha", "n_for_target",
-  "date_reached" (YYYY-MM-DD), "decidable" (true or false)}; at least one row with
-  "decidable": true, and every decidable row has n_clusters >= 50 and n_for_target >= 50
+  "lb_gt_c" (required: a finite number >= 0, and exactly 0 when the test is
+  "exact_binomial_failure_bound")}; never compare against an incumbent model: a `bar`
+  holding any of the keys "incumbent", "vs_model" or "baseline_model" is refused
+- `target_effect_c`: a JSON number, cents per contract, > 0 and <= 5.0, and <= 100 - p_max -
+  fee/size - slippage_c, where p_max is the top of `calibration.price_band` and fee is
+  kalshi_fee_cents(p_max, size)
+- `calibration` (required): {"price_band": [lo, hi] integer cents with 1 <= lo <= hi <= 99,
+  "rho", "trades_per_cluster"}
+- `detectable_effect`: a non-empty list of rows, each carrying ALL of {"n_clusters"
+  (integer), "sd_c" (a number > 0), "alpha" (a number strictly between 0 and 1),
+  "n_for_target" (integer), "date_reached" (YYYY-MM-DD), "decidable" (true or false)}; at
+  least one row with "decidable": true, and every decidable row has n_clusters >= 50 and
+  n_for_target >= 50
 - `mechanism`, `counterparty`, `why_not_arbitraged`, `second_cell_prediction`, `falsifier`
   and the optional `rationale`: prose. Every number in these fields needs a P### or T###
-  cite from this domain's cards in the SAME sentence; an uncited number voids the spec.
+  cite from this domain's cards in the SAME sentence; an uncited number voids the spec. A
+  sentence ends at ".", ";", "!" or "?" followed by a space, or at a line break, so a cite
+  before a ";" does not cover the clause after it. A cite that does not exist in this
+  domain's cards refuses the spec too.
   A spelled-out number ("seven", "forty", "hundred", "percent") is a number too, and so is
-  a number inside a word such as "high-70s". The same rule applies to every prose string
-  inside the structured objects (a "description", a "note", a `tail_bound` text, an
-  `inspired_by_data_seen` "what"); only the expression keys (filter, logic, offset,
-  anchor, rule_ref, fee, names, dates) are exempt.
-- `numbers`: list of {"value", "cite"} for every number the spec relies on; every cite is a
-  P### or T### id string that exists in this domain's cards
+  a number inside a word such as "high-70s".
+  In prose fields, do not write counts as words ("two", "three", "either of two cases");
+  rephrase without the number, or cite it.
+  The same rule applies to every prose string inside the structured objects (a
+  "description", a "note", a `tail_bound` text, a `trade_rule` "legs" text, an
+  `inspired_by_data_seen` "what") and to every KEY of a structured object. A JSON number
+  value (not a string) inside a structured object is exempt: write parameters as numbers.
+  Exempt string values, by key: inside `population`, `decision_time`, `signal`,
+  `trade_rule`, `unit` and `bar`: view, filter, anchor, offset, fill_at, kind, rule_ref,
+  rule_digest, logic, fee, side, price, exit, stat, cluster, zero_trade_cluster, name, test,
+  start, end, date_reached, generator, parents; inside `detectable_effect`: date_reached;
+  inside `provenance`: generator, parents, start, end; nothing inside `calibration` or
+  `tail_bound`.
+- `numbers`: list of {"value", "cite"} for every number the spec relies on; every cite is
+  ONE P### or T### id string that exists in this domain's cards
 - `kill_query`: ONE SELECT (or WITH ... SELECT) over the TRAIN sandbox, run in SQLite. It
   must read at least one sandbox table: weather has `wx_quotes` and `wx_verdicts`; nfl has
-  `nfl_games`, `nfl_snapshots` and `nfl_results` (only your domain's tables exist). Its
+  `nfl_games`, `nfl_snapshots` and `nfl_results` (only your domain's tables exist). The
+  input's SANDBOX SCHEMA block lists every column of each table; name no other column. Its
   result is exactly one row with an integer column `killed`: 1 = the TRAIN data falsifies
   the spec, 0 = it does not (e.g. `SELECT CASE WHEN ... THEN 1 ELSE 0 END AS killed, COUNT(DISTINCT ...) AS n_units FROM
   wx_quotes WHERE ...`); any other shape is refused. No `;` chaining, no comments, no
-  PRAGMA/ATTACH or any write, no table-valued function.
+  PRAGMA/ATTACH or any write, no table-valued function. Exactly what is refused: a `;`
+  anywhere but at the very end; the character pairs `--` and `/*` anywhere, string
+  literals included; the words PRAGMA, ATTACH, DETACH, INSERT, UPDATE, DELETE, CREATE,
+  DROP, ALTER, VACUUM, REINDEX, ANALYZE, TRUNCATE, GRANT, COPY and REPLACE INTO anywhere
+  (any case, string literals included); a FROM/JOIN source that is a function call, a
+  quoted string, or a [bracketed] or `backticked` name; a source that is neither a sandbox
+  table nor a CTE named in the query's LEADING `WITH`; WITH RECURSIVE (the sandbox denies
+  it); a query running longer than 30 seconds.
 - `provenance`: {"generator", "parents", "inspired_by_data_seen": a list of
   {"start": "YYYY-MM-DD", "end": "YYYY-MM-DD", "what"} date ranges you have seen (never bare
-  strings; start on or after 2020-01-01, end no later than the data card's train_end)}
+  strings; start <= end, start on or after 2020-01-01,
+  end no later than the data card's train_end)}.
+  `inspired_by_data_seen` lives ONLY inside `provenance`; as a top-level field it is
+  refused as unknown.
 - `tail_bound`: optional object
 - `kill_query` result, `n_units` (required): the same one row also carries an integer
   column `n_units`, the number of distinct `unit.cluster` values among the rows the
