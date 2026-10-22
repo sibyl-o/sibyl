@@ -91,13 +91,6 @@ from sibyl.civil import Basis, civil_day
 from sibyl.learning.alpha_event_ledger import kalshi_fee_cents
 from sibyl.research import hunt_nfl_props as _nfl_props
 from sibyl.research import weather_paired_gate as _wpg
-from sibyl.research.hunt_spec import (
-    max_net_margin_c,
-    quote_max_age_ok,
-    rho_ok,
-    spec_mapping_ok,
-    trades_per_cluster_ok,
-)
 from sibyl.research.verdicts import HUNT_SUBJECT_KIND, insert_verdict_on, subject_fingerprint
 
 SPEC_VERSION = "hunt-spec-1"
@@ -823,9 +816,42 @@ def spec_digest(spec: Mapping[str, Any], card: Mapping[str, Any], rule: Rule) ->
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
-def _real(x: Any) -> TypeGuard[float]:
+# ── shared spec predicates (audit #12): hunt_spec.spec_problems imports these ──────
+# The import direction is hunt_spec -> hunt, never the reverse (PLAN §20): the harness is
+# the authority, and the generator-stage validator calls the SAME predicates freeze does.
+
+
+def real_number(x: Any) -> TypeGuard[float]:
     """A finite int or float, never a bool."""
     return isinstance(x, int | float) and not isinstance(x, bool) and math.isfinite(x)
+
+
+_real = real_number
+
+
+def rho_ok(rho: Any) -> bool:
+    """``calibration.rho``: a finite number in [0, 1] (ADR-032 A23)."""
+    return real_number(rho) and 0.0 <= rho <= 1.0
+
+
+def trades_per_cluster_ok(tpc: Any) -> bool:
+    """``calibration.trades_per_cluster``: an int >= 1, never a bool or a float."""
+    return type(tpc) is int and tpc >= 1
+
+
+def quote_max_age_ok(age: Any) -> bool:
+    """``decision_time.quote_max_age_s``: a finite number > 0."""
+    return real_number(age) and age > 0
+
+
+def spec_mapping_ok(value: Any) -> bool:
+    """A spec field the harness reads as a mapping: empty/absent, or a mapping."""
+    return not value or isinstance(value, Mapping)
+
+
+def max_net_margin_c(hi: int, size: int, slip: int) -> float:
+    """The harness's float feasibility margin, ``100 - hi - fee(hi)/size - slippage``."""
+    return 100 - hi - kalshi_fee_cents(hi, size) / size - slip
 
 
 def _calibration_problems(spec: Mapping[str, Any]) -> list[str]:

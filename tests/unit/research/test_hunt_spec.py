@@ -8,12 +8,15 @@ hunt_packets.
 
 from __future__ import annotations
 
+import ast
 import copy
 import hashlib
 import importlib.util
 import inspect
 import json
 import os
+import subprocess
+import sys
 from collections.abc import Mapping
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -1394,9 +1397,66 @@ def test_audit12_float_margin_boundary_from_both_sides() -> None:
 def test_audit12_the_shared_predicates_are_freezes_own() -> None:
     # One predicate per check, called by both sides, so the two cannot drift.
     hunt = _harness()
-    for name in ("rho_ok", "trades_per_cluster_ok", "quote_max_age_ok", "spec_mapping_ok",
-                 "max_net_margin_c"):  # fmt: skip
+    for name in ("real_number", "rho_ok", "trades_per_cluster_ok", "quote_max_age_ok",
+                 "spec_mapping_ok", "max_net_margin_c"):  # fmt: skip
         assert getattr(hunt, name) is getattr(hs, name), name
+
+
+# The import direction is hunt_spec -> hunt, never the reverse: the harness is the
+# authority (PLAN §20) and hunt_spec re-exports from it.
+_SRC = Path(hs.__file__).resolve().parents[2]
+
+
+def _fresh_python(code: str) -> subprocess.CompletedProcess[str]:
+    """``code`` in a fresh interpreter on THIS tree's src (this process's sys.modules is
+    polluted by every test that already imported both modules)."""
+    env = {**os.environ, "PYTHONPATH": str(_SRC)}
+    return subprocess.run(
+        [sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=120
+    )
+
+
+def test_audit12_hunt_source_never_imports_hunt_spec() -> None:
+    hunt = _harness()
+    tree = ast.parse(Path(hunt.__file__).read_text(encoding="utf-8"))
+    bad: list[int] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            bad += [node.lineno for a in node.names if "hunt_spec" in a.name]
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            if "hunt_spec" in mod or any(a.name == "hunt_spec" for a in node.names):
+                bad.append(node.lineno)
+    assert bad == [], f"hunt.py imports hunt_spec at line(s) {bad}"
+
+
+def test_audit12_importing_hunt_does_not_load_hunt_spec() -> None:
+    _harness()
+    code = (
+        "import sys, sibyl.research.hunt as h\n"
+        f"assert h.__file__.startswith({str(_SRC)!r}), h.__file__\n"
+        "print('sibyl.research.hunt_spec' in sys.modules)\n"
+    )
+    proc = _fresh_python(code)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == "False", "importing hunt loaded hunt_spec"
+
+
+@pytest.mark.parametrize(
+    "order",
+    [("hunt_spec", "hunt"), ("hunt", "hunt_spec")],
+    ids=["hunt_spec first", "hunt first"],
+)
+def test_audit12_no_circular_import_either_order(order: tuple[str, str]) -> None:
+    _harness()
+    first, second = order
+    code = (
+        f"import sibyl.research.{first}\nimport sibyl.research.{second}\n"
+        "import sibyl.research.hunt as h, sibyl.research.hunt_spec as s\n"
+        "assert s.rho_ok is h.rho_ok\n"
+    )
+    proc = _fresh_python(code)
+    assert proc.returncode == 0, proc.stderr
 
 
 def test_e2_pin_corpus_mapping_covers_our_fixture() -> None:

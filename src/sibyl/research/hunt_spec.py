@@ -103,7 +103,17 @@ from typing import Any, Protocol, TypeGuard, runtime_checkable
 
 from sibyl.civil import Basis, civil_day
 from sibyl.learning.alpha_event_ledger import kalshi_fee_cents
-from sibyl.research.hunt import decision_time_problems
+from sibyl.research.hunt import (
+    decision_time_problems,
+    max_net_margin_c,
+    quote_max_age_ok,
+    rho_ok,
+    spec_mapping_ok,
+    trades_per_cluster_ok,
+)
+from sibyl.research.hunt import (
+    real_number as real_number,  # re-exported: the predicates' own primitive
+)
 from sibyl.research.verdicts import HUNT_SUBJECT_KIND, subject_fingerprint
 
 # ── constants shared with the PR1 harness (pinned equal by test) ──────────────
@@ -508,36 +518,8 @@ def _trade_rule(spec: Mapping[str, Any]) -> tuple[int | None, int | None, list[s
 
 
 # ── freeze parity (audit #12): predicates hunt.freeze_problems calls too ──────
-
-
-def real_number(x: Any) -> TypeGuard[float]:
-    """A finite int or float, never a bool (the harness's ``_real``)."""
-    return isinstance(x, int | float) and not isinstance(x, bool) and math.isfinite(x)
-
-
-def rho_ok(rho: Any) -> bool:
-    """``calibration.rho``: a finite number in [0, 1] (ADR-032 A23)."""
-    return real_number(rho) and 0.0 <= rho <= 1.0
-
-
-def trades_per_cluster_ok(tpc: Any) -> bool:
-    """``calibration.trades_per_cluster``: an int >= 1, never a bool or a float."""
-    return type(tpc) is int and tpc >= 1
-
-
-def quote_max_age_ok(age: Any) -> bool:
-    """``decision_time.quote_max_age_s``: a finite number > 0."""
-    return real_number(age) and age > 0
-
-
-def spec_mapping_ok(value: Any) -> bool:
-    """A spec field the harness reads as a mapping: empty/absent, or a mapping."""
-    return not value or isinstance(value, Mapping)
-
-
-def max_net_margin_c(hi: int, size: int, slip: int) -> float:
-    """The harness's float feasibility margin, ``100 - hi - fee(hi)/size - slippage``."""
-    return 100 - hi - kalshi_fee_cents(hi, size) / size - slip
+# real_number, rho_ok, trades_per_cluster_ok, quote_max_age_ok, spec_mapping_ok and
+# max_net_margin_c are hunt's own (imported above): the direction is hunt_spec -> hunt.
 
 
 def _simulation_input_problems(spec: Mapping[str, Any]) -> list[str]:
