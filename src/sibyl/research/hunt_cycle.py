@@ -1736,11 +1736,11 @@ def _report(
             f"Adjudication: not run (PANEL_QUORUM_FAILED: parseable legs "
             f"{adj['parseable_legs']} of {len(adj['legs'])})"
         )
-        lines.append("Batch check (>= 1 REFUTED): FAIL")
+        lines.append("Batch check (>= 1 REFUTED; informational, does not block): FAIL")
     else:
         lines.append(f"Adjudication: {adj['summary_line']}")
         check = "PASS" if adj["batch_check_passed"] else "FAIL"
-        lines.append(f"Batch check (>= 1 REFUTED): {check}")
+        lines.append(f"Batch check (>= 1 REFUTED; informational, does not block): {check}")
         for oid, r in adj["rulings"].items():
             down = ""
             if r["downgraded"]:
