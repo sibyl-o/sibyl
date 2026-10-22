@@ -649,7 +649,7 @@ def test_cycle_end_to_end_stages_and_report(tmp_path: Path) -> None:
         assert r["mechanism"] == s["mechanism"] and r["domain"] == "weather"
     # the report: the survivor, every stage as X of N, the adjudication line
     assert "Adjudication: 2 confirmed, 1 refuted, 1 other of 4" in report
-    assert "Batch check (>= 1 REFUTED): PASS" in report
+    assert "Batch check (>= 1 REFUTED; informational, does not block): PASS" in report
     assert "Generated: 5 specs" in report
     assert "Refused at validation: 2 of 5" in report
     assert "Killed by their own kill query: 1 of 3" in report
@@ -1096,7 +1096,7 @@ def test_cycle_a_mechanism_warning_does_not_refuse_and_no_refuted_fails_the_batc
     report = (res.run_dir / "report.md").read_text()
     assert "Adjudication: not run (PANEL_QUORUM_FAILED: parseable legs 0 of 7)" in report
     assert "panel outage, not a verdict" in report
-    assert "Batch check (>= 1 REFUTED): FAIL" in report
+    assert "Batch check (>= 1 REFUTED; informational, does not block): FAIL" in report
     assert res.summary["batch_check_passed"] is False
 
 
@@ -1871,3 +1871,14 @@ def test_r1_a11_objections_and_queries_are_capped_and_the_overflow_recorded(
     ]  # fmt: skip
     assert len(queries) == 4
     assert all(o["query_id"] is None for o in out if o["status"].startswith("OVER_"))
+
+
+def test_adjudicator_prompt_calls_the_batch_check_informational() -> None:
+    """PLAN §20 #14: the batch check is reported, never a gate, and the prompt says so."""
+    text = (Path(hc.__file__).parent / "hunt_prompts" / "adjudicator.md").read_text()
+    assert "fails the batch check" not in text
+    flat = " ".join(text.split())
+    assert (
+        "The batch check (at least one REFUTED objection) is informational: it is reported and does not block."
+        in flat
+    )
