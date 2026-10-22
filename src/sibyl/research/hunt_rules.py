@@ -49,6 +49,15 @@ from sibyl.research.hunt import SIDES, DecisionRow, Rule, Snapshot, SpecRefused
 
 #: The module a catalog ``rule_ref`` names: ``f"{MODULE}:{name}"``.
 MODULE = "sibyl.research.hunt_rules"
+#: The spec-problem code every binding refusal starts with (``"RULE_REF:<reason>"``), the
+#: code ``hunt_spec`` V7 uses for ``signal.rule_ref``. A refusal while a bound rule RUNS
+#: (a decision without its ``close_ts``) is a run refusal, not a spec problem: no code.
+PROBLEM_CODE = "RULE_REF"
+
+
+def _refuse(reason: str) -> SpecRefused:
+    return SpecRefused(f"{PROBLEM_CODE}:{reason}")
+
 
 _SIDE = {"type": "enum", "values": list(SIDES), "doc": "the side bought: YES or NO"}
 _ASK_LO = {
@@ -212,7 +221,7 @@ def lookup(name: str) -> dict[str, Any]:
     for entry in catalog():
         if entry["name"] == name:
             return entry
-    raise SpecRefused(f"rule {name!r} is not in the hunt_rules catalog {sorted(_ENTRIES)}")
+    raise _refuse(f"rule {name!r} is not in the hunt_rules catalog {sorted(_ENTRIES)}")
 
 
 def _param_problem(key: str, value: Any, schema: Mapping[str, Any]) -> str | None:
@@ -239,21 +248,21 @@ def rule_for(spec: Mapping[str, Any]) -> Rule:
     ``trade_rule.size``. Pure and deterministic; every problem refuses
     (:class:`~sibyl.research.hunt.SpecRefused`, all problems in one reason)."""
     if not isinstance(spec, Mapping):
-        raise SpecRefused("hunt_rules: spec is not a mapping")
+        raise _refuse("hunt_rules: spec is not a mapping")
     signal = spec.get("signal")
     if not isinstance(signal, Mapping):
-        raise SpecRefused("hunt_rules: signal is not a mapping")
+        raise _refuse("hunt_rules: signal is not a mapping")
     ref = signal.get("rule_ref")
     prefix = f"{MODULE}:"
     if not (isinstance(ref, str) and ref.startswith(prefix)):
-        raise SpecRefused(f"signal.rule_ref {ref!r} is not {MODULE}:<name>")
+        raise _refuse(f"signal.rule_ref {ref!r} is not {MODULE}:<name>")
     name = ref[len(prefix) :]
     if name not in _ENTRIES:
         lookup(name)  # raises: not in the catalog
     _doc, schema, check, factory = _ENTRIES[name]
     params = signal.get("params")
     if not isinstance(params, Mapping):
-        raise SpecRefused(f"{name}: signal.params is not a mapping ({params!r})")
+        raise _refuse(f"{name}: signal.params is not a mapping ({params!r})")
     problems: list[str] = []
     missing = sorted(set(schema) - set(params))
     extra = sorted(str(k) for k in set(params) - set(schema))
@@ -272,7 +281,7 @@ def rule_for(spec: Mapping[str, Any]) -> Rule:
     if not problems:
         problems = check(params)
     if problems:
-        raise SpecRefused(f"{name}: " + "; ".join(problems))
+        raise _refuse(f"{name}: " + "; ".join(problems))
     bound: dict[str, Any] = {
         k: float(params[k]) if schema[k]["type"] == "number" else params[k] for k in schema
     }

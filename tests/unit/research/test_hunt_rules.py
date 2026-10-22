@@ -80,8 +80,10 @@ def test_module_constant_is_this_module() -> None:
 
 
 def _refused(spec: Any, needle: str) -> None:
+    """Every binding refusal is a spec problem under hunt_spec's V7 code, RULE_REF."""
     with pytest.raises(hunt.SpecRefused) as exc:
         hunt_rules.rule_for(spec)
+    assert exc.value.reason.startswith("RULE_REF:"), exc.value.reason
     assert needle in exc.value.reason, exc.value.reason
 
 
@@ -91,7 +93,9 @@ def test_unknown_name_is_refused() -> None:
 
 def test_lookup_refuses_unknown_names() -> None:
     assert hunt_rules.lookup("band_ttc_side")["name"] == "band_ttc_side"
-    with pytest.raises(hunt.SpecRefused, match="not in the hunt_rules catalog"):
+    with pytest.raises(
+        hunt.SpecRefused, match="^RULE_REF:rule 'rule_for' is not in the hunt_rules catalog"
+    ):
         hunt_rules.lookup("rule_for")
     with pytest.raises(hunt.SpecRefused, match="not in the hunt_rules catalog"):
         hunt_rules.lookup("")
@@ -254,6 +258,7 @@ def test_missing_or_bad_close_refuses_the_run(features: dict[str, Any], needle: 
     with pytest.raises(hunt.SpecRefused) as exc:
         rule([_row(features=features)])
     assert needle in exc.value.reason
+    assert not exc.value.reason.startswith("RULE_REF")  # a run refusal, not a spec problem
 
 
 def test_close_is_not_read_when_the_price_is_out_of_band() -> None:
