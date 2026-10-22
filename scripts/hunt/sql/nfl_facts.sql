@@ -2,19 +2,26 @@
 -- Adapted from the PR3 scouting card (cards/nfl_facts.sql, 3 identical-sha runs, 70-74 s;
 -- the builder gives this query statement_timeout 300 s).
 -- psql variables: :'train_end' last ET kickoff date in TRAIN (inclusive); :'as_of' ingestion
---   cutoff (snapshot captured_at, results settled_at).
+--   cutoff (snapshot captured_at, results settled_at); :'window_h' the sandbox export's
+--   pre-kickoff window in hours (the builder's --nfl-window-hours).
 -- Quotes: nfl_prop_ladder_snapshots source='live' (hourly; captured_at = hour label,
 --   observed_at = the real fetch). The candlestick backfill is excluded (no size).
 -- Cluster: game_key joined to games (season 2026, REG) by ET kickoff date + away||home
 --   (LA->LAR, JAX->JAC).
--- ttc = hours from observed_at (never captured_at) to kickoff (negative = in-game).
+-- ttc = hours from observed_at (never captured_at) to kickoff (negative = in-game). Buckets
+--   are (lo, hi] hours, the sandbox export's own half-open cut (nfl_export_snapshots.sql:
+--   observed_at < kickoff AND observed_at >= kickoff - window_h): a quote AT kickoff
+--   (ttc_h = 0) is in-game 'a:<0h', one at exactly kickoff - 24h is in 'd:6-24h'.
+-- ttc='*ALL' roll-ups aggregate ONLY in_window quotes (that same predicate, verbatim), so no
+--   roll-up mixes in quotes the sandbox does not export (audit #9 ruling a). The per-bucket
+--   rows still cover every quote; the builder drops the uncovered buckets and counts them.
 -- Legs: YES buys at yes_ask (size yes_ask_size); NO buys at 100-yes_bid (size yes_bid_size);
 --   a leg needs displayed size >= 1.
 -- lag_*: capture lag observed_at - captured_at (venue last-update time is not stored).
 -- Results: filtered on settled_at, NOT fetched_at (the upsert rewrites fetched_at).
 -- TRAIN predicate on results (ADR-032 §2): a result is read only for a ticker of a TRAIN game
 --   (tt: live snapshots of games with ET kickoff date <= :'train_end'), the nfl_inputs.sql rule.
-WITH p AS (SELECT DATE :'train_end' AS train_end, TIMESTAMPTZ :'as_of' AS as_of),
+WITH p AS (SELECT DATE :'train_end' AS train_end, TIMESTAMPTZ :'as_of' AS as_of, (:'window_h')::int AS wh),
 g AS (
   SELECT game_id, kickoff, (kickoff AT TIME ZONE 'America/New_York')::date kd,
          upper(to_char(kickoff AT TIME ZONE 'America/New_York','YYYY-MONDD'))||'-'||
@@ -27,7 +34,8 @@ r AS (SELECT ticker, result FROM nfl_prop_market_results, p WHERE settled_at < p
         AND ticker IN (SELECT ticker FROM tt)),
 s AS (
   SELECT s.ticker, s.series, s.game_key, s.observed_at, s.captured_at, s.yes_bid, s.yes_ask, s.yes_bid_size, s.yes_ask_size,
-         g.kickoff, g.kd, r.result
+         g.kickoff, g.kd, r.result,
+         (s.observed_at < g.kickoff AND s.observed_at >= g.kickoff - make_interval(hours => p.wh)) AS in_window
   FROM nfl_prop_ladder_snapshots s JOIN g USING (game_key) CROSS JOIN p
   LEFT JOIN r USING (ticker)
   WHERE s.source='live' AND s.captured_at < p.as_of),
@@ -44,11 +52,15 @@ b AS (
     CASE WHEN px BETWEEN 1 AND 5 THEN '01-05' WHEN px BETWEEN 6 AND 10 THEN '06-10' WHEN px BETWEEN 11 AND 20 THEN '11-20'
          WHEN px BETWEEN 21 AND 40 THEN '21-40' WHEN px BETWEEN 41 AND 60 THEN '41-60' WHEN px BETWEEN 61 AND 80 THEN '61-80'
          WHEN px BETWEEN 81 AND 89 THEN '81-89' WHEN px BETWEEN 90 AND 95 THEN '90-95' WHEN px BETWEEN 96 AND 99 THEN '96-99' END band,
-    CASE WHEN ttc_h < 0 THEN 'a:<0h' WHEN ttc_h < 1 THEN 'b:0-1h' WHEN ttc_h < 6 THEN 'c:1-6h'
-         WHEN ttc_h < 24 THEN 'd:6-24h' WHEN ttc_h < 72 THEN 'e:24-72h' ELSE 'f:>=72h' END ttc,
+    CASE WHEN ttc_h <= 0 THEN 'a:<0h' WHEN ttc_h <= 1 THEN 'b:0-1h' WHEN ttc_h <= 6 THEN 'c:1-6h'
+         WHEN ttc_h <= 24 THEN 'd:6-24h' WHEN ttc_h <= 72 THEN 'e:24-72h' ELSE 'f:>=72h' END ttc,
     (7*px*(100-px) + 9999)/10000 fee1, (70*px*(100-px) + 9999)/10000 fee10_total
-  FROM leg WHERE px BETWEEN 1 AND 99 AND sz >= 1)
-SELECT coalesce(series,'*ALL') AS series, side, band, coalesce(ttc,'*ALL') AS ttc,
+  FROM leg WHERE px BETWEEN 1 AND 99 AND sz >= 1),
+-- every quote once under its own bucket, and once more under '*ALL' only when in_window
+k AS (SELECT b.*, ttc AS ttc_k FROM b
+      UNION ALL
+      SELECT b.*, '*ALL' AS ttc_k FROM b WHERE in_window)
+SELECT coalesce(series,'*ALL') AS series, side, band, ttc_k AS ttc,
   count(*) AS n_quotes, count(DISTINCT ticker) AS n_tickers, count(DISTINCT game_key) AS n_clusters,
   count(spread) AS n_two_sided,
   percentile_disc(0.1) WITHIN GROUP (ORDER BY spread) AS sp_p10,
@@ -66,6 +78,6 @@ SELECT coalesce(series,'*ALL') AS series, side, band, coalesce(ttc,'*ALL') AS tt
   round(avg(CASE WHEN result IN ('yes','no') THEN ((result='yes') = (side='YES'))::int END)::numeric,4) AS side_win_rate_q,
   round(avg(CASE WHEN result IN ('yes','no') THEN px END)::numeric,2) AS mean_px_settled,
   to_char(max(kd),'YYYY-MM-DD') AS max_cluster_date
-FROM b
-GROUP BY GROUPING SETS ((series, side, band, ttc), (series, side, band), (side, band, ttc), (side, band))
-ORDER BY coalesce(series,'*ALL') COLLATE "C", side COLLATE "C", band COLLATE "C", coalesce(ttc,'*ALL') COLLATE "C"
+FROM k
+GROUP BY GROUPING SETS ((series, side, band, ttc_k), (side, band, ttc_k))
+ORDER BY coalesce(series,'*ALL') COLLATE "C", side COLLATE "C", band COLLATE "C", ttc_k COLLATE "C"

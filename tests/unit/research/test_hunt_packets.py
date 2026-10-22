@@ -598,15 +598,62 @@ def test_nfl_data_card_declares_its_export_window() -> None:
 
 # 1: holdout leak — a scan of every emitted card row's cluster date
 # audit #9: the NFL card carries only facts the sandbox or the harness can see
-def test_nfl_ttc_buckets_are_the_fact_querys_case() -> None:
-    body = (_SQL_DIR / "nfl_facts.sql").read_text(encoding="utf-8")
-    case = re.search(r"CASE WHEN ttc_h < 0 THEN.*?END ttc", body, re.S)
+def _nfl_facts_sql() -> str:
+    return (_SQL_DIR / "nfl_facts.sql").read_text(encoding="utf-8")
+
+
+def _nfl_ttc_case() -> tuple[str, list[tuple[float, str]], str]:
+    """nfl_facts.sql's ttc CASE as (comparator, [(bound, label)], else_label)."""
+    case = re.search(r"CASE WHEN ttc_h <=? 0 THEN.*?END ttc", _nfl_facts_sql(), re.S)
     assert case is not None
-    pairs = re.findall(r"WHEN ttc_h < (\d+) THEN '([^']+)'", case.group(0))
+    arms = re.findall(r"WHEN ttc_h (<=?) (\d+) THEN '([^']+)'", case.group(0))
+    (ops,) = {op for op, _, _ in arms}  # one comparator for every arm
     (last,) = re.findall(r"ELSE '([^']+)'", case.group(0))
-    bounds = [float("-inf"), *(float(h) for h, _ in pairs), float("inf")]
-    want = {lab: (bounds[i], bounds[i + 1]) for i, lab in enumerate([*(x for _, x in pairs), last])}
+    return ops, [(float(h), lab) for _, h, lab in arms], last
+
+
+def _sql_ttc_bucket(ttc_h: float) -> str:
+    """Evaluate nfl_facts.sql's ttc CASE (parsed from the committed SQL) at one ttc_h."""
+    op, arms, last = _nfl_ttc_case()
+    for bound, lab in arms:
+        if (ttc_h <= bound) if op == "<=" else (ttc_h < bound):
+            return lab
+    return last
+
+
+def test_nfl_ttc_buckets_are_the_fact_querys_case() -> None:
+    op, arms, last = _nfl_ttc_case()
+    assert op == "<="  # (lo, hi]: the sandbox's observed_at < kickoff, >= kickoff - window
+    bounds = [float("-inf"), *(b for b, _ in arms), float("inf")]
+    labels = [*(lab for _, lab in arms), last]
+    want = {lab: (bounds[i], bounds[i + 1]) for i, lab in enumerate(labels)}
     assert want == hp.NFL_TTC_BUCKETS_H
+
+
+# ruling (b): the buckets are the sandbox's half-open (0, window] in ttc hours
+def test_nfl_quote_exactly_at_kickoff_is_dropped() -> None:
+    bucket = _sql_ttc_bucket(0.0)  # observed_at == kickoff: outside observed_at < kickoff
+    kept, excl = hp.nfl_split_facts([_nfl_row(ttc=bucket)], export_window_h=24)
+    assert (bucket, kept) == ("a:<0h", [])
+    assert excl["a:<0h"] == "1 of 1"
+
+
+def test_nfl_quote_exactly_at_the_window_start_is_kept() -> None:
+    bucket = _sql_ttc_bucket(24.0)  # observed_at == kickoff - 24h: inside >= kickoff - 24h
+    kept, _ = hp.nfl_split_facts([_nfl_row(ttc=bucket)], export_window_h=24)
+    assert bucket == "d:6-24h" and [r["ttc"] for r in kept] == ["d:6-24h"]
+
+
+# ruling (a): a ttc=*ALL roll-up aggregates only the quotes the sandbox exports
+def test_nfl_rolled_up_facts_aggregate_only_the_exported_window() -> None:
+    export = (_SQL_DIR / "nfl_export_snapshots.sql").read_text(encoding="utf-8")
+    pred = "s.observed_at < g.kickoff AND s.observed_at >= g.kickoff - make_interval(hours => p.wh)"
+    assert pred in export  # the sandbox's own predicate, verbatim
+    body = _nfl_facts_sql()
+    assert pred in body and "(:'window_h')::int AS wh" in body
+    assert f"({pred}) AS in_window" in body
+    assert "SELECT b.*, '*ALL' AS ttc_k FROM b WHERE in_window" in body
+    assert "GROUPING SETS ((series, side, band, ttc_k), (side, band, ttc_k))" in body
 
 
 def test_nfl_split_keeps_covered_and_rolled_up_rows_and_counts_the_rest() -> None:

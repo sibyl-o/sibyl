@@ -118,8 +118,10 @@ SUPPRESSED = "[n<10]"
 MAX_QUOTE_AGE_S: int = QUOTE_MAX_AGE_S_DEFAULT
 #: Bounds of a declared NFL export window, hours.
 EXPORT_WINDOW_H_RANGE = (1, 24 * 14)
-#: ``nfl_facts.sql``'s ttc buckets as half-open ``[lo, hi)`` hours to kickoff (``a:<0h`` is
-#: in-game). Pinned to the query's CASE by a test, so a new or moved bucket fails a test.
+#: ``nfl_facts.sql``'s ttc buckets as half-open ``(lo, hi]`` hours to kickoff, the sandbox
+#: export's own cut (``observed_at < kickoff AND observed_at >= kickoff - window``): a quote
+#: AT kickoff is in-game ``a:<0h``, one at exactly kickoff - 24h is in ``d:6-24h``. Pinned to
+#: the query's CASE (comparator included) by a test, so a new or moved bucket fails a test.
 NFL_TTC_BUCKETS_H: dict[str, tuple[float, float]] = {
     "a:<0h": (float("-inf"), 0.0),
     "b:0-1h": (0.0, 1.0),
@@ -597,9 +599,11 @@ def _nfl_ttc_covered(ttc: str, export_window_h: int) -> bool:
     The sandbox's ``nfl_snapshots`` holds quotes observed in ``[kickoff - export_window_h,
     kickoff)`` (``nfl_export_snapshots.sql``); the harness view (``hunt_nfl_props``) decides
     in ``(kickoff - ANCHOR_MAX_AGE_HOURS, kickoff - ANCHOR_HOURS]`` and fills before
-    kickoff. Both start at kickoff, so their union is ``[0, max(export_window_h,
-    ANCHOR_MAX_AGE_HOURS)]`` hours. A bucket the window cuts through is not covered: part of
-    its quotes are invisible to both. ``*ALL`` (a rolled-up dim) is kept."""
+    kickoff. Both end before kickoff, so their union is ``(0, max(export_window_h,
+    ANCHOR_MAX_AGE_HOURS)]`` hours to kickoff, and a ``(lo, hi]`` bucket is inside it iff
+    ``lo >= 0 and hi <= max(...)``. A bucket the window cuts through is not covered: part
+    of its quotes are invisible to both. ``*ALL`` (a rolled-up dim) is kept: nfl_facts.sql
+    rolls it up over the export window's quotes only (``in_window``)."""
     if ttc == "*ALL":
         return True
     if ttc not in NFL_TTC_BUCKETS_H:
@@ -651,8 +655,12 @@ def _nfl_exclusion_note(export_window_h: int) -> str:
         f"The sandbox's nfl_snapshots holds only the last export_window_h={export_window_h} h "
         f"before kickoff, and the harness decides at T-{ANCHOR_HOURS:g}h and fills before "
         "kickoff, so no kill query or harness run can see those quotes. fact_exclusions "
-        "counts each dropped bucket as X of N fact rows. ttc=*ALL rows still roll up every "
-        "bucket, the dropped ones included."
+        "counts each dropped bucket as X of N fact rows. ttc=*ALL rows roll up only the "
+        f"quotes the sandbox exports (observed_at in [kickoff - {export_window_h} h, kickoff), "
+        "nfl_facts.sql's in_window), never a quote outside that window. Measured on the "
+        "audit packet (train_end 2026-10-25, as_of 2026-10-26T00:00Z, 24 h window): this "
+        "cut the *ALL facts from 123 to 116 rows (7 series cells have no in-window quote) and the "
+        "series=*ALL roll-up from 5304288 quotes to 1221283, exactly buckets b+c+d."
     )
 
 
