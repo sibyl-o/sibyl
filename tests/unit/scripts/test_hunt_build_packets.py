@@ -715,6 +715,31 @@ def test_the_window_query_reads_hunt_charge_rows_of_the_domain() -> None:
     assert "bar" in body and "'window'" in body
 
 
+def test_the_window_query_reads_opened_windows_not_only_charged_ones() -> None:
+    """Audit #11: an operator-opened window (``hunt.open_window``) forbids TRAIN before any
+    charge exists, so the ledger read takes the window_open record and its
+    ``reason_detail.holdout`` range. The real SQL is driven on PG in
+    tests/integration/research/test_hunt_windows_sql_pg.py."""
+    from sibyl.research import hunt
+
+    body = bp.load_sql("hunt_windows.sql")
+    assert f"'{hunt.STAGE_WINDOW}'" in body and f"'{hunt.STAGE_CHARGE}'" in body
+    assert "reason_detail->'holdout'->>'start'" in body
+    assert "reason_detail->'holdout'->>'end'" in body
+    assert "no window-open stage" not in (bp.SQL_DIR / "hunt_windows.sql").read_text()
+
+
+def test_an_opened_uncharged_window_refuses_train_end(tmp_path: Path) -> None:
+    data = _canned("weather")
+    data["hunt_windows.sql"] = [
+        {"window_id": "wx-w2", "stage": "window_open", "start": "2026-10-10", "end": "2026-10-30"}
+    ]
+    fake = FakeRunner(data)
+    assert bp.main(_argv(tmp_path), runner=fake) == 2
+    assert [c["name"] for c in fake.calls] == ["hunt_windows.sql"]
+    assert not (tmp_path / "2026-W43").exists()
+
+
 # 7b: the NFL export window is a declared card field
 @pytest.mark.parametrize("hours", [None, "48"])
 def test_nfl_export_window_is_declared_on_the_data_card(tmp_path: Path, hours: str | None) -> None:
