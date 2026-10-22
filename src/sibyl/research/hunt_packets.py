@@ -13,11 +13,15 @@ Packet layout: ``<out>/<week>/<domain>/``
     ``max_quote_age_s`` (:data:`MAX_QUOTE_AGE_S`) and ``quote_exclusions{late, stale}``
     (each ``"X of N"`` from the ``*ALL`` coverage row, ``"NA"`` without one).
     ``export_window_h`` is the NFL sandbox export's pre-kickoff window in hours (null for
-    weather). ``inputs`` carries ``max_cluster_date`` like every other dated row. Each fact
-    is ``{id: "P###", pid, domain, week, text, values{}, query}``. ``values`` holds the
-    cell dims (series, side, band, ttc; ``*ALL`` marks a rolled-up dim) and every measured
-    column; a NULL is ``"NA"``. Outcome-revealing (class O) columns are ``"[n<10]"``
-    unless the cell's ``n_clusters`` is an int >= 10 (a NULL or float count suppresses).
+    weather). An NFL card also carries ``fact_exclusions{<ttc bucket>: "X of N"}``: the
+    fact rows dropped because their ttc bucket lies outside the hours the sandbox exports
+    or the harness reads (:func:`nfl_split_facts`; N = fact rows before the drop, ``"NA"``
+    when the counts were not passed). ``inputs`` carries ``max_cluster_date`` like every
+    other dated row. Each fact is ``{id: "P###", pid, domain, week, text, values{},
+    query}``. ``values`` holds the cell dims (series, side, band, ttc; ``*ALL`` marks a
+    rolled-up dim) and every measured column; a NULL is ``"NA"``. Outcome-revealing
+    (class O) columns are ``"[n<10]"`` unless the cell's ``n_clusters`` is an int >= 10
+    (a NULL or float count suppresses).
     ``pid`` is a cross-build id (sha256 of ``domain|series|side|band|ttc``, 10 hex).
 ``terms_card.json`` (``hunt-terms-card-1``)
     ``{schema, domain, week, train_end, as_of, status, unverified_items[], notes[],
@@ -84,6 +88,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 
+from sibyl.research.hunt_nfl_props import ANCHOR_HOURS, ANCHOR_MAX_AGE_HOURS
 from sibyl.research.hunt_sandbox import TrainSandbox
 from sibyl.research.hunt_spec import QUOTE_MAX_AGE_S_DEFAULT
 
@@ -113,6 +118,16 @@ SUPPRESSED = "[n<10]"
 MAX_QUOTE_AGE_S: int = QUOTE_MAX_AGE_S_DEFAULT
 #: Bounds of a declared NFL export window, hours.
 EXPORT_WINDOW_H_RANGE = (1, 24 * 14)
+#: ``nfl_facts.sql``'s ttc buckets as half-open ``[lo, hi)`` hours to kickoff (``a:<0h`` is
+#: in-game). Pinned to the query's CASE by a test, so a new or moved bucket fails a test.
+NFL_TTC_BUCKETS_H: dict[str, tuple[float, float]] = {
+    "a:<0h": (float("-inf"), 0.0),
+    "b:0-1h": (0.0, 1.0),
+    "c:1-6h": (1.0, 6.0),
+    "d:6-24h": (6.0, 24.0),
+    "e:24-72h": (24.0, 72.0),
+    "f:>=72h": (72.0, float("inf")),
+}
 #: The packet.json keys outside ``content_sha256``.
 _UNHASHED_PACKET_KEYS = ("content_sha256", "sandbox_file_sha256")
 NA = "NA"
@@ -576,6 +591,71 @@ def build_facts(
     return out
 
 
+def _nfl_ttc_covered(ttc: str, export_window_h: int) -> bool:
+    """True when the ttc bucket lies WHOLLY inside the pre-kickoff hours some test can read.
+
+    The sandbox's ``nfl_snapshots`` holds quotes observed in ``[kickoff - export_window_h,
+    kickoff)`` (``nfl_export_snapshots.sql``); the harness view (``hunt_nfl_props``) decides
+    in ``(kickoff - ANCHOR_MAX_AGE_HOURS, kickoff - ANCHOR_HOURS]`` and fills before
+    kickoff. Both start at kickoff, so their union is ``[0, max(export_window_h,
+    ANCHOR_MAX_AGE_HOURS)]`` hours. A bucket the window cuts through is not covered: part of
+    its quotes are invisible to both. ``*ALL`` (a rolled-up dim) is kept."""
+    if ttc == "*ALL":
+        return True
+    if ttc not in NFL_TTC_BUCKETS_H:
+        raise PacketRefused("SCHEMA", f"nfl fact ttc {ttc!r} not in {sorted(NFL_TTC_BUCKETS_H)}")
+    lo, hi = NFL_TTC_BUCKETS_H[ttc]
+    return lo >= 0 and hi <= max(export_window_h, ANCHOR_MAX_AGE_HOURS)
+
+
+def _nfl_dropped_buckets(export_window_h: int) -> list[str]:
+    return sorted(b for b in NFL_TTC_BUCKETS_H if not _nfl_ttc_covered(b, export_window_h))
+
+
+def _check_export_window(domain: str, export_window_h: int | None) -> None:
+    lo, hi = EXPORT_WINDOW_H_RANGE
+    if domain == "nfl":
+        ok = isinstance(export_window_h, int) and not isinstance(export_window_h, bool)
+        if not ok or not lo <= export_window_h <= hi:  # type: ignore[operator]
+            raise PacketRefused("BAD_WINDOW", f"nfl export_window_h={export_window_h!r}")
+    elif export_window_h is not None:
+        raise PacketRefused("BAD_WINDOW", f"{domain} has no export window")
+
+
+def nfl_split_facts(
+    rows: Sequence[Mapping[str, Any]], *, export_window_h: int, train_end: str | None = None
+) -> tuple[list[Mapping[str, Any]], dict[str, str]]:
+    """Split ``nfl_facts.sql`` rows into the rows a test can see and the per-bucket
+    ``fact_exclusions`` (``"X of N"``, N = ``len(rows)``; every dropped bucket is listed,
+    an empty one as ``"0 of N"``). Call it BEFORE :func:`build_facts`, so the kept facts
+    are numbered P001.. densely. With ``train_end``, EVERY row (a dropped one too) must be
+    dated on or before it: a dropped row past train_end is still a leak in the query."""
+    _check_export_window("nfl", export_window_h)
+    _check_columns(rows, (*_DIMS, *_FACT_METRICS["nfl"], "max_cluster_date"), "nfl facts")
+    if train_end is not None:
+        assert_train_only(rows, "max_cluster_date", train_end, what="nfl facts")
+    dropped = dict.fromkeys(_nfl_dropped_buckets(export_window_h), 0)
+    kept: list[Mapping[str, Any]] = []
+    for row in rows:
+        ttc = str(row["ttc"])
+        if _nfl_ttc_covered(ttc, export_window_h):
+            kept.append(row)
+        else:
+            dropped[ttc] += 1
+    return kept, {b: f"{x} of {len(rows)}" for b, x in dropped.items()}
+
+
+def _nfl_exclusion_note(export_window_h: int) -> str:
+    return (
+        f"Dropped: facts in ttc buckets {', '.join(_nfl_dropped_buckets(export_window_h))}. "
+        f"The sandbox's nfl_snapshots holds only the last export_window_h={export_window_h} h "
+        f"before kickoff, and the harness decides at T-{ANCHOR_HOURS:g}h and fills before "
+        "kickoff, so no kill query or harness run can see those quotes. fact_exclusions "
+        "counts each dropped bucket as X of N fact rows. ttc=*ALL rows still roll up every "
+        "bucket, the dropped ones included."
+    )
+
+
 def data_card(
     domain: str,
     week: str,
@@ -586,17 +666,29 @@ def data_card(
     coverage: Sequence[Mapping[str, Any]],
     inputs: Mapping[str, Any],
     export_window_h: int | None = None,
+    fact_exclusions: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """``export_window_h`` is required (an int in :data:`EXPORT_WINDOW_H_RANGE`) for nfl
-    and must be None for weather."""
+    and must be None for weather. ``fact_exclusions`` is :func:`nfl_split_facts`'s count
+    (nfl only); an NFL fact whose ttc bucket is not covered is refused (UNCOVERED_FACT)."""
     _domain_ok(domain)
-    lo, hi = EXPORT_WINDOW_H_RANGE
+    _check_export_window(domain, export_window_h)
+    if domain != "nfl" and fact_exclusions is not None:
+        raise PacketRefused("BAD_EXCLUSIONS", f"{domain} has no fact exclusions")
+    notes = list(_DOMAIN_NOTES[domain])
     if domain == "nfl":
-        ok = isinstance(export_window_h, int) and not isinstance(export_window_h, bool)
-        if not ok or not lo <= export_window_h <= hi:  # type: ignore[operator]
-            raise PacketRefused("BAD_WINDOW", f"nfl export_window_h={export_window_h!r}")
-    elif export_window_h is not None:
-        raise PacketRefused("BAD_WINDOW", f"{domain} has no export window")
+        assert export_window_h is not None  # _check_export_window
+        uncovered = [
+            f.id for f in facts if not _nfl_ttc_covered(str(f.values["ttc"]), export_window_h)
+        ]
+        if uncovered:
+            raise PacketRefused(
+                "UNCOVERED_FACT", f"nfl facts outside the covered hours: {uncovered}"
+            )
+        want = _nfl_dropped_buckets(export_window_h)
+        if fact_exclusions is not None and sorted(fact_exclusions) != want:
+            raise PacketRefused("BAD_EXCLUSIONS", f"{sorted(fact_exclusions)} != {want}")
+        notes.append(_nfl_exclusion_note(export_window_h))
     card: dict[str, Any] = {
         "schema": DATA_CARD_SCHEMA,
         "domain": domain,
@@ -604,7 +696,7 @@ def data_card(
         "train_end": train_end,
         "as_of": as_of,
         "holdout_rule": f"every holdout window for this domain must start after {train_end}",
-        "notes": list(_DOMAIN_NOTES[domain]),
+        "notes": notes,
         "o_columns": list(O_COLUMNS),
         "suppression": f"[O] columns read {SUPPRESSED} unless the cell's n_clusters is an "
         f"integer >= {O_MIN_CLUSTERS}; a spec citing an [O] fact records it in "
@@ -622,6 +714,13 @@ def data_card(
     if domain == "weather":
         card["max_quote_age_s"] = MAX_QUOTE_AGE_S
         card["quote_exclusions"] = _quote_exclusions(coverage)
+    else:
+        assert export_window_h is not None
+        card["fact_exclusions"] = (
+            dict(fact_exclusions)
+            if fact_exclusions is not None
+            else dict.fromkeys(_nfl_dropped_buckets(export_window_h), NA)
+        )
     return card
 
 

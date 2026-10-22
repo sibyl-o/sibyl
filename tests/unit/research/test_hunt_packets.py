@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,7 @@ from sibyl.research.hunt_packets import (
     mechanism_key,
 )
 
+_SQL_DIR = Path(__file__).resolve().parents[3] / "scripts" / "hunt" / "sql"
 TE = "2026-10-18"
 AS_OF = "2026-10-19T17:00:00Z"
 
@@ -595,6 +597,49 @@ def test_nfl_data_card_declares_its_export_window() -> None:
 
 
 # 1: holdout leak — a scan of every emitted card row's cluster date
+# audit #9: the NFL card carries only facts the sandbox or the harness can see
+def test_nfl_ttc_buckets_are_the_fact_querys_case() -> None:
+    body = (_SQL_DIR / "nfl_facts.sql").read_text(encoding="utf-8")
+    case = re.search(r"CASE WHEN ttc_h < 0 THEN.*?END ttc", body, re.S)
+    assert case is not None
+    pairs = re.findall(r"WHEN ttc_h < (\d+) THEN '([^']+)'", case.group(0))
+    (last,) = re.findall(r"ELSE '([^']+)'", case.group(0))
+    bounds = [float("-inf"), *(float(h) for h, _ in pairs), float("inf")]
+    want = {lab: (bounds[i], bounds[i + 1]) for i, lab in enumerate([*(x for _, x in pairs), last])}
+    assert want == hp.NFL_TTC_BUCKETS_H
+
+
+def test_nfl_split_keeps_covered_and_rolled_up_rows_and_counts_the_rest() -> None:
+    rows = [_nfl_row(ttc=t) for t in ("*ALL", "a:<0h", "a:<0h", "b:0-1h", "d:6-24h", "f:>=72h")]
+    kept, excl = hp.nfl_split_facts(rows, export_window_h=24)
+    assert [r["ttc"] for r in kept] == ["*ALL", "b:0-1h", "d:6-24h"]
+    assert excl == {"a:<0h": "2 of 6", "e:24-72h": "0 of 6", "f:>=72h": "1 of 6"}
+
+
+def test_nfl_split_refuses_an_unknown_ttc_bucket() -> None:
+    with pytest.raises(PacketRefused, match="SCHEMA"):
+        hp.nfl_split_facts([_nfl_row(ttc="g:new")], export_window_h=24)
+
+
+def test_nfl_split_refuses_a_dropped_row_dated_after_train_end() -> None:
+    row = _nfl_row(ttc="a:<0h", max_cluster_date="2026-10-19")
+    with pytest.raises(PacketRefused):
+        hp.nfl_split_facts([row], export_window_h=24, train_end=TE)
+
+
+def test_nfl_data_card_refuses_a_fact_outside_the_covered_hours() -> None:
+    facts = hp.build_facts("nfl", "w", [_nfl_row(ttc="a:<0h")])
+    with pytest.raises(PacketRefused, match="UNCOVERED_FACT"):
+        hp.data_card("nfl", "w", TE, AS_OF, facts, coverage=[], inputs={}, export_window_h=24)
+
+
+def test_nfl_data_card_without_exclusion_counts_reports_na_not_zero() -> None:
+    nfl = hp.data_card("nfl", "w", TE, AS_OF, [], coverage=[], inputs={}, export_window_h=24)
+    assert nfl["fact_exclusions"] == {"a:<0h": "NA", "e:24-72h": "NA", "f:>=72h": "NA"}
+    wx = hp.data_card("weather", "w", TE, AS_OF, [], coverage=[], inputs={})
+    assert "fact_exclusions" not in wx
+
+
 def _cards_for_scan() -> dict[str, dict[str, Any]]:
     facts = hp.build_facts("weather", "w", [_fact_row()])
     terms = hp.build_terms("weather", "w", [_term_row()], train_end=TE)
