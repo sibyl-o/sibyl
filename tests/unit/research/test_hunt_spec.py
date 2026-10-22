@@ -2483,3 +2483,57 @@ def test_r1_a4_the_generator_prompt_bounds_seen_data_by_train_end_not_as_of() ->
     text = hs.load_prompt("generator")
     (line,) = [ln for ln in text.splitlines() if "end no later than" in ln]
     assert "train_end" in line and "as_of" not in line
+
+
+# ── the prompt's V1 trap examples cannot drift from V1 (10-22 peer audit) ─────────────
+
+
+def _trap_lists() -> tuple[list[str], list[str]]:
+    text = _addendum_flat()
+    (unsafe, safe) = re.findall(r"UNSAFE: (.*?) SAFE: (.*?) Dates belong", text)[0]
+    return re.findall(r"`([^`]+)`", unsafe), re.findall(r"`([^`]+)`", safe)
+
+
+def test_generator_prompt_lists_the_v1_traps() -> None:
+    unsafe, safe = _trap_lists()
+    assert len(unsafe) == 18 and len(safe) == 11
+    assert "KXNFLRECYDS-26OCT19CHIWAS-CHICWILLIAMS18-1" in unsafe
+    assert "3c vs. P001" in unsafe and "T-2h" in safe
+    assert '"vs." and "p.m." end a sentence' in _addendum_flat()
+    assert "A### anomaly id is not a cite" in _addendum_flat()
+
+
+def test_every_unsafe_trap_is_refused_and_every_safe_form_passes() -> None:
+    unsafe, safe = _trap_lists()
+    for form in unsafe:
+        problems = _problems(_spec(falsifier=f"Quotes near {form} stay stale."))
+        assert any(p.startswith("UNCITED_NUMBER") for p in problems), form
+    for form in safe:
+        assert _problems(_spec(falsifier=f"Quotes near {form} stay stale.")) == [], form
+    # an A### id is not a cite: the number beside it stays uncited
+    assert "UNCITED_NUMBER:40" in _problems(_spec(falsifier="A001 shows 40 stale quotes."))
+    # "p.m." splits the sentence like "vs." does
+    assert "UNCITED_NUMBER:3" in _problems(_spec(falsifier="At 3 p.m. P001 shows it."))
+
+
+def test_generator_prompt_states_the_freeze_rules_with_the_harness_values() -> None:
+    from sibyl.research import hunt
+    from sibyl.research import hunt_nfl_props as nfl
+
+    text = _addendum_flat()
+    a1, a2 = f"{hunt.alpha_i(1):.5f}", f"{hunt.alpha_i(2):.6f}"
+    assert f"(α_1 ≈ {a1}, α_2 ≈ {a2})" in text and (a1, a2) == ("0.03040", "0.007599")
+    assert "alpha_i = 0.05·6/(π²·i²)" in text
+    assert "must be one of these slot levels (within 0.1% relative)" in text
+    assert f"min({hunt.TARGET_CAP_C:g}, 0.5 × R_train)" in text
+    # the fill model is per domain, prose only (the exact field contract is the
+    # validator PR's): weather fills at the triggering quote's ask, nfl at the next
+    # snapshot after kickoff -2h, both held to settlement
+    assert "weather: the decision is made on one quote and fills at THAT quote's ask" in text
+    assert "displayed size is not verified for weather" in text
+    assert nfl.ANCHOR_HOURS == 2.0
+    assert "nfl: the decision is at kickoff −2h" in text
+    assert "the ask of the next snapshot at or after it" in text
+    assert "Both: positions are held to settlement" in text
+    for exact in ("next_book_snapshot_ask", "offset_s", '"exit": "settlement"'):
+        assert exact not in text, exact

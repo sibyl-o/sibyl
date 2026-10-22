@@ -2067,3 +2067,17 @@ def test_cycle_generator_prompt_carries_the_fixture_packets_sandbox_columns(
     for name, _type in QUOTE_COLUMNS:
         assert re.search(rf"\b{name}\b", gen.prompt.split("DATA CARD", 1)[0]), name
     assert "- wx_verdicts(ticker TEXT, verdict TEXT)" in gen.prompt
+
+
+def test_cycle_red_team_context_carries_the_fixture_packets_sandbox_columns(
+    tmp_path: Path,
+) -> None:
+    _, _, rt = run(tmp_path)
+    (consult,) = rt.calls
+    ctx = json.loads(consult.context)
+    cols = ", ".join(f"{n} {t}" for n, t in QUOTE_COLUMNS)
+    assert ctx["sandbox_schema"] == [
+        f"- wx_quotes({cols})",
+        "- wx_verdicts(ticker TEXT, verdict TEXT)",
+    ]
+    assert "sandbox_schema" in hs.load_prompt("redteam").split(hs.ADDENDUM_MARKER, 1)[1]

@@ -44,14 +44,24 @@ second.
   holding any of the keys "incumbent", "vs_model" or "baseline_model" is refused
 - `target_effect_c`: a JSON number, cents per contract, > 0 and <= 5.0, and <= 100 - p_max -
   fee/size - slippage_c, where p_max is the top of `calibration.price_band` and fee is
-  kalshi_fee_cents(p_max, size)
+  kalshi_fee_cents(p_max, size). Freeze also refuses a target above min(5, 0.5 × R_train),
+  where R_train is the harness's own cents-per-contract estimate of your rule on TRAIN:
+  a target above half the TRAIN edge is never frozen.
 - `calibration` (required): {"price_band": [lo, hi] integer cents with 1 <= lo <= hi <= 99,
   "rho", "trades_per_cluster"}
 - `detectable_effect`: a non-empty list of rows, each carrying ALL of {"n_clusters"
   (integer), "sd_c" (a number > 0), "alpha" (a number strictly between 0 and 1),
   "n_for_target" (integer), "date_reached" (YYYY-MM-DD), "decidable" (true or false)}; at
   least one row with "decidable": true, and every decidable row has n_clusters >= 50 and
-  n_for_target >= 50
+  n_for_target >= 50. Freeze sizes n at the candidate slot's level
+  alpha_i = 0.05·6/(π²·i²) (α_1 ≈ 0.03040, α_2 ≈ 0.007599), never at 0.05: a decidable
+  row's `alpha` must be one of these slot levels (within 0.1% relative).
+- Fill model (the harness, not the kill query), per domain. weather: the decision is made
+  on one quote and fills at THAT quote's ask; the decision may use only that quote row and
+  information observed at or before it; the size is one contract, because the venue's
+  displayed size is not verified for weather. nfl: the decision is at kickoff −2h, and the
+  fill is the ask of the next snapshot at or after it, when that snapshot's displayed size
+  covers the order. Both: positions are held to settlement.
 - `mechanism`, `counterparty`, `why_not_arbitraged`, `second_cell_prediction`, `falsifier`
   and the optional `rationale`: prose. Every number in these fields needs a P### or T###
   cite from this domain's cards in the SAME sentence; an uncited number voids the spec. A
@@ -62,6 +72,17 @@ second.
   a number inside a word such as "high-70s".
   In prose fields, do not write counts as words ("two", "three", "either of two cases");
   rephrase without the number, or cite it.
+  V1 traps. Each UNSAFE form below is refused as an uncited number unless its sentence
+  holds a cite; each SAFE form passes as written. "vs." and "p.m." end a sentence, so a
+  cite after them does not cover a number before them.
+  UNSAFE: `2026-10-25`, `Oct 25`, `week 8`, `t-2h`, `2h before kickoff`, `kickoff-2h`,
+  `3-7¢`, `41-60`, `1st`, `top-5`, `50/50`, `2x`, `zero`, `pct`, `per cent`, `one-sided`,
+  `3c vs. P001`, `KXNFLRECYDS-26OCT19CHIWAS-CHICWILLIAMS18-1` (an NFL MARKET ticker: the
+  digit after the jersey number counts).
+  SAFE: `B75.5`, `T74`, `ADR-032`, `KXNFLRECYDS`, `KXNFLRECYDS-26OCT19CHIWAS` (the EVENT
+  ticker), `QB1`, `#2622`, `§6`, `v1.2`, `T-2h` (uppercase T), `3c (P001) versus`.
+  Dates belong in the exempt date keys (`start`, `end`, `date_reached`), not in prose. An
+  A### anomaly id is not a cite.
   The same rule applies to every prose string inside the structured objects (a
   "description", a "note", a `tail_bound` text, a `trade_rule` "legs" text, an
   `inspired_by_data_seen` "what") and to every KEY of a structured object. A JSON number

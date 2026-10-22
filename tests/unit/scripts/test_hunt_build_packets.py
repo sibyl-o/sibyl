@@ -806,6 +806,39 @@ def test_every_sandbox_column_reaches_the_generator_prompt(tmp_path: Path, domai
         assert re.search(r"\bvenue_result TEXT\b", schema)
 
 
+#: The nfl_snapshots columns a peer audit found missing from the prompts (10-22).
+NFL_SNAPSHOT_COLUMNS = {
+    "player_key", "game_key", "mins_to_kickoff", "yes_bid", "yes_ask", "yes_bid_size",
+    "yes_ask_size", "last_price", "volume", "open_interest",
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("domain", ["weather", "nfl"])
+def test_every_sandbox_column_reaches_the_red_team_context(tmp_path: Path, domain: str) -> None:
+    # redteam.md asks for a confirming SELECT over the sandbox: a guessed column is a
+    # SQL_ERROR, no data row, and the ruling downgrades to INCONCLUSIVE.
+    from sibyl.research import hunt_cycle as hc
+
+    assert bp.main(_argv(tmp_path, domain), runner=FakeRunner(_canned(domain))) == 0
+    (d,) = sorted(tmp_path.glob(f"*/{domain}"))
+    cards = {
+        n: (d / f"{n}.json").read_text(encoding="utf-8")
+        for n in ("packet", "data_card", "terms_card")
+    }
+    tables = json.loads(cards["packet"])["sandbox"]["tables"]
+    ctx = json.loads(hc._redteam_context([], cards))
+    schema = ctx["sandbox_schema"]
+    assert len(schema) == len(tables)
+    for line, (table, meta) in zip(schema, tables.items(), strict=True):
+        assert line.startswith(f"- {table}("), (line, table)
+        got = [c.strip().split(" ") for c in line[len(table) + 3 : -1].split(",")]
+        assert got == [list(c) for c in meta["columns"]], table
+    if domain == "nfl":
+        (snap,) = [ln for ln in schema if ln.startswith("- nfl_snapshots(")]
+        missing = [c for c in NFL_SNAPSHOT_COLUMNS if re.search(rf"\b{c}\b", snap) is None]
+        assert missing == []
+
+
 # ---- panel round 1 fold (A2, A5, A11) -------------------------------------------------
 @pytest.mark.parametrize("domain", ["weather", "nfl"])
 @pytest.mark.parametrize("kind", ["inputs", "coverage"])

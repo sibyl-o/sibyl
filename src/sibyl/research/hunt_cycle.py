@@ -1026,6 +1026,19 @@ def _generator_prompt(cards: Mapping[str, str], graveyard_text: str) -> str:
     )
 
 
+def _redteam_context(anon_specs: Sequence[Mapping[str, Any]], cards: Mapping[str, str]) -> str:
+    """The red team's context: the anonymised specs, the sandbox schema (the same
+    renderer as the generator's, one line per table) and the data and terms cards."""
+    return _canon(
+        {
+            "specs": list(anon_specs),
+            "sandbox_schema": _sandbox_schema(cards["packet"]).splitlines(),
+            "data_card": json.loads(cards["data_card"]),
+            "terms_card": json.loads(cards["terms_card"]),
+        }
+    ).strip()
+
+
 def _anonymise(spec: Mapping[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in spec.items() if k not in ANON_DROP}
 
@@ -1442,13 +1455,7 @@ def _red_team_and_adjudicate(
         _canon({"seed_sha256": seed, "map": {lab: s.sid for lab, s in anon.items()}}),
     )
     anon_specs = [{"label": lab, "spec": _anonymise(s.spec)} for lab, s in anon.items()]
-    context = _canon(
-        {
-            "specs": anon_specs,
-            "data_card": json.loads(cards["data_card"]),
-            "terms_card": json.loads(cards["terms_card"]),
-        }
-    ).strip()
+    context = _redteam_context(anon_specs, cards)
     creq = ConsultRequest(
         question=hs.load_prompt("redteam"),
         context=context,
