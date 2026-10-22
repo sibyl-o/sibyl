@@ -439,3 +439,22 @@ def test_hunt_does_not_import_hunt_spec() -> None:
     code = "import sys, sibyl.research.hunt; print('sibyl.research.hunt_spec' in sys.modules)"
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert out.stdout.strip() == "False", out
+
+
+def test_an_ask_size_equal_to_the_size_fills_on_the_default_path() -> None:
+    book = Book.build([_d(1, ("A",))], [_s("A", -5, 38, 40, size=2), _s("A", 1, 43, 45, size=2)])
+    fills, census = _run(book, lambda rows: [(r.ticker, "YES", 2) for r in rows])
+    assert [(f.ask, f.size) for f in fills] == [(45, 2)] and census == {}
+    fills, census = _run(book, lambda rows: [(r.ticker, "YES", 3) for r in rows])
+    assert fills == [] and census == {"ask_size_short": 1}
+
+
+def test_control_a_runs_in_the_trigger_fill_too() -> None:
+    """A crossed trigger quote AT decision_ts: the venue-identity control sees and fills it
+    only in the trigger fill (so (a) fails loudly there, with its one trade)."""
+    book = Book.build([_d(1, ("A",))], [_s0("A", 0, 60, 50)])
+    kw = {"quote_max_age_s": 120, "test": "bootstrap_t", "b": hunt.live_b(0.05)}
+    a = hunt.controls_ab(book, {"A": "YES"}, **kw, size_unverified=True, fill_at_trigger=True)[0]
+    assert (a.name, a.ok, a.detail.split(",")[0]) == ("a_venue_identity", False, "1 trades")
+    a = hunt.controls_ab(book, {"A": "YES"}, **kw, size_unverified=True)[0]
+    assert (a.ok, a.detail.split(",")[0]) == (True, "0 trades")

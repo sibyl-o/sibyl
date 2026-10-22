@@ -922,18 +922,6 @@ def freeze_problems(
     size = trade.get("size", 1)
     if type(size) is not int or size < 1:
         problems.append("trade_rule.size must be a positive int")
-    if "fill_mode" in trade:
-        mode = trade.get("fill_mode")
-        if not (isinstance(mode, str) and mode in FILL_MODES):
-            problems.append(
-                f"trade_rule.fill_mode {mode!r} is not one of {sorted(FILL_MODES)}"
-                " (omit it for the displayed-size check)"
-            )
-        elif not (type(trade.get("size")) is int and trade.get("size") == 1):
-            problems.append(
-                f"trade_rule.fill_mode {mode!r} needs trade_rule.size declared as 1 contract,"
-                f" got {trade.get('size', '(undeclared)')!r}"
-            )
     problems += decision_time_problems(spec)
     declared_ref = (spec.get("signal") or {}).get("rule_ref")
     if declared_ref is None:
@@ -1043,6 +1031,10 @@ def decision_time_problems(spec: Mapping[str, Any]) -> list[str]:
     declared = trade.get("fill_mode") if isinstance(trade, Mapping) else None
     if declared != mode:
         out.append(f"trade_rule.fill_mode {declared!r} is not {domain}'s {mode!r}")
+    size = trade.get("size") if isinstance(trade, Mapping) else None
+    if mode is not None and not (type(size) is int and size == 1):
+        out.append(f"trade_rule.size {size!r} must be declared as 1 contract for {domain}'s"
+                   f" fill_mode {mode!r}")  # fmt: skip
     return out
 
 
