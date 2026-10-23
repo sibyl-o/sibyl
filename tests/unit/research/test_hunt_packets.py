@@ -652,8 +652,44 @@ def test_nfl_rolled_up_facts_aggregate_only_the_exported_window() -> None:
     body = _nfl_facts_sql()
     assert pred in body and "(:'window_h')::int AS wh" in body
     assert f"({pred}) AS in_window" in body
-    assert "SELECT b.*, '*ALL' AS ttc_k FROM b WHERE in_window" in body
+    assert "SELECT b.*, '*ALL' AS ttc_k FROM b, p WHERE in_window AND ttc_h <= p.rh)" in body
     assert "GROUPING SETS ((series, side, band, ttc_k), (side, band, ttc_k))" in body
+
+
+def _sql_rolls_up(ttc_h: float, window_h: int) -> bool:
+    """Evaluate nfl_facts.sql's ``'*ALL'`` arm (parsed from the committed SQL) at one ttc_h,
+    with the builder's own variables bound: in_window is the sandbox's (0, window_h]."""
+    body = _nfl_facts_sql()
+    where = re.search(r"SELECT b\.\*, '\*ALL' AS ttc_k FROM b(?:, p)? WHERE (.+?)\)", body)
+    assert where is not None
+    terms = where.group(1).split(" AND ")
+    assert terms[0] == "in_window" and set(terms[1:]) <= {"ttc_h <= p.rh"}
+    ok = 0 < ttc_h <= window_h
+    if "ttc_h <= p.rh" in terms:
+        assert "(:'rollup_h')::int AS rh" in body
+        ok = ok and ttc_h <= hp.nfl_rollup_hours(window_h)
+    return ok
+
+
+# the roll-up is exactly the kept buckets: at 12 h d:6-24h is dropped, so a quote 8 h out
+# is in no kept bucket and must not reach ttc=*ALL either
+@pytest.mark.parametrize("window_h", [1, 2, 3, 5, 6, 12, 23, 24, 25, 48, 72, 100, 24 * 14])
+def test_nfl_rollup_aggregates_exactly_the_kept_buckets(window_h: int) -> None:
+    kept = set(hp.NFL_TTC_BUCKETS_H) - set(hp._nfl_dropped_buckets(window_h))
+    grid = sorted({x / 4 for x in range(-8, 4 * 24 * 15)})
+    wrong = [t for t in grid if _sql_rolls_up(t, window_h) != (_sql_ttc_bucket(t) in kept)]
+    assert wrong == []
+
+
+def test_nfl_rollup_at_12h_stops_where_the_kept_buckets_stop() -> None:
+    assert hp.nfl_rollup_hours(12) == 6  # b + c; the 12 h window cuts through d:6-24h
+    assert _sql_rolls_up(6.0, 12)
+    assert not _sql_rolls_up(6.25, 12) and not _sql_rolls_up(12.0, 12)
+
+
+def test_nfl_rollup_hours_never_exceed_the_export_window() -> None:
+    lo, hi = hp.EXPORT_WINDOW_H_RANGE
+    assert all(hp.nfl_rollup_hours(w) <= w for w in range(lo, hi + 1))
 
 
 def test_nfl_split_keeps_covered_and_rolled_up_rows_and_counts_the_rest() -> None:
