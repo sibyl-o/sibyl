@@ -56,7 +56,9 @@ def _run_spec() -> Any:
     loader: a catalog ref is bound to the spec's params by ``hunt_rules.rule_for``."""
     import importlib.util
 
-    name = "hunt_run_spec"
+    # Not a "hunt…spec" literal: ADR-032 A16 lets only verdicts.py spell the subject kind
+    # (test_the_hunt_subject_kind_is_one_literal).
+    name = "_certify_run_spec_cli"
     if name in sys.modules:
         return sys.modules[name]
     spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name("run_spec.py"))
