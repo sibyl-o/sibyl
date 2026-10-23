@@ -23,6 +23,7 @@ import contextlib
 import copy
 import hashlib
 import json
+import math
 import os
 import re
 import signal
@@ -2409,7 +2410,11 @@ def test_cycle_population_mismatch_stops_before_the_panel_and_never_estimates(
     assert f"  - {hc.POP_MISMATCH}: 1 of 1" in report
 
 
-def test_cycle_spec_validate_refuses_a_rule_ref_outside_the_catalog(tmp_path: Path) -> None:
+def test_cycle_refuses_an_out_of_catalog_rule_ref_at_v7_and_unbound_params_at_train(
+    tmp_path: Path,
+) -> None:
+    """The ref is hunt_spec V7's (spec_validate); the params bind in train_check. Each is
+    RULE_REF once, at one stage: never the same check twice under two codes."""
     outside = spec("wx-survivor", logic="not in the catalog")
     outside["signal"]["rule_ref"] = "sibyl.research.hunt_rules:no_such_rule"
     unbound = spec("wx-confirmed", logic="missing a param")
@@ -2417,12 +2422,89 @@ def test_cycle_spec_validate_refuses_a_rule_ref_outside_the_catalog(tmp_path: Pa
     res, _llm, rt = run(tmp_path, gen=generator_text([outside, unbound]))
     assert rt.calls == []
     gy = _graveyard_rows(res.run_dir)
-    for name in ("wx-survivor", "wx-confirmed"):
-        assert (gy[name]["stage"], gy[name]["reason_code"]) == ("spec_validate", "RULE_REF")
+    assert (gy["wx-survivor"]["stage"], gy["wx-survivor"]["reason_code"]) == (
+        "spec_validate", "RULE_REF"
+    )  # fmt: skip
+    assert (gy["wx-confirmed"]["stage"], gy["wx-confirmed"]["reason_code"]) == (
+        hc.TRAIN_STAGE, "RULE_REF"
+    )  # fmt: skip
+    assert gy["wx-confirmed"]["fingerprint"] is None  # never buried
     validation = json.loads((res.run_dir / "generate" / "validation.json").read_text())
     problems = {v["name"]: v["problems"] for v in validation["specs"]}
-    assert any("no_such_rule" in p and "catalog" in p for p in problems["wx-survivor"])
-    assert any("require_two_sided" in p for p in problems["wx-confirmed"])
+    assert [p for p in problems["wx-survivor"] if p.startswith("RULE_REF:")] == [
+        p for p in problems["wx-survivor"] if "no_such_rule" in p and "catalog" in p
+    ]
+    assert len([p for p in problems["wx-survivor"] if p.startswith("RULE_REF:")]) == 1
+    assert problems["wx-confirmed"] == []  # V7 checks the name, not the params
+    checks = json.loads((res.run_dir / "train" / "checks.json").read_text())
+    assert list(checks) == ["G2"] and "require_two_sided" in checks["G2"]["detail"]
+
+
+# ── TARGET_ABOVE_CAP: a DRY survivor must be freeze-viable ─────────────────────
+
+
+def _cap_case(tmp_path: Path) -> tuple[Path, dict[str, Any], float, float]:
+    db = _w43_db(tmp_path)
+    s = _g1_spec()
+    want = hunt_weather.r_train(s, hunt_rules.rule_for(s), db)
+    assert want is not None and want > 0
+    return db, s, want, min(hs.TARGET_CAP_C, 0.5 * want)
+
+
+def _freeze_cap_problems(s: dict[str, Any], db: Path) -> list[str]:
+    """hunt.train_problems' own cap refusal for ``s`` (freeze's comparison)."""
+    book, outcomes = hunt_weather.train_book(s, db)
+    problems = hunt.train_problems(s, hunt_rules.rule_for(s), book, outcomes)
+    return [p for p in problems if "exceeds min(5, 0.5 x the" in p]
+
+
+def test_train_check_a_target_equal_to_the_cap_passes_as_freeze_passes_it(
+    tmp_path: Path,
+) -> None:
+    """hunt.train_problems refuses only ``target > cap`` (hunt.py, train_problems)."""
+    db, s, want, cap = _cap_case(tmp_path)
+    s["target_effect_c"] = cap
+    check = hc.train_check("weather", s, db, *_kill_row(db, KQ_G1.format(rows="", units="")))
+    assert check.code is None, check.detail
+    assert (check.r_train, check.cap_c) == (want, cap)
+    assert _freeze_cap_problems(s, db) == []
+
+
+def test_train_check_a_target_just_above_the_cap_is_refused_as_freeze_refuses_it(
+    tmp_path: Path,
+) -> None:
+    db, s, want, cap = _cap_case(tmp_path)
+    s["target_effect_c"] = math.nextafter(cap, math.inf)
+    check = hc.train_check("weather", s, db, *_kill_row(db, KQ_G1.format(rows="", units="")))
+    assert check.code == hc.TARGET_ABOVE_CAP
+    assert (check.r_train, check.cap_c) == (want, cap)  # the report needs both
+    assert repr(s["target_effect_c"]) in check.detail
+    assert len(_freeze_cap_problems(s, db)) == 1
+
+
+def test_cycle_a_target_above_the_cap_stops_before_the_panel_with_all_three_numbers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R_train 3.0c -> cap 1.5c < the spec's 2.0c target: refused, never buried."""
+    monkeypatch.setattr(hunt, "train_estimate", lambda *a, **k: 3.0)
+    one = [spec("wx-survivor", logic="target above the cap")]
+    res, llm, rt = run(tmp_path, gen=generator_text(one))
+    assert rt.calls == [] and [r.role for r in llm.calls] == ["generator"]
+    row = _graveyard_rows(res.run_dir)["wx-survivor"]
+    assert (row["stage"], row["reason_code"]) == (hc.TRAIN_STAGE, hc.TARGET_ABOVE_CAP)
+    assert row["fingerprint"] is None  # the trade was not falsified: never buried
+    assert res.summary["train_check_reasons"] == {hc.TARGET_ABOVE_CAP: 1}
+    checks = json.loads((res.run_dir / "train" / "checks.json").read_text())
+    c = checks["G1"]
+    assert (c["code"], c["r_train"], c["cap_c"], c["target_effect_c"]) == (
+        hc.TARGET_ABOVE_CAP, 3.0, 1.5, 2.0
+    )  # fmt: skip
+    report = (res.run_dir / "report.md").read_text()
+    assert "R_train=3.0000c; cap=1.5000c" in report
+    assert (
+        "target_effect_c=2.0 vs cap=1.5000c (R_train=3.0000c): REFUSED TARGET_ABOVE_CAP" in report
+    )
+    assert f"  - {hc.TARGET_ABOVE_CAP}: 1 of 1" in report
 
 
 def test_generator_prompt_renders_every_catalog_entry_from_code(tmp_path: Path) -> None:

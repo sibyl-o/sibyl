@@ -23,13 +23,16 @@ Stages, in order:
    stops the spec before ``killed`` is read (audit #10: over an empty population
    ``CASE WHEN AVG(..) .. ELSE 0`` is ``killed = 0``, which survived). None of those stops
    buries the fingerprint: an unpowered population says nothing about the trade.
-   spec_validate also binds ``signal.rule_ref`` to the :mod:`hunt_rules` catalog (a
-   refusal is ``RULE_REF:<reason>``); the catalog is rendered into the generator prompt.
+   ``hunt_spec`` V7 refuses a ``signal.rule_ref`` outside the :mod:`hunt_rules` catalog
+   (``RULE_REF:<reason>``); its params bind in train_check. The catalog is rendered into
+   the generator prompt.
 4b. **train_check** (:func:`train_check`): each kill-query survivor's catalog rule runs
    once on TRAIN and its fills must be EXACTLY the kill query's population (``n_rows``
    rows and ``n_units`` clusters), else ``POPULATION_MISMATCH``; only then is R_train
    (``hunt.train_estimate``) computed and the cap ``min(5, 0.5 R_train)`` written to the
-   report. R_train None or <= 0 stops the spec. No alpha is spent; no stop here buries.
+   report. R_train None or <= 0 stops the spec, and so does a ``target_effect_c`` above the
+   cap (``TARGET_ABOVE_CAP``: a DRY survivor must be freeze-viable). No alpha is spent; no
+   stop here buries.
 5. **red_team**: the survivors are anonymised (``name``/``rank``/``provenance`` dropped)
    and shuffled to ``S1..Sk`` (the map stays in ``redteam/anon_map.json``, never in the
    payload). One ``panel_consult`` call, preceded by its intent record
@@ -175,6 +178,9 @@ RULE_RUN_REFUSED = "RULE_RUN_REFUSED"
 #: R_train is None (no TRAIN contract settles) or <= 0: no target is admissible.
 R_TRAIN_NONE = "R_TRAIN_NONE"
 R_TRAIN_NOT_POSITIVE = "R_TRAIN_NOT_POSITIVE"
+#: ``target_effect_c`` > the cap ``min(5, 0.5 R_train)``: freeze would refuse it
+#: (``hunt.train_problems``), so a DRY survivor must not carry it to the red team.
+TARGET_ABOVE_CAP = "TARGET_ABOVE_CAP"
 RULING_LABELS = ("CONFIRMED", "REFUTED", "INCONCLUSIVE")
 #: The single graveyard outcome this DRY cycle writes (no spec can PASS without alpha).
 GRAVEYARD_OUTCOME = "NON_PASS"
@@ -866,8 +872,9 @@ def kill_decision(columns: Sequence[str], rows: Sequence[Sequence[Any]]) -> Kill
 
 class TrainCheck(NamedTuple):
     """One kill-query survivor's TRAIN check. ``code`` None = the catalog rule's TRAIN fills
-    are EXACTLY the kill query's population and R_train > 0; ``r_train`` / ``cap_c`` are
-    set only then (never on a mismatch)."""
+    are EXACTLY the kill query's population, R_train > 0 and the target is within the cap;
+    ``r_train`` / ``cap_c`` are set only then or on :data:`TARGET_ABOVE_CAP` (never on a
+    mismatch)."""
 
     code: str | None
     detail: str
@@ -908,7 +915,10 @@ def train_check(
     4. Only on a matched population: R_train = :func:`hunt.train_estimate` (net cents per
        settled contract). None is :data:`R_TRAIN_NONE`, <= 0 (or not finite) is
        :data:`R_TRAIN_NOT_POSITIVE`; never a default. The cap is
-       ``min(hunt_spec.TARGET_CAP_C, 0.5 * R_train)``."""
+       ``min(hunt_spec.TARGET_CAP_C, 0.5 * R_train)``.
+    5. ``target_effect_c`` above the cap is :data:`TARGET_ABOVE_CAP`, compared exactly as
+       freeze compares it (:func:`hunt.train_problems`: ``float(target) > cap`` refuses, so
+       a target equal to the cap passes). ``target_effect_c`` is V5-checked upstream."""
     cols = list(columns)
     kill_rows = row[cols.index(ROWS_COLUMN)] if ROWS_COLUMN in cols else None
     kill_units = row[cols.index(UNITS_COLUMN)] if UNITS_COLUMN in cols else None
@@ -957,30 +967,13 @@ def train_check(
     if not (math.isfinite(r_train) and r_train > 0):
         return stop(R_TRAIN_NOT_POSITIVE, f"R_train={r_train!r} <= 0: no target", **counts)
     cap = min(hs.TARGET_CAP_C, 0.5 * r_train)
-    return TrainCheck(
-        None,
-        f"matched {rows} rows / {clusters} clusters; R_train={r_train:.4f}c; cap={cap:.4f}c",
-        kill_rows,
-        kill_units,
-        rows,
-        clusters,
-        r_train,
-        cap,
-    )
-
-
-def _rule_ref_problems(spec: Mapping[str, Any]) -> list[str]:
-    """spec_validate's catalog binding (PLAN §20 #1): ``signal.rule_ref`` must name a
-    :func:`hunt_rules.catalog` entry whose ``signal.params`` bind. A refusal is the
-    ``RULE_REF:<reason>`` spec problem :func:`hunt_rules.rule_for` raises."""
-    try:
-        hunt_rules.rule_for(spec)
-    except hunt.SpecRefused as exc:
-        msg = str(exc)
-        if hs.problem_code(msg) == hunt_rules.PROBLEM_CODE:
-            return [msg]
-        return [f"{hunt_rules.PROBLEM_CODE}:{msg}"]
-    return []
+    target = float(spec["target_effect_c"])
+    detail = f"matched {rows} rows / {clusters} clusters; R_train={r_train:.4f}c; cap={cap:.4f}c"
+    code = None
+    if target > cap:  # freeze's own comparison (hunt.train_problems)
+        code = TARGET_ABOVE_CAP
+        detail = f"target_effect_c={target!r} > cap={cap:.4f}c; {detail}"
+    return TrainCheck(code, detail, kill_rows, kill_units, rows, clusters, r_train, cap)
 
 
 def _one_json_fence(text: str) -> Any:
@@ -1472,7 +1465,7 @@ def _run_cycle_locked(
     validation = []
     for s, problems in zip(specs, per_spec, strict=True):
         rd.ensure("spec_validate", f"generate/specs/{s.sid}.spec.json", _canon(s.spec))
-        s.problems = list(batch_refusal) or [*problems, *_rule_ref_problems(s.spec)]
+        s.problems = list(batch_refusal) or problems
         refused = hs.refusals(s.problems)
         if refused:
             s.stop("spec_validate", hs.problem_code(refused[0]), "; ".join(refused))
@@ -2008,10 +2001,10 @@ def _train_lines(train_checks: Mapping[str, Mapping[str, Any]]) -> list[str]:
         lines.append(f"  - R_train={_fmt_c(c['r_train'])}; cap={_fmt_c(c['cap_c'])}")
         target, cap = c["target_effect_c"], c["cap_c"]
         if cap is not None:
-            within = isinstance(target, int | float) and target <= cap
+            verdict = f"REFUSED {TARGET_ABOVE_CAP}" if c["code"] == TARGET_ABOVE_CAP else "within"
             lines.append(
-                f"  - target_effect_c={target!r}: {'within' if within else 'ABOVE'} the cap "
-                "(freeze refuses a target above it)"
+                f"  - target_effect_c={target!r} vs cap={_fmt_c(cap)} (R_train="
+                f"{_fmt_c(c['r_train'])}): {verdict} (freeze refuses a target above the cap)"
             )
         lines.append(f"  - {c['detail']}")
     return lines
