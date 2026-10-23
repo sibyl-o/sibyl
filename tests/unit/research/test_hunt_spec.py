@@ -2693,8 +2693,9 @@ def _trap_lists() -> tuple[list[str], list[str]]:
 
 def test_generator_prompt_lists_the_v1_traps() -> None:
     unsafe, safe = _trap_lists()
-    assert len(unsafe) == 18 and len(safe) == 11
-    assert "KXNFLRECYDS-26OCT19CHIWAS-CHICWILLIAMS18-1" in unsafe
+    assert len(unsafe) == 17 and len(safe) == 12
+    # audit #6: a whole market ticker is an identifier, so it is a SAFE form
+    assert "KXNFLRECYDS-26OCT19CHIWAS-CHICWILLIAMS18-1" in safe
     assert "3c vs. P001" in unsafe and "T-2h" in safe
     assert '"vs." and "p.m." end a sentence' in _addendum_flat()
     assert "A### anomaly id is not a cite" in _addendum_flat()
