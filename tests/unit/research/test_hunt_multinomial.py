@@ -255,6 +255,11 @@ def test_counts_reproduce_the_live_test_on_the_live_index_matrix(n, rows, alpha)
         assert live is not None and out is not None
         lb, bound, near = out
         assert 0.0 < bound and abs(lb - live) <= bound, (seed, lb, live, bound)
+        # the bound IS k ulps of a scale covering both |mean| and crit * se (from the LB)
+        k = hunt.near_tie_k(n, values.shape[0])
+        mean_c = float(gs.mean()) / float(m[0])
+        assert bound >= k * float(np.spacing(abs(mean_c)))
+        assert bound >= k * float(np.spacing(abs(mean_c - lb)))  # = crit * se / m
         assert not near and (lb > 0) == (live > 0)
         worst = max(worst, abs(lb - live) / bound)
     assert worst < 0.5  # the bound is not tight by accident: the gaps sit far inside it
@@ -320,6 +325,9 @@ def test_the_count_path_check_holds_and_bites(monkeypatch) -> None:
     assert c.rate < 0.1 and c.near_ties == 0  # ~alpha (300 reps: MC SE 0.013)
     assert c.b == hunt.live_b(0.05) == 20_000 and c.reps == 300
     assert set(seen) == {20_000}  # every rep draws the live B
+    seen.clear()
+    at_a1 = hunt.multinomial_size_check(**{**_COMMON, "alpha": A1}, reps=3)
+    assert at_a1.b == hunt.live_b(A1) and set(seen) == {hunt.live_b(A1)}  # B at ITS alpha
     assert c.limit == hunt.size_limit(0.05)
     monkeypatch.setattr(hunt._wpg, "_quantile", lambda values, q: 0.0)
     bad = hunt.multinomial_size_check(**_COMMON, reps=300)
@@ -413,3 +421,64 @@ def test_an_entry_from_before_the_count_path_reads_as_index() -> None:
     assert hunt._checked_hit(counted, **kw, method=hunt.SIZE_METHOD_MULTINOMIAL) is not None
     assert hunt._checked_hit({**counted, "near_ties": True}, **kw,
                              method=hunt.SIZE_METHOD_MULTINOMIAL) is None  # fmt: skip
+
+
+# ── the pieces a sampled check cannot see ──────────────────────────────────────
+
+_SYM = np.array([-1.0, 1.0] * 25)  # mean exactly 0, a symmetric bootstrap distribution
+
+
+def test_a_negative_quantile_is_floored_at_zero_and_matches_the_live_test() -> None:
+    """At alpha > 1/2 the quantile is negative: crit = 0 and LB is the mean, exactly as the
+    live bound (which floors c at 0)."""
+    idx = np.random.default_rng(hunt.LIVE_SEED).integers(0, 50, size=(hunt.live_b(0.6), 50))
+    g = np.array([-3.0, 5.0] * 25)
+    values, counts = _counts_of(np.sort(g), idx)
+    out = hunt.count_bound_lb(values, counts, g, 1.0, 0.6)
+    assert out is not None and out[0] == float(g.mean()) == 1.0
+    assert hunt.live_bound(hunt.BOOTSTRAP_TEST, g, g, np.ones(50), 0.6) == 1.0
+
+
+def test_an_lb_of_exactly_zero_is_not_a_pass_but_is_a_near_tie(monkeypatch) -> None:
+    """The live rule is LB > 0 (strict): LB = 0 (mean 0, crit 0) does not pass, and as a
+    near-tie it counts as a rejection only through counts_rejects."""
+    monkeypatch.setattr(hunt, "simulate_cluster_gains",
+                        lambda rng, **kw: (_SYM, _SYM, np.ones(50)))  # fmt: skip
+    p: dict[str, Any] = {"seed": 0, "n": 50, "trades_per_cluster": 1, "price": 50, "size": 1,
+                         "p_win": 0.5, "rho": 0.0, "buffer": 1, "b": 2_000, "alpha": 0.6}  # fmt: skip
+    passed, near, _ = hunt._count_rep(0, p)
+    assert passed is False and near is True
+
+
+def test_an_se_near_the_zero_tolerance_flags_a_near_tie(monkeypatch) -> None:
+    g = np.array([-3.0, 5.0] * 25)
+    idx = np.random.default_rng(1).integers(0, 50, size=(500, 50))
+    values, counts = _counts_of(np.sort(g), idx)
+    out = hunt.count_bound_lb(values, counts, g, 1.0, 0.05)
+    assert out is not None and out[2] is False
+    gaps: list[float] = []
+
+    def flag(se: np.ndarray, gap: float) -> bool:
+        gaps.append(gap)
+        return True
+
+    monkeypatch.setattr(hunt, "se_near_tol", flag)
+    out = hunt.count_bound_lb(values, counts, g, 1.0, 0.05)
+    assert out is not None and out[2] is True and abs(out[0]) > out[1]  # only the SE flagged it
+    assert gaps == [hunt.near_tie_k(50, 2) * 2.0**-53]
+
+
+def test_each_rep_draws_from_its_own_spawned_stream(monkeypatch) -> None:
+    states: list[Any] = []
+
+    def spy(rng, **kw):
+        states.append(rng.bit_generator.state)
+        return _SYM, _SYM, np.ones(50)
+
+    monkeypatch.setattr(hunt, "simulate_cluster_gains", spy)
+    p: dict[str, Any] = {"seed": 11, "n": 50, "trades_per_cluster": 1, "price": 50, "size": 1,
+                         "p_win": 0.5, "rho": 0.0, "buffer": 1, "b": 10, "alpha": 0.05}  # fmt: skip
+    for rep in (0, 5):
+        hunt._count_rep(rep, p)
+        want = np.random.default_rng(np.random.SeedSequence(11, spawn_key=(rep,)))
+        assert states[-1] == want.bit_generator.state, rep
