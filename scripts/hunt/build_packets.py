@@ -83,7 +83,7 @@ from typing import Any, Protocol
 
 from sibyl.research import hunt_packets as hp
 from sibyl.research.hunt_sandbox import SandboxTable, TrainSandbox
-from sibyl.research.weather_v4 import book_replay
+from sibyl.research.weather_v4 import book_replay, determinations
 from sibyl.research.weather_v4 import hunt_quotes as hq
 
 SQL_DIR = Path(__file__).resolve().parent / "sql"
@@ -96,9 +96,7 @@ WINDOWS_SQL = "hunt_windows.sql"
 #: The research verdict table #2676 writes for the weather-20 series (a schema clone of
 #: venue_determination; tau 2026-10-23: a separate TABLE, not a domain value, so
 #: domain-blind readers of venue_determination never see the rows).
-#: TODO(#2676): take this name from #2676's module constant once it is pushed (its head
-#: 007344ca2 still writes venue_determination with DOMAIN = "weather").
-WX20_VERDICT_TABLE = "weather_research_determination"
+WX20_VERDICT_TABLE = determinations.RESEARCH_TABLE
 WX20_VERDICTS_SQL = "wx20_export_verdicts.sql"
 WX20_VERDICT_TABLE_SQL = "wx20_verdict_table.sql"
 
