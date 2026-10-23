@@ -151,11 +151,13 @@ def test_a_preflight_runs_every_check_and_writes_nothing(files, capsys, monkeypa
     Test-sized simulation: at the production constants this ran ~9.5s at -n 0 on an M4
     (138 bootstraps at B ~ 329k plus ~238k simulated reps) and hit the 60s pytest-timeout
     under CI load (PR #2622, non-domains-1). The two module constants that size (c) are
-    patched to a tenth HERE, so preflight still runs every check through the live code at
-    whatever the module says (no caller knob: ADR-032 A7); their production values are
-    pinned by ``test_resample_counts`` in tests/unit/research/test_hunt.py."""
-    monkeypatch.setattr(hunt, "SIZE_REPS_FLOOR", 200)  # production 2_000
-    monkeypatch.setattr(hunt, "VALIDATE_B_NUMERATOR", 1_000)  # production 10_000
+    patched HERE, so preflight still runs every check through the live code at whatever
+    the module says (no caller knob: ADR-032 A7); their production values are pinned by
+    ``test_resample_counts`` in tests/unit/research/test_hunt.py. The bootstrap-t's size
+    checks run on counts (PLAN §20), which draw every rep's B afresh (no multiset memo), so
+    the constants are a fortieth and a hundredth (at a tenth: ~80s)."""
+    monkeypatch.setattr(hunt, "SIZE_REPS_FLOOR", 50)  # production 2_000
+    monkeypatch.setattr(hunt, "VALIDATE_B_NUMERATOR", 100)  # production 10_000
     rc = cli.main(
         _args(files, "buy_yes"), db_factory=lambda: pytest.fail("no db without --validate")
     )
@@ -172,9 +174,10 @@ def test_a_preflight_runs_every_check_and_writes_nothing(files, capsys, monkeypa
     for size in sizes:
         # the module's reps and B, read at call time: a caller-side shrink would differ
         assert (size["reps"], size["b"]) == (
-            math.ceil(200 / out["alpha"]),
-            math.ceil(1_000 / out["alpha"]),
+            math.ceil(50 / out["alpha"]),
+            math.ceil(100 / out["alpha"]),
         )
+        assert size["method"] == "full_b_multinomial"
         assert size["ok"] is True  # the live test holds its size at alpha_1, at each price
     assert rc == 2 and "power" in out["refused"] and out["result"] is None
     assert len(out["digest"]) == 64 and len(out["fingerprint"]) == 64
