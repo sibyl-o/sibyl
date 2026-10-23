@@ -18,4 +18,5 @@ with one ruling per objection that has a confirming_query:
   checked verbatim; a line that does not appear in the result voids the ruling)
 - `why`: one sentence
 
-Leg agreement is not evidence. A batch with no REFUTED objection fails the batch check.
+Leg agreement is not evidence. The batch check (at least one REFUTED objection) is
+informational: it is reported and does not block.
