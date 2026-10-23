@@ -2924,8 +2924,9 @@ def _availability_problem(
 ) -> str | None:
     """ADR-032 §6: n may not exceed the unseen units available to the charge: the window's
     recorded holdout units for a validate; for a forward look, the admitting
-    ``detectable_effect`` row's ``n_reached_by`` (ISO date) must not be after the season
-    clock."""
+    ``detectable_effect`` row's ``date_reached`` (ISO date; the column spec_validate's
+    ``hunt_spec.EFFECT_COLUMNS`` checks and the generator emits) must not be after the
+    season clock."""
     if kind == "validate":
         units = record.units if record is not None else 0
         if n > units:
@@ -2939,12 +2940,12 @@ def _availability_problem(
         None,
     )  # fmt: skip
     try:
-        reached = iso_day((row or {}).get("n_reached_by"), f"detectable_effect n={n} n_reached_by")
+        reached = iso_day((row or {}).get("date_reached"), f"detectable_effect n={n} date_reached")
     except SpecRefused as exc:
         return f"{UNDECIDABLE_AT_FREEZE}: {exc.reason}"
     if reached > clock:
         return (
-            f"{UNDECIDABLE_AT_FREEZE}: n {n} is reached by {reached} (n_reached_by), after the"
+            f"{UNDECIDABLE_AT_FREEZE}: n {n} is reached by {reached} (date_reached), after the"
             f" season clock {clock}"
         )
     return None
