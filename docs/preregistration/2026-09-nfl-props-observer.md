@@ -279,3 +279,54 @@ any 2026 regular-season paired read: on gmk, `reports/nfl_props/` held only the 
 2026-08-30 reads (listed 2026-10-20T12:29Z). The first-19 read then ran at
 2026-10-20T16:26Z, before this entry was filed. Its rules are unchanged by this ruling. The
 week-6 read has not run.
+
+**2026-10-20 (first look recorded: the n = 19 Kalshi paired read):** step 0 ran once, as §2
+specifies and as the 2026-10-19 "how the first look is cut" entry cuts it. It has not been
+re-run.
+
+- **Command:** `scripts/score_nfl_prop_history.py --season 2026 --series KXNFLPASSYDS
+  --market-source kalshi --first-n-clusters 19 --label first19`
+- **Source:** commit `565c5241553e8d6212bb650263622bfba5b618ce` (the #2623 merge). Its
+  committed bytes were exported with `git archive` and run on gmk with gmk's venv and
+  environment, because gmk's checkout had not yet pulled that commit. The scorer's sha256 is
+  `78602f3e3203700aab83cb148f819bba441e411171f5eb80bb0caa43288da1fe`, the same as
+  `git show 565c52415:scripts/score_nfl_prop_history.py`.
+- **Database:** read-only. The session ran with `default_transaction_read_only=on`, and the
+  scorer issues no writes.
+- **Run:** 2026-10-20T16:26:04Z to 16:26:10Z, exit code 0.
+- **Payload:** `paired_read_2026_first19.json`, sha256
+  `f758e2e90219d5b36b321a8727735371d261edcac7590a8b615d31210ada26a4`.
+
+Results, verbatim from the payload:
+
+| read | n_ladders | n_eligible | n_games | market mtB | empirical_player mtB excess (95% game-cluster CI) | exec EV ¢ |
+|---|---|---|---|---|---|---|
+| T-2h (primary) | 122 | 37 | 19 | 0.17787855721793222 | **−0.014223046944721563** [−0.027932973114266485, −0.002291570945451353] | 9.097609622491003 |
+| T-24h (secondary, diagnostic) | 122 | 37 | 19 | 0.17622523621836125 | −0.015991247654830162 [−0.03032883352280651, −0.003390623409167335] | 9.280407951175679 |
+
+- **Skips:** `no_kickoff` 83, `no_market` 1, `no_anchor` 1. All 83 `no_kickoff` rows are August
+  preseason `game_key`s, the structural gap recorded in §1 fill note 1.
+- **Scalar-settled markets:** 32.
+- **Cutoff:** `n_clusters` 19, `last_kickoff` 2026-09-20T17:00:00+00:00,
+  `rows_outside_cutoff` 149, `unplaceable_rows` 83. The games run from `2026_01_NE_SEA`
+  through `2026_02_CIN_HOU`, in kickoff order.
+
+**Reading, on the letter of §2 and §4:**
+
+- **§2 FAILS at the n = 19 checkpoint.** The excess is −0.01422 against a bar of ≥ +0.01, and
+  the whole CI lies below 0. Per §2, "FAIL at any checkpoint → model family stays
+  record-only for the season". The `empirical_player` family is record-only for 2026, and no
+  later checkpoint can revive it.
+- **§4's primary STOP does not fire, by its letter.** The STOP needs "CI lower bound ≤ 0 AND
+  executable taker-EV in the 20-80¢ band ≤ 0". The CI conjunct holds (lower bound −0.02793).
+  The EV conjunct does not: +9.10¢, positive on 36 of 37 ladders.
+  - That EV is model-implied. `executable_ev` prices each rung with the model's own
+    probability, net of fee and buffer, and takes the best in-band rung per ladder. So a
+    confidently wrong model can never trip the conjunct.
+  - This is recorded as a design weakness of the STOP. It is moot this season because §2
+    binds, and it is not amended here.
+- **The tertiary STOP is not computed by this read.** The cut ends partway through week 2.
+- **What still runs:** the observer stays running as the D0 instrument. The week-6 read (the
+  n = 50 checkpoint, 2026-10-20 entry above) still runs, as measurement only, and cannot
+  change the §2 FAIL. The market-structure amendment (DRAFT amendment 01, H4 only) is not
+  withheld by this result, per the operator's 2026-10-19 ruling.
