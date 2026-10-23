@@ -25,10 +25,12 @@ from typing import Any
 
 import pytest
 
-from sibyl.research import hunt
+from sibyl.research import hunt, hunt_rules
 from sibyl.research import hunt_spec as hs
 
 REPO = Path(__file__).resolve().parents[3]
+#: A catalog rule_ref (V7 refuses one outside the hunt_rules catalog).
+RULE_REF = "sibyl.research.hunt_rules:band_ttc_side"
 
 
 # ── fakes for the Protocols ───────────────────────────────────────────────────
@@ -106,7 +108,7 @@ def _spec(**over: Any) -> dict[str, Any]:
         "population": {"view": "wx_train", "filter": "quote_age_s <= 120"},
         # weather's canonical decision_time and fill (PLAN §20; hunt.decision_time_problems)
         "decision_time": {"anchor": "quote_observed_at", "offset_s": 0, "quote_max_age_s": 120},
-        "signal": {"kind": "rule_ref", "rule_ref": "m:f", "logic": "running max >= floor + 2"},
+        "signal": {"kind": "rule_ref", "rule_ref": RULE_REF, "logic": "running max >= floor + 2"},
         "trade_rule": {
             "size": 1,
             "fee": "kalshi_fee_cents(ask,size)",
@@ -402,7 +404,7 @@ def test_v2_fingerprint_ignores_prose_and_changes_with_trade_fields() -> None:
 
 def test_v2_fingerprint_drops_rule_digest_and_ignores_key_order() -> None:
     base = hs.spec_fingerprint(_spec())
-    sig = {"kind": "rule_ref", "rule_ref": "m:f", "logic": "running max >= floor + 2"}
+    sig = {"kind": "rule_ref", "rule_ref": RULE_REF, "logic": "running max >= floor + 2"}
     assert hs.spec_fingerprint(_spec(signal={**sig, "rule_digest": "ab" * 32})) == base
     reordered = dict(reversed(list(_spec().items())))
     assert hs.spec_fingerprint(reordered) == base
@@ -782,6 +784,97 @@ def test_v7_venue_terms_cite_from_another_domain_is_refused() -> None:
     packets = _Packets(facts={"P001": "weather", "P002": "weather", "T001": "nfl"})
     problems = _problems(_spec(venue_terms_checked=["T001"], mechanism="x"), packets=packets)
     assert "VENUE_TERMS_UNVERIFIED" in _codes(problems)
+
+
+@pytest.mark.parametrize(
+    "ref",
+    [
+        "sibyl.research.hunt_rules:no_such_rule",
+        "sibyl.research.hunt_rules:",
+        "sibyl.research.hunt_rules:Band_ttc_side",
+        "m:f",
+        "sibyl_hunt.rules.weather:certain_cell",
+        "band_ttc_side",
+        None,
+        3,
+    ],
+)
+def test_v7_rule_ref_outside_the_catalog_is_refused(ref: Any) -> None:
+    sig = {"kind": "rule_ref", "rule_ref": ref, "logic": "x"}
+    problems = _problems(_spec(signal=sig))
+    assert [hs.problem_code(p) for p in problems] == ["RULE_REF"], problems
+
+
+@pytest.mark.parametrize("entry", hunt_rules.catalog(), ids=lambda e: e["name"])
+def test_v7_every_catalog_rule_ref_is_accepted(entry: dict[str, Any]) -> None:
+    """V7 checks the name only; params (absent here) bind in the cycle's train_check."""
+    sig = {"kind": "rule_ref", "rule_ref": entry["rule_ref"], "logic": "x"}
+    assert _problems(_spec(signal=sig)) == []
+
+
+@pytest.mark.parametrize(
+    ("signal", "step"),
+    [
+        ({"kind": "rule_ref", "logic": "x"}, "presence"),  # missing
+        ({"kind": "rule_ref", "rule_ref": None, "logic": "x"}, "presence"),  # wrong type
+        ({"kind": "rule_ref", "rule_ref": 3, "logic": "x"}, "presence"),  # wrong type
+        ({"kind": "rule_ref", "rule_ref": "  ", "logic": "x"}, "presence"),  # blank
+        ({"kind": "rule_ref", "rule_ref": "sibyl.research.hunt_rules:no_such_rule"}, "catalog"),
+        ({"kind": "rule_ref", "rule_ref": "m:f", "logic": "x"}, "catalog"),
+    ],
+)
+def test_v7_rule_ref_is_one_check_in_two_steps_with_one_problem(
+    signal: dict[str, Any], step: str
+) -> None:
+    """tau 00:08: the presence step (freeze parity, audit #12) runs first; only a well-typed
+    rule_ref reaches the catalog step, so every bad rule_ref is exactly ONE RULE_REF."""
+    problems = _problems(_spec(signal=signal))
+    assert [hs.problem_code(p) for p in problems] == ["RULE_REF"], problems
+    presence = "is not a non-empty string" in problems[0]
+    assert presence is (step == "presence"), problems
+    assert hs._rule_ref_problems(signal) == ([] if step == "presence" else problems)
+
+
+def test_v7_a_catalog_rule_ref_has_zero_rule_ref_problems_and_absent_still_refuses_rule_for() -> (
+    None
+):
+    sig = {"kind": "rule_ref", "rule_ref": "sibyl.research.hunt_rules:band_ttc_side", "logic": "x"}
+    assert (
+        hs._rule_ref_problems(sig) == [] and hs._freeze_parity_v7_problems(_spec(signal=sig)) == []
+    )
+    with pytest.raises(hunt.SpecRefused, match="^RULE_REF:"):
+        hunt_rules.rule_for(_spec(signal={"kind": "rule_ref", "logic": "x"}))
+
+
+def _imported_modules(module: Any) -> set[str]:
+    """Every module ``module``'s source imports, anywhere in the file (function-local and
+    TYPE_CHECKING imports included), parsed from its AST: ``from a import b`` yields both
+    ``a`` and ``a.b``; a relative import resolves against the module's package."""
+    path = Path(module.__file__)
+    package = module.__name__.rpartition(".")[0]
+    found: set[str] = set()
+    for node in ast.walk(ast.parse(path.read_text(), filename=str(path))):
+        if isinstance(node, ast.Import):
+            found |= {a.name for a in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            if node.level:
+                parent = package.rsplit(".", node.level - 1)[0]
+                base = f"{parent}.{base}" if base else parent
+            found.add(base)
+            found |= {f"{base}.{a.name}" for a in node.names}
+    return found
+
+
+def test_import_graph_hunt_spec_to_hunt_rules_has_no_cycle() -> None:
+    """V7 imports hunt_rules; hunt_rules must not import hunt_spec, and hunt (which both
+    import) must import neither."""
+    ours = _imported_modules(hs)
+    assert "sibyl.research.hunt_rules" in ours  # the parser sees the edge V7 adds
+    assert "sibyl.research.hunt_spec" not in _imported_modules(hunt_rules)
+    theirs = _imported_modules(hunt)
+    assert "sibyl.research.hunt" in _imported_modules(hunt_rules)  # control: parsed
+    assert not {"sibyl.research.hunt_rules", "sibyl.research.hunt_spec"} & theirs
 
 
 def test_v7_unverified_terms_card_refuses_even_when_checked() -> None:
@@ -1388,7 +1481,8 @@ def test_audit12_validator_refuses_what_freeze_refuses(over: dict[str, Any], cod
         pytest.param({"calibration": {"price_band": _BAND}}, id="rho, tpc absent"),
         pytest.param({"calibration": {"price_band": _BAND, "trades_per_cluster": 1}}, id="tpc 1"),
         pytest.param({"decision_time": {**WX_DT, "quote_max_age_s": 1}}, id="age 1"),
-        pytest.param({"signal": {"kind": "rule_ref", "rule_ref": "m:f"}}, id="rule_ref m:f"),
+        # any well-typed rule_ref passes freeze parity; V7 also needs a catalog entry
+        pytest.param({"signal": {"kind": "rule_ref", "rule_ref": RULE_REF}}, id="rule_ref catalog"),
     ],
 )
 def test_audit12_boundary_values_pass_both(over: dict[str, Any]) -> None:
@@ -1609,7 +1703,7 @@ def test_v1_optional_known_fields_are_accepted() -> None:
 @pytest.mark.parametrize(
     "over",
     [
-        {"signal": {"kind": "rule_ref", "rule_ref": "m:f", "logic": "x",
+        {"signal": {"kind": "rule_ref", "rule_ref": RULE_REF, "logic": "x",
                     "description": "fires when the 73% YES-rate holds"}},
         {"population": {"view": "wx_train", "filter": "x", "note": "about 412 games"}},
         {"provenance": {"generator": "g", "inspired_by_data_seen": [
@@ -1624,7 +1718,7 @@ def test_v1_prose_leaves_inside_structured_fields_are_scanned(over: dict[str, An
 
 
 def test_v1_cited_prose_leaf_inside_a_structured_field_is_accepted() -> None:
-    sig = {"kind": "rule_ref", "rule_ref": "m:f", "logic": "x",
+    sig = {"kind": "rule_ref", "rule_ref": RULE_REF, "logic": "x",
            "description": "fires when the 73% YES-rate holds (P001)"}  # fmt: skip
     assert _problems(_spec(signal=sig)) == []
     sig["description"] = "fires when the 73% YES-rate holds (P999)"
@@ -1644,7 +1738,9 @@ def test_v1_structured_expression_keys_and_numeric_leaves_are_exempt() -> None:
         provenance={"generator": "synthesis 2026-10-19", "parents": ["A:H3"],
                     "inspired_by_data_seen": [{"start": "2026-09-01", "end": "2026-09-30"}]},
     )  # fmt: skip
-    assert _problems(spec) == []
+    # "m:f2" keeps a digit in the exempt rule_ref: only V7's catalog check refuses it.
+    problems = _problems(spec)
+    assert len(problems) == 1 and _codes(problems) == {"RULE_REF"}, problems
 
 
 def test_v1_structured_exempt_keys_are_pinned_by_value() -> None:

@@ -23,6 +23,21 @@ Stages, in order:
    stops the spec before ``killed`` is read (audit #10: over an empty population
    ``CASE WHEN AVG(..) .. ELSE 0`` is ``killed = 0``, which survived). None of those stops
    buries the fingerprint: an unpowered population says nothing about the trade.
+   ``hunt_spec`` V7 refuses a ``signal.rule_ref`` outside the :mod:`hunt_rules` catalog
+   (``RULE_REF:<reason>``); its params bind in train_check. The catalog is rendered into
+   the generator prompt.
+4b. **train_check** (:func:`train_check`): each kill-query survivor's catalog rule runs
+   once on TRAIN and its fills must be EXACTLY the kill query's population (``n_rows``
+   rows and ``n_units`` clusters), else ``POPULATION_MISMATCH``; only then is R_train
+   (``hunt.train_estimate``) computed and the cap ``min(5, 0.5 R_train)`` written to the
+   report. R_train None or <= 0 stops the spec, and so does a ``target_effect_c`` above the
+   cap (``TARGET_ABOVE_CAP``: a DRY survivor must be freeze-viable). Independently of the
+   population gate (every domain), :func:`power_floor_check` refuses a decidable
+   ``detectable_effect`` row whose ``n_for_target`` is below :func:`n_floor` at that row's
+   own alpha (``N_FOR_TARGET_UNDERPOWERED``, reported first). report.md also prints a
+   report-only reach line (:func:`reach_line`: the declared n, its floor and the date it
+   is reached from the run date at the TRAIN cluster rate). No alpha is spent; no stop
+   here buries.
 5. **red_team**: the survivors are anonymised (``name``/``rank``/``provenance`` dropped)
    and shuffled to ``S1..Sk`` (the map stays in ``redteam/anon_map.json``, never in the
    payload). One ``panel_consult`` call, preceded by its intent record
@@ -100,19 +115,24 @@ import contextlib
 import fcntl
 import hashlib
 import json
+import math
 import os
 import random
 import re
 import shutil
 import signal
+import sqlite3
+import statistics
 import subprocess
 import tempfile
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, NamedTuple, Protocol
 
+from sibyl.research import hunt, hunt_rules, hunt_weather
 from sibyl.research import hunt_spec as hs
 from sibyl.research.hunt_packets import (
     SEED_PATH,
@@ -146,6 +166,36 @@ KQ_NO_UNITS = "KILL_QUERY_NO_N_UNITS"
 KQ_UNITS_NULL = "KILL_QUERY_N_UNITS_NULL"
 KQ_UNITS_NOT_INT = "KILL_QUERY_N_UNITS_NOT_INT"
 KQ_BELOW_FLOOR = "KILL_QUERY_BELOW_CLUSTER_FLOOR"
+#: ... and this integer column: the rows (trades) the population covers, which the
+#: catalog rule's TRAIN fills must reproduce exactly (the population gate).
+ROWS_COLUMN = "n_rows"
+#: The TRAIN check after the kill query (PLAN §20 #3 + tau's population gate): its stage
+#: and stop codes. None of them buries the fingerprint: none falsifies the trade on data.
+TRAIN_STAGE = "train_check"
+#: The kill query's row carries no integer ``n_rows`` (or ``n_units``) to match.
+POP_NO_COUNTS = "POPULATION_NO_COUNTS"
+#: No TRAIN book can be built for this domain from the cycle's sandbox (nfl today), or the
+#: sandbox does not carry the view's columns.
+POP_UNAVAILABLE = "POPULATION_UNAVAILABLE"
+#: The catalog rule's TRAIN fills are not the kill query's population (rows or clusters).
+POP_MISMATCH = "POPULATION_MISMATCH"
+#: The bound rule raised while running on TRAIN (a rule bug; SpecRefused without a code).
+RULE_RUN_REFUSED = "RULE_RUN_REFUSED"
+#: R_train is None (no TRAIN contract settles) or <= 0: no target is admissible.
+R_TRAIN_NONE = "R_TRAIN_NONE"
+R_TRAIN_NOT_POSITIVE = "R_TRAIN_NOT_POSITIVE"
+#: ``target_effect_c`` > the cap ``min(5, 0.5 R_train)``: freeze would refuse it
+#: (``hunt.train_problems``), so a DRY survivor must not carry it to the red team.
+TARGET_ABOVE_CAP = "TARGET_ABOVE_CAP"
+#: A decidable ``detectable_effect`` row whose ``n_for_target`` is below :func:`n_floor` at
+#: that row's own ``alpha`` (a G1 spec sized n at alpha 0.1 while declaring alpha_1).
+N_FOR_TARGET_UNDERPOWERED = "N_FOR_TARGET_UNDERPOWERED"
+#: The power :func:`n_floor` sizes n for (one-sided). A FLOOR: freeze's simulated
+#: power_check (rho, trades_per_cluster) is the binding test.
+FLOOR_POWER = 0.80
+#: The operator's time-box decision date (hunt-only until then; MEMORY 10-19): a spec whose
+#: declared n is reached after it is flagged in report.md (report only, gates nothing).
+TIMEBOX_DECISION_DATE = date(2027, 1, 11)
 RULING_LABELS = ("CONFIRMED", "REFUTED", "INCONCLUSIVE")
 #: The single graveyard outcome this DRY cycle writes (no spec can PASS without alpha).
 GRAVEYARD_OUTCOME = "NON_PASS"
@@ -673,12 +723,13 @@ class RunDir:
         root: Path,
         *,
         meta: Mapping[str, Any] | None = None,
-        clock: Callable[[], str] = _utc_stamp,
+        clock: Callable[[], str] | None = None,
     ) -> None:
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         self._meta = dict(meta or {})
-        self._clock = clock
+        # resolved per instance, so a test can pin the module clock for a whole cycle
+        self._clock = clock or _utc_stamp
 
     def _path(self, rel: str) -> Path:
         p = Path(rel)
@@ -830,6 +881,212 @@ def kill_decision(columns: Sequence[str], rows: Sequence[Sequence[Any]]) -> Kill
         )
     detail = f"{KILL_COLUMN}={value}, {UNITS_COLUMN}={units}"
     return KillDecision(bool(value), detail, KQ_KILLED if value else None)
+
+
+# ── the TRAIN check: population gate, then R_train and the cap ────────────────
+
+
+class TrainCheck(NamedTuple):
+    """One kill-query survivor's TRAIN check. ``code`` None = the catalog rule's TRAIN fills
+    are EXACTLY the kill query's population, R_train > 0 and the target is within the cap;
+    ``r_train`` / ``cap_c`` are set only then or on :data:`TARGET_ABOVE_CAP` (never on a
+    mismatch)."""
+
+    code: str | None
+    detail: str
+    kill_rows: Any
+    kill_units: Any
+    rule_rows: int | None = None
+    rule_clusters: int | None = None
+    r_train: float | None = None
+    cap_c: float | None = None
+    #: Calendar days (inclusive) spanned by the matched fills' decision days; set only on
+    #: a matched population. Feeds the report-only cluster rate, never a gate.
+    train_days: int | None = None
+
+
+def _rule_fills(spec: Mapping[str, Any], rule: hunt.Rule, book: hunt.Book) -> list[hunt.Fill]:
+    """The spec's own rule once over TRAIN, as freeze and train_estimate run it."""
+    # private by design until #2664; same function freeze/train_estimate use
+    return hunt._train_fills(spec, rule, book)
+
+
+def train_check(
+    domain: str,
+    spec: Mapping[str, Any],
+    sandbox_path: Path,
+    columns: Sequence[str],
+    row: Sequence[Any],
+) -> TrainCheck:
+    """The population gate, then R_train and the cap, for one spec whose kill query
+    survived (``columns`` / ``row``: its one result row). DRY: no alpha, read-only.
+
+    1. The kill query's row must carry integer :data:`ROWS_COLUMN` and
+       :data:`UNITS_COLUMN` (:data:`POP_NO_COUNTS`).
+    2. Only weather has a TRAIN book from the cycle's sandbox
+       (:func:`hunt_weather.train_book`); any other domain is :data:`POP_UNAVAILABLE`.
+    3. The spec's catalog rule (:func:`hunt_rules.rule_for`; a binding refusal keeps its
+       ``RULE_REF`` code) runs once over TRAIN (:func:`_rule_fills`; a rule bug is
+       :data:`RULE_RUN_REFUSED`). Its fills must equal the kill query's population
+       EXACTLY: ``len(fills) == n_rows`` AND distinct ``Fill.cluster`` values ==
+       ``n_units``. Otherwise :data:`POP_MISMATCH`, and R_train is never computed: the
+       kill query and the rule would describe different trades.
+    4. Only on a matched population: R_train = :func:`hunt.train_estimate` (net cents per
+       settled contract). None is :data:`R_TRAIN_NONE`, <= 0 (or not finite) is
+       :data:`R_TRAIN_NOT_POSITIVE`; never a default. The cap is
+       ``min(hunt_spec.TARGET_CAP_C, 0.5 * R_train)``.
+    5. ``target_effect_c`` above the cap is :data:`TARGET_ABOVE_CAP`, compared exactly as
+       freeze compares it (:func:`hunt.train_problems`: ``float(target) > cap`` refuses, so
+       a target equal to the cap passes). ``target_effect_c`` is V5-checked upstream."""
+    cols = list(columns)
+    kill_rows = row[cols.index(ROWS_COLUMN)] if ROWS_COLUMN in cols else None
+    kill_units = row[cols.index(UNITS_COLUMN)] if UNITS_COLUMN in cols else None
+
+    def stop(code: str, detail: str, **counts: Any) -> TrainCheck:
+        return TrainCheck(code, detail, kill_rows, kill_units, **counts)
+
+    for name, value in ((ROWS_COLUMN, kill_rows), (UNITS_COLUMN, kill_units)):
+        if name not in cols:
+            return stop(POP_NO_COUNTS, f"no {name!r} column in {cols}")
+        if type(value) is not int:
+            return stop(POP_NO_COUNTS, f"{name}={value!r} is not an integer")
+    if domain != "weather":
+        return stop(
+            POP_UNAVAILABLE,
+            f"no {domain} TRAIN book is built from the cycle's sandbox: the population "
+            "cannot be checked, so R_train is not computed",
+        )
+    try:
+        rule = hunt_rules.rule_for(spec)
+    except hunt.SpecRefused as exc:
+        return stop(hs.problem_code(str(exc)), str(exc))
+    try:
+        book, outcomes = hunt_weather.train_book(spec, sandbox_path)
+    except (hunt.SpecRefused, sqlite3.Error, KeyError, TypeError, ValueError) as exc:
+        return stop(POP_UNAVAILABLE, f"weather TRAIN book: {type(exc).__name__}: {exc}")
+    try:
+        fills = _rule_fills(spec, rule, book)
+    except hunt.SpecRefused as exc:
+        return stop(RULE_RUN_REFUSED, str(exc))
+    rows, clusters = len(fills), len({f.cluster for f in fills})
+    counts: dict[str, Any] = {"rule_rows": rows, "rule_clusters": clusters}
+    if rows != kill_rows or clusters != kill_units:
+        return stop(
+            POP_MISMATCH,
+            f"rule fills {rows} rows / {clusters} clusters; kill query {ROWS_COLUMN}="
+            f"{kill_rows} / {UNITS_COLUMN}={kill_units}",
+            **counts,
+        )
+    counts["train_days"] = _decision_span_days(book, fills)
+    try:
+        r_train = hunt.train_estimate(spec, rule, book, outcomes)
+    except hunt.SpecRefused as exc:
+        return stop(RULE_RUN_REFUSED, str(exc), **counts)
+    if r_train is None:
+        return stop(R_TRAIN_NONE, "R_train is None: no TRAIN contract settles", **counts)
+    if not (math.isfinite(r_train) and r_train > 0):
+        return stop(R_TRAIN_NOT_POSITIVE, f"R_train={r_train!r} <= 0: no target", **counts)
+    cap = min(hs.TARGET_CAP_C, 0.5 * r_train)
+    target = float(spec["target_effect_c"])
+    detail = f"matched {rows} rows / {clusters} clusters; R_train={r_train:.4f}c; cap={cap:.4f}c"
+    code = None
+    if target > cap:  # freeze's own comparison (hunt.train_problems)
+        code = TARGET_ABOVE_CAP
+        detail = f"target_effect_c={target!r} > cap={cap:.4f}c; {detail}"
+    return TrainCheck(code, detail, kill_rows, kill_units, r_train=r_train, cap_c=cap, **counts)
+
+
+def _decision_span_days(book: hunt.Book, fills: Sequence[hunt.Fill]) -> int | None:
+    """Calendar days spanned by ``fills``' decisions, first and last hunt day inclusive
+    (a Fill carries its ``decision_id``; the Book carries that decision's ``decision_ts``)."""
+    ts = {d.decision_id: d.decision_ts for d in book.decisions}
+    days = sorted({date.fromisoformat(hunt.hunt_day(ts[f.decision_id])) for f in fills})
+    return (days[-1] - days[0]).days + 1 if days else None
+
+
+# ── the n_for_target power floor (independent of the population gate) ─────────
+
+
+def n_floor(sd_c: float, target_c: float, alpha: float) -> int:
+    """The smallest n a one-sided z-test at level ``alpha`` needs for power
+    :data:`FLOOR_POWER` against ``target_c`` when the per-cluster sd is ``sd_c``:
+    ``ceil(((z(1 - alpha) + z(0.80)) * sd_c / target_c) ** 2)`` (z the standard normal
+    quantile; the ``1e-9`` only absorbs float noise at an exact integer). A FLOOR, never
+    the binding test: freeze's simulated power_check models rho and trades_per_cluster."""
+    z = statistics.NormalDist().inv_cdf
+    return math.ceil(((z(1 - alpha) + z(FLOOR_POWER)) * sd_c / target_c) ** 2 - 1e-9)
+
+
+class PowerFloor(NamedTuple):
+    """Every decidable ``detectable_effect`` row against :func:`n_floor` at its own alpha.
+    ``code`` None = no row is below its floor."""
+
+    code: str | None
+    detail: str
+    rows: list[dict[str, Any]]
+
+
+def power_floor_check(spec: Mapping[str, Any]) -> PowerFloor:
+    """Refuse :data:`N_FOR_TARGET_UNDERPOWERED` when ANY row with ``decidable: true`` has
+    ``n_for_target < n_floor(sd_c, target_effect_c, alpha)`` (that row's sd_c and alpha;
+    no slack). A spec-only check: it needs no TRAIN book, so it runs for every domain,
+    whatever the population gate says. Rows with ``decidable`` not True are not checked.
+    V5/V6 have type-checked every field upstream."""
+    target = float(spec["target_effect_c"])
+    rows: list[dict[str, Any]] = []
+    for k, row in enumerate(spec["detectable_effect"], start=1):
+        if row.get("decidable") is not True:
+            continue
+        floor = n_floor(float(row["sd_c"]), target, float(row["alpha"]))
+        n = row["n_for_target"]
+        rows.append(
+            {"row": k, "alpha": row["alpha"], "sd_c": row["sd_c"], "n_for_target": n,
+             "floor_n": floor, "refused": n < floor}
+        )  # fmt: skip
+    bad = [r for r in rows if r["refused"]]
+    if not bad:
+        return PowerFloor(None, f"{len(rows)} decidable rows at or above their n floor", rows)
+    detail = "; ".join(
+        f"row {r['row']}: n_for_target={r['n_for_target']} < floor_n={r['floor_n']} "
+        f"(one-sided, power {FLOOR_POWER:.2f}, alpha={r['alpha']!r}, sd_c={r['sd_c']!r}, "
+        f"target_effect_c={target!r})"
+        for r in bad
+    )
+    return PowerFloor(N_FOR_TARGET_UNDERPOWERED, detail, rows)
+
+
+def reach_line(
+    floor_rows: Sequence[Mapping[str, Any]],
+    clusters: int | None,
+    train_days: int | None,
+    run_date: date,
+) -> str:
+    """report.md's REPORT-ONLY reach line (gates nothing): the largest declared
+    ``n_for_target`` across decidable rows, that row's floor_n, and the date that n is
+    reached at the TRAIN cluster rate ``clusters / train_days``, counted from the cycle's
+    ``run_date`` (forward clusters accrue only after freeze, so never from train_end):
+    ``run_date + ceil(n / rate)`` days. A date after :data:`TIMEBOX_DECISION_DATE` says
+    so literally."""
+    if not floor_rows:
+        return "power floor (report only): no decidable row"
+    top = max(floor_rows, key=lambda r: r["n_for_target"])  # first row on a tie
+    n = int(top["n_for_target"])
+    head = (
+        f"power floor (report only, gates nothing): row {top['row']} declares the largest "
+        f"n_for_target={n} of {len(floor_rows)} decidable rows; its floor_n={top['floor_n']}"
+    )
+    if not clusters or not train_days:
+        return f"{head}; rate unavailable (no matched TRAIN population); run_date={run_date}"
+    days = -(-n * train_days // clusters)  # ceil(n / (clusters / train_days)), exact
+    reached = run_date + timedelta(days=days)
+    line = (
+        f"{head}; rate={clusters} clusters / {train_days} days = "
+        f"{clusters / train_days:.3f}/day; run_date={run_date}; n reached {reached} "
+        f"(run_date + {days} days)"
+    )
+    if reached > TIMEBOX_DECISION_DATE:
+        line += f"; date > {TIMEBOX_DECISION_DATE.isoformat()}"
+    return line
 
 
 def _one_json_fence(text: str) -> Any:
@@ -1011,11 +1268,36 @@ def _sandbox_schema(packet_text: str) -> str:
     return "\n".join(lines)
 
 
+def _param_line(name: str, schema: Mapping[str, Any]) -> str:
+    kind = str(schema["type"])
+    if kind == "enum":
+        kind = "one of " + ", ".join(json.dumps(v) for v in schema["values"])
+    elif "min" in schema and "max" in schema:
+        kind = f"{kind} in [{schema['min']}, {schema['max']}]"
+    return f"    - {name} ({kind}, required): {schema['doc']}"
+
+
+def _rule_catalog() -> str:
+    """The rule catalog the generator picks from, rendered from
+    :func:`hunt_rules.catalog` (never hand-copied): one block per rule with its
+    ``rule_ref``, docstring and every parameter's type and doc."""
+    blocks = []
+    for entry in hunt_rules.catalog():
+        lines = [f'- {entry["name"]}: rule_ref "{entry["rule_ref"]}"', f"  {entry['doc']}"]
+        lines.append("  params (every one required, no other key):")
+        lines += [_param_line(k, v) for k, v in entry["params"].items()]
+        blocks.append("\n".join(lines))
+    return "\n".join(blocks)
+
+
 def _generator_prompt(cards: Mapping[str, str], graveyard_text: str) -> str:
     return (
         "SANDBOX SCHEMA (packet.json sandbox.tables; the ONLY tables and columns a "
         "kill_query can read; SQLite types):\n"
         f"{_sandbox_schema(cards['packet'])}\n\n"
+        "RULE CATALOG (sibyl.research.hunt_rules; signal.rule_ref must be one of these, "
+        "with signal.params matching its schema):\n"
+        f"{_rule_catalog()}\n\n"
         "DATA CARD (data_card.json; cite facts as P###):\n"
         f"{cards['data_card'].strip()}\n\n"
         "TERMS CARD (terms_card.json; cite terms as T###):\n"
@@ -1028,15 +1310,62 @@ def _generator_prompt(cards: Mapping[str, str], graveyard_text: str) -> str:
     )
 
 
+_CITED_ID_RE = re.compile(r"\b[PTA]\d{3,}\b")
+#: card -> the list of citable rows it carries (each with an ``id``).
+_CITED_CARDS = (("data_card", "facts"), ("terms_card", "terms"), ("anomalies", "anomalies"))
+
+
+def _strings(value: Any, skip_keys: AbstractSet[str] = frozenset()) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, Mapping):
+        for k, v in value.items():
+            if k not in skip_keys:
+                yield from _strings(v, skip_keys)
+    elif isinstance(value, list):
+        for v in value:
+            yield from _strings(v, skip_keys)
+
+
+def cited_ids(spec: Mapping[str, Any]) -> set[str]:
+    """The P### / T### / A### ids a spec cites, read where a cite lives: its prose fields,
+    the string leaves of its structured fields (except the expression/identifier keys
+    ``hunt_spec`` exempts), ``numbers[].cite`` and ``venue_terms_checked``. Never the
+    ``kill_query`` or ``venue_series`` (a ``T110`` strike in SQL or a ticker is not a cite)."""
+    texts: list[str] = []
+    for f in hs.PROSE_FIELDS:
+        texts += _strings(spec.get(f))
+    for f in hs.STRUCTURED_FIELDS:
+        texts += _strings(spec.get(f), hs.STRUCTURED_EXEMPT_KEYS)
+    numbers = spec.get("numbers")
+    for item in numbers if isinstance(numbers, list) else ():
+        if isinstance(item, Mapping):
+            texts += _strings(item.get("cite"))
+    texts += _strings(spec.get("venue_terms_checked"))
+    return {m for t in texts for m in _CITED_ID_RE.findall(t)}
+
+
 def _redteam_context(anon_specs: Sequence[Mapping[str, Any]], cards: Mapping[str, str]) -> str:
-    """The red team's context: the anonymised specs, the sandbox schema (the same
-    renderer as the generator's, one line per table) and the data and terms cards."""
+    """The red team's context (PLAN §20 #7): the anonymised specs, the sandbox schema (the
+    same renderer as the generator's, one line per table) and ONLY the card rows the batch
+    cites (:func:`cited_ids`), never the full cards. Fails closed: a cited id that is in
+    none of the packet's cards raises ``REDTEAM_CITE_MISSING`` (an absent card holds no
+    rows, so an id cited from it is missing)."""
+    rows: dict[str, Any] = {}
+    for card, key in _CITED_CARDS:
+        text = cards.get(card)
+        items = (json.loads(text).get(key) or ()) if text is not None else ()
+        for item in items:
+            rows.setdefault(str(item["id"]), item)
+    cited = sorted(set().union(*(cited_ids(a["spec"]) for a in anon_specs)))
+    missing = [c for c in cited if c not in rows]
+    if missing:
+        raise CycleError("REDTEAM_CITE_MISSING", f"cited ids not in the packet: {missing}")
     return _canon(
         {
             "specs": list(anon_specs),
             "sandbox_schema": _sandbox_schema(cards["packet"]).splitlines(),
-            "data_card": json.loads(cards["data_card"]),
-            "terms_card": json.loads(cards["terms_card"]),
+            "cited_facts": [rows[c] for c in cited],
         }
     ).strip()
 
@@ -1273,29 +1602,54 @@ def _run_cycle_locked(
     with TrainSandbox.open(
         sandbox_path, timeout_s=sandbox_timeout_s, max_rows=sandbox_max_rows
     ) as sandbox:
+        kill_rows: dict[str, tuple[list[str], Sequence[Any]]] = {}
 
-        def run_sql(sql: str) -> tuple[str, KillDecision | None]:
+        def run_sql(sql: str) -> tuple[str, KillDecision | None, Any]:
             try:
                 cols, rows = sandbox.run(sql)
             except SandboxRefused as exc:
-                return f"REFUSED {exc.code}: {exc.detail}\n", None
-            return render_result(cols, rows), kill_decision(cols, rows)
+                return f"REFUSED {exc.code}: {exc.detail}\n", None, None
+            return render_result(cols, rows), kill_decision(cols, rows), (list(cols), rows)
 
         # ── kill_query ────────────────────────────────────────────────────────
         decisions: dict[str, Any] = {}
         for s in validated:
             sql = str(s.spec["kill_query"])
             rd.ensure("kill_query", f"kill/{s.sid}.sql", sql + "\n")
-            text, decision = run_sql(sql)
+            text, decision, result = run_sql(sql)
             rd.ensure("kill_query", f"kill/{s.sid}.result.txt", text)
             if decision is None:
                 code = text.split(":", 1)[0].removeprefix("REFUSED ")
                 s.stop("kill_query", f"KILL_QUERY_{code}", text.strip())
             elif decision.code is not None:
                 s.stop("kill_query", decision.code, decision.detail)
+            else:  # a survivor: kill_decision checked it is exactly one row
+                kill_rows[s.sid] = (result[0], result[1][0])
             decisions[s.sid] = {"stage": s.stage, "reason": s.reason, "detail": s.detail}
         if validated:
             rd.ensure("kill_query", "kill/decisions.json", _canon(decisions))
+
+        # ── train_check: population gate, then R_train + cap (DRY, no alpha) ──
+        train_checks: dict[str, Any] = {}
+        for s in validated:
+            if s.stage != SURVIVOR_STAGE:
+                continue
+            check = train_check(domain, s.spec, sandbox_path, *kill_rows[s.sid])
+            # The power floor is spec-only: it runs for every survivor, whatever the
+            # population gate said, and its refusal is reported first.
+            floor = power_floor_check(s.spec)
+            train_checks[s.sid] = {
+                "name": s.name,
+                "target_effect_c": s.spec.get("target_effect_c"),
+                **check._asdict(),
+                "power_floor": floor._asdict(),
+            }
+            if floor.code is not None:
+                s.stop(TRAIN_STAGE, floor.code, floor.detail)
+            elif check.code is not None:
+                s.stop(TRAIN_STAGE, check.code, check.detail)
+        if train_checks:
+            rd.ensure(TRAIN_STAGE, "train/checks.json", _canon(train_checks))
         to_panel = [s for s in validated if s.stage == SURVIVOR_STAGE]
 
         # ── red_team + adjudicate ─────────────────────────────────────────────
@@ -1325,7 +1679,17 @@ def _run_cycle_locked(
     gy_text = "".join(json.dumps(r, sort_keys=True, ensure_ascii=False) + "\n" for r in gy_rows)
     rd.ensure("report", "graveyard.jsonl", gy_text)
     summary = _summary(specs, validated, to_panel, batch_refusal, adjudication)
-    report = _report(run_info, specs, validated, to_panel, batch_refusal, adjudication, summary)
+    report = _report(
+        run_info,
+        specs,
+        validated,
+        to_panel,
+        batch_refusal,
+        adjudication,
+        summary,
+        train_checks,
+        _run_date(rd),
+    )
     rd.ensure("report", "report.md", report)
     return CycleResult(
         run_dir=run_dir,
@@ -1734,10 +2098,53 @@ def _derive(rd: RunDir, rel: str, text: str) -> str:
     return rd.write("red_team", rel, text)
 
 
-def _kill_query_reasons(validated: Sequence[_Spec]) -> dict[str, int]:
-    """Each kill-query stop code with its count, sorted by code."""
-    codes = [str(s.reason) for s in validated if s.stage == "kill_query"]
+def _kill_query_reasons(validated: Sequence[_Spec], stage: str = "kill_query") -> dict[str, int]:
+    """Each stop code at ``stage`` (default the kill query) with its count, sorted by code."""
+    codes = [str(s.reason) for s in validated if s.stage == stage]
     return {c: codes.count(c) for c in sorted(set(codes))}
+
+
+def _fmt_c(x: float | None) -> str:
+    return "NA" if x is None else f"{x:.4f}c"
+
+
+def _train_lines(train_checks: Mapping[str, Mapping[str, Any]], run_date: date) -> list[str]:
+    """report.md's per-spec TRAIN check: both population pairs, R_train and the cap, the
+    n_for_target power floor, and the report-only reach line."""
+    lines = ["", "## TRAIN check: population gate, R_train and the cap", ""]
+    if not train_checks:
+        return [*lines, "No spec reached the TRAIN check."]
+    lines.append(
+        "R_train is the harness's own estimate (hunt.train_estimate: net cents per settled "
+        f"contract), computed only on a matched population; cap = min({hs.TARGET_CAP_C:g}, "
+        "0.5 x R_train). DRY: no alpha spent."
+    )
+    for sid, c in train_checks.items():
+        verdict = c["code"] or "PASS"
+        lines.append(f"- {sid} {c['name']}: {verdict}")
+        lines.append(
+            f"  - population: rule fills rows={c['rule_rows']}, clusters={c['rule_clusters']}; "
+            f"kill query {ROWS_COLUMN}={c['kill_rows']}, {UNITS_COLUMN}={c['kill_units']}"
+        )
+        lines.append(f"  - R_train={_fmt_c(c['r_train'])}; cap={_fmt_c(c['cap_c'])}")
+        target, cap = c["target_effect_c"], c["cap_c"]
+        if cap is not None:
+            verdict = f"REFUSED {TARGET_ABOVE_CAP}" if c["code"] == TARGET_ABOVE_CAP else "within"
+            lines.append(
+                f"  - target_effect_c={target!r} vs cap={_fmt_c(cap)} (R_train="
+                f"{_fmt_c(c['r_train'])}): {verdict} (freeze refuses a target above the cap)"
+            )
+        lines.append(f"  - {c['detail']}")
+        floor = c["power_floor"]
+        verdict = f"REFUSED {floor['code']}" if floor["code"] else "PASS"
+        lines.append(
+            f"  - n_for_target floor (one-sided, power {FLOOR_POWER:.2f}, each decidable "
+            f"row at its own alpha): {verdict}: {floor['detail']}"
+        )
+        lines.append(
+            "  - " + reach_line(floor["rows"], c["rule_clusters"], c["train_days"], run_date)
+        )
+    return lines
 
 
 def _summary(
@@ -1751,8 +2158,10 @@ def _summary(
         "generated": len(specs),
         "batch_refusal": list(batch_refusal),
         "refused": len(specs) - len(validated),
-        "killed_by_query": len(validated) - len(to_panel),
+        "killed_by_query": sum(1 for s in validated if s.stage == "kill_query"),
         "kill_query_reasons": _kill_query_reasons(validated),
+        "stopped_at_train_check": sum(1 for s in validated if s.stage == TRAIN_STAGE),
+        "train_check_reasons": _kill_query_reasons(validated, TRAIN_STAGE),
         "redteam_called": adj is not None,
         "killed_by_objection": sum(1 for s in to_panel if s.stage == "adjudicate"),
         "confirmed": adj["confirmed"] if adj else 0,
@@ -1766,6 +2175,16 @@ def _summary(
     }
 
 
+def _run_date(rd: RunDir) -> date:
+    """The cycle's run date (UTC): the day ``run.json``, the cycle's first write-once
+    record, was manifested. Read back from the manifest, so a resume renders the same
+    report bytes whatever day it resumes on."""
+    rows = [r for r in rd.manifest() if r.get("path") == "run.json"]
+    if len(rows) != 1:
+        raise RunDirIntegrityError("RUN_JSON_UNMANIFESTED", f"{len(rows)} run.json rows")
+    return date.fromisoformat(str(rows[0]["written_at_utc"])[:10])
+
+
 def _report(
     info: Mapping[str, Any],
     specs: Sequence[_Spec],
@@ -1774,6 +2193,8 @@ def _report(
     batch_refusal: Sequence[str],
     adj: Mapping[str, Any] | None,
     summary: Mapping[str, Any],
+    train_checks: Mapping[str, Mapping[str, Any]],
+    run_date: date,
 ) -> str:
     n = len(specs)
     lines = [
@@ -1795,13 +2216,24 @@ def _report(
     lines += [f"- Batch refusal: {p}" for p in batch_refusal]
     lines += [
         f"- Refused at validation: {n - len(validated)} of {n}",
-        f"- Killed by their own kill query: {len(validated) - len(to_panel)} of {len(validated)}",
+        f"- Killed by their own kill query: {summary['killed_by_query']} of {len(validated)}",
     ]
     lines += [
         f"  - {code}: {k} of {len(validated)}" for code, k in summary["kill_query_reasons"].items()
     ]
+    n_checked = len(train_checks)
+    lines.append(
+        f"- Stopped at the TRAIN check (population gate, R_train): "
+        f"{summary['stopped_at_train_check']} of {n_checked}"
+    )
+    lines += [
+        f"  - {code}: {k} of {n_checked}" for code, k in summary["train_check_reasons"].items()
+    ]
     if adj is None:
-        lines.append(f"- Red team: not called ({len(to_panel)} specs survived the kill queries)")
+        lines.append(
+            f"- Red team: not called ({len(to_panel)} specs survived the kill queries and the "
+            "TRAIN check)"
+        )
     else:
         legs = adj["legs"]
         counts = ", ".join(f"{k} {v}" for k, v in adj["status_counts"].items())
@@ -1841,6 +2273,7 @@ def _report(
             if r["downgraded"]:
                 down = f" (downgraded {r['downgraded']}; claimed {r['claimed']})"
             lines.append(f"- {oid} {r['spec']} {r['reason_code']}: {r['label']}{down}")
+    lines += _train_lines(train_checks, run_date)
     lines += ["", "## Specs", ""]
     for s in specs:
         reason = f" {s.reason}" if s.reason else ""

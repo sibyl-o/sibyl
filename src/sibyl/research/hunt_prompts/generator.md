@@ -35,7 +35,17 @@ second.
   the DECISION TIME AND FILL block of the user message (rendered from the harness). That
   block's shapes REPLACE every other decision_time shape, including any PLAN §3 text or
   older example with `offset` or `fill_at`: no other keys are allowed.
-- `signal`: an object {"kind": "rule_ref", "rule_ref", "logic"} (never a bare string)
+- `signal`: an object {"kind": "rule_ref", "rule_ref", "params", "logic"} (never a bare
+  string). `rule_ref` is one entry of the input's RULE CATALOG block, written exactly as
+  listed ("sibyl.research.hunt_rules:<name>"), and `params` holds EVERY parameter that
+  entry lists, with the listed types, and no other key; write `require_two_sided` as an
+  explicit true or false. A rule_ref outside the catalog, or params that do not bind, is
+  refused (RULE_REF). The harness runs that rule, not your `logic` prose (never read).
+  Your `kill_query` must select the SAME population the rule trades: the same side, the
+  same ask band on the side bought (inclusive; NO's ask is 100 - yes_bid), the same
+  half-open time-to-close band on the sandbox's `ttc_h` (`ttc_h >= lo AND ttc_h < hi`), and
+  the same two-sidedness (`yes_bid >= 1 AND yes_ask <= 99 AND yes_ask > yes_bid` exactly
+  when require_two_sided is true).
 - `trade_rule`: an object {"legs": [{"side": "rule", "price": "ask"}], "size" (integer >= 1),
   "fee": "kalshi_fee_cents(ask,size)", "slippage_c" (integer cents >= 1, default 1), "exit":
   "settlement"}, plus the domain's "fill_mode" when the DECISION TIME AND FILL block
@@ -61,6 +71,16 @@ second.
   n_for_target >= 50. Freeze sizes n at the candidate slot's level
   alpha_i = 0.05·6/(π²·i²) (α_1 ≈ 0.03040, α_2 ≈ 0.007599), never at 0.05: a decidable
   row's `alpha` must be one of these slot levels (within 0.1% relative).
+  Size every decidable row's `n_for_target` at THAT row's `alpha`, never at 0.1 or 0.05.
+  The harness refuses the spec (N_FOR_TARGET_UNDERPOWERED) when any decidable row has
+  `n_for_target` < n_floor, where
+  n_floor = ceil(((z(1 - alpha) + z(0.80)) * sd_c / target_effect_c) ** 2):
+  one-sided; z is the standard normal quantile; power 0.80; alpha = the row's slot alpha;
+  sd_c = the row's `sd_c`; target_effect_c = the spec's `target_effect_c`; rounded up.
+  Example: alpha 0.0304, sd_c 44.7, target_effect_c 4 gives n_floor 922 (at alpha 0.1 the
+  same row would give 563, which is refused). This is a FLOOR, not the power test: freeze's
+  simulated power_check, which models `rho` and `trades_per_cluster`, is the binding test
+  and can require more.
 - Fill model (the harness, not the kill query), per domain. weather: the decision is made
   on one quote and fills at THAT quote's ask; the decision may use only that quote row and
   information observed at or before it; the size is one contract, because the venue's
@@ -105,8 +125,8 @@ second.
   `nfl_games`, `nfl_snapshots` and `nfl_results` (only your domain's tables exist). The
   input's SANDBOX SCHEMA block lists every column of each table; name no other column. Its
   result is exactly one row with an integer column `killed`: 1 = the TRAIN data falsifies
-  the spec, 0 = it does not (e.g. `SELECT CASE WHEN ... THEN 1 ELSE 0 END AS killed, COUNT(DISTINCT ...) AS n_units FROM
-  wx_quotes WHERE ...`); any other shape is refused. No `;` chaining, no comments, no
+  the spec, 0 = it does not (e.g. `SELECT CASE WHEN ... THEN 1 ELSE 0 END AS killed, COUNT(DISTINCT ...) AS n_units,
+  COUNT(*) AS n_rows FROM wx_quotes WHERE ...`); any other shape is refused. No `;` chaining, no comments, no
   PRAGMA/ATTACH or any write, no table-valued function. Exactly what is refused: a `;`
   anywhere but at the very end; the character pairs `--` and `/*` anywhere, string
   literals included; the words PRAGMA, ATTACH, DETACH, INSERT, UPDATE, DELETE, CREATE,
@@ -127,3 +147,10 @@ second.
   `killed` test reads. The spec is killed if `n_units` is missing, NULL, not an integer,
   or < 50 (the cluster floor); only at `n_units` >= 50 does `killed` decide. A filter
   that matches no TRAIN row gives `n_units` = 0, so the spec is killed, not a survivor.
+- `kill_query` result, `n_rows` (required): the same one row also carries an integer
+  column `n_rows`, the number of rows (one per quote the rule would trade) the `killed`
+  test reads. After the kill query, the harness runs your catalog rule once on TRAIN: its
+  trades must be EXACTLY `n_rows` rows over EXACTLY `n_units` distinct clusters, or the
+  spec is refused (POPULATION_MISMATCH). Only then does it compute R_train, and the cap
+  min(5, 0.5 × R_train) on `target_effect_c`; an R_train that is missing or <= 0 refuses
+  the spec. For weather, the cluster is `event_ticker`.

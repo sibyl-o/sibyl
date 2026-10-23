@@ -71,7 +71,12 @@ card) plus the PR3 rules below. Each problem is ``"<CODE>:<detail>"``; a code st
   required, a finite number >= 0, and exactly 0 for :data:`EXACT_TEST`, whose bound is per
   cluster; the harness passes on LB > lb_gt_c, so a negative bar fails open, and its
   ``freeze_problems`` refuses a missing one, ADR-032 A5/A24), ``SIGNAL_NOT_MAPPING``
-  (``signal`` is a mapping), ``VENUE_TERMS_UNVERIFIED`` (``venue_terms_checked`` is
+  (``signal`` is a mapping), ``RULE_REF`` in two steps with one problem per spec: the
+  freeze-parity step below refuses a ``signal.rule_ref`` that is not a non-empty string,
+  and only a well-typed one goes on to the catalog step, which refuses one that is not
+  ``sibyl.research.hunt_rules:<name>`` of a :func:`hunt_rules.lookup` entry
+  (``signal.params`` are bound by the cycle's train_check through
+  :func:`hunt_rules.rule_for`), ``VENUE_TERMS_UNVERIFIED`` (``venue_terms_checked`` is
   literal ``True`` or a non-empty list of ``T###`` ids that resolve in the spec's domain,
   AND the domain's terms card is not [UNVERIFIED]). Freeze parity (audit #12):
   ``RULE_REF`` (``signal.rule_ref`` is a non-empty string; presence and type only); a
@@ -118,12 +123,14 @@ from typing import Any, Protocol, TypeGuard, runtime_checkable
 
 from sibyl.civil import Basis, civil_day
 from sibyl.learning.alpha_event_ledger import kalshi_fee_cents
+from sibyl.research import hunt_rules
 from sibyl.research.hunt import (
     DECISION_TIME_KEYS,
     DECISION_TIME_SHAPES,
     MAX_FORWARD_PER_SEASON,
     MAX_VALIDATES_PER_WINDOW,
     TRIGGER_MAX_AGE_S,
+    SpecRefused,
     alpha_i,
     decision_time_problems,
     max_net_margin_c,
@@ -712,6 +719,28 @@ def _trade_terms_problems(spec: Mapping[str, Any]) -> list[str]:
     return problems
 
 
+def _rule_ref_problems(signal: Any) -> list[str]:
+    """``RULE_REF`` (:data:`hunt_rules.PROBLEM_CODE`), the catalog step: a well-typed
+    ``signal.rule_ref`` must name a :func:`hunt_rules.lookup` catalog entry
+    (``hunt_rules:<name>``). A missing or non-string (or blank) rule_ref is the presence step's
+    (:func:`_freeze_parity_v7_problems`) alone, so a spec gets ONE RULE_REF problem;
+    ``signal.params`` are bound by the cycle's ``train_check``."""
+    if not isinstance(signal, Mapping):
+        return []
+    ref, prefix = signal.get("rule_ref"), f"{hunt_rules.MODULE}:"
+    if not isinstance(ref, str) or not ref.strip():
+        return []  # the presence step refuses it
+    if not (isinstance(ref, str) and ref.startswith(prefix)):
+        return [
+            f"{hunt_rules.PROBLEM_CODE}:signal.rule_ref {ref!r} is not {hunt_rules.MODULE}:<name>"
+        ]
+    try:
+        hunt_rules.lookup(ref[len(prefix) :])
+    except SpecRefused as exc:
+        return [str(exc)]
+    return []
+
+
 def _identity_problems(spec: Mapping[str, Any], domain: str, packets: PacketIndexLike) -> list[str]:
     problems: list[str] = []
     if spec.get("spec_version") != SPEC_VERSION:
@@ -720,6 +749,7 @@ def _identity_problems(spec: Mapping[str, Any], domain: str, packets: PacketInde
         problems.append(f"DOMAIN:{spec.get('domain')!r} is not in the closed domain set")
     if not isinstance(spec.get("signal"), Mapping):
         problems.append(f"SIGNAL_NOT_MAPPING:signal {spec.get('signal')!r} is not a mapping")
+    problems += _rule_ref_problems(spec.get("signal"))
     problems += [f"DECISION_TIME:{p}" for p in decision_time_problems(spec)]
     problems += _trade_terms_problems(spec)
     problems += _bar_problems(spec)
