@@ -45,7 +45,12 @@ raises :class:`~sibyl.exchanges.kalshi.dedup.CorrelatedBetError`. A scalar-brack
 partition (``kind="bracket"``) holds each event's legs in one
 :class:`~sibyl.exchanges.kalshi.dedup.BracketExposure`; its legs are legal together and
 are charged against the same single budget (the shared budget is the conservative
-reading of "one exposure unit"; it is not a joint partition Kelly).
+reading of "one exposure unit"; it is not a joint partition Kelly). The ``kind`` label
+is checked against the ticker: a contract whose id alone names a binary game
+(:func:`~sibyl.exchanges.kalshi.dedup.is_unambiguous_binary_game`) under
+``kind="bracket"`` raises CorrelatedBetError. Series whose ids omit the game (e.g.
+``KXMLB-{YY}-WIN-{TEAM}``) are not recognisable from the id, so for them ``kind`` rests
+on the caller.
 """
 
 from __future__ import annotations
@@ -58,9 +63,11 @@ from fractions import Fraction
 from sibyl.exchanges.kalshi.dedup import (
     BinaryPortfolio,
     BracketExposure,
+    CorrelatedBetError,
     EventBet,
     EventId,
     event_id_of,
+    is_unambiguous_binary_game,
 )
 from sibyl.learning.alpha_event_ledger import kalshi_fee_cents
 from sibyl.research.hunt import BOOTSTRAP_TEST
@@ -182,6 +189,12 @@ def _held(legs: Sequence[Leg], kind: str) -> list[EventBet]:
         return portfolio.bets()
     exposures: dict[EventId, BracketExposure] = {}
     for bet in bets:
+        if is_unambiguous_binary_game(bet.contract_id):
+            # The caller's label is checked against the ticker: a binary game's two
+            # sides are one bet, never two partition legs (the 2026-04-16 trap).
+            raise CorrelatedBetError(
+                f"{bet.contract_id} is a binary game contract; kind='bracket' is refused"
+            )
         exposure = exposures.setdefault(bet.event, BracketExposure(bet.event))
         if bet.contract_id in exposure.legs:
             raise ValueError(f"bracket leg {bet.contract_id} given twice")

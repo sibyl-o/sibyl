@@ -222,6 +222,21 @@ def test_same_contract_twice_is_refused_in_both_kinds() -> None:
                          lam=0.25, max_fraction=1.0, kind=kind)  # fmt: skip
 
 
+@pytest.mark.parametrize("legs", [
+    [Leg(NHL_STL, 40, 100), Leg(NHL_UTA, 55, 100)],  # the 2026-04-16 doubling trap
+    [Leg(NHL_STL, 40, 100)],  # one side alone: still a binary game, not a bracket
+    [Leg("kxnbagame-26OCT23BOSNYK-BOS", 40, 100)],  # the pattern ignores case
+])  # fmt: skip
+def test_kind_bracket_is_refused_for_a_binary_game_ticker(legs: list[Leg]) -> None:
+    """The caller's ``kind`` label is checked against the ticker: a contract whose id
+    alone encodes a binary game cannot be sized as a bracket leg, so the two sides of
+    one game cannot ride the BracketExposure path as two legal partition legs."""
+    with pytest.raises(CorrelatedBetError):
+        size_cluster("g", legs, lb_net_c=5.0, lb_test=BOOT, validated_size=4,
+                     bankroll_c=10**6, buffer_c=1, max_fraction=1.0,
+                     kind="bracket")  # fmt: skip
+
+
 def test_bracket_legs_of_one_event_are_one_exposure_with_one_budget() -> None:
     a, b = "KXHIGHCHI-26OCT23-B75.5", "KXHIGHCHI-26OCT23-B77.5"
     out = size_cluster("day", [Leg(a, 50, 100), Leg(b, 50, 100)], lb_net_c=5.0,
