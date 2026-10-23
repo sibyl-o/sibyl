@@ -1,0 +1,19 @@
+[Unit]
+Description=Daily v4 weather venue-determination capture, 18:30 America/New_York
+
+# CADENCE (the PM's measurement, 2026-10-23 ~09:25Z, read-only over 14 days of weather
+# venue_determination): a ticker's FIRST capture at `determined` falls 07-10 ET and at
+# `finalized` 07-16 ET, nothing later. Those are when OUR daemon first saw the status, so an
+# upper bound on when the venue posted it. 18:30 ET leaves margin after the last finalized
+# hour; Persistent=true runs a missed fire at boot, and a leg not yet final is asked again the
+# next day (the 7-day lookback). The zone is explicit so DST cannot move it
+# (scripts/check_timer_timezones.py).
+
+[Timer]
+OnCalendar=*-*-* 18:30:00 America/New_York
+Persistent=true
+RandomizedDelaySec=120
+Unit=sibyl-v4-weather-determinations.service
+
+[Install]
+WantedBy=timers.target
