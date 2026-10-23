@@ -8,12 +8,15 @@ hunt_packets.
 
 from __future__ import annotations
 
+import ast
 import copy
 import hashlib
 import importlib.util
 import inspect
 import json
 import os
+import subprocess
+import sys
 from collections.abc import Mapping
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -1039,10 +1042,17 @@ HARNESS_TO_CODE = [
     # anchor, offset, freshness cap, domain shape, fill_mode and weather's size 1
     ("decision_time", "DECISION_TIME"),
     ("fill_mode", "DECISION_TIME"),
+    # audit #12: freeze checks the validator lacked (ported into V5/V7). freeze's own
+    # quote_max_age_s and non-mapping decision_time messages map to DECISION_TIME above.
+    ("signal.rule_ref is required", "RULE_REF"),
+    ("calibration.rho", "CALIBRATION"),
+    ("calibration.trades_per_cluster", "CALIBRATION"),
+    ("maximum net margin", "TARGET_INFEASIBLE"),
 ]
 #: Harness problems that need the rule function itself (its digest, or the --rule the CLI
-#: loaded); the generator stage has no rule, so the pin skips exactly these two.
-RULE_DEPENDENT = ("signal.rule_digest is not", "signal.rule_ref ")
+#: loaded); the generator stage has no rule, so the pin skips exactly these two. A MISSING
+#: ``signal.rule_ref`` needs no rule and is pinned (V7 ``RULE_REF``, audit #12).
+RULE_DEPENDENT = ("signal.rule_digest is not", "is not the rule loaded")
 
 
 # PLAN §4's filled example (PLAN.md lines 145-194), with ONE correction: its
@@ -1212,6 +1222,8 @@ def _corpus() -> list[dict[str, Any]]:
         _nfl_spec(decision_time={**NFL_DT, "offset_s": -7199}),
         _nfl_spec(trade_rule={**WX_TR, "size": 1, "slippage_c": 1}),
         _spec(domain="crypto"),
+        # audit #12: specs freeze refused and spec_validate passed (ported into V5/V7).
+        *(_spec(**over) for _, over, _ in FREEZE_PARITY_CASES),
     ]
     return [copy.deepcopy(c) for c in corpus]
 
@@ -1275,6 +1287,190 @@ def test_e2_pin_a_bad_decision_time_is_refused_by_both_under_decision_time(spec)
     assert harness, spec
     ours = [p for p in _problems(spec) if p.startswith("DECISION_TIME:")]
     assert ours == [f"DECISION_TIME:{p}" for p in harness]
+
+
+# ── audit #12: spec_validate never passes what freeze_problems refuses ─────────
+
+_BAND = [40, 60]
+#: Weather's canonical decision_time (the baseline's); a case perturbs one key of it.
+WX_DT = {"anchor": "quote_observed_at", "offset_s": 0, "quote_max_age_s": 120}
+# hi=94, size=3, slippage 2: the exact cap 100 - 94 - 1/3 - 2 = 10/3 rounds to
+# 3.3333333333333335, freeze's float margin to 3.333333333333333, so a target AT the exact
+# cap is refused by freeze (UNDECIDABLE_AT_FREEZE) and passed by an exact-only V5. NFL's
+# canonical shape, since weather is size 1 only (#2663).
+_FLOAT_MARGIN = {
+    "domain": "nfl",
+    "decision_time": dict(NFL_DT),
+    "calibration": {"price_band": [40, 94]},
+    "trade_rule": {"size": 3, "slippage_c": 2},
+    "target_effect_c": 3.3333333333333335,
+}
+#: (label, spec override, the hunt_spec code that must refuse it). Each is refused by the
+#: harness's freeze_problems; on ed934d445 spec_validate passed it (or refused it only for
+#: an unrelated reason: a quoted number is an UNCITED_NUMBER, not a bad simulation input).
+FREEZE_PARITY_CASES: list[tuple[str, dict[str, Any], str]] = [
+    ("rule_ref absent", {"signal": {"kind": "rule_ref", "logic": "x"}}, "RULE_REF"),
+    ("rule_ref None", {"signal": {"kind": "rule_ref", "rule_ref": None}}, "RULE_REF"),
+    ("signal empty", {"signal": {}}, "RULE_REF"),
+    ("rule_ref not a string", {"signal": {"kind": "rule_ref", "rule_ref": 5}}, "RULE_REF"),
+    ("rho -0.01", {"calibration": {"price_band": _BAND, "rho": -0.01}}, "CALIBRATION"),
+    ("rho 1.01", {"calibration": {"price_band": _BAND, "rho": 1.01}}, "CALIBRATION"),
+    ("rho 1.7", {"calibration": {"price_band": _BAND, "rho": 1.7}}, "CALIBRATION"),
+    ("rho 'high'", {"calibration": {"price_band": _BAND, "rho": "high"}}, "CALIBRATION"),
+    ("rho '0.5'", {"calibration": {"price_band": _BAND, "rho": "0.5"}}, "CALIBRATION"),
+    ("rho nan", {"calibration": {"price_band": _BAND, "rho": float("nan")}}, "CALIBRATION"),
+    ("rho True", {"calibration": {"price_band": _BAND, "rho": True}}, "CALIBRATION"),
+    ("rho None", {"calibration": {"price_band": _BAND, "rho": None}}, "CALIBRATION"),
+    ("tpc 0", {"calibration": {"price_band": _BAND, "trades_per_cluster": 0}}, "CALIBRATION"),
+    ("tpc 1.0", {"calibration": {"price_band": _BAND, "trades_per_cluster": 1.0}}, "CALIBRATION"),
+    ("tpc True", {"calibration": {"price_band": _BAND, "trades_per_cluster": True}}, "CALIBRATION"),
+    # quote_max_age_s and a non-mapping decision_time are hunt.decision_time_problems'
+    # (V7 DECISION_TIME, #2663); kept here so freeze parity still pins them.
+    ("age 0", {"decision_time": {**WX_DT, "quote_max_age_s": 0}}, "DECISION_TIME"),
+    ("age -5", {"decision_time": {**WX_DT, "quote_max_age_s": -5}}, "DECISION_TIME"),
+    ("age inf", {"decision_time": {**WX_DT, "quote_max_age_s": float("inf")}},
+     "DECISION_TIME"),
+    ("age None", {"decision_time": {**WX_DT, "quote_max_age_s": None}}, "DECISION_TIME"),
+    ("age '120'", {"decision_time": {**WX_DT, "quote_max_age_s": "120"}}, "DECISION_TIME"),
+    ("age absent", {"decision_time": {"anchor": "quote_observed_at", "offset_s": 0}},
+     "DECISION_TIME"),
+    ("decision_time str", {"decision_time": "T-2h"}, "DECISION_TIME"),
+    ("decision_time list", {"decision_time": ["a"]}, "DECISION_TIME"),
+    ("float margin", _FLOAT_MARGIN, "TARGET_INFEASIBLE"),
+]  # fmt: skip
+
+
+def _freeze(spec: Mapping[str, Any]) -> list[str]:
+    """The harness's own freeze_problems on ``spec``, loaded with the rule the spec names
+    (so only the rule-independent checks can refuse)."""
+    hunt = _harness()
+
+    def rule(rows: Any) -> list[Any]:
+        return []
+
+    card = {
+        "window_id": "wx-2026-10",
+        "season_id": "wx-2026",
+        "holdout": {"start": "2026-10-10", "end": "2026-10-20"},
+        "numbers": spec.get("numbers") or [],
+    }
+    return list(hunt.freeze_problems(spec, card, rule, rule_ref=_harness_rule_ref(spec)))
+
+
+@pytest.mark.parametrize(
+    ("over", "code"),
+    [pytest.param(over, code, id=label) for label, over, code in FREEZE_PARITY_CASES],
+)
+def test_audit12_validator_refuses_what_freeze_refuses(over: dict[str, Any], code: str) -> None:
+    spec = _spec(**copy.deepcopy(over))
+    assert _freeze(spec), "the case must be one freeze refuses"
+    refused = hs.refusals(_problems(spec))
+    assert code in _codes(refused), (code, refused)
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        pytest.param({"calibration": {"price_band": _BAND, "rho": 0}}, id="rho 0"),
+        pytest.param({"calibration": {"price_band": _BAND, "rho": 1}}, id="rho 1"),
+        pytest.param({"calibration": {"price_band": _BAND, "rho": 0.0}}, id="rho 0.0"),
+        pytest.param({"calibration": {"price_band": _BAND, "rho": 1.0}}, id="rho 1.0"),
+        pytest.param({"calibration": {"price_band": _BAND}}, id="rho, tpc absent"),
+        pytest.param({"calibration": {"price_band": _BAND, "trades_per_cluster": 1}}, id="tpc 1"),
+        pytest.param({"decision_time": {**WX_DT, "quote_max_age_s": 1}}, id="age 1"),
+        pytest.param({"signal": {"kind": "rule_ref", "rule_ref": "m:f"}}, id="rule_ref m:f"),
+    ],
+)
+def test_audit12_boundary_values_pass_both(over: dict[str, Any]) -> None:
+    spec = _spec(**copy.deepcopy(over))
+    assert _freeze(spec) == []
+    assert _problems(spec) == []
+
+
+@pytest.mark.parametrize("ref", ["", "   "])
+def test_audit12_an_empty_rule_ref_is_refused(ref: str) -> None:
+    # Stricter than freeze (which compares to --rule only): a rule_ref is a non-empty string.
+    spec = _spec(signal={"kind": "rule_ref", "rule_ref": ref})
+    assert "RULE_REF" in _codes(_problems(spec))
+
+
+def test_audit12_float_margin_boundary_from_both_sides() -> None:
+    # One ulp below the float margin both accept; at the exact cap freeze refuses (above).
+    below = {**_FLOAT_MARGIN, "target_effect_c": 3.333333333333333}
+    assert _freeze(_spec(**copy.deepcopy(below))) == []
+    assert _nfl_problems(_spec(**copy.deepcopy(below))) == []
+
+
+def test_audit12_the_shared_predicates_are_freezes_own() -> None:
+    # One predicate per check, called by both sides, so the two cannot drift.
+    hunt = _harness()
+    for name in ("real_number", "rho_ok", "trades_per_cluster_ok", "max_net_margin_c",
+                 "decision_time_problems"):  # fmt: skip
+        assert getattr(hunt, name) is getattr(hs, name), name
+
+
+@pytest.mark.parametrize("code", ["QUOTE_MAX_AGE", "DECISION_TIME_NOT_MAPPING"])
+def test_audit12_decision_time_has_one_code(code: str) -> None:
+    # #2663: decision_time is hunt.decision_time_problems' alone; V5/V7 carry no twin code.
+    for _, over, _ in FREEZE_PARITY_CASES:
+        assert code not in _codes(_problems(_spec(**copy.deepcopy(over))))
+
+
+# The import direction is hunt_spec -> hunt, never the reverse: the harness is the
+# authority (PLAN §20) and hunt_spec re-exports from it.
+_SRC = Path(hs.__file__).resolve().parents[2]
+
+
+def _fresh_python(code: str) -> subprocess.CompletedProcess[str]:
+    """``code`` in a fresh interpreter on THIS tree's src (this process's sys.modules is
+    polluted by every test that already imported both modules)."""
+    env = {**os.environ, "PYTHONPATH": str(_SRC)}
+    return subprocess.run(
+        [sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=120
+    )
+
+
+def test_audit12_hunt_source_never_imports_hunt_spec() -> None:
+    hunt = _harness()
+    tree = ast.parse(Path(hunt.__file__).read_text(encoding="utf-8"))
+    bad: list[int] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            bad += [node.lineno for a in node.names if "hunt_spec" in a.name]
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            if "hunt_spec" in mod or any(a.name == "hunt_spec" for a in node.names):
+                bad.append(node.lineno)
+    assert bad == [], f"hunt.py imports hunt_spec at line(s) {bad}"
+
+
+def test_audit12_importing_hunt_does_not_load_hunt_spec() -> None:
+    _harness()
+    code = (
+        "import sys, sibyl.research.hunt as h\n"
+        f"assert h.__file__.startswith({str(_SRC)!r}), h.__file__\n"
+        "print('sibyl.research.hunt_spec' in sys.modules)\n"
+    )
+    proc = _fresh_python(code)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == "False", "importing hunt loaded hunt_spec"
+
+
+@pytest.mark.parametrize(
+    "order",
+    [("hunt_spec", "hunt"), ("hunt", "hunt_spec")],
+    ids=["hunt_spec first", "hunt first"],
+)
+def test_audit12_no_circular_import_either_order(order: tuple[str, str]) -> None:
+    _harness()
+    first, second = order
+    code = (
+        f"import sibyl.research.{first}\nimport sibyl.research.{second}\n"
+        "import sibyl.research.hunt as h, sibyl.research.hunt_spec as s\n"
+        "assert s.rho_ok is h.rho_ok\n"
+    )
+    proc = _fresh_python(code)
+    assert proc.returncode == 0, proc.stderr
 
 
 def test_e2_pin_corpus_mapping_covers_our_fixture() -> None:
