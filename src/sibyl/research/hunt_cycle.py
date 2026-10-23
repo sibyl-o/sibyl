@@ -16,7 +16,12 @@ Stages, in order:
 4. **kill_query**: each valid spec's own ``kill_query`` runs in the TRAIN sandbox
    (``hunt_sandbox.TrainSandbox``). It must return exactly ONE row with an integer column
    :data:`KILL_COLUMN` (``killed``): 1 = the TRAIN data falsifies the spec, 0 = it does not.
-   Any other shape, or a sandbox refusal, voids the spec (fail closed).
+   Any other shape, or a sandbox refusal, voids the spec (fail closed). The row also carries
+   the integer :data:`UNITS_COLUMN` (``n_units``, the clusters the population covers): a
+   missing, NULL or non-integer ``n_units``, or one below ``hunt_spec.CLUSTER_FLOOR_N``,
+   stops the spec before ``killed`` is read (audit #10: over an empty population
+   ``CASE WHEN AVG(..) .. ELSE 0`` is ``killed = 0``, which survived). None of those stops
+   buries the fingerprint: an unpowered population says nothing about the trade.
 5. **red_team**: the survivors are anonymised (``name``/``rank``/``provenance`` dropped)
    and shuffled to ``S1..Sk`` (the map stays in ``redteam/anon_map.json``, never in the
    payload). One ``panel_consult`` call, preceded by its intent record
@@ -105,7 +110,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, NamedTuple, Protocol
 
 from sibyl.research import hunt_spec as hs
 from sibyl.research.hunt_packets import (
@@ -131,6 +136,15 @@ PANEL_QUORUM_FAILED = "PANEL_QUORUM_FAILED"
 LEG_ERROR_PREFIX = "[ERROR]"
 #: A kill query returns one row with this integer column (1 = falsified).
 KILL_COLUMN = "killed"
+#: ... and this integer column: the independent units (clusters) the population covers.
+UNITS_COLUMN = "n_units"
+#: The kill-query stop codes (a ``None`` code is a survivor). Only KILLED_BY_KILL_QUERY buries.
+KQ_KILLED = "KILLED_BY_KILL_QUERY"
+KQ_SHAPE = "KILL_QUERY_SHAPE"
+KQ_NO_UNITS = "KILL_QUERY_NO_N_UNITS"
+KQ_UNITS_NULL = "KILL_QUERY_N_UNITS_NULL"
+KQ_UNITS_NOT_INT = "KILL_QUERY_N_UNITS_NOT_INT"
+KQ_BELOW_FLOOR = "KILL_QUERY_BELOW_CLUSTER_FLOOR"
 RULING_LABELS = ("CONFIRMED", "REFUTED", "INCONCLUSIVE")
 #: The single graveyard outcome this DRY cycle writes (no spec can PASS without alpha).
 GRAVEYARD_OUTCOME = "NON_PASS"
@@ -782,16 +796,39 @@ def render_result(columns: Sequence[str], rows: Sequence[Sequence[Any]]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def kill_decision(columns: Sequence[str], rows: Sequence[Sequence[Any]]) -> tuple[bool | None, str]:
-    """``(True, ...)`` killed, ``(False, ...)`` not killed, ``(None, why)`` a bad shape."""
+class KillDecision(NamedTuple):
+    """``killed``: True = falsified on TRAIN, False = survives, None = not decided (the
+    ``code`` says why). ``code`` is None only for a survivor."""
+
+    killed: bool | None
+    detail: str
+    code: str | None
+
+
+def kill_decision(columns: Sequence[str], rows: Sequence[Sequence[Any]]) -> KillDecision:
+    """One row with an integer ``killed`` in {0, 1} and an integer ``n_units`` at or above
+    the cluster floor; ``killed`` decides only then. Every other result stops the spec."""
     if len(rows) != 1:
-        return None, f"{len(rows)} rows; a kill query returns exactly one"
-    if KILL_COLUMN not in columns:
-        return None, f"no {KILL_COLUMN!r} column in {list(columns)}"
-    value = rows[0][list(columns).index(KILL_COLUMN)]
+        return KillDecision(None, f"{len(rows)} rows; a kill query returns exactly one", KQ_SHAPE)
+    cols = list(columns)
+    if KILL_COLUMN not in cols:
+        return KillDecision(None, f"no {KILL_COLUMN!r} column in {cols}", KQ_SHAPE)
+    value = rows[0][cols.index(KILL_COLUMN)]
     if type(value) is not int or value not in (0, 1):
-        return None, f"{KILL_COLUMN}={value!r} is not the integer 0 or 1"
-    return bool(value), f"{KILL_COLUMN}={value}"
+        return KillDecision(None, f"{KILL_COLUMN}={value!r} is not the integer 0 or 1", KQ_SHAPE)
+    if UNITS_COLUMN not in cols:
+        return KillDecision(None, f"no {UNITS_COLUMN!r} column in {cols}", KQ_NO_UNITS)
+    units = rows[0][cols.index(UNITS_COLUMN)]
+    if units is None:
+        return KillDecision(None, f"{UNITS_COLUMN}=NULL", KQ_UNITS_NULL)
+    if type(units) is not int:
+        return KillDecision(None, f"{UNITS_COLUMN}={units!r} is not an integer", KQ_UNITS_NOT_INT)
+    if units < hs.CLUSTER_FLOOR_N:
+        return KillDecision(
+            None, f"{UNITS_COLUMN}={units} < {hs.CLUSTER_FLOOR_N} (cluster floor)", KQ_BELOW_FLOOR
+        )
+    detail = f"{KILL_COLUMN}={value}, {UNITS_COLUMN}={units}"
+    return KillDecision(bool(value), detail, KQ_KILLED if value else None)
 
 
 def _one_json_fence(text: str) -> Any:
@@ -1181,7 +1218,7 @@ def _run_cycle_locked(
         sandbox_path, timeout_s=sandbox_timeout_s, max_rows=sandbox_max_rows
     ) as sandbox:
 
-        def run_sql(sql: str) -> tuple[str, tuple[bool | None, str] | None]:
+        def run_sql(sql: str) -> tuple[str, KillDecision | None]:
             try:
                 cols, rows = sandbox.run(sql)
             except SandboxRefused as exc:
@@ -1198,10 +1235,8 @@ def _run_cycle_locked(
             if decision is None:
                 code = text.split(":", 1)[0].removeprefix("REFUSED ")
                 s.stop("kill_query", f"KILL_QUERY_{code}", text.strip())
-            elif decision[0] is None:
-                s.stop("kill_query", "KILL_QUERY_SHAPE", decision[1])
-            elif decision[0]:
-                s.stop("kill_query", "KILLED_BY_KILL_QUERY", decision[1])
+            elif decision.code is not None:
+                s.stop("kill_query", decision.code, decision.detail)
             decisions[s.sid] = {"stage": s.stage, "reason": s.reason, "detail": s.detail}
         if validated:
             rd.ensure("kill_query", "kill/decisions.json", _canon(decisions))
@@ -1250,7 +1285,7 @@ def buries_fingerprint(stage: str, reason: str | None) -> bool:
     A validation refusal is a deterministic function of the spec (the validator re-refuses
     the same trade fields by itself), and a bad kill query, an uncited number or an
     insufficient red team say nothing about the trade, so none of them buries it."""
-    return stage == "adjudicate" or (stage == "kill_query" and reason == "KILLED_BY_KILL_QUERY")
+    return stage == "adjudicate" or (stage == "kill_query" and reason == KQ_KILLED)
 
 
 def _graveyard_row(run_id: str, domain: str, s: _Spec) -> dict[str, Any]:
@@ -1649,6 +1684,12 @@ def _derive(rd: RunDir, rel: str, text: str) -> str:
     return rd.write("red_team", rel, text)
 
 
+def _kill_query_reasons(validated: Sequence[_Spec]) -> dict[str, int]:
+    """Each kill-query stop code with its count, sorted by code."""
+    codes = [str(s.reason) for s in validated if s.stage == "kill_query"]
+    return {c: codes.count(c) for c in sorted(set(codes))}
+
+
 def _summary(
     specs: Sequence[_Spec],
     validated: Sequence[_Spec],
@@ -1661,6 +1702,7 @@ def _summary(
         "batch_refusal": list(batch_refusal),
         "refused": len(specs) - len(validated),
         "killed_by_query": len(validated) - len(to_panel),
+        "kill_query_reasons": _kill_query_reasons(validated),
         "redteam_called": adj is not None,
         "killed_by_objection": sum(1 for s in to_panel if s.stage == "adjudicate"),
         "confirmed": adj["confirmed"] if adj else 0,
@@ -1704,6 +1746,9 @@ def _report(
     lines += [
         f"- Refused at validation: {n - len(validated)} of {n}",
         f"- Killed by their own kill query: {len(validated) - len(to_panel)} of {len(validated)}",
+    ]
+    lines += [
+        f"  - {code}: {k} of {len(validated)}" for code, k in summary["kill_query_reasons"].items()
     ]
     if adj is None:
         lines.append(f"- Red team: not called ({len(to_panel)} specs survived the kill queries)")

@@ -62,10 +62,15 @@ second.
   must read at least one sandbox table: weather has `wx_quotes` and `wx_verdicts`; nfl has
   `nfl_games`, `nfl_snapshots` and `nfl_results` (only your domain's tables exist). Its
   result is exactly one row with an integer column `killed`: 1 = the TRAIN data falsifies
-  the spec, 0 = it does not (e.g. `SELECT CASE WHEN ... THEN 1 ELSE 0 END AS killed FROM
+  the spec, 0 = it does not (e.g. `SELECT CASE WHEN ... THEN 1 ELSE 0 END AS killed, COUNT(DISTINCT ...) AS n_units FROM
   wx_quotes WHERE ...`); any other shape is refused. No `;` chaining, no comments, no
   PRAGMA/ATTACH or any write, no table-valued function.
 - `provenance`: {"generator", "parents", "inspired_by_data_seen": a list of
   {"start": "YYYY-MM-DD", "end": "YYYY-MM-DD", "what"} date ranges you have seen (never bare
   strings; start on or after 2020-01-01, end no later than the data card's train_end)}
 - `tail_bound`: optional object
+- `kill_query` result, `n_units` (required): the same one row also carries an integer
+  column `n_units`, the number of distinct `unit.cluster` values among the rows the
+  `killed` test reads. The spec is killed if `n_units` is missing, NULL, not an integer,
+  or < 50 (the cluster floor); only at `n_units` >= 50 does `killed` decide. A filter
+  that matches no TRAIN row gives `n_units` = 0, so the spec is killed, not a survivor.

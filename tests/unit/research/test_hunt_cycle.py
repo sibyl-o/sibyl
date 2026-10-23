@@ -79,6 +79,10 @@ QUOTES = [
     ("KXHIGHCHI-26OCT05-B74.5", "KXHIGHCHI", "NO", 86, 60, "2026-10-05"),
     ("KXHIGHCHI-26OCT05-T76", "KXHIGHCHI", "YES", 89, 90, "2026-10-05"),
 ]
+#: Settled tickers on 60 distinct dates: the fixture's cluster population, so a kill query
+#: can count ``n_units`` at or above the cluster floor (hs.CLUSTER_FLOOR_N) without
+#: changing the wx_quotes rows the red-team fixtures quote.
+VERDICTS = [(f"KXHIGHCHI-D{i:03d}-B70.5", "YES") for i in range(60)]
 
 
 def build_packet(root: Path) -> Path:
@@ -97,7 +101,7 @@ def build_packet(root: Path) -> Path:
         sb_file,
         [
             SandboxTable("wx_quotes", QUOTE_COLUMNS, QUOTES),
-            SandboxTable("wx_verdicts", (("ticker", "TEXT"), ("verdict", "TEXT")), []),
+            SandboxTable("wx_verdicts", (("ticker", "TEXT"), ("verdict", "TEXT")), VERDICTS),
         ],
     )
     d = root / WEEK / "weather"
@@ -121,10 +125,13 @@ def build_packet(root: Path) -> Path:
 Q_REFUTE = "SELECT count(*) AS n FROM wx_quotes WHERE age_s > 600"
 Q_CONFIRM = "SELECT 'dates' AS what, count(DISTINCT target_date) AS n FROM wx_quotes"
 Q_ROWS = "SELECT 'rows' AS what, count(*) AS n FROM wx_quotes"
+#: Every kill query reports its population's clusters (audit #10): here the fixture's 60.
+N_UNITS = "(SELECT count(DISTINCT ticker) FROM wx_verdicts) AS n_units"
 KQ_SURVIVE = (
-    "SELECT CASE WHEN count(*) = 0 THEN 1 ELSE 0 END AS killed FROM wx_quotes WHERE age_s <= 120"
+    f"SELECT CASE WHEN count(*) = 0 THEN 1 ELSE 0 END AS killed, {N_UNITS} "
+    "FROM wx_quotes WHERE age_s <= 120"
 )
-KQ_KILL = "SELECT CASE WHEN max(px) < 95 THEN 1 ELSE 0 END AS killed FROM wx_quotes"
+KQ_KILL = f"SELECT CASE WHEN max(px) < 95 THEN 1 ELSE 0 END AS killed, {N_UNITS} FROM wx_quotes"
 
 MECH = {
     "wx-survivor": "A stale maker quote on the certain side survives our latency (P001).",
@@ -540,25 +547,146 @@ def test_render_result_is_a_header_rows_and_a_count() -> None:
     assert hc.render_result(("n",), []) == "n\n(0 rows)\n"
 
 
+KU = ("killed", "n_units")
+
+
 @pytest.mark.parametrize(
-    ("cols", "rows", "want"),
+    ("cols", "rows", "want", "code"),
     [
-        (("killed",), [(1,)], True),
-        (("killed",), [(0,)], False),
-        (("n", "killed"), [(5, 1)], True),
-        (("killed",), [(1,), (0,)], None),  # two rows
-        (("killed",), [], None),  # no row
-        (("dead",), [(1,)], None),  # no killed column
-        (("killed",), [(2,)], None),  # not 0/1
-        (("killed",), [(None,)], None),
-        (("killed",), [("1",)], None),
-        (("killed",), [(1.0,)], None),
+        (KU, [(1, 50)], True, "KILLED_BY_KILL_QUERY"),
+        (KU, [(0, 50)], False, None),
+        (("n", "killed", "n_units"), [(5, 1, 60)], True, "KILLED_BY_KILL_QUERY"),
+        (KU, [(1, 50), (0, 50)], None, "KILL_QUERY_SHAPE"),  # two rows
+        (KU, [], None, "KILL_QUERY_SHAPE"),  # no row
+        (("dead", "n_units"), [(1, 50)], None, "KILL_QUERY_SHAPE"),  # no killed column
+        (KU, [(2, 50)], None, "KILL_QUERY_SHAPE"),  # not 0/1
+        (KU, [(None, 50)], None, "KILL_QUERY_SHAPE"),
+        (KU, [("1", 50)], None, "KILL_QUERY_SHAPE"),
+        (KU, [(1.0, 50)], None, "KILL_QUERY_SHAPE"),
     ],
 )
 def test_kill_decision_needs_one_row_with_an_integer_killed(
-    cols: tuple[str, ...], rows: list[tuple[Any, ...]], want: bool | None
+    cols: tuple[str, ...], rows: list[tuple[Any, ...]], want: bool | None, code: str | None
 ) -> None:
-    assert hc.kill_decision(cols, rows)[0] is want
+    got = hc.kill_decision(cols, rows)
+    assert (got.killed, got.code) == (want, code)
+
+
+@pytest.mark.parametrize(
+    ("cols", "rows", "code"),
+    [
+        (("killed",), [(0,)], "KILL_QUERY_NO_N_UNITS"),
+        (("killed",), [(1,)], "KILL_QUERY_NO_N_UNITS"),
+        (("killed", "n_unit"), [(0, 60)], "KILL_QUERY_NO_N_UNITS"),
+        (KU, [(0, None)], "KILL_QUERY_N_UNITS_NULL"),
+        (KU, [(0, "60")], "KILL_QUERY_N_UNITS_NOT_INT"),
+        (KU, [(0, 60.0)], "KILL_QUERY_N_UNITS_NOT_INT"),
+        (KU, [(0, b"60")], "KILL_QUERY_N_UNITS_NOT_INT"),
+        (KU, [(0, 49)], "KILL_QUERY_BELOW_CLUSTER_FLOOR"),
+        (KU, [(1, 49)], "KILL_QUERY_BELOW_CLUSTER_FLOOR"),  # an unpowered kill never buries
+        (KU, [(0, 0)], "KILL_QUERY_BELOW_CLUSTER_FLOOR"),
+        (KU, [(0, -1)], "KILL_QUERY_BELOW_CLUSTER_FLOOR"),
+    ],
+)
+def test_kill_decision_needs_an_integer_n_units_at_the_cluster_floor(
+    cols: tuple[str, ...], rows: list[tuple[Any, ...]], code: str
+) -> None:
+    got = hc.kill_decision(cols, rows)
+    assert (got.killed, got.code) == (None, code)
+    assert not hc.buries_fingerprint("kill_query", code)
+
+
+def test_kill_decision_floor_is_the_validators_cluster_floor_from_both_sides() -> None:
+    floor = hs.CLUSTER_FLOOR_N
+    assert floor == 50  # ADR-032 §6; the cycle reads hs.CLUSTER_FLOOR_N, never a literal
+    assert hc.kill_decision(KU, [(0, floor - 1)]).code == "KILL_QUERY_BELOW_CLUSTER_FLOOR"
+    assert hc.kill_decision(KU, [(0, floor)]) == (False, f"killed=0, n_units={floor}", None)
+    assert hc.kill_decision(KU, [(1, floor)]).code == "KILLED_BY_KILL_QUERY"
+
+
+# ── audit #10: a kill query over an empty population must not survive ───────
+
+#: The prompt's own template (generator.md) over a population that matches no TRAIN row:
+#: ``AVG`` is NULL, so ``CASE ... ELSE 0`` returns ``killed = 0``.
+KQ_EMPTY_TEMPLATE = (
+    "SELECT CASE WHEN avg(px) <= 0 THEN 1 ELSE 0 END AS killed FROM wx_quotes WHERE age_s > 100000"
+)
+#: The same query with the n_units column the contract now requires (it counts 0 units).
+KQ_EMPTY_WITH_UNITS = (
+    "SELECT CASE WHEN avg(px) <= 0 THEN 1 ELSE 0 END AS killed, "
+    "count(DISTINCT series || target_date) AS n_units FROM wx_quotes WHERE age_s > 100000"
+)
+
+
+def test_kill_query_over_zero_rows_does_not_survive(tmp_path: Path) -> None:
+    # the real TRAIN sandbox file: both queries return killed = 0 over zero rows
+    empty = spec("wx-survivor", logic="empty, counted", kill_query=KQ_EMPTY_WITH_UNITS)
+    bare = spec("wx-confirmed", logic="empty, template", kill_query=KQ_EMPTY_TEMPLATE)
+    res, _llm, rt = run(tmp_path, gen=generator_text([empty, bare]))
+    assert res.summary["survivors"] == []
+    assert rt.calls == []  # nothing reaches the red team
+    gy = _graveyard_rows(res.run_dir)
+    assert set(gy) == {"wx-survivor", "wx-confirmed"}
+    assert {r["stage"] for r in gy.values()} == {"kill_query"}
+    assert (res.run_dir / "kill" / "G1.result.txt").read_text() == (
+        "killed | n_units\n0 | 0\n(1 rows)\n"
+    )
+    assert (res.run_dir / "kill" / "G2.result.txt").read_text() == "killed\n0\n(1 rows)\n"
+    assert gy["wx-survivor"]["reason_code"] == "KILL_QUERY_BELOW_CLUSTER_FLOOR"
+    assert gy["wx-confirmed"]["reason_code"] == "KILL_QUERY_NO_N_UNITS"
+    # neither stop says anything about the trade: no fingerprint is buried
+    assert {r["fingerprint"] for r in gy.values()} == {None}
+    assert res.summary["kill_query_reasons"] == {
+        "KILL_QUERY_BELOW_CLUSTER_FLOOR": 1, "KILL_QUERY_NO_N_UNITS": 1,
+    }  # fmt: skip
+    report = (res.run_dir / "report.md").read_text()
+    assert "Killed by their own kill query: 2 of 2" in report
+    assert "  - KILL_QUERY_BELOW_CLUSTER_FLOOR: 1 of 2" in report
+    assert "  - KILL_QUERY_NO_N_UNITS: 1 of 2" in report
+
+
+@pytest.mark.parametrize(
+    ("n_units", "killed", "survives", "code"),
+    [
+        (49, 0, False, "KILL_QUERY_BELOW_CLUSTER_FLOOR"),
+        (50, 0, True, None),
+        (50, 1, False, "KILLED_BY_KILL_QUERY"),
+        ("NULL", 0, False, "KILL_QUERY_N_UNITS_NULL"),
+        ("'fifty'", 0, False, "KILL_QUERY_N_UNITS_NOT_INT"),
+        ("50.0", 0, False, "KILL_QUERY_N_UNITS_NOT_INT"),
+    ],
+)
+def test_cycle_kill_query_n_units_boundary_through_the_sandbox(
+    tmp_path: Path, n_units: Any, killed: int, survives: bool, code: str | None
+) -> None:
+    kq = (
+        f"SELECT CASE WHEN count(*) > 0 THEN {killed} ELSE 1 END AS killed, "
+        f"{n_units} AS n_units FROM wx_quotes"
+    )
+    silent = hc.FakeRedTeam(lambda req: {k: _fence({"objections": []}) for k in hc.PANEL_LABELS})
+    one = [spec("wx-survivor", logic="b", kill_query=kq)]
+    res, _llm, _rt = run(tmp_path, gen=generator_text(one), redteam=silent)
+    decision = json.loads((res.run_dir / "kill" / "decisions.json").read_text())["G1"]
+    if survives:
+        assert (decision["stage"], decision["reason"]) == ("dry_survivor", None)
+        assert res.summary["kill_query_reasons"] == {}
+    else:
+        assert (decision["stage"], decision["reason"]) == ("kill_query", code)
+        row = _graveyard_rows(res.run_dir)["wx-survivor"]
+        assert (row["stage"], row["reason_code"]) == ("kill_query", code)
+        assert (row["fingerprint"] is not None) is (code == "KILLED_BY_KILL_QUERY")
+        assert res.summary["kill_query_reasons"] == {code: 1}
+
+
+def test_generator_prompt_states_the_n_units_contract_the_cycle_enforces() -> None:
+    addendum = hs.load_prompt("generator").split(hs.ADDENDUM_MARKER, 1)[1]
+    flat = " ".join(addendum.split())
+    assert f"`{hc.UNITS_COLUMN}`" in flat and "integer" in flat
+    assert f"or < {hs.CLUSTER_FLOOR_N} (the cluster floor)" in flat
+    assert f"only at `n_units` >= {hs.CLUSTER_FLOOR_N} does `killed` decide" in flat
+    assert "missing, NULL, not an integer" in flat
+    # the prompt's own example query emits both columns
+    assert "END AS killed, COUNT(DISTINCT ...) AS n_units FROM wx_quotes" in flat
 
 
 def test_parse_objections_takes_exactly_one_json_fence() -> None:
