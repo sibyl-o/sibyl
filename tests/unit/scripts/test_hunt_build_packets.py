@@ -77,6 +77,19 @@ def _adc() -> dict[str, Any]:
 
 
 def _canned(domain: str) -> dict[str, list[Any]]:
+    data = _canned_base(domain)
+    if domain == "weather":
+        # The weather-20 path (--wx-quotes-v4; tests/unit/scripts/test_hunt_wx20.py): the
+        # research verdict table is absent by default, and the union export returns the same
+        # rows as the legacy export.
+        data["wx20_verdict_table.sql"] = [
+            {"present": False, "train_end_bound": TE, "as_of_bound": AS_OF}
+        ]
+        data["wx20_export_verdicts.sql"] = [list(r) for r in data["wx_export_verdicts.sql"]]
+    return data
+
+
+def _canned_base(domain: str) -> dict[str, list[Any]]:
     if domain == "weather":
         return {
             "wx_facts.sql": [
