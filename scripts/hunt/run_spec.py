@@ -27,19 +27,23 @@ freezes the spec and CHARGES its slot (ADR-032: at freeze, through the strict wr
 the slot's idempotency key), then reads the holdout once at the committed alpha_i. The
 holdout is loaded inside the look (a malformed file is the one non-PASS bit), and a spec
 already charged with no verdict (a crash between the two) resumes its look from the
-committed charge. ``--open-season S --domain D --clock-end YYYY-MM-DD --opened-by WHO`` is
+committed charge. ``--open-season S --domain D [--clock-end YYYY-MM-DD] --opened-by WHO`` is
 the operator's season record (ADR-032 B2): a charge commits only in its domain's open
-season. ``--open-window W --domain D --start YYYY-MM-DD --end YYYY-MM-DD --season S --units
+season; with no ``--clock-end`` the season is FORWARD-ONLY (open with no end; no window opens
+in it). ``--open-window W --domain D --start YYYY-MM-DD --end YYYY-MM-DD --season S --units
 N --opened-by WHO`` is the operator's window record (ADR-032 §3): a validate charges only in
-a recorded window whose holdout is the card's, and n may not exceed its units. Forward
-registration and looks are library calls (``hunt.freeze(kind="forward")``,
-``hunt.forward_look``) in PR1.
+a recorded window whose holdout is the card's, and n may not exceed its units.
+``--forward-register`` freezes the spec for a FORWARD look and charges its beta_j slot in the
+card's season (``hunt.freeze(kind="forward")``, every freeze guard applied; the card may
+name no window) and reads nothing; the look itself (``hunt.forward_look``) is PR B2.
 
-``--validate`` writes verdict rows, so it refuses any database but the dev copies
-(``current_database()`` in :data:`DEV_DATABASES`; gmk's is ``sibyl``) until the operator
-approves a gmk run.
+Every write names its ledger, ``--ledger {dev,gmk}``, with no default (a preflight writes
+nothing and takes none). ``dev``: the Mac dev copies only (``current_database()`` in
+:data:`DEV_DATABASES`). ``gmk``: the ledger of record, gmk's ``sibyl-db-1`` over ssh
+(``--ssh-host``, default ``gmk``; ``gmk-ts`` off-LAN), append-only hunt rows through
+:class:`sibyl.research.hunt_ledger.GmkLedger` (dro 2026-10-23).
 
-Exit: 0 judged (PASS or FAIL), 2 refused.
+Exit: 0 judged (PASS or FAIL) or registered, 2 refused, 1 a ledger session failed.
 """
 
 from __future__ import annotations
@@ -54,11 +58,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from sibyl.research import hunt, hunt_rules
+from sibyl.research import hunt, hunt_ledger, hunt_rules
 
 #: The only databases ``--validate`` may write to: the Mac dev copies (gmk's is ``sibyl``).
 DEV_DATABASES = frozenset({"sibyl_gmk", "sibyl_gmk_test"})
 DEFAULT_CACHE = Path("data/hunt/calibration_cache.json")
+LEDGERS = ("dev", "gmk")
 
 
 def _ts(raw: Any) -> datetime:
@@ -155,6 +160,32 @@ def dev_db() -> Any:
     return db
 
 
+def gmk_db(host: str) -> hunt_ledger.GmkLedger:
+    """The ledger of record: gmk's research_verdicts, hunt rows only, over ssh."""
+    return hunt_ledger.GmkLedger(host)
+
+
+def _ledger_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--ledger", choices=LEDGERS, required=True,
+        help="where the write goes: dev (the Mac copies) or gmk (of record)",
+    )  # fmt: skip
+    p.add_argument("--ssh-host", default="gmk", help="--ledger gmk: gmk's ssh alias")
+
+
+def _ledger(args: argparse.Namespace, db_factory: Callable[[], Any] | None) -> Any:
+    """The named ledger (``db_factory``, when given, stands in for it: tests)."""
+    if db_factory is not None:
+        return db_factory()
+    return gmk_db(args.ssh_host) if args.ledger == "gmk" else dev_db()
+
+
+def _close(db: Any) -> None:
+    close = getattr(db, "close", None)
+    if callable(close):
+        close()
+
+
 def _unverified(spec: Mapping[str, Any]) -> dict[str, Any]:
     """tau's ruling #2: a spec that DECLARES the size-agnostic fill mode is reported as
     such, beside its identity (a property of the spec, never of the result); a sized spec's
@@ -166,28 +197,34 @@ def _plain(obj: Any) -> Any:
     return [c.__dict__ for c in obj]
 
 
-def open_season_main(argv: list[str], *, db_factory: Callable[[], Any]) -> int:
+def open_season_main(argv: list[str], *, db_factory: Callable[[], Any] | None) -> int:
     """``--open-season``: the OPERATOR records a domain's season and its clock (ADR-032 B2).
-    One season per domain is open at a time; no charge commits outside the open one."""
+    One season per domain is open at a time; no charge commits outside the open one. With
+    no ``--clock-end`` the season is forward-only: open with no end."""
     p = argparse.ArgumentParser(prog="run_spec.py --open-season")
     p.add_argument("--open-season", dest="season", required=True)
     p.add_argument("--domain", required=True)
-    p.add_argument("--clock-end", required=True, help="ISO date: the season clock")
+    p.add_argument("--clock-end", default=None,
+                   help="ISO date: the season clock (omitted: forward-only, no end)")  # fmt: skip
     p.add_argument("--opened-by", required=True, help="the operator recording it")
+    _ledger_args(p)
     args = p.parse_args(argv)
+    db = _ledger(args, db_factory)
     try:
         s = hunt.open_season(
-            db_factory(), domain=args.domain, season=args.season, clock_end=args.clock_end,
+            db, domain=args.domain, season=args.season, clock_end=args.clock_end,
             opened_by=args.opened_by, today=hunt.hunt_today(),
         )  # fmt: skip
     except hunt.SpecRefused as exc:
         print(json.dumps({"mode": "open_season", "refused": exc.reason}))
         return 2
+    finally:
+        _close(db)
     print(json.dumps({"mode": "open_season", "season": s.season, "clock_end": s.clock_end}))
     return 0
 
 
-def open_window_main(argv: list[str], *, db_factory: Callable[[], Any]) -> int:
+def open_window_main(argv: list[str], *, db_factory: Callable[[], Any] | None) -> int:
     """``--open-window``: the OPERATOR records a validate window (ADR-032 §3): its holdout
     range, its season and the unseen clusters (units) the holdout holds."""
     p = argparse.ArgumentParser(prog="run_spec.py --open-window")
@@ -198,24 +235,44 @@ def open_window_main(argv: list[str], *, db_factory: Callable[[], Any]) -> int:
     p.add_argument("--season", required=True, help="the domain's open season")
     p.add_argument("--units", type=int, required=True, help="the holdout's unseen clusters")
     p.add_argument("--opened-by", required=True, help="the operator recording it")
+    _ledger_args(p)
     args = p.parse_args(argv)
+    db = _ledger(args, db_factory)
     try:
         w = hunt.open_window(
-            db_factory(), domain=args.domain, window=args.window, start=args.start,
+            db, domain=args.domain, window=args.window, start=args.start,
             end=args.end, season=args.season, units=args.units, opened_by=args.opened_by,
             today=hunt.hunt_today(),
         )  # fmt: skip
     except hunt.SpecRefused as exc:
         print(json.dumps({"mode": "open_window", "refused": exc.reason}))
         return 2
+    finally:
+        _close(db)
     print(json.dumps({"mode": "open_window", "window": w.window,
                       "holdout": {"start": w.start, "end": w.end}, "season": w.season,
                       "units": w.units}))  # fmt: skip
     return 0
 
 
-def main(argv: list[str] | None = None, *, db_factory: Callable[[], Any] = dev_db) -> int:
+def main(argv: list[str] | None = None, *, db_factory: Callable[[], Any] | None = None) -> int:
+    """The CLI. A ledger session that fails (:class:`hunt_ledger.LedgerError`: transport,
+    psql, deadline) is exit 1 with the reason; its open transaction rolled back. A lost
+    COMMIT acknowledgement says so: the write may have committed, and a re-run is safe
+    (the slot's idempotency key finds it: a validate resumes its look, a forward
+    registration prints its committed charge)."""
     argv = sys.argv[1:] if argv is None else argv
+    try:
+        return _main(argv, db_factory=db_factory)
+    except hunt_ledger.LedgerError as exc:
+        print(json.dumps({
+            "ledger_error": str(exc),
+            "commit_unacknowledged": isinstance(exc, hunt_ledger.CommitUnacknowledged),
+        }, indent=1))  # fmt: skip
+        return 1
+
+
+def _main(argv: list[str], *, db_factory: Callable[[], Any] | None) -> int:
     if "--open-season" in argv:
         return open_season_main(argv, db_factory=db_factory)
     if "--open-window" in argv:
@@ -233,20 +290,37 @@ def main(argv: list[str] | None = None, *, db_factory: Callable[[], Any] = dev_d
     p.add_argument(
         "--validate", action="store_true", help="freeze and CHARGE alpha_i, then read the holdout"
     )
+    p.add_argument(
+        "--forward-register", action="store_true",
+        help="freeze for a FORWARD look and CHARGE beta_j; reads nothing",
+    )  # fmt: skip
     p.add_argument("--slot", type=int, default=1, help="preflight only: the prospective slot")
+    p.add_argument("--ledger", choices=LEDGERS, default=None,
+                   help="REQUIRED with --validate / --forward-register: dev or gmk")  # fmt: skip
+    p.add_argument("--ssh-host", default="gmk", help="--ledger gmk: gmk's ssh alias")
     args = p.parse_args(argv)
+    if args.validate and args.forward_register:
+        p.error("--validate and --forward-register are two kinds: one per run")
+    if (args.validate or args.forward_register) and args.ledger is None:
+        p.error("a write names its ledger: --ledger {dev,gmk} (no default)")
 
     spec: Mapping[str, Any] = json.loads(args.spec.read_text())
     card: Mapping[str, Any] = json.loads(args.card.read_text())
+    mode = (
+        "validate" if args.validate
+        else "forward_register" if args.forward_register else "preflight"
+    )  # fmt: skip
     try:
         rule = load_rule(args.rule, spec)
     except hunt.SpecRefused as exc:
-        mode = "validate" if args.validate else "preflight"
         print(json.dumps({"mode": mode, "refused": exc.reason, "result": None}, indent=1))
         return 2
     train = load_book(args.train_decisions, args.train_snapshots)
     train_outcomes = load_outcomes(args.train_outcomes)
     cache = hunt.CalibrationCache(args.cache)
+    if args.forward_register:
+        return _forward_register(args, spec, card, rule, train, train_outcomes, cache,
+                                 db_factory)  # fmt: skip
     if not args.validate:
         pre = hunt.preflight(
             spec, card, rule, train=train, train_outcomes=train_outcomes, cache=cache,
@@ -264,7 +338,7 @@ def main(argv: list[str] | None = None, *, db_factory: Callable[[], Any] = dev_d
         return 2 if pre.refused else 0
     if not (args.holdout_decisions and args.holdout_snapshots and args.holdout_outcomes):
         raise SystemExit("--validate needs --holdout-decisions/-snapshots/-outcomes")
-    db = db_factory()
+    db = _ledger(args, db_factory)
     try:
         try:
             receipt = hunt.freeze(
@@ -288,11 +362,47 @@ def main(argv: list[str] | None = None, *, db_factory: Callable[[], Any] = dev_d
     except hunt.SpecRefused as exc:
         print(json.dumps({"mode": "validate", "refused": exc.reason, "result": None}, indent=1))
         return 2
+    finally:
+        _close(db)
     # ADR-032 §4: a validate prints its identity and its result only; nothing beside a
     # non-PASS (no slot, alpha, n, controls or calibration).
     out = {
         "mode": "validate", "digest": receipt.digest, "fingerprint": receipt.fingerprint,
         **_unverified(spec), "result": verdict.public(),
+    }  # fmt: skip
+    print(json.dumps(out, indent=1, default=str))
+    return 0
+
+
+def _forward_register(
+    args: argparse.Namespace, spec: Mapping[str, Any], card: Mapping[str, Any],
+    rule: hunt.Rule, train: hunt.Book, train_outcomes: Mapping[str, str],
+    cache: hunt.CalibrationCache, db_factory: Callable[[], Any] | None,
+) -> int:  # fmt: skip
+    """``--forward-register``: freeze and CHARGE the forward slot (every freeze guard), read
+    nothing. A charge already committed for this fingerprint (a re-run after a lost COMMIT
+    acknowledgement) is found by its key and printed, never charged again."""
+    db = _ledger(args, db_factory)
+    resumed = False
+    try:
+        try:
+            receipt = hunt.freeze(
+                spec, card, rule, train=train, train_outcomes=train_outcomes, db=db,
+                cache=cache, kind="forward", rule_ref=args.rule,
+            )  # fmt: skip
+        except hunt.SpecRefused as exc:
+            try:
+                receipt = hunt.receipt_for(db, spec, card, rule, "forward")
+            except hunt.SpecRefused:
+                print(json.dumps({"mode": "forward_register", "refused": exc.reason}, indent=1))
+                return 2
+            resumed = True
+    finally:
+        _close(db)
+    out = {
+        "mode": "forward_register", "ledger": args.ledger, "digest": receipt.digest,
+        "fingerprint": receipt.fingerprint, "slot": receipt.slot, "alpha": receipt.alpha,
+        "n": receipt.n, "already_registered": resumed, **_unverified(spec),
     }  # fmt: skip
     print(json.dumps(out, indent=1, default=str))
     return 0

@@ -40,10 +40,8 @@ from unit.research.test_hunt import (
     _spec,
     _tr,
     _window_row,
-    calibrated,  # noqa: F401 — the fixture
     no_sd_guard,
 )
-
 
 
 @pytest.fixture(autouse=True)
@@ -51,6 +49,13 @@ def _clock_and_guard(monkeypatch: pytest.MonkeyPatch) -> None:
     """test_hunt's module fixtures: TODAY's clock, and no sd-ratio guard on synthetic books."""
     _set_clock(monkeypatch, REG)
     no_sd_guard(monkeypatch)
+
+
+@pytest.fixture()
+def calibrated(monkeypatch: pytest.MonkeyPatch) -> None:
+    """test_hunt's: calibration stubbed to pass (this file is about the ledger)."""
+    ok = [hunt.SimCheck("power", 0.03, 1, 1, 1.0, 0.8, 1, True)]
+    monkeypatch.setattr(hunt, "calibrate", lambda *a, **k: ok)
 
 
 NO_WINDOW = {k: v for k, v in FWD_CARD.items() if k not in ("window_id", "holdout")}

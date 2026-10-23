@@ -3267,7 +3267,7 @@ def _spans(rows: Iterable[Mapping[str, Any]], stage: str, field: str) -> list[tu
             continue
         raw = _json_field(r.get("bar")).get(field)
         what = f"a {stage} row's bar.{field}"
-        if _open_span(raw) and stage == STAGE_FWD_CHARGE:
+        if stage == STAGE_FWD_CHARGE and isinstance(raw, Mapping) and _open_span(raw):
             out.append((iso_day(raw["start"], f"{what} start"), OPEN_END))
         else:
             out.append(iso_range(raw, what))
