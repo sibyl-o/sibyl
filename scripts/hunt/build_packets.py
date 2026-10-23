@@ -22,7 +22,8 @@ arrives; and before anything is written every emitted card row, the data card's
 ``inputs`` digest included, is scanned again (``hunt_packets.assert_cards_train_only``).
 
 Holdout windows: the FIRST query reads the hunt ledger (``hunt_windows.sql``:
-``research_verdicts`` validate charges of the domain, their ``bar.window``). The build
+``research_verdicts`` window_open records of the domain, their ``reason_detail.holdout``,
+and its validate charges, their ``bar.window``). The build
 refuses when ``train_end`` is on or after any opened window's start, or a window's start
 is unreadable; an unreadable ledger is a failure (exit 1), never "no windows".
 
