@@ -39,11 +39,14 @@ Packet layout: ``<out>/<week>/<domain>/``
     ``{schema, domain, week, train_end, as_of, header, anomalies[]}``; each is
     ``{id: "A###", text, values{}, query}``. Anomalies are PROMPTS, not citable facts.
 ``graveyard.json`` (``hunt-graveyard-digest-1``)
-    ``{schema, domain, view, rows[]}``; each row is ``{id, graveyard_no?, fingerprint,
-    mechanism, mechanism_key, key?, stage, outcome: PASS|NON_PASS, reason_code?}``.
+    ``{schema, domain, view, rows[], charged_fingerprints[]}``; each row is ``{id,
+    graveyard_no?, fingerprint, mechanism, mechanism_key, key?, stage, outcome:
+    PASS|NON_PASS, reason_code?}``.
     The pass bit is the only outcome shown; ``reason_code`` appears only for a
     non-PASS row killed at a pre-alpha stage (:data:`PRE_ALPHA_STAGES`), never for a
-    row past freeze (ADR-032 A13).
+    row past freeze (ADR-032 A13). ``charged_fingerprints`` (audit gap 11) is the sorted
+    generator fingerprints of the hunt ledger's charge rows for the domain, read at build
+    time (``scripts/hunt/sql/hunt_charges.sql``); V2 refuses each, with no outcome shown.
 ``packet.json`` (``hunt-packet-1``)
     ``{schema, domain, week, train_end, as_of, files{name: sha256}, sandbox{file,
     dump_sha256, tables{name: {columns, rows, rows_sha256}}}, sql_sha256{},
@@ -1118,15 +1121,21 @@ def anomalies_card(
 # ---- graveyard ---------------------------------------------------------------------
 class GraveyardIndex:
     """Every graveyard row known to this cycle: the committed seed plus any
-    ``graveyard.jsonl`` files from earlier runs.
+    ``graveyard.jsonl`` files from earlier runs, and the ledger's CHARGED fingerprints.
 
-    ``fingerprints`` holds the non-null spec fingerprints (V2's exact-refusal set).
-    ``mechanism_keys`` maps :func:`mechanism_key` of each row's mechanism to the row
-    id (first row wins), for V2's ``WARN_`` near-duplicate check.
+    ``fingerprints`` holds the non-null spec fingerprints (V2's exact-refusal set): every
+    row's, plus ``charged`` (audit gap 11): the generator fingerprints of the hunt ledger's
+    ``validate_charge`` / ``forward_charge`` rows, which the packet build reads
+    (``scripts/hunt/sql/hunt_charges.sql``) and the packet's graveyard card carries as
+    ``charged_fingerprints``. A spec that spent alpha is never re-tested, whatever its look
+    did. ``mechanism_keys`` maps :func:`mechanism_key` of each row's mechanism to the row
+    id (first row wins), for V2's ``WARN_`` near-duplicate check (a charge has no
+    mechanism here: the exact refusal only).
     """
 
-    def __init__(self, rows: Sequence[Mapping[str, Any]]) -> None:
+    def __init__(self, rows: Sequence[Mapping[str, Any]], charged: Iterable[str] = ()) -> None:
         self.rows: list[dict[str, Any]] = [dict(r) for r in rows]
+        self.charged_fingerprints: frozenset[str] = frozenset(charged)
         fps: set[str] = set()
         keys: dict[str, str] = {}
         seen: set[str] = set()
@@ -1144,11 +1153,13 @@ class GraveyardIndex:
             if fp:
                 fps.add(str(fp))
             keys.setdefault(mechanism_key(mech), rid)
-        self.fingerprints: frozenset[str] = frozenset(fps)
+        self.fingerprints: frozenset[str] = frozenset(fps) | self.charged_fingerprints
         self.mechanism_keys: dict[str, str] = keys
 
     @classmethod
-    def load(cls, seed: Path, extra: Iterable[Path] = ()) -> GraveyardIndex:
+    def load(
+        cls, seed: Path, extra: Iterable[Path] = (), charged: Iterable[str] = ()
+    ) -> GraveyardIndex:
         doc = json.loads(Path(seed).read_text(encoding="utf-8"))
         rows: list[Mapping[str, Any]] = list(doc["rows"])
         for p in extra:
@@ -1159,7 +1170,7 @@ class GraveyardIndex:
                 if not isinstance(row, dict):
                     raise ValueError(f"{p}:{n} is not a JSON object")
                 rows.append(row)
-        return cls(rows)
+        return cls(rows, charged)
 
 
 def graveyard_digest(index: GraveyardIndex, domain: str) -> dict[str, Any]:
@@ -1193,6 +1204,9 @@ def graveyard_digest(index: GraveyardIndex, domain: str) -> dict[str, Any]:
         "domain": domain,
         "view": "fingerprint + mechanism + stage + pass bit; reason only for pre-alpha kills",
         "rows": rows,
+        # audit gap 11: the ledger's charged generator fingerprints (no outcome: a charge
+        # buries whatever its look did)
+        "charged_fingerprints": sorted(index.charged_fingerprints),
     }
 
 

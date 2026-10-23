@@ -79,6 +79,8 @@ def _adc() -> dict[str, Any]:
 
 def _canned(domain: str) -> dict[str, list[Any]]:
     data = _canned_base(domain)
+    # The ledger's charge rows (audit gap 11): none charged by default.
+    data["hunt_charges.sql"] = []
     if domain == "weather":
         # The weather-20 path (--wx-quotes-v4; tests/unit/scripts/test_hunt_wx20.py): the
         # research verdict table is absent by default, and the union export returns the same
@@ -586,7 +588,8 @@ def test_every_query_the_builder_runs_is_committed() -> None:
 def test_committed_sql_is_one_select_bound_to_train_end_and_as_of(name: str) -> None:
     body = bp.load_sql(name)
     assert ":'train_end'" in body
-    if name != "hunt_windows.sql":  # the ledger read is deliberately NOT pinned to as_of
+    # the ledger reads are deliberately NOT pinned to as_of (a later record still binds)
+    if name not in ("hunt_windows.sql", "hunt_charges.sql"):
         assert ":'as_of'" in body
     assert not re.search(r"\b(now|current_date|current_timestamp)\b", body, re.I)
     if "nfl_prop_market_results" in body:
@@ -754,6 +757,90 @@ def test_an_opened_uncharged_window_refuses_train_end(tmp_path: Path) -> None:
     fake = FakeRunner(data)
     assert bp.main(_argv(tmp_path), runner=fake) == 2
     assert [c["name"] for c in fake.calls] == ["hunt_windows.sql"]
+    assert not (tmp_path / "2026-W43").exists()
+
+
+# 7c: the ledger's charges bury their generator fingerprints (audit gap 11). The full loop
+# (the real _claim writer -> this read -> V2) is tests/unit/research/test_hunt_ledger_graveyard.py.
+FP_A, FP_B = "a" * 64, "b" * 64
+
+
+def _charge(vid: int, fp: Any, stage: str = "validate_charge") -> dict[str, Any]:
+    return {"verdict_id": vid, "stage": stage, "generator_fingerprint": fp}
+
+
+def test_the_charge_query_selects_exactly_the_two_charge_stages_of_the_hunt_kind() -> None:
+    """The committed SQL's WHERE, clause by clause: the hunt subject kind (verdicts' one
+    constant; .sql files are outside the one-literal tripwire, which scans .py only), the
+    packet's domain, and exactly hunt.CHARGE_STAGES (never freeze, freeze_refused or
+    forward_charge_refused: they spend no alpha)."""
+    from sibyl.research import hunt
+    from sibyl.research.verdicts import HUNT_SUBJECT_KIND
+
+    code = re.sub(r"\s+", " ", bp.load_sql("hunt_charges.sql"))
+    assert "FROM research_verdicts, p" in code
+    (where,) = re.findall(r"WHERE (.*?) ORDER BY", code)
+    clauses = sorted(c.strip() for c in re.split(r"\bAND\b", where))
+    assert clauses == sorted(
+        [
+            f"subject_kind = '{HUNT_SUBJECT_KIND}'",
+            "domain = p.dom",
+            "stage IN ('forward_charge', 'validate_charge')",
+        ]
+    )
+    assert {"forward_charge", "validate_charge"} == set(hunt.CHARGE_STAGES)
+    key = f"reason_detail->>'{hunt.GENERATOR_FINGERPRINT}' AS generator_fingerprint"
+    assert key in code
+    assert ":'domain'" in code and ":'as_of'" not in code  # a charge after the cut binds
+
+
+def test_charged_fingerprints_reach_the_graveyard_card_sorted_and_once(tmp_path: Path) -> None:
+    data = _canned("weather")
+    data["hunt_charges.sql"] = [
+        _charge(9, FP_B), _charge(3, FP_A, "forward_charge"), _charge(4, FP_B)
+    ]  # fmt: skip
+    fake = FakeRunner(data)
+    assert bp.main(_argv(tmp_path), runner=fake) == 0
+    names = [c["name"] for c in fake.calls]
+    assert names[:2] == ["hunt_windows.sql", "hunt_charges.sql"]  # before any data
+    card = json.loads((tmp_path / "2026-W43" / "weather" / "graveyard.json").read_text())
+    assert card["charged_fingerprints"] == [FP_A, FP_B]
+    packet = json.loads((tmp_path / "2026-W43" / "weather" / "packet.json").read_text())
+    assert packet["sql_sha256"]["hunt_charges.sql"] == bp.sql_sha256("hunt_charges.sql")
+
+
+@pytest.mark.parametrize(
+    "bad", [None, "", "A" * 64, "a" * 63, 7], ids=["null", "empty", "upper", "short", "int"]
+)
+def test_a_charge_row_without_a_generator_fingerprint_refuses(
+    tmp_path: Path, bad: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fail closed: a pre-PR charge row cannot say which idea it spent alpha on; the build
+    refuses, naming every such row, and writes nothing. Never skipped."""
+    data = _canned("weather")
+    data["hunt_charges.sql"] = [_charge(5, FP_A), _charge(11, bad), _charge(12, bad)]
+    capsys.readouterr()
+    assert bp.main(_argv(tmp_path), runner=FakeRunner(data)) == 2
+    err = capsys.readouterr().err
+    assert "LEDGER_CHARGE_UNKEYED" in err and "[11, 12]" in err
+    assert not (tmp_path / "2026-W43").exists()
+
+
+def test_a_charge_row_of_another_stage_is_an_error(tmp_path: Path) -> None:
+    data = _canned("weather")
+    data["hunt_charges.sql"] = [_charge(5, FP_A, "freeze_refused")]
+    assert bp.main(_argv(tmp_path), runner=FakeRunner(data)) == 1
+    assert not (tmp_path / "2026-W43").exists()
+
+
+def test_an_unreadable_charge_ledger_writes_nothing(tmp_path: Path) -> None:
+    class Down(FakeRunner):
+        def __call__(self, **kw: Any) -> str:  # type: ignore[override]
+            if kw["name"] == "hunt_charges.sql":
+                raise bp.BuildError("hunt_charges.sql: psql exited 2: connection refused")
+            return super().__call__(**kw)
+
+    assert bp.main(_argv(tmp_path), runner=Down(_canned("weather"))) == 1
     assert not (tmp_path / "2026-W43").exists()
 
 

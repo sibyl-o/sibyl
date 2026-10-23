@@ -15,7 +15,10 @@ A ``hunt-spec-1`` trade spec is judged here, and only here:
   check (d) fails at the alpha it would be charged. ADR-032 §6's refusals (the TRAIN
   plausibility cap, the margin a bootstrap target needs, a perfect-rule admission's 0 TRAIN
   failures, and n against the unseen units: the window's for a validate, the season clock
-  for a forward look) go to the graveyard, ``UNDECIDABLE_AT_FREEZE``, with no charge.
+  for a forward look) are recorded ``UNDECIDABLE_AT_FREEZE``, with no charge, and bury
+  nothing (no alpha was spent). Every charge row carries the spec's generator fingerprint
+  (``reason_detail.generator_fingerprint``, :func:`generator_fingerprint`): the packet's
+  graveyard buries a CHARGED spec at V2, whatever its look did (audit gap 11).
   Otherwise its slot is CHARGED at freeze, through the strict writer, under ONE advisory
   lock per domain, on a deterministic idempotency key (``hunt-charge:{domain}:{window}:{i}``
   / ``hunt-fwd:{domain}:{season}:{j}``, the UNIQUE key of migration 063), and n is fixed at
@@ -94,6 +97,7 @@ import hashlib
 import inspect
 import json
 import math
+import re
 import textwrap
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -133,7 +137,9 @@ NOT_PASSED = "HUNT_NON_PASS"
 CHARGE_OUTCOME = "INSUFFICIENT"
 CHARGE_REASON = "BUDGET_CHARGED_PRE_READ"
 #: ADR-032 §6: a spec with no decidable n (or none at the cluster floor) is refused at
-#: freeze, spends no alpha, and goes to the graveyard with this reason and its table.
+#: freeze, spends no alpha, and is recorded with this reason and its table. It does NOT
+#: bury (tau 2026-10-23, ruling b): no alpha was spent, so its generator fingerprint stays
+#: proposable; only a charge row buries (audit gap 11).
 UNDECIDABLE_AT_FREEZE = "UNDECIDABLE_AT_FREEZE"
 STAGE_FREEZE = "freeze"
 #: ADR-032 §6: a claim needs at least 50 independent units (clusters).
@@ -835,6 +841,78 @@ def spec_digest(spec: Mapping[str, Any], card: Mapping[str, Any], rule: Rule) ->
     byte-identity (two runs of one spec reproduce it), distinct from the fingerprint."""
     blob = _canonical({"spec": spec, "card": card, "rule_source": rule_source(rule)})
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+# ── the GENERATOR fingerprint (audit gap 11): the key the ledger buries by ──────────
+# Moved here from hunt_spec (whose spec_fingerprint delegates to it; the import direction is
+# hunt_spec -> hunt, PLAN §20) so the charge rows can carry it: the harness fingerprint
+# above keys a row, this one names the IDEA the row spent alpha on, the same key the
+# generator stage's V2 (``GRAVEYARD_FINGERPRINT``) checks. Its values did not move (pinned).
+
+#: The ``reason_detail`` field every charge row (and every look verdict row) carries:
+#: :func:`generator_fingerprint` of the spec, window_id and season_id None.
+GENERATOR_FINGERPRINT = "generator_fingerprint"
+
+_OPERATOR_SPACE_RE = re.compile(r" ?([^\w ]) ?")
+
+
+def generator_canonical_value(value: Any) -> Any:
+    """Fingerprint canonical form: an integral float is its int (``3.0`` -> ``3``; a bool
+    stays a bool); a string is stripped, its internal whitespace runs collapsed to one
+    space, and whitespace beside a non-word character dropped (``a <= 120`` ==
+    ``a<=120``; ``a b`` stays distinct from ``ab``); mappings and lists recurse."""
+    if value is None or isinstance(value, bool | int):
+        return value
+    if isinstance(value, float):
+        return int(value) if value.is_integer() else value
+    if isinstance(value, str):
+        return _OPERATOR_SPACE_RE.sub(r"\1", " ".join(value.split()))
+    if isinstance(value, Mapping):
+        return {str(k): generator_canonical_value(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [generator_canonical_value(v) for v in value]
+    return str(value)
+
+
+def generator_fingerprint_definition(
+    spec: Mapping[str, Any], *, window_id: str | None = None, season_id: str | None = None
+) -> dict[str, Any]:
+    """The harness's fingerprint definition MINUS ``rule_ast``, canonicalised: the
+    :data:`TRADE_FIELDS`, ``signal`` without ``rule_digest``, ``window_id``, ``season_id``
+    and ``kind`` (always ``"validate"``). It is NOT the harness's key: the rule's AST does
+    not exist at the generator stage, values are canonicalised
+    (:func:`generator_canonical_value`) so a ``3.0`` for ``3`` or a whitespace edit cannot
+    resubmit a dead spec, and the ledger's key takes window_id and season_id None (a spec
+    is one idea whichever window it was charged through). A signal that is not a mapping
+    is kept as-is (two of them never collide on ``{}``)."""
+    raw_signal = spec.get("signal")
+    signal: Any = raw_signal
+    if isinstance(raw_signal, Mapping):
+        signal = {k: v for k, v in raw_signal.items() if k != "rule_digest"}
+    out: dict[str, Any] = {k: spec.get(k) for k in TRADE_FIELDS}
+    out["signal"] = signal
+    out["window_id"] = window_id
+    out["season_id"] = season_id
+    out["kind"] = "validate"
+    canonical: dict[str, Any] = json.loads(
+        json.dumps(
+            generator_canonical_value(out), sort_keys=True, separators=(",", ":"), default=str
+        )
+    )
+    return canonical
+
+
+def generator_fingerprint(
+    spec: Mapping[str, Any], *, window_id: str | None = None, season_id: str | None = None
+) -> str:
+    """``verdicts.subject_fingerprint`` of :func:`generator_fingerprint_definition` (prose
+    excluded). Called with no window or season it is the ledger's key
+    (:data:`GENERATOR_FINGERPRINT`), the one V2 checks."""
+    return subject_fingerprint(
+        subject_kind=HUNT_SUBJECT_KIND,
+        domain=str(spec.get("domain") or ""),
+        definition=generator_fingerprint_definition(spec, window_id=window_id, season_id=season_id),
+    )
 
 
 # ── shared spec predicates (audit #12): hunt_spec.spec_problems imports these ──────
@@ -2455,6 +2533,7 @@ def _insert(cur: Any, **fields: Any) -> int | None:
 def _not_passed_row(
     cur: Any, *, fp: str, name: str, domain: str, definition: Mapping[str, Any], stage: str,
     key: str, written_by: str, charge_id: Any, extra: Mapping[str, Any] | None = None,
+    generator_fp: str,
 ) -> int | None:  # fmt: skip
     """Every non-PASS outcome (FAIL, INSUFFICIENT, a shortfall, a crash) as ONE value:
     outcome FAIL, reason_code ``HUNT_NON_PASS`` (ADR-032 §4), visible as that one value to
@@ -2462,11 +2541,13 @@ def _not_passed_row(
     whatever happened; no bound, n, effect, runtime or B, in any column. Nothing else
     reports it either: no log line tells a crash from a FAIL (ADR-032 A13). ``extra`` is the
     spec's declared fill mode (``size_unverified``): a property of the SPEC, the same
-    whatever happened, so it tells nothing about the outcome."""
+    whatever happened, so it tells nothing about the outcome; so is ``generator_fp`` (the
+    spec's :func:`generator_fingerprint`, audit gap 11, for audit)."""
     return _insert(
         cur, subject_id=name, domain=domain, definition=definition, outcome="FAIL", stage=stage,
         reason_code=NOT_PASSED, idempotency_key=key, written_by=written_by,
-        reason_detail={"charge_verdict_id": charge_id, **(extra or {})},
+        reason_detail={"charge_verdict_id": charge_id, **(extra or {}),
+                       GENERATOR_FINGERPRINT: generator_fp},
     )  # fmt: skip
 
 
@@ -2919,11 +3000,17 @@ def _record_undecidable(
     written_by: str, *, checks: list[dict[str, Any]], slot: int | None,
     why: Sequence[str] = (),
 ) -> None:  # fmt: skip
-    """ADR-032 §6: a spec with no decidable n spends no alpha and goes to the graveyard as
+    """ADR-032 §6: a spec with no decidable n spends no alpha and is recorded as
     ABANDONED, ``UNDECIDABLE_AT_FREEZE``, with its ``detectable_effect`` table, why, and
     (when it got that far) every tried n's checks at the candidate slot. TRAIN-only and
     simulation evidence: nothing here depends on the holdout. Only a closed-set domain is
-    written."""
+    written.
+
+    It does NOT bury (tau 2026-10-23, ruling b): power/size evidence, the class of
+    ``N_FOR_TARGET_UNDERPOWERED`` and ``SD_RATIO_UNMODELLED``, never a verdict on the trade.
+    The row carries no ``generator_fingerprint`` and its stage is not a charge stage, so the
+    packet's ledger read (``scripts/hunt/sql/hunt_charges.sql``) never returns it and the
+    same spec may be proposed again."""
     domain = str(spec.get("domain") or "")
     if domain not in HUNT_DOMAINS:
         return
@@ -3136,6 +3223,8 @@ def freeze(
                          why=unmodelled, detail={"sd_ratio": guard.detail()})  # fmt: skip
         raise SpecRefused(unmodelled)
     fp = spec_fingerprint(spec, card, rule, kind)
+    # the IDEA's key (audit gap 11): window-agnostic, what V2 buries a charged spec by
+    gen_fp = generator_fingerprint(spec)
     digest = spec_digest(spec, card, rule)
     definition = fingerprint_definition(spec, card, rule, kind)
     name = str(spec.get("name") or digest[:12])
@@ -3192,7 +3281,8 @@ def freeze(
                 vid = _claim(cur, kind=kind, domain=domain, window=window, season=season,
                              slot=slot, alpha=a, n=n, test=test, lo=lo, hi=hi, clock=clock,
                              today=today, admitted=admitted, name=name, definition=definition,
-                             written_by=written_by, extra=extra)  # fmt: skip
+                             written_by=written_by, extra=extra,
+                             generator_fp=gen_fp)  # fmt: skip
                 if vid is None:
                     continue  # the slot was taken (the UNIQUE key): back to 3 at the next alpha
         except _ForwardFamilyRetired:
@@ -3217,7 +3307,7 @@ def _claim(
     cur: Any, *, kind: str, domain: str, window: str, season: str, slot: int, alpha: float,
     n: int, test: str, lo: str, hi: str, clock: str | None, today: date,
     admitted: list[dict[str, Any]], name: str, definition: dict[str, Any], written_by: str,
-    extra: Mapping[str, Any] | None = None,
+    extra: Mapping[str, Any] | None = None, generator_fp: str,
 ) -> int | None:  # fmt: skip
     """Write the charge row under the lock (the strict writer; None: the key was taken).
     A forward charge's registration instant is the hunt clock, read HERE, and its ET day
@@ -3247,6 +3337,9 @@ def _claim(
         span = {"start": today.isoformat(), "end": clock, "start_ts": stamp}
         bar = {"season": season, "alpha": a, "slot": slot, "test": test, "span": span}
     detail.update(extra or {})  # the spec's declared fill mode (size_unverified), if any
+    # The idea this charge spends alpha on (audit gap 11, ruling a): the packet's graveyard
+    # buries this key at V2 whatever the look does. Written last: nothing overrides it.
+    detail[GENERATOR_FINGERPRINT] = generator_fp
     return _insert(
         cur, subject_id=name, domain=domain, definition=definition, outcome=CHARGE_OUTCOME,
         stage=STAGE_CHARGE if kind == "validate" else STAGE_FWD_CHARGE,
@@ -3417,6 +3510,7 @@ def _judge_once(
     if fp != receipt.fingerprint:
         raise SpecRefused("the spec, card or rule changed since freeze")
     definition = fingerprint_definition(spec, card, rule, receipt.kind)
+    gen_fp = generator_fingerprint(spec)  # for audit: the idea the verdict is about
     name = str(spec.get("name") or fp[:12])
     with db.transaction() as conn, conn.cursor() as cur:
         cur.execute(_LOCK, (domain_lock(domain),))
@@ -3488,13 +3582,15 @@ def _judge_once(
                 written_by=written_by, n_observations=verdict.n_clusters,
                 reason_detail={
                     **charge, "pass": True, "lb": verdict.lb, "n_clusters": verdict.n_clusters,
+                    GENERATOR_FINGERPRINT: gen_fp,
                 },
             )  # fmt: skip
         else:
             vid = _not_passed_row(cur, fp=fp, name=name, domain=domain, definition=definition,
                                   stage=stage, key=key, written_by=written_by,
                                   charge_id=charge.get("charge_verdict_id"),
-                                  extra=_unverified_detail(spec))  # fmt: skip
+                                  extra=_unverified_detail(spec),
+                                  generator_fp=gen_fp)  # fmt: skip
         if vid is None:
             raise SpecRefused("a concurrent look won: this look's verdict was not recorded")
     return verdict

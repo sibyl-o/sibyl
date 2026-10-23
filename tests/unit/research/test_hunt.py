@@ -414,6 +414,30 @@ def _buy_yes_reformatted_inner(rows):
     return [(r.ticker, "YES", 1) for r in rows]
 
 
+#: The HARNESS fingerprint of the W43 attempt-3 specs (catalog rule) on one card, per kind,
+#: computed from origin/main's bytes (92ff82e94) before the generator fingerprint moved into
+#: hunt (audit gap 11): moving that code must not move this key.
+_HARNESS_FP_PINS = {
+    "G1": ("3228f5ca751d5ac08aef88446f82aa537b0fd11bf7496c5f1c1b040f3701a830",
+           "c14d2a6bd8e825e60ecffa1ac379bbe33d3738848220f9bda019eb2e9d5a3002"),
+    "G2": ("c5355fa72c9037fbfaa9e5e51ed50103c084da3a1fb76babf24dce8053cc4301",
+           "e764af0ee0ec5f8c89598af072db89c4a210644e1e454232a837027d323a3ba5"),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("name", sorted(_HARNESS_FP_PINS))
+def test_gap11_the_harness_fingerprint_values_did_not_move(name: str) -> None:
+    from sibyl.research import hunt_rules
+
+    path = Path(__file__).resolve().parent / "fixtures/hunt_weather_w43_attempt3/specs.json"
+    spec = json.loads(path.read_text())["specs"][name]
+    card = {"window_id": "wx-2026-w44", "season_id": "wx-2026",
+            "holdout": {"start": "2026-10-25", "end": "2026-11-01"}}  # fmt: skip
+    rule = hunt_rules.rule_for(spec)
+    got = tuple(hunt.spec_fingerprint(spec, card, rule, k) for k in ("validate", "forward"))
+    assert got == _HARNESS_FP_PINS[name]
+
+
 def test_the_fingerprint_is_every_trade_field_and_never_formatting() -> None:
     fp = hunt.spec_fingerprint(_spec(), CARD, _buy_yes)
     assert fp == hunt.spec_fingerprint(
@@ -924,6 +948,8 @@ def test_freeze_charges_slot_one_at_alpha_one(calibrated) -> None:
         # the design (c)/(d) simulated: TRAIN's cluster sizes (#2670), 50 one-trade clusters
         "cluster_sizes": [[1, 50]],
         "cluster_sizes_digest": hunt.cluster_sizes_digest(((1, 50),)),
+        # the generator's key (audit gap 11): what the packet's graveyard buries by
+        "generator_fingerprint": hunt.generator_fingerprint(_spec()),
     }
     assert row["subject_kind"] == "hunt_spec" and f"lock:hunt:{_dom()}" in db.log
 
@@ -1128,10 +1154,12 @@ def test_a_fail_is_one_bit_with_one_reason_and_nothing_else(calibrated) -> None:
         "FAIL", "HUNT_NON_PASS", None, None,
     )  # fmt: skip
     # the only detail: the charge it binds to (the same whatever happened), ADR-032 §8, and
-    # weather's declared fill mode (a property of the spec, PLAN §20)
+    # weather's declared fill mode (a property of the spec, PLAN §20), and the spec's
+    # generator fingerprint (audit gap 11: a property of the spec, never of the outcome)
     charge = next(x for x in db.hunt if x["stage"] == "validate_charge")
     assert json.loads(row["reason_detail"]) == {
         "charge_verdict_id": charge["verdict_id"], **_unverified(),
+        "generator_fingerprint": hunt.generator_fingerprint(_spec()),
     }  # fmt: skip
     assert hunt.NOT_PASSED == "HUNT_NON_PASS"
 

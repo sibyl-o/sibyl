@@ -1383,6 +1383,33 @@ def _open_packet(packet_dir: Path) -> tuple[PacketIndex, str, Path]:
     return packets, domain, sandbox
 
 
+_FP_RE = re.compile(r"[0-9a-f]{64}")
+
+
+def cycle_graveyard(packet_dir: Path, extra: Sequence[Path]) -> GraveyardIndex:
+    """The graveyard V2 checks this cycle against: the committed seed, ``extra`` (earlier
+    runs' ``graveyard.jsonl``) and the ledger's CHARGED generator fingerprints the packet
+    build read (``graveyard.json``'s ``charged_fingerprints``, audit gap 11: a spec that
+    spent alpha is never re-tested). Fails closed: a packet whose graveyard card has no
+    such list (built before the ledger read) or a malformed one refuses, never "none
+    charged". The card's bytes are the packet's hashed ones (``PacketIndex`` checks them)."""
+    path = Path(packet_dir) / "graveyard.json"
+    try:
+        card = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise CycleError("PACKET_GRAVEYARD", f"{path}: {exc}") from exc
+    charged = card.get("charged_fingerprints") if isinstance(card, dict) else None
+    if not isinstance(charged, list) or not all(
+        isinstance(fp, str) and _FP_RE.fullmatch(fp) for fp in charged
+    ):
+        raise CycleError(
+            "PACKET_GRAVEYARD",
+            f"{path} carries no valid charged_fingerprints list (the ledger's charge rows):"
+            " rebuild the packet with scripts/hunt/build_packets.py",
+        )
+    return GraveyardIndex.load(SEED_PATH, extra, charged)
+
+
 def _sandbox_schema(packet_text: str) -> str:
     """One line per TRAIN sandbox table, ``table(col TYPE, ...)``, from packet.json's
     ``sandbox.tables[<table>].columns`` (a list of ``[name, type]`` pairs), tables and
@@ -1615,7 +1642,7 @@ def run_cycle(
     pdir = Path(packet_dir)
     packets, domain, sandbox_path = _open_packet(pdir)
     extra = [Path(p) for p in graveyard_extra]
-    graveyard = GraveyardIndex.load(SEED_PATH, extra)
+    graveyard = cycle_graveyard(pdir, extra)
     run_dir = Path(run_dir)
     with run_dir_lock(run_dir):
         return _run_cycle_locked(

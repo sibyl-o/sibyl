@@ -127,7 +127,7 @@ from typing import Any, Protocol, TypeGuard, runtime_checkable
 
 from sibyl.civil import Basis, civil_day
 from sibyl.learning.alpha_event_ledger import kalshi_fee_cents
-from sibyl.research import hunt_rules
+from sibyl.research import hunt, hunt_rules
 from sibyl.research.hunt import (
     DECISION_TIME_KEYS,
     DECISION_TIME_SHAPES,
@@ -145,7 +145,7 @@ from sibyl.research.hunt import QUOTE_MAX_AGE_S_DEFAULT as _HUNT_QUOTE_MAX_AGE_S
 from sibyl.research.hunt import (
     real_number as real_number,  # re-exported: the predicates' own primitive
 )
-from sibyl.research.verdicts import HUNT_SUBJECT_KIND, subject_fingerprint
+from sibyl.research.verdicts import HUNT_SUBJECT_KIND as HUNT_SUBJECT_KIND  # re-exported
 
 # ── constants shared with the PR1 harness (pinned equal by test) ──────────────
 
@@ -319,65 +319,32 @@ def canonical_spec_json(spec: Mapping[str, Any]) -> str:
     return json.dumps(spec, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
-_OPERATOR_SPACE_RE = re.compile(r" ?([^\w ]) ?")
-
-
-def _canonical_value(value: Any) -> Any:
-    """Fingerprint canonical form: an integral float is its int (``3.0`` -> ``3``; a bool
-    stays a bool); a string is stripped, its internal whitespace runs collapsed to one
-    space, and whitespace beside a non-word character dropped (``a <= 120`` ==
-    ``a<=120``; ``a b`` stays distinct from ``ab``); mappings and lists recurse."""
-    if value is None or isinstance(value, bool | int):
-        return value
-    if isinstance(value, float):
-        return int(value) if value.is_integer() else value
-    if isinstance(value, str):
-        return _OPERATOR_SPACE_RE.sub(r"\1", " ".join(value.split()))
-    if isinstance(value, Mapping):
-        return {str(k): _canonical_value(v) for k, v in value.items()}
-    if isinstance(value, list | tuple):
-        return [_canonical_value(v) for v in value]
-    return str(value)
+#: The fingerprint canonical form, owned by the harness (audit gap 11; one body, no copy).
+_canonical_value = hunt.generator_canonical_value
 
 
 def fingerprint_definition(
     spec: Mapping[str, Any], *, window_id: str | None = None, season_id: str | None = None
 ) -> dict[str, Any]:
-    """The harness's fingerprint definition MINUS ``rule_ast``, canonicalised.
+    """:func:`hunt.generator_fingerprint_definition` (its owner since audit gap 11): the
+    harness's fingerprint definition MINUS ``rule_ast``, canonicalised.
 
-    Mirrors ``hunt.fingerprint_definition(spec, card, rule, kind="validate")``: the
-    :data:`TRADE_FIELDS`, ``signal`` without ``rule_digest``, ``window_id``, ``season_id`` and
-    ``kind``. Two differences, both because this fingerprint dedupes PR3's own graveyard and
-    batches, never the ledger: the harness also hashes the rule function's AST, which does
-    not exist at the generator stage; and values are canonicalised (:func:`_canonical_value`)
-    so a ``3.0`` for ``3`` or a whitespace edit cannot resubmit a dead spec. A signal that is
-    not a mapping is kept as-is (refused by ``SIGNAL_NOT_MAPPING``; two of them never
-    collide on ``{}``).
+    It is NOT a mirror of the harness's ``hunt.fingerprint_definition(spec, card, rule,
+    kind)``, which is scoped to the card's window and season and hashes the rule's AST.
+    This one carries ``window_id`` / ``season_id`` only as given, and every caller that keys
+    the graveyard passes neither: the generator key is WINDOW-AGNOSTIC (tau 2026-10-23,
+    ruling c). The ledger's charge rows carry exactly that key
+    (``reason_detail.generator_fingerprint``), so a charged spec is buried at V2.
     """
-    raw_signal = spec.get("signal")
-    signal: Any = raw_signal
-    if isinstance(raw_signal, Mapping):
-        signal = {k: v for k, v in raw_signal.items() if k != "rule_digest"}
-    out: dict[str, Any] = {k: spec.get(k) for k in TRADE_FIELDS}
-    out["signal"] = signal
-    out["window_id"] = window_id
-    out["season_id"] = season_id
-    out["kind"] = "validate"
-    canonical: dict[str, Any] = json.loads(
-        json.dumps(_canonical_value(out), sort_keys=True, separators=(",", ":"), default=str)
-    )
-    return canonical
+    return hunt.generator_fingerprint_definition(spec, window_id=window_id, season_id=season_id)
 
 
 def spec_fingerprint(
     spec: Mapping[str, Any], *, window_id: str | None = None, season_id: str | None = None
 ) -> str:
-    """``verdicts.subject_fingerprint`` of :func:`fingerprint_definition` (prose excluded)."""
-    return subject_fingerprint(
-        subject_kind=HUNT_SUBJECT_KIND,
-        domain=str(spec.get("domain") or ""),
-        definition=fingerprint_definition(spec, window_id=window_id, season_id=season_id),
-    )
+    """:func:`hunt.generator_fingerprint`: ``verdicts.subject_fingerprint`` of
+    :func:`fingerprint_definition` (prose excluded)."""
+    return hunt.generator_fingerprint(spec, window_id=window_id, season_id=season_id)
 
 
 def mechanism_key(text: str) -> str:

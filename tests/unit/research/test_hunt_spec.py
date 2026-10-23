@@ -24,6 +24,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from sibyl.research import hunt, hunt_rules
 from sibyl.research import hunt_spec as hs
@@ -422,6 +424,125 @@ def test_v2_fingerprint_is_the_verdicts_subject_fingerprint() -> None:
     assert set(definition) == set(hs.TRADE_FIELDS) | {"window_id", "season_id", "kind"}
     # The harness's validate-kind definition (hunt.fingerprint_definition kind="validate").
     assert definition["kind"] == "validate"
+
+
+# ── the generator fingerprint's owner is hunt (audit gap 11) ──────────────────────
+# The ledger's charge rows carry the GENERATOR fingerprint (window-agnostic: window_id and
+# season_id None) so the packet's graveyard can bury a charged idea at V2. hunt owns the
+# code (the import direction is hunt_spec -> hunt); hunt_spec.spec_fingerprint delegates.
+# The VALUES are pinned: computed from origin/main's bytes (92ff82e94) before the move.
+_FIXTURES = Path(__file__).resolve().parent / "fixtures"
+
+
+def _pinned_specs() -> dict[str, dict[str, Any]]:
+    w43 = json.loads((_FIXTURES / "hunt_weather_w43_attempt3" / "specs.json").read_text())
+    g1 = json.loads((_FIXTURES / "hunt_g1_train_clusters" / "clusters.json").read_text())
+    g2 = json.loads((_FIXTURES / "hunt_g2_train_clusters" / "clusters.json").read_text())
+    return {
+        "W43_G1": w43["specs"]["G1"],
+        "W43_G2": w43["specs"]["G2"],
+        "G1_TRAIN": g1["spec"],
+        "G2_TRAIN": g2["spec"],
+    }
+
+
+#: name -> (window-agnostic fp, fp at window_id="w1", season_id="s1")
+GENERATOR_FP_PINS = {
+    "W43_G1": (
+        "68cf4770efe4a267d0e80f4a883842d779887afcc1949c59c5bfb95eecc56de5",
+        "ec465b38ddcea8a445574b26014a2e5dac4ba9aacd1ef1d86f4a6f9c9c2186c3",
+    ),
+    "W43_G2": (
+        "2d35be4cef4cecfc37c1e2d9b732cc865788eb9fb79bb4b05dcd23750c4d5cf6",
+        "8e94976ffdfe67bc079d30f6b8409576a50d620f9e1c38fb98cb708f33bda03b",
+    ),
+    "G1_TRAIN": (
+        "721aafd960c114d73c64706364b07690ae9900a789552fd12cb4b90936ca5e5d",
+        "6269657d5f37662a879bb78ab5394bbfd149ae9070bbff867dfbf946324bab68",
+    ),
+    "G2_TRAIN": (
+        "10a81acb6635ee2fa4882264ac377221ac43c5635009b08283b8899d3e1f5ec6",
+        "432236c266b8df8a7e5257bb474b247014f58214d28c2365e8703105846472b3",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(GENERATOR_FP_PINS))
+def test_gap11_the_generator_fingerprint_values_did_not_move(name: str) -> None:
+    spec = _pinned_specs()[name]
+    agnostic, scoped = GENERATOR_FP_PINS[name]
+    assert hs.spec_fingerprint(spec) == agnostic
+    assert hs.spec_fingerprint(spec, window_id="w1", season_id="s1") == scoped
+    assert hunt.generator_fingerprint(spec) == agnostic
+
+
+def _variants() -> list[dict[str, Any]]:
+    base = _spec()
+    return [
+        base,
+        *_pinned_specs().values(),
+        {**base, "bar": {**base["bar"], "lb_gt_c": 3.0}},  # an integral float
+        {**base, "population": {"view": "  a   <=  120 "}},  # whitespace runs
+        {**base, "signal": "not a mapping"},
+        {k: v for k, v in base.items() if k != "trade_rule"},
+        {**base, "name": "renamed", "mechanism": "other prose"},
+    ]
+
+
+@pytest.mark.parametrize("i", range(len(_variants())))
+@pytest.mark.parametrize("scope", [(None, None), ("w1", None), (None, "s1"), ("w1", "s1")])
+def test_gap11_hunt_owns_the_generator_fingerprint(i: int, scope: tuple[Any, Any]) -> None:
+    spec = _variants()[i]
+    w, s = scope
+    assert hunt.generator_fingerprint(spec, window_id=w, season_id=s) == hs.spec_fingerprint(
+        spec, window_id=w, season_id=s
+    )
+    assert hunt.generator_fingerprint_definition(
+        spec, window_id=w, season_id=s
+    ) == hs.fingerprint_definition(spec, window_id=w, season_id=s)
+
+
+_LEAF = st.one_of(
+    st.none(),
+    st.booleans(),
+    st.integers(-(10**6), 10**6),
+    st.floats(allow_nan=False, allow_infinity=False),
+    st.text(max_size=12),
+)
+_JSONISH = st.recursive(
+    _LEAF,
+    lambda inner: (
+        st.lists(inner, max_size=3) | st.dictionaries(st.text(max_size=6), inner, max_size=3)
+    ),
+    max_leaves=12,
+)
+
+
+@settings(max_examples=150, deadline=None)
+@given(
+    fields=st.dictionaries(st.sampled_from([*hs.TRADE_FIELDS, "name", "mechanism"]), _JSONISH),
+    window=st.one_of(st.none(), st.text(max_size=8)),
+)
+def test_gap11_hunt_and_hunt_spec_agree_on_any_spec(fields: dict[str, Any], window: Any) -> None:
+    assert hunt.generator_fingerprint(fields, window_id=window) == hs.spec_fingerprint(
+        fields, window_id=window
+    )
+
+
+def test_gap11_hunt_spec_delegates_rather_than_copies() -> None:
+    """One owner: hunt_spec's fingerprint functions call hunt's (no second body to drift)."""
+    src = inspect.getsource(hs.fingerprint_definition) + inspect.getsource(hs.spec_fingerprint)
+    assert "hunt.generator_fingerprint" in src
+    assert "TRADE_FIELDS" not in src and "_canonical_value(" not in src
+
+
+def test_gap11_the_ledger_key_is_window_agnostic() -> None:
+    """Ruling (c): the key the charge rows carry is the generator fingerprint at window_id
+    None, season_id None, exactly what V2 checks (the cycle passes no window)."""
+    spec = _spec()
+    assert hunt.generator_fingerprint(spec) == hs.spec_fingerprint(spec)
+    assert hunt.generator_fingerprint(spec) != hs.spec_fingerprint(spec, window_id="w1")
+    assert hunt.generator_fingerprint(spec) != hs.spec_fingerprint(spec, season_id="s1")
 
 
 def test_canonical_spec_json_is_sorted_compact_and_unicode() -> None:
