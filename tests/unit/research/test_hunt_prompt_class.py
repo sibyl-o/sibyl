@@ -5,13 +5,16 @@ Weather attempt 3 (cycle 1b) lost both specs to ``CALIBRATION:calibration.trades
 no type, the third time in a row the prompt fell behind the validator. This file closes the
 class, not the instance:
 
-1. the prompt carries ONE complete worked example, extracted here from the committed prompt
-   and driven through the FULL generator-stage validator (``hunt_spec`` V1-V9), the cycle's
-   n floor (``hunt_cycle.power_floor_check``), the catalog binding
-   (``hunt_rules.rule_for``) and a real TRAIN sandbox (kill query + population gate);
-2. a table-driven sweep: every type/range check V5-V7 run on a generator-written field, and
-   every ``hunt.*_ok`` predicate over one, is a row (field, the check with file:line, the
-   phrase the addendum must contain, a mutation of the example the check refuses);
+1. the prompt carries ONE complete worked FORMAT example (not a thesis: its params are
+   ones no real spec should use, and the cycle refuses a copy as ``EXAMPLE_COPY``),
+   extracted here by the cycle's own reader (``hunt_cycle.format_example``) and driven
+   through the FULL generator-stage validator (``hunt_spec`` V1-V9), the cycle's n floor
+   (``hunt_cycle.power_floor_check``), the catalog binding (``hunt_rules.rule_for``) and a
+   real TRAIN sandbox (kill query shape + the population gate on its one fixture row);
+2. a table-driven sweep: every type/range check V5-V7 run on a generator-written field,
+   every ``hunt.*_ok`` predicate over one, and the TRAIN-stage calendar gate, is a row
+   (field, the check with file:line, the phrase the addendum must contain, a mutation of
+   the example the check refuses);
 3. attempt 3's own two specs, verbatim but for ``trades_per_cluster`` rounded, pass the
    same validator over a fake index holding exactly the ids they cite.
 """
@@ -34,7 +37,7 @@ from sibyl.research import hunt_cycle as hc
 from sibyl.research import hunt_spec as hs
 from sibyl.research.hunt_sandbox import TrainSandbox
 
-from .test_hunt_cycle import build_packet
+from .test_hunt_cycle import _graveyard_rows, build_packet, generator_text, run
 
 FIXTURE = Path(__file__).parent / "fixtures" / "hunt_weather_w43_attempt3" / "specs.json"
 #: The ids the worked example cites (the cycle fixture packet's cards hold them too).
@@ -73,9 +76,8 @@ def _flat() -> str:
 
 
 def example() -> dict[str, Any]:
-    """The worked example, parsed by the cycle's own output parser from the committed prompt."""
-    (spec,) = hs.parse_generator_output(_addendum())
-    return spec
+    """The worked example, read by the cycle's own reader (the one EXAMPLE_COPY uses)."""
+    return hc.format_example()
 
 
 def generator_problems(
@@ -100,6 +102,7 @@ def test_the_prompt_holds_exactly_one_json_example() -> None:
     whole = hs.load_prompt("generator")
     assert len(hs.parse_generator_output(whole)) == 1  # the system prompt's only json fence
     assert hs.parse_generator_output(whole) == [example()]
+    assert hs.parse_generator_output(_addendum()) == [example()]
     assert hs.prompt_body("generator").count("```") == 0  # the example is addendum, not PLAN
 
 
@@ -116,6 +119,72 @@ def test_the_worked_example_passes_the_full_validator_and_the_n_floor() -> None:
     hunt_rules.rule_for(spec)  # its params bind to the catalog entry (no SpecRefused)
     assert spec["calibration"]["trades_per_cluster"] == 3
     assert type(spec["calibration"]["trades_per_cluster"]) is int
+    # and at a rate it can reach, the calendar gate passes it too (the sweep's base)
+    assert _calendar_problems(spec) == []
+
+
+# ── 1b. a format example, not a thesis: EXAMPLE_COPY ──────────────────────────
+
+FORMAT_LABEL = "a format example, not a thesis: proposing its rule_ref with these params is refused"
+
+
+def test_the_example_is_labelled_a_format_example_on_a_rule_other_than_band_ttc_side() -> None:
+    assert FORMAT_LABEL in _flat()
+    names = [e["name"] for e in hunt_rules.catalog()]
+    assert "tail_geometry_side" in names
+    spec = example()
+    assert spec["signal"]["rule_ref"] == "sibyl.research.hunt_rules:tail_geometry_side"
+    # the old thesis-shaped example (band_ttc_side YES 41-60, ttc [24, 48)) is gone
+    assert "band_ttc_side" not in json.dumps(spec)
+    assert spec["signal"]["params"]["ask_lo_c"] == spec["signal"]["params"]["ask_hi_c"]
+
+
+def test_example_copy_refuses_the_example_which_has_zero_hunt_spec_problems() -> None:
+    spec = example()
+    assert generator_problems(spec) == []  # hunt_spec (+ the floor) has no problem with it
+    problem = hc.example_copy_problem(spec, hc.format_example())
+    assert problem is not None and hs.problem_code(problem) == hc.EXAMPLE_COPY == "EXAMPLE_COPY"
+    assert spec["signal"]["rule_ref"] in problem
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [("side", "YES"), ("ask_lo_c", 12), ("ask_hi_c", 14), ("require_two_sided", False)],
+)
+def test_example_copy_does_not_refuse_the_same_rule_with_one_param_changed(
+    key: str, value: Any
+) -> None:
+    spec = example()
+    spec["signal"]["params"][key] = value
+    assert hc.example_copy_problem(spec, hc.format_example()) is None
+    other = example()
+    other["signal"]["rule_ref"] = "sibyl.research.hunt_rules:band_ttc_side"
+    assert hc.example_copy_problem(other, hc.format_example()) is None
+    assert hc.example_copy_problem({"signal": "tail_geometry_side"}, example()) is None
+
+
+def test_the_cycle_refuses_the_example_as_example_copy_unburied(tmp_path: Path) -> None:
+    copied = example()
+    changed = copy.deepcopy(copied)
+    changed["name"] = "one-param-changed"
+    changed["signal"]["params"]["ask_hi_c"] = 14
+    res, llm, rt = run(tmp_path, gen=generator_text([copied, changed]))
+    validation = json.loads((res.run_dir / "generate" / "validation.json").read_text())
+    by_id = {v["id"]: v for v in validation["specs"]}
+    assert by_id["G1"]["refused"] is True
+    assert [hs.problem_code(p) for p in by_id["G1"]["problems"]] == ["EXAMPLE_COPY"]
+    assert by_id["G2"]["refused"] is False  # one param changed: not a copy
+    rows = _graveyard_rows(res.run_dir)
+    g1 = rows[copied["name"]]
+    assert (g1["stage"], g1["reason_code"]) == ("spec_validate", "EXAMPLE_COPY")
+    assert g1["fingerprint"] is None and g1["unburied_fingerprint"]  # never buried
+    report = (res.run_dir / "report.md").read_text()
+    assert f"- G1 {copied['name']}: spec_validate EXAMPLE_COPY" in report
+    assert "  - EXAMPLE_COPY:signal.rule_ref 'sibyl.research.hunt_rules:tail_geometry_side'" in (
+        report
+    )
+    assert "- Refused at validation: 1 of 2" in report
+    assert rt.calls == []  # G2 ran on and died at its kill query (one fixture cluster)
 
 
 @pytest.mark.parametrize("tpc", [3.35, 1.9, 3.0, True, 0])
@@ -129,8 +198,12 @@ def test_red_first_a_non_integer_trades_per_cluster_refuses_the_example(tpc: Any
 
 
 def test_the_worked_example_runs_on_a_train_sandbox_and_matches_its_rule(tmp_path: Path) -> None:
-    # the cycle fixture packet (real PacketIndex, real TrainSandbox file): 60 two-sided YES
-    # quotes at 48/50c, ttc_h 30, one per event, 40 settling YES
+    # The cycle fixture packet (real PacketIndex, real TrainSandbox file) holds ONE
+    # threshold-strike quote (KXHIGHCHI-26OCT05-T76 at 87/89c: NO ask 13, two-sided) and no
+    # verdict for it: the format example's population is that one row. So the kill query's
+    # shape and the population gate (rule fills == the query's rows/clusters) are checked;
+    # the survive / R_train / cap sub-check of the old example is dropped (1 cluster is
+    # below the 50-cluster floor, and nothing settles).
     packets, domain, sandbox_path = hc._open_packet(build_packet(tmp_path))
     spec = example()
     as_of = date.fromisoformat(packets.train_ends[domain])
@@ -139,12 +212,11 @@ def test_the_worked_example_runs_on_a_train_sandbox_and_matches_its_rule(tmp_pat
     with TrainSandbox.open(sandbox_path) as sandbox:
         cols, rows = sandbox.run(spec["kill_query"])
     assert list(cols) == ["killed", hc.UNITS_COLUMN, hc.ROWS_COLUMN]
-    assert rows == [(0, 60, 60)]
-    assert hc.kill_decision(cols, rows) == (False, "killed=0, n_units=60", None)
+    assert rows == [(0, 1, 1)]
+    assert hc.kill_decision(cols, rows).code == hc.KQ_BELOW_FLOOR
     check = hc.train_check(domain, spec, sandbox_path, cols, rows[0])
-    assert check.code is None, check.detail  # population matched, target under the cap
-    assert (check.rule_rows, check.rule_clusters) == (60, 60)
-    assert check.cap_c is not None and spec["target_effect_c"] <= check.cap_c
+    assert (check.rule_rows, check.rule_clusters) == (1, 1)  # population matched
+    assert check.code == hc.R_TRAIN_NONE, check.detail  # past the gate; nothing settles
 
 
 # ── 2. the predicate sweep ────────────────────────────────────────────────────
@@ -179,6 +251,21 @@ def _drop(path: str) -> Callable[[dict[str, Any]], None]:
 
 HS = "src/sibyl/research/hunt_spec.py"
 HU = "src/sibyl/research/hunt.py"
+HC = "src/sibyl/research/hunt_cycle.py"
+
+#: The calendar row's rate and run date: 30 matched TRAIN clusters over 1 day, from
+#: 2026-10-23 (80 days before 2027-01-11). The example's n 1700 lands +57 days; 2500, +84.
+SWEEP_CLUSTERS, SWEEP_TRAIN_DAYS, SWEEP_RUN_DATE = 30, 1, date(2026, 10, 23)
+
+
+def _calendar_problems(spec: Mapping[str, Any]) -> list[str]:
+    """The TRAIN-stage calendar gate at the sweep's fixed rate (the floor's rows feed it,
+    as in the cycle)."""
+    cal = hc.calendar_check(
+        hc.power_floor_check(spec).rows, SWEEP_CLUSTERS, SWEEP_TRAIN_DAYS, SWEEP_RUN_DATE
+    )
+    return [] if cal.code is None else [f"{cal.code}:{cal.detail}"]
+
 
 #: (field, the check that enforces it at file:line, the phrase the addendum must contain,
 #: a mutation of the worked example, the refusal code that mutation must produce). Every
@@ -198,17 +285,17 @@ SWEEP: list[tuple[str, str, str, Callable[[dict[str, Any]], None], str]] = [
     ("calibration.price_band", f"{HS}:552 _band",
      "integer cents with 1 <= lo <= hi <= 99",
      _set("calibration.price_band", [60, 41]), "CALIBRATION"),
-    ("calibration.rho", f"{HS}:588 _simulation_input_problems -> {HU}:845 rho_ok",
+    ("calibration.rho", f"{HS}:588 _simulation_input_problems -> {HU}:852 rho_ok",
      '"rho": a number in [0, 1]',
      _set("calibration.rho", 1.2), "CALIBRATION"),
     ("calibration.trades_per_cluster",
-     f"{HS}:591 _simulation_input_problems -> {HU}:850 trades_per_cluster_ok",
+     f"{HS}:591 _simulation_input_problems -> {HU}:857 trades_per_cluster_ok",
      '"trades_per_cluster": an INTEGER >= 1',
      _set("calibration.trades_per_cluster", 3.35), "CALIBRATION"),
-    ("calibration.trades_per_cluster", f"{HU}:850 trades_per_cluster_ok (whole number)",
+    ("calibration.trades_per_cluster", f"{HU}:857 trades_per_cluster_ok (whole number)",
      "Round measured fills per cluster to a whole number, never a decimal",
      _set("calibration.trades_per_cluster", 1.9), "CALIBRATION"),
-    ("trade_rule", f"{HS}:560 _trade_rule + {HU}:860 spec_mapping_ok",
+    ("trade_rule", f"{HS}:560 _trade_rule + {HU}:867 spec_mapping_ok",
      "`trade_rule`: an object", _set("trade_rule", "buy"), "TRADE_RULE"),
     ("trade_rule.size", f"{HS}:564 _trade_rule",
      '"size" (integer >= 1)', _set("trade_rule.size", 0), "TRADE_RULE"),
@@ -250,38 +337,38 @@ SWEEP: list[tuple[str, str, str, Callable[[dict[str, Any]], None], str]] = [
      '`spec_version`: "hunt-spec-1"', _set("spec_version", "hunt-spec-2"), "SPEC_VERSION"),
     ("domain", f"{HS}:749 _identity_problems",
      '`domain`: one of "nfl"', _set("domain", "nba"), "DOMAIN"),
-    ("signal", f"{HS}:751 _identity_problems + {HU}:860 spec_mapping_ok",
-     "(never a bare string)", _set("signal", "band_ttc_side"), "SIGNAL_NOT_MAPPING"),
+    ("signal", f"{HS}:751 _identity_problems + {HU}:867 spec_mapping_ok",
+     "(never a bare string)", _set("signal", "tail_geometry_side"), "SIGNAL_NOT_MAPPING"),
     ("signal.rule_ref", f"{HS}:782 _freeze_parity_v7_problems (non-empty string)",
      "`rule_ref` is one entry of the input's RULE CATALOG block",
      _set("signal.rule_ref", ""), "RULE_REF"),
     ("signal.rule_ref", f"{HS}:735/738 _rule_ref_problems (catalog)",
      'written exactly as listed ("sibyl.research.hunt_rules:<name>")',
      _set("signal.rule_ref", "sibyl.research.hunt_rules:nope"), "RULE_REF"),
-    ("decision_time", f"{HU}:1052 decision_time_problems (mapping) + {HU}:860 spec_mapping_ok",
+    ("decision_time", f"{HU}:1059 decision_time_problems (mapping) + {HU}:867 spec_mapping_ok",
      '`decision_time`: {"anchor", "offset_s", "quote_max_age_s"}',
      _set("decision_time", "T-2h"), "DECISION_TIME"),
-    ("decision_time keys", f"{HU}:1057 decision_time_problems",
+    ("decision_time keys", f"{HU}:1064 decision_time_problems",
      "no other keys are allowed", _set("decision_time.fill_at", "ask"), "DECISION_TIME"),
     ("decision_time.quote_max_age_s",
-     f"{HU}:1061 decision_time_problems (int > 0) + {HU}:855 quote_max_age_ok",
+     f"{HU}:1068 decision_time_problems (int > 0) + {HU}:862 quote_max_age_ok",
      "`quote_max_age_s` is > 0", _set("decision_time.quote_max_age_s", 0), "DECISION_TIME"),
-    ("decision_time.quote_max_age_s", f"{HU}:1061 decision_time_problems (int)",
+    ("decision_time.quote_max_age_s", f"{HU}:1068 decision_time_problems (int)",
      "JSON integers (seconds, never a decimal or a string)",
      _set("decision_time.quote_max_age_s", 120.0), "DECISION_TIME"),
-    ("decision_time.quote_max_age_s", f"{HU}:1074 decision_time_problems (trigger bound)",
+    ("decision_time.quote_max_age_s", f"{HU}:1081 decision_time_problems (trigger bound)",
      "within the block's bound for the domain",
      _set("decision_time.quote_max_age_s", hunt.TRIGGER_MAX_AGE_S + 1), "DECISION_TIME"),
-    ("decision_time.anchor", f"{HU}:1069 decision_time_problems",
+    ("decision_time.anchor", f"{HU}:1076 decision_time_problems",
      "the exact per-domain values in the DECISION TIME AND FILL block",
      _set("decision_time.anchor", "close_ts"), "DECISION_TIME"),
-    ("decision_time.offset_s", f"{HU}:1072 decision_time_problems",
+    ("decision_time.offset_s", f"{HU}:1079 decision_time_problems",
      "the exact per-domain values in the DECISION TIME AND FILL block",
      _set("decision_time.offset_s", 0.0), "DECISION_TIME"),
-    ("trade_rule.fill_mode", f"{HU}:1079 decision_time_problems",
+    ("trade_rule.fill_mode", f"{HU}:1086 decision_time_problems",
      "plus the domain's \"fill_mode\" when the DECISION TIME AND FILL block requires one",
      _drop("trade_rule.fill_mode"), "DECISION_TIME"),
-    ("trade_rule.size", f"{HU}:1082 decision_time_problems (fill_mode implies 1)",
+    ("trade_rule.size", f"{HU}:1089 decision_time_problems (fill_mode implies 1)",
      "the size is one contract", _set("trade_rule.size", 2), "DECISION_TIME"),
     ("trade_rule.legs", f"{HS}:706 _trade_terms_problems",
      "legs, exit and fee take exactly these values",
@@ -309,11 +396,16 @@ SWEEP: list[tuple[str, str, str, Callable[[dict[str, Any]], None], str]] = [
      "each must exist in THIS domain's terms card", _set("venue_terms_checked", ["T999"]),
      "VENUE_TERMS_UNVERIFIED"),
     # hunt.spec_mapping_ok's remaining fields (freeze; refused at the generator stage by V3/V4)
-    ("unit", f"{HU}:860 spec_mapping_ok (+ {HS}:523 V4)",
+    ("unit", f"{HU}:867 spec_mapping_ok (+ {HS}:523 V4)",
      '`unit`: {"stat": "ratio_per_contract"', _set("unit", "event_ticker"), "UNIT_STAT"),
-    ("provenance", f"{HU}:860 spec_mapping_ok (+ {HS}:501 V3)",
+    ("provenance", f"{HU}:867 spec_mapping_ok (+ {HS}:501 V3)",
      '`provenance`: {"generator", "parents", "inspired_by_data_seen"',
      _set("provenance", "seen"), "SEEN_NOT_A_RANGE"),
+    # the TRAIN-stage calendar gate (the operator's forward-PASS date, hunt_cycle's constant)
+    ("detectable_effect[i].n_for_target", f"{HC}:1166 calendar_check (CALENDAR_INFEASIBLE)",
+     "n_floor ÷ the population's TRAIN clusters per day, counted from the run date, must "
+     "land by 2027-01-11",
+     _set("detectable_effect.0.n_for_target", 2500), "CALENDAR_INFEASIBLE"),
 ]  # fmt: skip
 
 
@@ -330,7 +422,29 @@ def test_the_addendum_names_every_constraint_the_validator_enforces(
     spec = copy.deepcopy(example())
     mutate(spec)
     problems = generator_problems(spec)
+    if not hs.refusals(problems):  # only a spec the generator stage passes reaches TRAIN
+        problems += _calendar_problems(spec)
     assert code in {hs.problem_code(p) for p in hs.refusals(problems)}, (field, problems)
+
+
+def test_the_addendum_states_the_calendar_deadline_from_the_constant() -> None:
+    flat = _flat()
+    deadline = hc.TIMEBOX_DECISION_DATE.isoformat()
+    assert deadline == "2027-01-11"
+    prose = flat.split("Worked example:", 1)[0]
+    # outside the example, every 2027 date is the constant's (a moved date fails here)
+    assert set(re.findall(r"2027-\d\d-\d\d", prose)) == {deadline}
+    for phrase in (
+        f"the operator's criterion is a forward PASS by {deadline}",
+        hc.CALENDAR_INFEASIBLE,
+        "the harness takes the SMALLEST `n_for_target` among your decidable rows",
+        f"(landing on {deadline} passes)",
+        "Prefer populations with MORE clusters per day: pool across many series and cities, "
+        "trade both sides where a catalog rule allows it, use wider ask bands, and use a "
+        "larger `target_effect_c` (a smaller n_floor) only where R_train supports it (the "
+        "cap is min(5, 0.5 × R_train))",
+    ):
+        assert phrase in flat, phrase
 
 
 def test_the_sweep_cites_real_lines() -> None:

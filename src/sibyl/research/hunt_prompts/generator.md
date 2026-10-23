@@ -89,6 +89,17 @@ second.
   same row would give 563, which is refused). This is a FLOOR, not the power test: freeze's
   simulated power_check, which models `rho` and your rule's TRAIN cluster sizes (not
   `trades_per_cluster`), is the binding test and can require more.
+- Calendar (CALENDAR_INFEASIBLE): the operator's criterion is a forward PASS by 2027-01-11,
+  so a spec that cannot reach its declared n by then is refused at the TRAIN check, before
+  the red team. The arithmetic: n_floor ÷ the population's TRAIN clusters per day, counted
+  from the run date, must land by 2027-01-11. Exactly: the harness takes the SMALLEST
+  `n_for_target` among your decidable rows (each is at or above its n_floor) and your
+  rule's TRAIN clusters per day (the matched TRAIN clusters ÷ the calendar days its TRAIN
+  decisions span), and refuses when run date + ceil(n_for_target ÷ clusters per day) days
+  is after 2027-01-11 (landing on 2027-01-11 passes). Prefer populations with MORE
+  clusters per day: pool across many series and cities, trade both sides where a catalog
+  rule allows it, use wider ask bands, and use a larger `target_effect_c` (a smaller
+  n_floor) only where R_train supports it (the cap is min(5, 0.5 × R_train)).
 - Fill model (the harness, not the kill query), per domain. weather: the decision is made
   on one quote and fills at THAT quote's ask; the decision may use only that quote row and
   information observed at or before it; the size is one contract, because the venue's
@@ -164,41 +175,42 @@ second.
   the spec. For weather, the cluster is `event_ticker`.
 
 Worked example: ONE complete weather spec, inside the output wrapper, that passes every rule
-above as written (a test runs it through the validator, the n floor and a TRAIN sandbox).
-Its P###/T### ids, dates and numbers come from a test packet, not from yours: cite THIS
-packet's ids, size `detectable_effect` from THIS packet's facts, and copy the shape, never
-the values.
+above as written (a test runs it through the validator and the n floor). It is a format
+example, not a thesis: proposing its rule_ref with these params is refused (EXAMPLE_COPY,
+at validation). Its P###/T### ids, dates and numbers come from a test packet, not from
+yours: cite THIS packet's ids, size `detectable_effect` from THIS packet's facts, choose
+your own rule and population, and copy the shape, never the values.
 
 ```json
 {"specs": [{
  "spec_version": "hunt-spec-1",
- "name": "wx-yes-midband-day-ahead",
+ "name": "format-example-not-a-thesis",
  "rank": 1,
- "lens": "information timing",
+ "lens": "settlement terms",
  "domain": "weather",
  "venue_series": ["KXHIGHCHI"],
  "venue_terms_checked": ["T001"],
- "population": {"view": "wx_quotes", "filter": "side YES; yes_ask BETWEEN 41 AND 60; ttc_h >= 24 AND ttc_h < 48; two-sided"},
+ "population": {"view": "wx_quotes", "filter": "threshold strikes only; side NO; NO ask exactly 13; two-sided"},
  "decision_time": {"anchor": "quote_observed_at", "offset_s": 0, "quote_max_age_s": 120},
- "signal": {"kind": "rule_ref", "rule_ref": "sibyl.research.hunt_rules:band_ttc_side",
-  "params": {"side": "YES", "ask_lo_c": 41, "ask_hi_c": 60, "ttc_lo_h": 24, "ttc_hi_h": 48, "require_two_sided": true},
-  "logic": "buy YES on each two-sided quote whose YES ask is 41-60c and 24 <= ttc_h < 48"},
+ "signal": {"kind": "rule_ref", "rule_ref": "sibyl.research.hunt_rules:tail_geometry_side",
+  "params": {"side": "NO", "ask_lo_c": 13, "ask_hi_c": 13, "require_two_sided": true},
+  "logic": "format only: buy NO on each two-sided threshold-strike quote whose NO ask is exactly 13c"},
  "trade_rule": {"legs": [{"side": "rule", "price": "ask"}], "size": 1, "fee": "kalshi_fee_cents(ask,size)",
   "slippage_c": 1, "exit": "settlement", "fill_mode": "size_unverified"},
  "unit": {"stat": "ratio_per_contract", "cluster": "event_ticker", "zero_trade_cluster": "excluded_and_counted"},
  "bar": {"name": "venue-net-v1", "test": "bootstrap_t", "lb_gt_c": 0},
  "target_effect_c": 3.0,
- "calibration": {"price_band": [41, 60], "rho": 0.3, "trades_per_cluster": 3},
+ "calibration": {"price_band": [13, 13], "rho": 0.3, "trades_per_cluster": 3},
  "detectable_effect": [{"n_clusters": 1700, "sd_c": 45.0, "alpha": 0.030396, "n_for_target": 1700,
-  "date_reached": "2027-06-30", "decidable": true}],
- "mechanism": "Day-ahead quotes on the mid-band YES cell settle YES more often than their ask implies (P001).",
- "counterparty": "Day-ahead makers who quote the mid band too wide lose to the settled verdict (P002).",
- "why_not_arbitraged": "The tilt is small per contract and needs months of settlements to confirm (P001).",
- "second_cell_prediction": "The same YES band at the target-day morning horizon shows the same sign (P002).",
- "falsifier": "Dead if the TRAIN mean cents per contract of the kill query population, net of fee and slippage, is not positive.",
+  "date_reached": "2026-12-31", "decidable": true}],
+ "mechanism": "A format illustration, not a mechanism: each prose field carries its own cite (P001).",
+ "counterparty": "A format illustration: name who loses and cite the fact that says so (P002).",
+ "why_not_arbitraged": "A format illustration: say why the edge survives, with a cite (P001).",
+ "second_cell_prediction": "A format illustration: name an unselected cell where the same sign must appear (P002).",
+ "falsifier": "A format illustration: dead if the kill query population has no row.",
  "numbers": [{"value": 0.91, "cite": "P001"}, {"value": 45.0, "cite": "P002"}],
- "kill_query": "WITH v AS (SELECT ticker, MAX(CASE WHEN LOWER(venue_result) = 'yes' THEN 1 ELSE 0 END) AS yes_win FROM wx_verdicts GROUP BY ticker), p AS (SELECT q.event_ticker AS ev, v.yes_win * 100 - q.yes_ask AS gross FROM wx_quotes q LEFT JOIN v ON v.ticker = q.ticker WHERE q.yes_ask BETWEEN 41 AND 60 AND q.ttc_h >= 24 AND q.ttc_h < 48 AND q.yes_bid >= 1 AND q.yes_ask <= 99 AND q.yes_ask > q.yes_bid) SELECT CASE WHEN COUNT(gross) = 0 OR AVG(gross) <= 3 THEN 1 ELSE 0 END AS killed, COUNT(DISTINCT ev) AS n_units, COUNT(*) AS n_rows FROM p",
+ "kill_query": "WITH p AS (SELECT q.event_ticker AS ev FROM wx_quotes q WHERE q.ticker GLOB '*-T[0-9]*' AND 100 - q.yes_bid BETWEEN 13 AND 13 AND q.yes_bid >= 1 AND q.yes_ask <= 99 AND q.yes_ask > q.yes_bid) SELECT CASE WHEN COUNT(*) = 0 THEN 1 ELSE 0 END AS killed, COUNT(DISTINCT ev) AS n_units, COUNT(*) AS n_rows FROM p",
  "provenance": {"generator": "example", "parents": [],
-  "inspired_by_data_seen": [{"start": "2026-09-07", "end": "2026-10-11", "what": "the YES mid-band cells by time to close (P001, P002)"}]}
+  "inspired_by_data_seen": [{"start": "2026-09-07", "end": "2026-10-11", "what": "the threshold-strike NO cells (P001, P002)"}]}
 }]}
 ```
