@@ -1,0 +1,46 @@
+[Unit]
+Description=Sibyl v4 weather venue-determination capture: the venue's own verdict for every settled leg of the 20 KXHIGH series (research coverage, public GETs, never an order)
+After=network-online.target
+Wants=network-online.target
+
+# WHAT. scripts/weather_v4_capture_determinations.py (0c wx20, ruling B, approved by the
+# operator 2026-10-23). The two existing writers of venue_determination (the live trader's
+# capture, remediate_weather_from_venue.py --capture-missing) pick tickers from the paper book,
+# so the 15 untraded series never got a row, nor a terms card (scripts/hunt/sql/wx_terms.sql).
+# This reads the tickers from the v4 order-book recorder's parquet (data/v4_forward/kalshi_book/)
+# and writes ONLY through fetch_determinations + DeterminationStore.record_many, into
+# weather_research_determination (migration 076, #2676 PM ruling B), a schema clone of
+# venue_determination that no settler, probe or agreement check reads; venue_determination is
+# never read or written here. A non-blocking flock on
+# data/v4_forward/v4_weather_determinations.lock (shared with hand runs) makes a run exit 5
+# when another holds it.
+#
+# EACH RUN asks every leg whose event day is in the last 7 days (--lookback-days 7) and is
+# BEFORE the station's local today, and that the research table does not already hold FINAL (a usable
+# finalized capture). So a leg that finalizes late is asked again the next day, for a week.
+# Daily cost: 20 series x 6 legs = about 120 GETs, plus the re-asks of legs not yet final.
+#
+# NETWORK. Kalshi's public, unauthenticated market endpoint (and its archive after a live 404),
+# >= 0.15 s between requests, backoff on 429/5xx. A run REFUSES before any request when it
+# plans more than 2,500 (exit 2), stops at 2,500 actual GETs (exit 4), and a breaker stops it
+# after 5 transient failures in a row (exit 3). No Restart=: a failed run waits for the next day.
+#
+# Timer-activated only, and NOT ENABLED by this change: no [Install] here, so
+# scripts/sync_user_units.sh does not auto-enable it; the timer must be enabled by hand.
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/sibyl/sibyl
+# Zombie guard (postmortem 2026-05-13 #14): refuse to run from a stale cwd.
+ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD: cwd=$$PWD != /home/sibyl/sibyl"; exit 1; }'
+# DB credentials for the weather_research_determination read and INSERT.
+EnvironmentFile=/etc/sibyl/env
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/weather_v4_capture_determinations.py --lookback-days 7
+# WORST CASE: 2,500 GETs x (0.15 s + up to the 10 s timeout) is about 7 h; a normal day is
+# about 150 GETs x ~0.4 s, about 1 min. Bounded at 2 h: a run that slow is a venue problem.
+TimeoutStartSec=7200
+MemoryMax=512M
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-v4-weather-determinations

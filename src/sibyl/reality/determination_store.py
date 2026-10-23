@@ -45,8 +45,28 @@ from sibyl.reality.kalshi_determination import VenueDetermination
 
 logger = logging.getLogger(__name__)
 
-_INSERT = """
-INSERT INTO venue_determination (
+# WHICH TABLE (#2676, PM ruling B). ``venue_determination`` is the default and the only
+# table every reader, settler, probe and re-ask query below reads. The v4 20-series research
+# capture (``sibyl.research.weather_v4.determinations``) writes a schema clone (migration
+# 076) so none of those readers sees its rows. The name is an SQL identifier, so it is never
+# taken from a caller: a store's table must be one of exactly these literals, and only the
+# allowlisted literal itself is ever formatted into a statement.
+VENUE_TABLE = "venue_determination"
+DETERMINATION_TABLES: frozenset[str] = frozenset({VENUE_TABLE, "weather_research_determination"})
+
+
+def _checked_table(table: object) -> str:
+    """``table`` iff it is exactly one of ``DETERMINATION_TABLES``; ValueError otherwise."""
+    if type(table) is not str or table not in DETERMINATION_TABLES:
+        raise ValueError(
+            f"determination table {table!r} is not one of {sorted(DETERMINATION_TABLES)}"
+        )
+    return table
+
+
+def _insert_sql(table: str) -> str:
+    return f"""
+INSERT INTO {_checked_table(table)} (
     determination_id, venue_ticker, venue_result, venue_status,
     venue_expiration_value,
     fetched_at, http_status, fetch_error, source_url,
@@ -54,6 +74,9 @@ INSERT INTO venue_determination (
     venue_settlement_value, venue_rules_primary
 ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
 """
+
+
+_INSERT = _insert_sql(VENUE_TABLE)
 
 
 # USABILITY, ONCE, IN SQL — the mirror of ``VenueDetermination.is_usable``.
@@ -404,10 +427,18 @@ class CaptureSummary:
 
 
 class DeterminationStore:
-    """INSERT-only writer for ``venue_determination``."""
+    """INSERT-only writer for ``venue_determination`` (or, with ``table=``, the other
+    allowlisted determination table; #2676)."""
 
-    def __init__(self, db: _DbLike | None = None) -> None:
+    def __init__(self, db: _DbLike | None = None, *, table: str = VENUE_TABLE) -> None:
+        self._table = _checked_table(table)
+        self._insert = _INSERT_BY_TABLE[self._table]
         self._db_explicit = db
+
+    @property
+    def table(self) -> str:
+        """The determination table this store appends to."""
+        return self._table
 
     @property
     def _db(self) -> _DbLike | None:
@@ -438,7 +469,7 @@ class DeterminationStore:
             return False
         try:
             db.execute(
-                _INSERT,
+                self._insert,
                 (
                     str(uuid.uuid4()),
                     determination.venue_ticker,
@@ -686,12 +717,13 @@ def first_finalized_at(
 # and the same "last capture of any kind" as ``_FINALIZED_DUE_FOR_REASK``'s NOT EXISTS,
 # so a restart resumes the #2396 weekly clock instead of re-asking at once. A ticker
 # never finalized is absent (HAVING).
-_FINALIZED_CAPTURE_TIMING = f"""
+def _finalized_capture_timing_sql(table: str) -> str:
+    return f"""
 SELECT d.requested_ticker AS ticker,
        min(d.fetched_at) FILTER (WHERE {_USABLE_SQL} AND {_FINALIZED_SQL})
            AS first_finalized_at,
        max(d.fetched_at) AS last_capture_at
-  FROM venue_determination d
+  FROM {_checked_table(table)} d
  WHERE d.requested_ticker = ANY(%s)
    AND d.domain = %s
  GROUP BY d.requested_ticker
@@ -699,13 +731,35 @@ HAVING min(d.fetched_at) FILTER (WHERE {_USABLE_SQL} AND {_FINALIZED_SQL}) IS NO
 """
 
 
+_FINALIZED_CAPTURE_TIMING = _finalized_capture_timing_sql(VENUE_TABLE)
+#: The two statements a capture reaches, per allowlisted table. The default's entries ARE
+#: the module constants above (the same objects), so its SQL is byte-identical to the text
+#: every existing caller and pin knows.
+_INSERT_BY_TABLE: dict[str, str] = {
+    t: (_INSERT if t == VENUE_TABLE else _insert_sql(t)) for t in DETERMINATION_TABLES
+}
+_FINALIZED_CAPTURE_TIMING_BY_TABLE: dict[str, str] = {
+    t: (_FINALIZED_CAPTURE_TIMING if t == VENUE_TABLE else _finalized_capture_timing_sql(t))
+    for t in DETERMINATION_TABLES
+}
+
+
 def finalized_capture_timing(
-    tickers: Iterable[str], *, domain: str, db: _DbLike | None = None
+    tickers: Iterable[str],
+    *,
+    domain: str,
+    db: _DbLike | None = None,
+    table: str = VENUE_TABLE,
 ) -> dict[str, tuple[datetime, datetime]] | None:
     """``{ticker: (first usable finalized capture, last capture of any kind)}`` for the
     tickers the store holds FINALIZED in ``domain`` (``_FINALIZED_CAPTURE_TIMING``). A
     ticker with no finalized capture is absent. None when the read FAILS: unknown,
-    never "not finalized"."""
+    never "not finalized".
+
+    ``table`` (#2676) picks which allowlisted determination table is read; anything else
+    raises ValueError before any read. Default ``venue_determination``, byte-identical
+    SQL."""
+    sql = _FINALIZED_CAPTURE_TIMING_BY_TABLE[_checked_table(table)]
     keys = sorted({str(t) for t in tickers if t})
     if not keys:
         return {}
@@ -713,7 +767,7 @@ def finalized_capture_timing(
         handle = db if db is not None else DeterminationStore()._db
         if handle is None:
             return None
-        rows = handle.fetch_all_dicts(_FINALIZED_CAPTURE_TIMING, (keys, domain))
+        rows = handle.fetch_all_dicts(sql, (keys, domain))
         return {
             str(r["ticker"]): (r["first_finalized_at"], r["last_capture_at"])
             for r in rows
