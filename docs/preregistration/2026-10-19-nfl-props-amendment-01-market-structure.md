@@ -6,14 +6,55 @@ document's §5 and by dropping the `DRAFT-` prefix.
 §5 forward-only append that adds one narrow exception beside §4. It does not rewrite §1-§4.
 **Status:** the proposal it implements (PLAN §10.1, quoted in §1) was accepted by the operator
 on 2026-10-19, verbatim: "yes to NFL props ammendment". This text is re-confirmed by the operator
-before it is filed.
+before it is filed. The operator re-confirmed it on 2026-10-23 at about 07:10 EDT
+(AskUserQuestion via the PM session, answer verbatim "Re-confirm (Recommended)"), conditional on
+the tertiary STOP check passing. That check passes (below).
 **Drafted before the first Kalshi paired read; filed after it.** The text of §1-§6 is unchanged
 since it was drafted, except for this header. At filing, the §3 conditions stand as follows:
 - Condition 1 has a committed verdict: the observer's 2026-10-20 "first look recorded" §5 entry
   (PR #2646, `bd93d042e`). §2 FAILS at n = 19; §4's primary STOP does not fire, and per the
   13:05 ruling quoted in §3 a primary STOP would not withhold this amendment either.
 - That entry also records: "The tertiary STOP is not computed by this read." Per §3.1 a
-  tertiary STOP withholds this amendment outright, so it is not yet known to hold.
+  tertiary STOP withholds this amendment outright, so it was computed before filing, once:
+  - **The STOP (observer §4, verbatim):** "if <50% of week-1/2 ladders are market-eligible at
+    T-2h, props are unmeasurable at this liquidity and Phase 1 does not proceed on eligible
+    volume that thin."
+  - **Eligibility (observer §2, verbatim):** "resolved gsis_id; result ∈ {yes,no} on every
+    rung; ≥4 rungs two-sided with spread ≤20¢; scalar-settled ladders excluded and counted
+    separately (the scalar-void investigation, spec P0-8); `rotated_out` ladders (the market
+    404'd out of the Kalshi API before a result could be read) likewise excluded and counted
+    under their own census key."
+  - **Result: 927 of 1,707 week-1/2 ladders (54.31%) are market-eligible at T-2h, across all
+    seven Kalshi prop series. The tertiary STOP does not fire.**
+  - **How it was read:** on gmk at 2026-10-23T11:07Z, read-only
+    (`default_transaction_read_only=on`, asserted before any read; `statement_timeout` 3 min),
+    no Kalshi calls. The frozen scorer's own path ran (`load_snapshots` → `score_all` at
+    `anchor_hours=2.0`) from a `git archive` of `3b2b71d20`. The scorer's sha256 is
+    `78602f3e3203700aab83cb148f819bba441e411171f5eb80bb0caa43288da1fe`, the bytes step 0 ran.
+  - **Which games:** a ladder is week 1/2 by its nflverse `game_id`. All 32 week-1/2 games
+    have kicked off (the last at 2026-09-22T00:15Z) and have a box score. Only counts were
+    emitted; no market or model metric.
+  - **Robustness:** the scorer drops week-1/2 ladders before grouping in two cases: 53
+    scalar-settled ladders (excluded by the eligibility clause) and 78 with an unresolved
+    gsis_id. None is dropped for a missing result row.
+    - Counting the 78 as ineligible gives 927 of 1,785 (51.93%).
+    - Also counting the 53 gives 927 of 1,838 (50.44%).
+    - The STOP does not fire on any of these denominators.
+  - **Per series:**
+
+    | series | eligible ladders |
+    |---|---|
+    | KXNFLPASSYDS | 62 of 66 |
+    | KXNFLPASSTDS | 50 of 66 |
+    | KXNFLREC | 313 of 373 |
+    | KXNFLRECYDS | 339 of 374 |
+    | KXNFLRSHYDS | 162 of 174 |
+    | KXNFLTD | 1 of 654 (638 fail on quotes) |
+    | KXNFLANYTD | 0 of 0 |
+
+    The STOP is pooled by its letter. The per-series counts are recorded, not ruled on.
+  - **Drivers:** the two read-only drivers (sha256 `7e27661d…`, `4661c4b1…`) and their outputs
+    (sha256 `71c5bb9e…`, `26ef4ab2…`) are attached to PR #2616.
 - Condition 2: ADR-032 (PR #2610) merged 2026-10-20T13:11Z (`9cd671fb9`).
 - Conditions 3-7 are per-spec and are checked at each H4 spec's freeze.
 **Merged before this document:** PR #2615 (`c4b044f60`) and PR #2623 (`565c52415`), whose
