@@ -6,8 +6,9 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -286,6 +287,30 @@ def test_eligible_window_is_since_inclusive_and_before_the_station_local_today()
     edge = datetime(2026, 10, 23, 4, 30, tzinfo=UTC)
     assert det.is_eligible(ny, date(2026, 10, 22), since=since, now=edge)
     assert not det.is_eligible(chi, date(2026, 10, 22), since=since, now=edge)
+
+
+def test_day_has_ended_matches_the_wall_clock_local_day_on_every_station_hourly():
+    """The instant-boundary form equals ``day < now's wall-clock local day`` for all 20 zones,
+    hourly across both 2026 DST transitions. No US zone shifts at midnight, so local midnight
+    always exists and the two forms cannot disagree."""
+    days = [date(2026, 3, 7), date(2026, 3, 8), date(2026, 3, 9),
+            date(2026, 10, 31), date(2026, 11, 1), date(2026, 11, 2)]  # fmt: skip
+    checked = 0
+    for station in STATIONS:
+        zone = ZoneInfo(station.tz)
+        for d in days:
+            base = datetime(d.year, d.month, d.day, tzinfo=UTC) - timedelta(days=1)
+            for h in range(96):
+                now = base + timedelta(hours=h)
+                expected = d < now.astimezone(zone).date()  # the oracle: the old narrowing form
+                assert det.day_has_ended(station, d, now=now) is expected, (station, d, now)
+                checked += 1
+    assert checked == 20 * len(days) * 96
+
+
+def test_day_has_ended_refuses_a_naive_now():
+    with pytest.raises(ValueError):
+        det.day_has_ended(BY_SERIES["KXHIGHNY"], date(2026, 10, 22), now=datetime(2026, 10, 23))
 
 
 def test_eligible_refuses_a_naive_now():

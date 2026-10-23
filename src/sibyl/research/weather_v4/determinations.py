@@ -52,7 +52,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -104,15 +104,23 @@ def parse_ticker(ticker: str) -> tuple[Station, date] | None:
     return station, day
 
 
-def local_today(station: Station, now: datetime) -> date:
-    if now.tzinfo is None:
+def day_has_ended(station: Station, day: date, *, now: datetime) -> bool:
+    """Has ``day`` ended on the station's WALL-CLOCK civil day (its IANA zone) as of ``now``?
+
+    Widens the day to its end instant rather than narrowing ``now`` to a day, which is
+    ``sibyl.civil.day_bounds``'s rule; ``civil.Basis`` has no per-station zone. This is a
+    coarse "is past" filter, not the venue's LST climate day: a day whose verdict is not
+    final yet just comes back non-final and is asked again on the next run.
+    """
+    if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("now must be timezone-aware")
-    return now.astimezone(ZoneInfo(station.tz)).date()
+    end = datetime.combine(day + timedelta(days=1), time(0), tzinfo=ZoneInfo(station.tz))
+    return now >= end
 
 
 def is_eligible(station: Station, day: date, *, since: date, now: datetime) -> bool:
-    """``since <= day < the station's local today at now``."""
-    return since <= day < local_today(station, now)
+    """``since <= day`` and ``day`` has ended in the station's zone at ``now``."""
+    return since <= day and day_has_ended(station, day, now=now)
 
 
 @dataclass(frozen=True)

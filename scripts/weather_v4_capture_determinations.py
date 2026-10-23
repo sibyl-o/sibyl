@@ -47,6 +47,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from sibyl.civil import Basis, civil_day
 from sibyl.reality.determination_store import DeterminationStore
 from sibyl.research.weather_v4 import determinations as wd
 
@@ -157,7 +158,8 @@ def _run(
     if args.throttle_s < wd.MIN_THROTTLE_S:
         print(f"{_TAG} REFUSED: --throttle-s {args.throttle_s} < {wd.MIN_THROTTLE_S}")
         return EXIT_REFUSED
-    since = args.since or (now.astimezone(UTC).date() - timedelta(days=args.lookback_days))
+    # The lookback is a retry window with no venue behind it: UTC by choice, declared.
+    since = args.since or (civil_day(now, Basis.INTERNAL_UTC) - timedelta(days=args.lookback_days))
     recheck = frozenset(args.recheck_final)
 
     try:

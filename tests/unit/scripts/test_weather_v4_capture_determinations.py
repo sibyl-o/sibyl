@@ -242,6 +242,7 @@ def test_since_and_lookback_are_exclusive_and_one_is_required(tmp_path):
 # ------------------------------------------------------------- (e) import allowlist
 
 _ALLOWED_SIBYL = {
+    "sibyl.civil",
     "sibyl.reality.determination_store",
     "sibyl.reality.kalshi_determination",
     "sibyl.research.weather_v4",
