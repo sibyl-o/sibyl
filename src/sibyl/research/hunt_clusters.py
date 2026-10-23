@@ -36,6 +36,10 @@ MAP_FILES: dict[str, str | None] = {
     "event": None,
 }
 PARTITIONS = tuple(MAP_FILES)
+#: The ONE partition a weather charge may be cut under: the pre-committed freeze key (tau
+#: 2026-10-23, dro's ruling "try all three": one generator run on the NWS packet, every
+#: spec re-read under the others). census and event are respec sensitivity reads only.
+FREEZE_PARTITION = "nws"
 COLUMN = "cluster_key"
 EVENT_RULE = "cluster_key = event_ticker: one cluster per series per climate date"
 

@@ -1112,18 +1112,27 @@ def _unverified_detail(spec: Mapping[str, Any]) -> dict[str, Any]:
     return {"size_unverified": True} if size_unverified(spec) else {}
 
 
-def _cluster_detail(card: Mapping[str, Any]) -> dict[str, Any]:
-    """What a charge row adds for the card's cluster partition (the packet data card's
-    ``cluster_partition`` block): ``{"cluster_partition": {name, file, sha256}}``, re-read
-    from the committed map (a map changed since the packet refuses), or nothing when the
-    card names none. Never a default: a weather look refuses a charge without one."""
+def _cluster_detail(domain: str, card: Mapping[str, Any]) -> dict[str, Any]:
+    """What a weather charge row adds for the card's cluster partition (the packet data
+    card's ``cluster_partition`` block): ``{"cluster_partition": {name, file, sha256}}``,
+    re-read from the committed map. A charge is irrevocable, so a weather card naming no
+    partition, a map changed since the packet, or any partition but
+    :data:`hunt_clusters.FREEZE_PARTITION` refuses (a look under it could only refuse, or
+    would count a unit nobody pre-committed). Other domains: nothing, as before."""
+    if domain != "weather":
+        return {}
     block = card.get("cluster_partition")
     if block is None:
-        return {}
+        raise SpecRefused("the weather card names no cluster_partition (the packet's)")
     try:
         partition = hunt_clusters.from_record(block)
     except (hunt_clusters.ClusterKeyError, OSError, ValueError) as exc:
         raise SpecRefused(f"the card's cluster_partition: {exc}") from None
+    if partition.name != hunt_clusters.FREEZE_PARTITION:
+        raise SpecRefused(
+            f"the card's cluster_partition {partition.name!r} is not the freeze partition"
+            f" {hunt_clusters.FREEZE_PARTITION!r} (others are respec sensitivity only)"
+        )
     return {"cluster_partition": hunt_clusters.record(partition)}
 
 
@@ -3045,7 +3054,7 @@ def freeze(
     season = str(card.get("season_id") or "")
     if not season:
         raise SpecRefused("the card names no season_id (an operator-recorded season)")
-    clusters = _cluster_detail(card)  # before the ledger read: a changed map charges nothing
+    clusters = _cluster_detail(domain, card)  # before the ledger read: nothing charged
     with db.transaction() as conn, conn.cursor() as cur:
         recorded = _read_ledger(cur, domain)
     if kind == "validate":
