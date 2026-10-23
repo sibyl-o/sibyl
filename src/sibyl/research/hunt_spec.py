@@ -35,8 +35,12 @@ card) plus the PR3 rules below. Each problem is ``"<CODE>:<detail>"``; a code st
   (:meth:`PacketIndexLike.has` with the domain). Digits glued to an identifier are not
   numbers: after a word character, ``#``, ``§`` or ``.`` (``KXHIGHCHI``, ``v1.2``,
   ``B75.5``, ``#12``, ``§3``, ``P001``), or after a hyphen that follows an UPPERCASE letter
-  (``ADR-031``, ``T-2h``, ``KXHIGHCHI-26OCT12``). Every cite that does not resolve is
-  itself a problem. Every ``numbers`` item needs a string ``cite`` that is one resolving id.
+  (``ADR-031``, ``T-2h``, ``KXHIGHCHI-26OCT12``). A whole Kalshi ticker token (``KX`` +
+  uppercase/digits, then hyphenated uppercase/digit/``.`` segments, no whitespace,
+  case-sensitive) is an identifier: no digit or number word inside it is a number
+  (``KXNFLPASSYDS-26OCT22NECHI-CHICWILLIAMS18-175``); a number beside it still is. Every cite
+  that does not resolve is itself a problem. Every ``numbers`` item needs a string ``cite``
+  that is one resolving id.
 - **V2** ``GRAVEYARD_FINGERPRINT`` refuses an exact fingerprint in the graveyard;
   ``WARN_GRAVEYARD_MECHANISM`` reports a mechanism whose :func:`mechanism_key` matches a
   graveyard row. ``DUPLICATE_IN_BATCH`` (:func:`batch_spec_problems`) refuses the second
@@ -408,6 +412,21 @@ _NUMBER_WORD_RE = re.compile(
     re.IGNORECASE,
 )
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.;!?])\s+|\n+")
+# A whole Kalshi ticker token is an identifier (audit #6): the series prefix ``KX`` +
+# uppercase/digits, then its hyphenated UPPERCASE/digit/'.' segments, with no whitespace,
+# ending at a non-word char. Case-sensitive (venue tickers are uppercase). It covers the NFL
+# threshold suffix after a jersey digit (``...WILLIAMS18-175``) that the hyphen rule cannot.
+_TICKER_TOKEN_RE = re.compile(r"(?<![\w-])KX[A-Z0-9]+(?:-[A-Z0-9.]+)*(?!\w)")
+
+
+def _outside_tickers(pattern: re.Pattern[str], sentence: str) -> list[str]:
+    """``pattern``'s matches in ``sentence`` that do not lie inside a ticker token."""
+    spans = [m.span() for m in _TICKER_TOKEN_RE.finditer(sentence)]
+    return [
+        m.group()
+        for m in pattern.finditer(sentence)
+        if not any(s <= m.start() and m.end() <= e for s, e in spans)
+    ]
 
 
 def _resolves(cite: str, domain: str, packets: PacketIndexLike) -> bool:
@@ -444,12 +463,15 @@ def _exempt_keys(field: str) -> frozenset[str]:
 def _text_problems(text: str, domain: str, packets: PacketIndexLike) -> list[str]:
     problems: list[str] = []
     for sentence in _SENTENCE_SPLIT_RE.split(text):
-        cites = _CITE_RE.findall(sentence)
+        # A ticker's T-cell (``KXHIGHPHX-26JUL12-T105``) is part of an identifier, not a cite.
+        cites = _outside_tickers(_CITE_RE, sentence)
         bad = [c for c in cites if not _resolves(c, domain, packets)]
         problems.extend(f"UNRESOLVED_CITE:{c}" for c in bad)
         if len(bad) == len(cites):
-            problems.extend(f"UNCITED_NUMBER:{n}" for n in _NUMBER_RE.findall(sentence))
-            problems.extend(f"UNCITED_NUMBER:{w}" for w in _NUMBER_WORD_RE.findall(sentence))
+            problems.extend(f"UNCITED_NUMBER:{n}" for n in _outside_tickers(_NUMBER_RE, sentence))
+            problems.extend(
+                f"UNCITED_NUMBER:{w}" for w in _outside_tickers(_NUMBER_WORD_RE, sentence)
+            )
     return problems
 
 

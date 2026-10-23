@@ -121,10 +121,11 @@ second.
   cite after them does not cover a number before them.
   UNSAFE: `2026-10-25`, `Oct 25`, `week 8`, `t-2h`, `2h before kickoff`, `kickoff-2h`,
   `3-7¢`, `41-60`, `1st`, `top-5`, `50/50`, `2x`, `zero`, `pct`, `per cent`, `one-sided`,
-  `3c vs. P001`, `KXNFLRECYDS-26OCT19CHIWAS-CHICWILLIAMS18-1` (an NFL MARKET ticker: the
-  digit after the jersey number counts).
+  `3c vs. P001`.
   SAFE: `B75.5`, `T74`, `ADR-032`, `KXNFLRECYDS`, `KXNFLRECYDS-26OCT19CHIWAS` (the EVENT
-  ticker), `QB1`, `#2622`, `§6`, `v1.2`, `T-2h` (uppercase T), `3c (P001) versus`.
+  ticker), `KXNFLRECYDS-26OCT19CHIWAS-CHICWILLIAMS18-1` (a whole MARKET ticker is an
+  identifier; a number beside it still counts), `QB1`, `#2622`, `§6`, `v1.2`, `T-2h`
+  (uppercase T), `3c (P001) versus`.
   Dates belong in the exempt date keys (`start`, `end`, `date_reached`), not in prose. An
   A### anomaly id is not a cite.
   The same rule applies to every prose string inside the structured objects (a

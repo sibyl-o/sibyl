@@ -1677,6 +1677,96 @@ def test_v1_digits_after_an_uppercase_identifier_hyphen_are_not_numbers(text: st
     assert _problems(_spec(mechanism=text)) == []
 
 
+# audit #6 (PLAN §20): a whole Kalshi ticker token is an IDENTIFIER. An NFL market ticker's
+# threshold suffix follows the jersey digit (``...WILLIAMS18-175``), so the hyphen rule alone
+# read ``175`` as a prose number: 76 of the fixture's 78 market tickers tripped V1.
+
+NFL_TERMS_FIXTURE = REPO / "tests/fixtures/nfl_terms/terms_20261021T231831Z.ndjson"
+
+
+def _nfl_fixture_tickers() -> tuple[list[str], list[str]]:
+    rows = [json.loads(line) for line in NFL_TERMS_FIXTURE.read_text().splitlines() if line]
+    return [r["ticker"] for r in rows], [r["event_ticker"] for r in rows]
+
+
+def test_v1_every_nfl_fixture_ticker_in_prose_is_not_a_number() -> None:
+    markets, events = _nfl_fixture_tickers()
+    assert (len(markets), len(events)) == (78, 78)
+    tripped = [
+        (t, problems)
+        for t in markets + events
+        if (problems := _problems(_spec(mechanism=f"Buy {t} at the ask; {t} reprices late.")))
+    ]
+    assert tripped == [], f"{len(tripped)} of {len(markets) + len(events)} tripped: {tripped[:3]}"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Ticker KXNFLGAME-26OCT22TENHOU-TEN is the Tennessee side.",  # a number word in a ticker
+        "Cells KXHIGHCHI-26OCT12-T74 and KXHIGHCHI-26OCT12-B75.5 lag.",
+        "Series KXHIGHCHI-26OCT12-B70.5 and ADR-031 and T-2h.",
+    ],
+)
+def test_v1_a_whole_ticker_token_is_an_identifier(text: str) -> None:
+    assert _problems(_spec(mechanism=text)) == []
+
+
+_PASSYDS = "KXNFLPASSYDS-26OCT22NECHI-CHICWILLIAMS18-175"
+
+
+@pytest.mark.parametrize(
+    ("text", "values"),
+    [
+        (f"Buy {_PASSYDS} at 4c.", ["4"]),  # a prose number after the ticker
+        (f"Buy {_PASSYDS} 4 contracts at the ask.", ["4"]),  # a BARE number right after it
+        ("Williams clears 175 yards.", ["175"]),  # no ticker at all
+        (f"Buy {_PASSYDS}-4c edge.", ["4"]),  # ticker, hyphen, prose number (no space)
+        (f"Buy {_PASSYDS} - 4c edge.", ["4"]),
+        ("Cell KXHIGHCHI-26OCT12-T74 at 3c lags.", ["3"]),
+        # Case-sensitive: Kalshi tickers are uppercase; a lowercase look-alike is prose.
+        ("buy kxnflpassyds-26oct22nechi-chicwilliams18-175 now.", ["175", "26"]),
+        ("Buy xKXNFLPASSYDS-26OCT22NECHI-CHICWILLIAMS18-175 now.", ["175"]),  # not a token start
+    ],
+)
+def test_v1_numbers_beside_a_ticker_token_are_still_numbers(text: str, values: list[str]) -> None:
+    problems = _problems(_spec(mechanism=text))
+    for v in values:
+        assert f"UNCITED_NUMBER:{v}" in problems
+
+
+_PHX_T105 = "KXHIGHPHX-26JUL12-T105"  # a weather T-cell of 100+ inside a ticker
+
+
+def test_v1_a_t_cell_inside_a_ticker_token_is_not_a_cite() -> None:
+    # Before the ticker exemption reached cite parsing, the ``T105`` after the hyphen was
+    # read as a cite and refused UNRESOLVED_CITE:T105 (tau's ruling on #2657).
+    assert _problems(_spec(mechanism=f"Cell {_PHX_T105} lags.")) == []
+
+
+def test_v1_a_ticker_t_cell_does_not_cover_a_number_beside_it() -> None:
+    # The ticker's T105 is an identifier, not a cite, so it cannot cover the 3: the
+    # sentence has a number and no cite.
+    problems = _problems(_spec(mechanism=f"Cell {_PHX_T105} lags 3c."))
+    assert "UNCITED_NUMBER:3" in problems
+    assert "UNRESOLVED_CITE:T105" not in problems
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # A real T-cell cite beside the ticker still resolves, and still covers the 3.
+        (f"Cell {_PHX_T105} lags 3c (T001).", []),
+        # A real cite that does not resolve is still refused, and covers nothing.
+        (f"Cell {_PHX_T105} lags 3c (T999).", ["UNRESOLVED_CITE:T999", "UNCITED_NUMBER:3"]),
+    ],
+)
+def test_v1_a_real_cite_beside_a_ticker_token_is_still_parsed(
+    text: str, expected: list[str]
+) -> None:
+    assert _problems(_spec(mechanism=text)) == expected
+
+
 def test_v1_allowed_fields_are_pinned_by_value() -> None:
     assert hs.ALLOWED_FIELDS == frozenset(
         {
@@ -2603,8 +2693,9 @@ def _trap_lists() -> tuple[list[str], list[str]]:
 
 def test_generator_prompt_lists_the_v1_traps() -> None:
     unsafe, safe = _trap_lists()
-    assert len(unsafe) == 18 and len(safe) == 11
-    assert "KXNFLRECYDS-26OCT19CHIWAS-CHICWILLIAMS18-1" in unsafe
+    assert len(unsafe) == 17 and len(safe) == 12
+    # audit #6: a whole market ticker is an identifier, so it is a SAFE form
+    assert "KXNFLRECYDS-26OCT19CHIWAS-CHICWILLIAMS18-1" in safe
     assert "3c vs. P001" in unsafe and "T-2h" in safe
     assert '"vs." and "p.m." end a sentence' in _addendum_flat()
     assert "A### anomaly id is not a cite" in _addendum_flat()
