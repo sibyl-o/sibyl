@@ -16,7 +16,9 @@ Inputs are files, never the venue (no Kalshi call is possible from here):
 * ``--{train,holdout}-decisions``: JSONL ``{decision_id, decision_ts, cluster, tickers,
   features?, features_as_of?}`` (features need their ``features_as_of`` stamp).
 * ``--{train,holdout}-snapshots``: JSONL ``{ticker, observed_at, yes_bid, yes_ask,
-  yes_bid_size, yes_ask_size}`` (cents).
+  yes_bid_size, yes_ask_size}`` (cents). A missing size reads 0, which fills nothing unless
+  the spec DECLARES ``trade_rule.fill_mode = "size_unverified"`` at ``size`` 1 (tau's
+  ruling #2, for weather); the report then carries ``"size_unverified": true``.
 * ``--{train,holdout}-outcomes``: JSONL ``{ticker, settled_side}`` (YES / NO).
 
 Without ``--validate`` it is a PREFLIGHT: the refusals, controls (a)/(b) and the (c)/(d)
@@ -153,6 +155,13 @@ def dev_db() -> Any:
     return db
 
 
+def _unverified(spec: Mapping[str, Any]) -> dict[str, Any]:
+    """tau's ruling #2: a spec that DECLARES the size-agnostic fill mode is reported as
+    such, beside its identity (a property of the spec, never of the result); a sized spec's
+    report is unchanged."""
+    return {"size_unverified": True} if hunt.size_unverified(spec) else {}
+
+
 def _plain(obj: Any) -> Any:
     return [c.__dict__ for c in obj]
 
@@ -248,6 +257,7 @@ def main(argv: list[str] | None = None, *, db_factory: Callable[[], Any] = dev_d
             "slot": pre.slot, "alpha": pre.alpha, "n": pre.n, "controls": _plain(pre.controls),
             "calibration": _plain(pre.calibration), "refused": pre.refused, "result": None,
         }  # fmt: skip
+        out.update(_unverified(spec))
         print(json.dumps(out, indent=1, default=str))
         return 2 if pre.refused else 0
     if not (args.holdout_decisions and args.holdout_snapshots and args.holdout_outcomes):
@@ -280,7 +290,7 @@ def main(argv: list[str] | None = None, *, db_factory: Callable[[], Any] = dev_d
     # non-PASS (no slot, alpha, n, controls or calibration).
     out = {
         "mode": "validate", "digest": receipt.digest, "fingerprint": receipt.fingerprint,
-        "result": verdict.public(),
+        **_unverified(spec), "result": verdict.public(),
     }  # fmt: skip
     print(json.dumps(out, indent=1, default=str))
     return 0

@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 
 from sibyl.research import hunt
-from unit.research.test_hunt import CARD, FWD_CARD, _book, _Db, _spec
+from unit.research.test_hunt import _SHAPE, CARD, FWD_CARD, SHAPES, _book, _Db, _dom, _spec
 
 REPO = Path(__file__).resolve().parents[3]
 SCRIPT = REPO / "scripts" / "hunt" / "run_spec.py"
@@ -91,8 +91,7 @@ def _write_slice(
     return out  # fmt: skip
 
 
-@pytest.fixture()
-def files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def _make_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     from unit.research.test_hunt import CARD, _spec
 
     (tmp_path / "rules.py").write_text(RULES)
@@ -109,6 +108,24 @@ def files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (tmp_path / "truth.json").write_text(json.dumps({**train_truth, **truth}))
     monkeypatch.setenv("HUNT_TEST_TRUTH", str(tmp_path / "truth.json"))
     return tmp_path
+
+
+@pytest.fixture(params=SHAPES)
+def files(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """The CLI's files in each canonical shape (PLAN §20): weather's trigger-quote,
+    size-unverified fill and NFL's sized next-snapshot fill. The spec, the ledger seeds
+    (``_Db``) and the keys follow the shape."""
+    _SHAPE["domain"] = request.param
+    try:
+        yield _make_files(tmp_path, monkeypatch)
+    finally:
+        _SHAPE["domain"] = "weather"
+
+
+@pytest.fixture()
+def wx_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The CLI's files in weather's shape only."""
+    return _make_files(tmp_path, monkeypatch)
 
 
 def _args(d: Path, rule: str, *extra: str) -> list[str]:
@@ -268,7 +285,10 @@ def test_a_validate_prints_the_pass_bit_and_identity_only(files, capsys, calibra
     n, controls or calibration beside a non-PASS."""
     rc = cli.main(_args(files, "buy_yes", "--validate"), db_factory=_Db)
     out = json.loads(capsys.readouterr().out)
-    assert rc == 0 and set(out) == {"mode", "digest", "fingerprint", "result"}
+    # weather's spec also names its declared fill mode, a spec property (PLAN §20); the
+    # sized NFL shape prints exactly the four
+    extra = {"size_unverified"} if _dom() == "weather" else set()
+    assert rc == 0 and set(out) == {"mode", "digest", "fingerprint", "result", *extra}
     assert out["result"] == {"pass": False}
 
 
@@ -475,3 +495,68 @@ def test_a_bad_rule_ref_is_a_refusal_exit_2(files, capsys, rule: str, needle: st
     assert cli.main(argv, db_factory=lambda: pytest.fail("no database")) == 2
     out = json.loads(capsys.readouterr().out)
     assert needle in out["refused"], out
+
+
+# ── PLAN §20: weather's size-unverified fill reaches the report ─────────────────
+
+
+def _sizeless_files(d: Path) -> None:
+    """Strip every displayed size, as a weather view writes it (load_book reads 0)."""
+    for part in ("train", "holdout"):
+        p = d / f"{part}_snapshots.jsonl"
+        rows = [json.loads(line) for line in p.read_text().splitlines()]
+        p.write_text("\n".join(json.dumps({k: v for k, v in r.items() if "size" not in k})
+                               for r in rows))  # fmt: skip
+
+
+def _as_nfl(d: Path) -> None:
+    """The fixture spec in NFL's canonical (sized, next-snapshot) shape."""
+    from unit.research.test_hunt import _nfl_spec
+
+    (d / "spec.json").write_text(json.dumps(_nfl_spec()))
+
+
+def test_a_weather_validate_reports_size_unverified_beside_the_identity(
+    wx_files, capsys, calibrated
+) -> None:
+    _sizeless_files(wx_files)
+    db = _Db()
+    rc = cli.main(_args(wx_files, "oracle_from_file", "--validate"), db_factory=lambda: db)
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 0 and out["result"]["pass"] is True and out["size_unverified"] is True
+    assert set(out) == {"mode", "digest", "fingerprint", "size_unverified", "result"}
+    assert all(json.loads(r["reason_detail"])["size_unverified"] is True for r in db.hunt)
+
+
+def test_a_weather_fail_reports_it_and_only_the_bit(wx_files, capsys, calibrated) -> None:
+    _sizeless_files(wx_files)
+    rc = cli.main(_args(wx_files, "buy_yes", "--validate"), db_factory=_Db)
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 0 and out["result"] == {"pass": False} and out["size_unverified"] is True
+
+
+def test_a_sizeless_view_without_the_mode_is_refused_at_the_oracle(
+    wx_files, capsys, calibrated
+) -> None:
+    """Never inferred: sizeless files under a sized spec fill nothing (control b fails)."""
+    from unit.research.test_hunt import _nfl_db
+
+    _sizeless_files(wx_files)
+    _as_nfl(wx_files)
+    db = _nfl_db()
+    rc = cli.main(_args(wx_files, "oracle_from_file", "--validate"), db_factory=lambda: db)
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 2 and "b_oracle" in out["refused"] and "size_unverified" not in out
+    assert db.hunt == []
+
+
+def test_a_weather_preflight_reports_it_and_an_nfl_one_does_not(
+    wx_files, capsys, calibrated
+) -> None:
+    _sizeless_files(wx_files)
+    rc = cli.main(_args(wx_files, "buy_yes"))
+    out = json.loads(capsys.readouterr().out)
+    assert out["size_unverified"] is True and out["refused"] is None and rc == 0
+    _as_nfl(wx_files)
+    cli.main(_args(wx_files, "buy_yes"))
+    assert "size_unverified" not in json.loads(capsys.readouterr().out)
