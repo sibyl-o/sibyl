@@ -452,7 +452,13 @@ def build(
 
     windows = check_windows(session, te)  # FIRST: no data is read for a refused train_end
     meta["windows_checked"] = len(windows)
-    facts = hp.build_facts(domain, week, session.objects(names.facts), train_end=te)
+    fact_rows: Sequence[Mapping[str, Any]] = session.objects(names.facts)
+    fact_exclusions: dict[str, str] | None = None
+    if domain == "nfl":  # drop the ttc buckets no test can see, BEFORE numbering (audit #9)
+        fact_rows, fact_exclusions = hp.nfl_split_facts(
+            fact_rows, export_window_h=nfl_window_h, train_end=te
+        )
+    facts = hp.build_facts(domain, week, fact_rows, train_end=te)
     term_rows = session.objects(names.terms) if names.terms else []
     terms = hp.build_terms(domain, week, term_rows, train_end=te, as_of=ao)
     coverage = session.objects(names.coverage)
@@ -489,6 +495,7 @@ def build(
             coverage=coverage,
             inputs=inputs,
             export_window_h=nfl_window_h if domain == "nfl" else None,
+            fact_exclusions=fact_exclusions,
         ),
         "terms_card": hp.terms_card(domain, week, te, ao, terms),
         "anomalies": hp.anomalies_card(domain, week, te, ao, anomalies),

@@ -180,7 +180,7 @@ def _canned(domain: str) -> dict[str, list[Any]]:
             ],  # fmt: skip
         }
     return {
-        "nfl_facts.sql": [_nfl_fact("*ALL", "YES", "*ALL"), _nfl_fact("KXNFLREC", "NO", "a:<0h")],
+        "nfl_facts.sql": [_nfl_fact("*ALL", "YES", "*ALL"), _nfl_fact("KXNFLREC", "NO", "c:1-6h")],
         "nfl_coverage.sql": [
             {
                 "series": "*ALL",
@@ -749,6 +749,54 @@ def test_nfl_export_window_is_declared_on_the_data_card(tmp_path: Path, hours: s
         (tmp_path / "2026-W43" / "nfl" / "data_card.json").read_text(encoding="utf-8")
     )
     assert card["export_window_h"] == int(hours or 24)
+
+
+# audit #9: an NFL fact in a ttc bucket neither the sandbox export (the last
+# export_window_h hours before kickoff) nor the harness (T-2h decision, filled before
+# kickoff) can see is dropped from the data card, and each dropped bucket is counted.
+_NFL_BUCKET_SIZES = {
+    "a:<0h": 3, "b:0-1h": 1, "c:1-6h": 2, "d:6-24h": 1, "e:24-72h": 2, "f:>=72h": 4,
+}  # fmt: skip
+
+
+def _nfl_card_from_buckets(tmp_path: Path, *extra: str) -> tuple[dict[str, Any], int]:
+    data = _canned("nfl")
+    rows = [_nfl_fact("*ALL", "YES", "*ALL")]
+    for ttc, k in _NFL_BUCKET_SIZES.items():
+        rows += [_nfl_fact(f"KXNFLS{i}", "YES", ttc) for i in range(k)]
+    data["nfl_facts.sql"] = rows
+    assert bp.main(_argv(tmp_path, "nfl") + list(extra), runner=FakeRunner(data)) == 0
+    path = tmp_path / "2026-W43" / "nfl" / "data_card.json"
+    return json.loads(path.read_text(encoding="utf-8")), len(rows)
+
+
+def test_nfl_facts_outside_the_covered_hours_are_dropped_and_counted(tmp_path: Path) -> None:
+    card, n = _nfl_card_from_buckets(tmp_path)
+    ttcs = [f["values"]["ttc"] for f in card["facts"]]
+    assert not set(ttcs) & {"a:<0h", "e:24-72h", "f:>=72h"}
+    assert card["fact_exclusions"] == {
+        "a:<0h": f"3 of {n}", "e:24-72h": f"2 of {n}", "f:>=72h": f"4 of {n}",
+    }  # fmt: skip
+    assert any("fact_exclusions" in note for note in card["notes"])
+
+
+def test_nfl_facts_inside_the_covered_hours_are_kept_and_numbered_densely(
+    tmp_path: Path,
+) -> None:
+    card, _ = _nfl_card_from_buckets(tmp_path)
+    ttcs = sorted(f["values"]["ttc"] for f in card["facts"])
+    assert ttcs == ["*ALL", "b:0-1h", "c:1-6h", "c:1-6h", "d:6-24h"]
+    assert [f["id"] for f in card["facts"]] == ["P001", "P002", "P003", "P004", "P005"]
+
+
+# 12 h cuts d:6-24h; 5 h ends one hour short of c:1-6h's end (a bucket must fit WHOLLY)
+@pytest.mark.parametrize(("hours", "bucket"), [("12", "d:6-24h"), ("5", "c:1-6h")])
+def test_a_bucket_the_export_window_cuts_through_is_dropped(
+    tmp_path: Path, hours: str, bucket: str
+) -> None:
+    card, n = _nfl_card_from_buckets(tmp_path, "--nfl-window-hours", hours)
+    assert bucket not in {f["values"]["ttc"] for f in card["facts"]}
+    assert card["fact_exclusions"][bucket] == f"{_NFL_BUCKET_SIZES[bucket]} of {n}"
 
 
 # 4: the manifest hashes a logical dump of the sandbox, not its file bytes
