@@ -71,6 +71,16 @@ second.
   n_for_target >= 50. Freeze sizes n at the candidate slot's level
   alpha_i = 0.05·6/(π²·i²) (α_1 ≈ 0.03040, α_2 ≈ 0.007599), never at 0.05: a decidable
   row's `alpha` must be one of these slot levels (within 0.1% relative).
+  Size every decidable row's `n_for_target` at THAT row's `alpha`, never at 0.1 or 0.05.
+  The harness refuses the spec (N_FOR_TARGET_UNDERPOWERED) when any decidable row has
+  `n_for_target` < n_floor, where
+  n_floor = ceil(((z(1 - alpha) + z(0.80)) * sd_c / target_effect_c) ** 2):
+  one-sided; z is the standard normal quantile; power 0.80; alpha = the row's slot alpha;
+  sd_c = the row's `sd_c`; target_effect_c = the spec's `target_effect_c`; rounded up.
+  Example: alpha 0.0304, sd_c 44.7, target_effect_c 4 gives n_floor 922 (at alpha 0.1 the
+  same row would give 563, which is refused). This is a FLOOR, not the power test: freeze's
+  simulated power_check, which models `rho` and `trades_per_cluster`, is the binding test
+  and can require more.
 - Fill model (the harness, not the kill query), per domain. weather: the decision is made
   on one quote and fills at THAT quote's ask; the decision may use only that quote row and
   information observed at or before it; the size is one contract, because the venue's

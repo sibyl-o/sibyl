@@ -30,6 +30,7 @@ import signal
 import subprocess
 import sys
 import time
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -2569,3 +2570,194 @@ def test_cycle_red_team_context_drops_the_full_cards(tmp_path: Path) -> None:
     assert "data_card" not in ctx and "terms_card" not in ctx
     assert [f["id"] for f in ctx["cited_facts"]] == ["P001", "P002", "T001"]
     assert "holdout_rule" not in consult.context and "suppression" not in consult.context
+
+
+# ── N_FOR_TARGET_UNDERPOWERED: n_for_target at the row's own alpha ─────────────
+
+ALPHA_1 = 0.0303964  # the slot-1 level 0.05*6/(pi^2) the G1 spec declared
+
+
+def _floor_spec(*rows: dict[str, Any], target: float = 4.0) -> dict[str, Any]:
+    s = spec("wx-survivor", logic="floor")
+    s["target_effect_c"] = target
+    s["detectable_effect"] = [
+        {"n_clusters": 60, "sd_c": 44.7, "alpha": ALPHA_1, "date_reached": "2026-11-30",
+         "decidable": True, **r}
+        for r in rows
+    ]  # fmt: skip
+    return s
+
+
+def test_n_floor_is_922_at_alpha_1_and_563_only_at_alpha_point_one() -> None:
+    assert hc.n_floor(44.7, 4, ALPHA_1) == 922
+    assert hc.n_floor(44.7, 4, 0.1) == 563  # the defect: sized at 0.1, declared alpha_1
+    assert hc.FLOOR_POWER == 0.80
+
+
+def test_power_floor_922_passes_and_921_refuses() -> None:
+    assert hc.power_floor_check(_floor_spec({"n_for_target": 922})).code is None
+    check = hc.power_floor_check(_floor_spec({"n_for_target": 921}))
+    assert check.code == hc.N_FOR_TARGET_UNDERPOWERED
+    assert "n_for_target=921 < floor_n=922" in check.detail
+
+
+def test_power_floor_refuses_the_g1_shape() -> None:
+    """alpha_1 declared, n sized at alpha 0.1 (563), sd 44.7, target 4: refused."""
+    check = hc.power_floor_check(_floor_spec({"n_for_target": 563}))
+    assert check.code == hc.N_FOR_TARGET_UNDERPOWERED
+    assert "row 1: n_for_target=563 < floor_n=922" in check.detail
+    assert check.rows == [
+        {"row": 1, "alpha": ALPHA_1, "sd_c": 44.7, "n_for_target": 563, "floor_n": 922,
+         "refused": True}
+    ]  # fmt: skip
+
+
+def test_power_floor_checks_every_decidable_row_and_skips_undecidable_ones() -> None:
+    """Must-survive control: a comfortable decidable row passes, and an undecidable row
+    with a low n is never refused; a second decidable row below its floor refuses."""
+    ok = _floor_spec({"n_for_target": 2000}, {"n_for_target": 60, "decidable": False})
+    check = hc.power_floor_check(ok)
+    assert check.code is None, check.detail
+    assert [r["row"] for r in check.rows] == [1]
+    bad = _floor_spec({"n_for_target": 2000}, {"n_for_target": 900, "alpha": 0.007599})
+    check = hc.power_floor_check(bad)
+    assert check.code == hc.N_FOR_TARGET_UNDERPOWERED
+    assert check.detail.startswith("row 2: n_for_target=900 < floor_n=")
+
+
+def test_cycle_refuses_an_underpowered_spec_before_the_panel_unburied(tmp_path: Path) -> None:
+    one = [_floor_spec({"n_for_target": 563}, target=2.0)]
+    one[0]["detectable_effect"][0]["sd_c"] = 22.35  # floor 922 at target 2.0, as at 44.7 / 4
+    res, llm, rt = run(tmp_path, gen=generator_text(one))
+    assert rt.calls == [] and [r.role for r in llm.calls] == ["generator"]
+    row = _graveyard_rows(res.run_dir)["wx-survivor"]
+    assert (row["stage"], row["reason_code"]) == (hc.TRAIN_STAGE, hc.N_FOR_TARGET_UNDERPOWERED)
+    assert row["fingerprint"] is None  # the trade was not falsified: never buried
+    assert not hc.buries_fingerprint(hc.TRAIN_STAGE, hc.N_FOR_TARGET_UNDERPOWERED)
+    assert res.summary["train_check_reasons"] == {hc.N_FOR_TARGET_UNDERPOWERED: 1}
+    c = json.loads((res.run_dir / "train" / "checks.json").read_text())["G1"]
+    assert c["code"] is None  # the population gate passed; the floor alone refused
+    assert c["power_floor"]["code"] == hc.N_FOR_TARGET_UNDERPOWERED
+    assert c["power_floor"]["rows"][0]["floor_n"] == 922
+    report = (res.run_dir / "report.md").read_text()
+    assert f"REFUSED {hc.N_FOR_TARGET_UNDERPOWERED}: row 1: n_for_target=563 < floor_n=922" in (
+        report
+    )
+    assert f"  - {hc.N_FOR_TARGET_UNDERPOWERED}: 1 of 1" in report
+
+
+def test_cycle_power_floor_runs_without_a_matched_population(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """POPULATION_UNAVAILABLE (a non-weather domain's state) still meets the floor, and
+    the reach line says the rate is unavailable."""
+
+    def unavailable(domain: str, s: Any, path: Path, cols: Any, row: Any) -> hc.TrainCheck:
+        return hc.TrainCheck(hc.POP_UNAVAILABLE, "no TRAIN book", 60, 60)
+
+    monkeypatch.setattr(hc, "train_check", unavailable)
+    one = [_floor_spec({"n_for_target": 563})]
+    one[0]["target_effect_c"] = 2.0
+    one[0]["detectable_effect"][0]["sd_c"] = 22.35
+    res, _, rt = run(tmp_path, gen=generator_text(one))
+    assert rt.calls == []
+    row = _graveyard_rows(res.run_dir)["wx-survivor"]
+    assert row["reason_code"] == hc.N_FOR_TARGET_UNDERPOWERED
+    report = (res.run_dir / "report.md").read_text()
+    assert "floor_n=922; rate unavailable" in report
+
+
+# ── the report-only reach line (gates nothing) ───────────────────────────────
+
+
+def _floor_rows(*ns: int) -> list[dict[str, Any]]:
+    return [{"row": k, "n_for_target": n, "floor_n": 100} for k, n in enumerate(ns, start=1)]
+
+
+def test_reach_line_after_the_timebox_says_so_literally() -> None:
+    """60 clusters over 30 days = 2/day; n 150 -> +75 days from the RUN date."""
+    line = hc.reach_line(_floor_rows(90, 150), 60, 30, date(2026, 11, 1))
+    assert "row 2 declares the largest n_for_target=150 of 2 decidable rows" in line
+    assert "run_date=2026-11-01; n reached 2027-01-15 (run_date + 75 days)" in line
+    assert line.endswith("date > 2027-01-11")
+
+
+def test_reach_line_on_or_before_the_timebox_has_no_flag() -> None:
+    line = hc.reach_line(_floor_rows(150), 60, 30, date(2026, 10, 28))
+    assert "n reached 2027-01-11" in line  # equal to the decision date: not after it
+    assert "date > 2027-01-11" not in line
+
+
+def test_reach_line_ceils_n_over_rate_exactly() -> None:
+    line = hc.reach_line(_floor_rows(61), 60, 1, date(2026, 10, 1))
+    assert "(run_date + 2 days)" in line  # ceil(61 / 60) = 2, not round
+    assert "rate unavailable" in hc.reach_line(_floor_rows(61), None, None, date(2026, 10, 1))
+
+
+def test_decision_span_days_is_first_to_last_decision_day_inclusive() -> None:
+    def dec(i: str, day: int) -> hunt.Decision:
+        return hunt.Decision(i, datetime(2026, 9, day, 16, tzinfo=UTC), f"c{i}", ("T",))
+
+    book = hunt.Book([dec("a", 3), dec("b", 9), dec("x", 20)], {})
+    fills = [hunt.Fill(i, f"c{i}", "T", "YES", 1, 50, 2) for i in ("a", "b")]
+    assert hc._decision_span_days(book, fills) == 7  # 09-03..09-09; the unfilled 09-20 is out
+
+
+def _pin_clock(monkeypatch: pytest.MonkeyPatch, stamp: str) -> None:
+    monkeypatch.setattr(hc, "_utc_stamp", lambda: stamp)
+
+
+def test_cycle_reach_line_counts_from_the_run_date_not_train_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fixture's population is 60 clusters over 1 day, n 55 -> +1 day. From run.json's
+    manifested day 2027-01-11 that is 2027-01-12 (after the time box); from the packet's
+    train_end 2026-10-11 it would be 2026-10-12 (before it)."""
+    _pin_clock(monkeypatch, "2027-01-11T23:59:59Z")
+    res, _, _ = run(tmp_path)
+    report = (res.run_dir / "report.md").read_text()
+    assert "run_date=2027-01-11; n reached 2027-01-12 (run_date + 1 days); date > 2027-01-11" in (
+        report
+    )
+    assert TE not in [ln for ln in report.splitlines() if "reach" in ln][0]
+
+
+def test_cycle_reach_line_the_day_before_has_no_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _pin_clock(monkeypatch, "2027-01-10T00:00:00Z")
+    res, _, _ = run(tmp_path)
+    report = (res.run_dir / "report.md").read_text()
+    assert "run_date=2027-01-10; n reached 2027-01-11" in report
+    assert "date > 2027-01-11" not in report
+
+
+def test_cycle_resume_on_a_later_day_renders_the_same_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """run_date is read back from run.json's manifest row, never the resume's clock."""
+    _pin_clock(monkeypatch, "2026-10-22T10:00:00Z")
+    res, _, _ = run(tmp_path)
+    before = (res.run_dir / "report.md").read_bytes()
+    _pin_clock(monkeypatch, "2026-12-31T10:00:00Z")
+    res2, _, _ = run(tmp_path)  # resume: ensure() refuses a report that differs
+    assert (res2.run_dir / "report.md").read_bytes() == before
+    assert b"run_date=2026-10-22" in before
+
+
+def test_generator_prompt_states_the_n_floor_formula_and_that_it_is_a_floor() -> None:
+    addendum = " ".join(hs.load_prompt("generator").split(hs.ADDENDUM_MARKER, 1)[1].split())
+    formula = "n_floor = ceil(((z(1 - alpha) + z(0.80)) * sd_c / target_effect_c) ** 2)"
+    assert formula in addendum
+    assert f"z({hc.FLOOR_POWER:.2f})" in formula  # the literal tracks the code's constant
+    for part in (
+        "one-sided", "z is the standard normal quantile", f"power {hc.FLOOR_POWER:.2f}",
+        "alpha = the row's slot alpha", "sd_c = the row's `sd_c`",
+        "target_effect_c = the spec's `target_effect_c`", "rounded up",
+        hc.N_FOR_TARGET_UNDERPOWERED, "This is a FLOOR",
+        "freeze's simulated power_check, which models `rho` and `trades_per_cluster`, is the "
+        "binding test",
+        f"gives n_floor {hc.n_floor(44.7, 4, 0.0304)}",
+        f"would give {hc.n_floor(44.7, 4, 0.1)}",
+    ):  # fmt: skip
+        assert part in addendum, part

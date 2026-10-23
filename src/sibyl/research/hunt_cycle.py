@@ -31,8 +31,13 @@ Stages, in order:
    rows and ``n_units`` clusters), else ``POPULATION_MISMATCH``; only then is R_train
    (``hunt.train_estimate``) computed and the cap ``min(5, 0.5 R_train)`` written to the
    report. R_train None or <= 0 stops the spec, and so does a ``target_effect_c`` above the
-   cap (``TARGET_ABOVE_CAP``: a DRY survivor must be freeze-viable). No alpha is spent; no
-   stop here buries.
+   cap (``TARGET_ABOVE_CAP``: a DRY survivor must be freeze-viable). Independently of the
+   population gate (every domain), :func:`power_floor_check` refuses a decidable
+   ``detectable_effect`` row whose ``n_for_target`` is below :func:`n_floor` at that row's
+   own alpha (``N_FOR_TARGET_UNDERPOWERED``, reported first). report.md also prints a
+   report-only reach line (:func:`reach_line`: the declared n, its floor and the date it
+   is reached from the run date at the TRAIN cluster rate). No alpha is spent; no stop
+   here buries.
 5. **red_team**: the survivors are anonymised (``name``/``rank``/``provenance`` dropped)
    and shuffled to ``S1..Sk`` (the map stays in ``redteam/anon_map.json``, never in the
    payload). One ``panel_consult`` call, preceded by its intent record
@@ -117,12 +122,13 @@ import re
 import shutil
 import signal
 import sqlite3
+import statistics
 import subprocess
 import tempfile
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, NamedTuple, Protocol
 
@@ -181,6 +187,15 @@ R_TRAIN_NOT_POSITIVE = "R_TRAIN_NOT_POSITIVE"
 #: ``target_effect_c`` > the cap ``min(5, 0.5 R_train)``: freeze would refuse it
 #: (``hunt.train_problems``), so a DRY survivor must not carry it to the red team.
 TARGET_ABOVE_CAP = "TARGET_ABOVE_CAP"
+#: A decidable ``detectable_effect`` row whose ``n_for_target`` is below :func:`n_floor` at
+#: that row's own ``alpha`` (a G1 spec sized n at alpha 0.1 while declaring alpha_1).
+N_FOR_TARGET_UNDERPOWERED = "N_FOR_TARGET_UNDERPOWERED"
+#: The power :func:`n_floor` sizes n for (one-sided). A FLOOR: freeze's simulated
+#: power_check (rho, trades_per_cluster) is the binding test.
+FLOOR_POWER = 0.80
+#: The operator's time-box decision date (hunt-only until then; MEMORY 10-19): a spec whose
+#: declared n is reached after it is flagged in report.md (report only, gates nothing).
+TIMEBOX_DECISION_DATE = date(2027, 1, 11)
 RULING_LABELS = ("CONFIRMED", "REFUTED", "INCONCLUSIVE")
 #: The single graveyard outcome this DRY cycle writes (no spec can PASS without alpha).
 GRAVEYARD_OUTCOME = "NON_PASS"
@@ -708,12 +723,13 @@ class RunDir:
         root: Path,
         *,
         meta: Mapping[str, Any] | None = None,
-        clock: Callable[[], str] = _utc_stamp,
+        clock: Callable[[], str] | None = None,
     ) -> None:
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         self._meta = dict(meta or {})
-        self._clock = clock
+        # resolved per instance, so a test can pin the module clock for a whole cycle
+        self._clock = clock or _utc_stamp
 
     def _path(self, rel: str) -> Path:
         p = Path(rel)
@@ -884,6 +900,9 @@ class TrainCheck(NamedTuple):
     rule_clusters: int | None = None
     r_train: float | None = None
     cap_c: float | None = None
+    #: Calendar days (inclusive) spanned by the matched fills' decision days; set only on
+    #: a matched population. Feeds the report-only cluster rate, never a gate.
+    train_days: int | None = None
 
 
 def _rule_fills(spec: Mapping[str, Any], rule: hunt.Rule, book: hunt.Book) -> list[hunt.Fill]:
@@ -950,7 +969,7 @@ def train_check(
     except hunt.SpecRefused as exc:
         return stop(RULE_RUN_REFUSED, str(exc))
     rows, clusters = len(fills), len({f.cluster for f in fills})
-    counts = {"rule_rows": rows, "rule_clusters": clusters}
+    counts: dict[str, Any] = {"rule_rows": rows, "rule_clusters": clusters}
     if rows != kill_rows or clusters != kill_units:
         return stop(
             POP_MISMATCH,
@@ -958,6 +977,7 @@ def train_check(
             f"{kill_rows} / {UNITS_COLUMN}={kill_units}",
             **counts,
         )
+    counts["train_days"] = _decision_span_days(book, fills)
     try:
         r_train = hunt.train_estimate(spec, rule, book, outcomes)
     except hunt.SpecRefused as exc:
@@ -973,7 +993,100 @@ def train_check(
     if target > cap:  # freeze's own comparison (hunt.train_problems)
         code = TARGET_ABOVE_CAP
         detail = f"target_effect_c={target!r} > cap={cap:.4f}c; {detail}"
-    return TrainCheck(code, detail, kill_rows, kill_units, rows, clusters, r_train, cap)
+    return TrainCheck(code, detail, kill_rows, kill_units, r_train=r_train, cap_c=cap, **counts)
+
+
+def _decision_span_days(book: hunt.Book, fills: Sequence[hunt.Fill]) -> int | None:
+    """Calendar days spanned by ``fills``' decisions, first and last hunt day inclusive
+    (a Fill carries its ``decision_id``; the Book carries that decision's ``decision_ts``)."""
+    ts = {d.decision_id: d.decision_ts for d in book.decisions}
+    days = sorted({date.fromisoformat(hunt.hunt_day(ts[f.decision_id])) for f in fills})
+    return (days[-1] - days[0]).days + 1 if days else None
+
+
+# ── the n_for_target power floor (independent of the population gate) ─────────
+
+
+def n_floor(sd_c: float, target_c: float, alpha: float) -> int:
+    """The smallest n a one-sided z-test at level ``alpha`` needs for power
+    :data:`FLOOR_POWER` against ``target_c`` when the per-cluster sd is ``sd_c``:
+    ``ceil(((z(1 - alpha) + z(0.80)) * sd_c / target_c) ** 2)`` (z the standard normal
+    quantile; the ``1e-9`` only absorbs float noise at an exact integer). A FLOOR, never
+    the binding test: freeze's simulated power_check models rho and trades_per_cluster."""
+    z = statistics.NormalDist().inv_cdf
+    return math.ceil(((z(1 - alpha) + z(FLOOR_POWER)) * sd_c / target_c) ** 2 - 1e-9)
+
+
+class PowerFloor(NamedTuple):
+    """Every decidable ``detectable_effect`` row against :func:`n_floor` at its own alpha.
+    ``code`` None = no row is below its floor."""
+
+    code: str | None
+    detail: str
+    rows: list[dict[str, Any]]
+
+
+def power_floor_check(spec: Mapping[str, Any]) -> PowerFloor:
+    """Refuse :data:`N_FOR_TARGET_UNDERPOWERED` when ANY row with ``decidable: true`` has
+    ``n_for_target < n_floor(sd_c, target_effect_c, alpha)`` (that row's sd_c and alpha;
+    no slack). A spec-only check: it needs no TRAIN book, so it runs for every domain,
+    whatever the population gate says. Rows with ``decidable`` not True are not checked.
+    V5/V6 have type-checked every field upstream."""
+    target = float(spec["target_effect_c"])
+    rows: list[dict[str, Any]] = []
+    for k, row in enumerate(spec["detectable_effect"], start=1):
+        if row.get("decidable") is not True:
+            continue
+        floor = n_floor(float(row["sd_c"]), target, float(row["alpha"]))
+        n = row["n_for_target"]
+        rows.append(
+            {"row": k, "alpha": row["alpha"], "sd_c": row["sd_c"], "n_for_target": n,
+             "floor_n": floor, "refused": n < floor}
+        )  # fmt: skip
+    bad = [r for r in rows if r["refused"]]
+    if not bad:
+        return PowerFloor(None, f"{len(rows)} decidable rows at or above their n floor", rows)
+    detail = "; ".join(
+        f"row {r['row']}: n_for_target={r['n_for_target']} < floor_n={r['floor_n']} "
+        f"(one-sided, power {FLOOR_POWER:.2f}, alpha={r['alpha']!r}, sd_c={r['sd_c']!r}, "
+        f"target_effect_c={target!r})"
+        for r in bad
+    )
+    return PowerFloor(N_FOR_TARGET_UNDERPOWERED, detail, rows)
+
+
+def reach_line(
+    floor_rows: Sequence[Mapping[str, Any]],
+    clusters: int | None,
+    train_days: int | None,
+    run_date: date,
+) -> str:
+    """report.md's REPORT-ONLY reach line (gates nothing): the largest declared
+    ``n_for_target`` across decidable rows, that row's floor_n, and the date that n is
+    reached at the TRAIN cluster rate ``clusters / train_days``, counted from the cycle's
+    ``run_date`` (forward clusters accrue only after freeze, so never from train_end):
+    ``run_date + ceil(n / rate)`` days. A date after :data:`TIMEBOX_DECISION_DATE` says
+    so literally."""
+    if not floor_rows:
+        return "power floor (report only): no decidable row"
+    top = max(floor_rows, key=lambda r: r["n_for_target"])  # first row on a tie
+    n = int(top["n_for_target"])
+    head = (
+        f"power floor (report only, gates nothing): row {top['row']} declares the largest "
+        f"n_for_target={n} of {len(floor_rows)} decidable rows; its floor_n={top['floor_n']}"
+    )
+    if not clusters or not train_days:
+        return f"{head}; rate unavailable (no matched TRAIN population); run_date={run_date}"
+    days = -(-n * train_days // clusters)  # ceil(n / (clusters / train_days)), exact
+    reached = run_date + timedelta(days=days)
+    line = (
+        f"{head}; rate={clusters} clusters / {train_days} days = "
+        f"{clusters / train_days:.3f}/day; run_date={run_date}; n reached {reached} "
+        f"(run_date + {days} days)"
+    )
+    if reached > TIMEBOX_DECISION_DATE:
+        line += f"; date > {TIMEBOX_DECISION_DATE.isoformat()}"
+    return line
 
 
 def _one_json_fence(text: str) -> Any:
@@ -1522,12 +1635,18 @@ def _run_cycle_locked(
             if s.stage != SURVIVOR_STAGE:
                 continue
             check = train_check(domain, s.spec, sandbox_path, *kill_rows[s.sid])
+            # The power floor is spec-only: it runs for every survivor, whatever the
+            # population gate said, and its refusal is reported first.
+            floor = power_floor_check(s.spec)
             train_checks[s.sid] = {
                 "name": s.name,
                 "target_effect_c": s.spec.get("target_effect_c"),
                 **check._asdict(),
+                "power_floor": floor._asdict(),
             }
-            if check.code is not None:
+            if floor.code is not None:
+                s.stop(TRAIN_STAGE, floor.code, floor.detail)
+            elif check.code is not None:
                 s.stop(TRAIN_STAGE, check.code, check.detail)
         if train_checks:
             rd.ensure(TRAIN_STAGE, "train/checks.json", _canon(train_checks))
@@ -1561,7 +1680,15 @@ def _run_cycle_locked(
     rd.ensure("report", "graveyard.jsonl", gy_text)
     summary = _summary(specs, validated, to_panel, batch_refusal, adjudication)
     report = _report(
-        run_info, specs, validated, to_panel, batch_refusal, adjudication, summary, train_checks
+        run_info,
+        specs,
+        validated,
+        to_panel,
+        batch_refusal,
+        adjudication,
+        summary,
+        train_checks,
+        _run_date(rd),
     )
     rd.ensure("report", "report.md", report)
     return CycleResult(
@@ -1981,8 +2108,9 @@ def _fmt_c(x: float | None) -> str:
     return "NA" if x is None else f"{x:.4f}c"
 
 
-def _train_lines(train_checks: Mapping[str, Mapping[str, Any]]) -> list[str]:
-    """report.md's per-spec TRAIN check: both population pairs, R_train and the cap."""
+def _train_lines(train_checks: Mapping[str, Mapping[str, Any]], run_date: date) -> list[str]:
+    """report.md's per-spec TRAIN check: both population pairs, R_train and the cap, the
+    n_for_target power floor, and the report-only reach line."""
     lines = ["", "## TRAIN check: population gate, R_train and the cap", ""]
     if not train_checks:
         return [*lines, "No spec reached the TRAIN check."]
@@ -2007,6 +2135,15 @@ def _train_lines(train_checks: Mapping[str, Mapping[str, Any]]) -> list[str]:
                 f"{_fmt_c(c['r_train'])}): {verdict} (freeze refuses a target above the cap)"
             )
         lines.append(f"  - {c['detail']}")
+        floor = c["power_floor"]
+        verdict = f"REFUSED {floor['code']}" if floor["code"] else "PASS"
+        lines.append(
+            f"  - n_for_target floor (one-sided, power {FLOOR_POWER:.2f}, each decidable "
+            f"row at its own alpha): {verdict}: {floor['detail']}"
+        )
+        lines.append(
+            "  - " + reach_line(floor["rows"], c["rule_clusters"], c["train_days"], run_date)
+        )
     return lines
 
 
@@ -2038,6 +2175,16 @@ def _summary(
     }
 
 
+def _run_date(rd: RunDir) -> date:
+    """The cycle's run date (UTC): the day ``run.json``, the cycle's first write-once
+    record, was manifested. Read back from the manifest, so a resume renders the same
+    report bytes whatever day it resumes on."""
+    rows = [r for r in rd.manifest() if r.get("path") == "run.json"]
+    if len(rows) != 1:
+        raise RunDirIntegrityError("RUN_JSON_UNMANIFESTED", f"{len(rows)} run.json rows")
+    return date.fromisoformat(str(rows[0]["written_at_utc"])[:10])
+
+
 def _report(
     info: Mapping[str, Any],
     specs: Sequence[_Spec],
@@ -2047,6 +2194,7 @@ def _report(
     adj: Mapping[str, Any] | None,
     summary: Mapping[str, Any],
     train_checks: Mapping[str, Mapping[str, Any]],
+    run_date: date,
 ) -> str:
     n = len(specs)
     lines = [
@@ -2125,7 +2273,7 @@ def _report(
             if r["downgraded"]:
                 down = f" (downgraded {r['downgraded']}; claimed {r['claimed']})"
             lines.append(f"- {oid} {r['spec']} {r['reason_code']}: {r['label']}{down}")
-    lines += _train_lines(train_checks)
+    lines += _train_lines(train_checks, run_date)
     lines += ["", "## Specs", ""]
     for s in specs:
         reason = f" {s.reason}" if s.reason else ""
