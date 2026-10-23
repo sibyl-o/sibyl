@@ -683,11 +683,11 @@ def build(
         wxq = next(t for t in tables if t.name == "wx_quotes")
         cols = [c for c, _ in wxq.columns]
         try:
-            cards["data_card"]["calendar_budget"] = hc.calendar_budget(
-                (dict(zip(cols, r, strict=True)) for r in wxq.rows), partition.name, ao
+            cards["data_card"]["cluster_rate"] = hc.cluster_rate(
+                (dict(zip(cols, r, strict=True)) for r in wxq.rows), partition.name
             )
         except hc.CycleError as exc:
-            raise hp.PacketRefused("CALENDAR_BUDGET", exc.detail) from None
+            raise hp.PacketRefused("CLUSTER_RATE", exc.detail) from None
     if wx_v4 is not None and v4_built is not None:
         cards["data_card"]["wx_quotes_source"] = _v4_card(wx_v4, v4_built)
         cards["data_card"]["wx_verdicts_source"] = verdicts_source
