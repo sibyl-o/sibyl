@@ -271,16 +271,70 @@ def _problems(spec: Any, card: Any = None, rule: Any = None) -> list[str]:
     return hunt.freeze_problems(spec, card or CARD, rule or _buy_yes, RULE_REF)
 
 
+#: Weather's canonical trade rule (PLAN §20): one contract, size unverified (no displayed
+#: size on the source). ``_spec(trade_rule=_tr(...))`` varies the current shape's.
+TR = {"size": 1, "fill_mode": "size_unverified"}
+#: NFL's canonical decision_time (the next-snapshot fill, sized, no fill_mode).
+NFL_DT = {"anchor": "kickoff", "offset_s": hunt.NFL_OFFSET_S, "quote_max_age_s": 120}
+#: The canonical shape every test spec, ledger seed and key defaults to. Each test that runs
+#: the harness's fill path (freeze, a look, preflight, TRAIN checks) runs once per shape
+#: (``pytest_generate_tests`` below): weather's trigger-quote, size-unverified fill and
+#: NFL's sized next-snapshot fill, so neither path loses the coverage the other has.
+SHAPES = ("weather", "nfl")
+_SHAPE = {"domain": "weather"}
+
+
+def _dom() -> str:
+    """The current shape's domain (the ledger's, the keys', the lock's)."""
+    return _SHAPE["domain"]
+
+
+def _unverified() -> dict[str, Any]:
+    """What weather's charge and verdict rows add (PLAN §20); nothing for NFL."""
+    return {"size_unverified": True} if _dom() == "weather" else {}
+
+
+def _tr(**kw: Any) -> dict[str, Any]:
+    """The current shape's trade rule, varied by ``kw``."""
+    return {**(TR if _dom() == "weather" else {"size": 1}), **kw}
+
+
+_FILL_PATH = ("_freeze(", "_validate(", "hunt.validate(", "hunt.freeze(", "hunt.preflight(",
+              "train_problems(", "forward_look(")  # fmt: skip
+
+
+def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
+    if metafunc.module.__name__ != __name__ or not metafunc.function.__name__.startswith("test_"):
+        return
+    try:
+        src = inspect.getsource(metafunc.function)
+    except (OSError, TypeError):
+        return
+    if any(k in src for k in _FILL_PATH) and "_shape" in metafunc.fixturenames:
+        metafunc.parametrize("_shape", SHAPES, indirect=True)
+
+
+@pytest.fixture(autouse=True)
+def _shape(request: pytest.FixtureRequest):
+    """Set the default shape for one test (see SHAPES); weather unless parametrized."""
+    _SHAPE["domain"] = getattr(request, "param", "weather")
+    yield _SHAPE["domain"]
+    _SHAPE["domain"] = "weather"
+
+
 def _spec(**over: Any) -> dict[str, Any]:
+    if _dom() == "nfl":
+        over = {"domain": "nfl", "decision_time": dict(NFL_DT), "trade_rule": {"size": 1}, **over}
     spec = {
         "spec_version": "hunt-spec-1",
         "name": "test-spec",
         "domain": "weather",
         "venue_terms_checked": {"source": "venue_determination.rules", "by": "test"},
         "population": {"view": "test_view"},
-        "decision_time": {"quote_max_age_s": 120},
+        # weather's canonical shape (PLAN §20): the trigger-quote fill, size 1 unverified
+        "decision_time": {"anchor": "quote_observed_at", "offset_s": 0, "quote_max_age_s": 120},
         "signal": {"kind": "rule_ref", "rule_ref": RULE_REF},
-        "trade_rule": {"size": 1},
+        "trade_rule": {"size": 1, "fill_mode": "size_unverified"},
         "unit": {"cluster": "series×target_date", "stat": "ratio_per_contract"},
         "bar": {"name": "venue-net-v1", "test": "bootstrap_t", "lb_gt_c": 0.0},
         "detectable_effect": [{"n_clusters": 50, "decidable": True, "date_reached": "2026-11-30"}],
@@ -292,6 +346,12 @@ def _spec(**over: Any) -> dict[str, Any]:
     }
     spec.update(over)
     return spec
+
+
+def _nfl_spec(**over: Any) -> dict[str, Any]:
+    """A sized NFL spec (the next-snapshot fill, the harness's default path)."""
+    return _spec(**{"domain": "nfl", "decision_time": dict(NFL_DT), "trade_rule": {"size": 1},
+                    **over})  # fmt: skip
 
 
 CARD = {
@@ -544,7 +604,11 @@ def test_calibration_runs_smoke_certificate_and_power_and_is_cached(tmp_path, mo
     def _ran(**kw: Any) -> Any:
         raise _Ran
 
+    assert [c.method for c in first] == [hunt.SIZE_METHOD_MULTINOMIAL] * 4 + [
+        hunt.SIZE_METHOD_INDEX
+    ]  # the bootstrap-t's size checks by counts (tpc 1: K = 2), power by index
     monkeypatch.setattr(hunt, "size_check", _ran)
+    monkeypatch.setattr(hunt, "size_certificate", _ran)  # (not in the count digest)
     monkeypatch.setattr(hunt, "power_check", _ran)
     assert (
         hunt.calibrate(key, alpha=a, target_c=5.0, cache=cache, reps_override=60, power_reps=20)
@@ -582,7 +646,7 @@ class _Db:
         self.stale_reads = 0  # the next N ledger reads see no charge (a racing freeze)
         if season:  # the operator's open season (ADR-032 B2)
             self.add(stage="season_open", outcome="ABANDONED", reason_code="season_open",
-                     idempotency_key=f"hunt-season:weather:{season}",
+                     idempotency_key=f"hunt-season:{_dom()}:{season}",
                      reason_detail=json.dumps({"season": season, "clock_end": clock_end}))  # fmt: skip
         if window:  # the operator's window record for CARD's window (ADR-032 §3)
             _window_row(self, window, "2026-10-10", "2026-10-20", units=units)
@@ -609,10 +673,24 @@ class _Db:
     def add(self, **row: Any) -> None:
         base = dict.fromkeys(_COLUMNS)
         base.update(
-            subject_kind="hunt_spec", domain="weather", idempotency_key=f"seed{len(self.rows)}"
+            subject_kind="hunt_spec", domain=_dom(), idempotency_key=f"seed{len(self.rows)}"
         )
         base.update(row)
         self.rows.append(base)
+
+
+def _nfl_db() -> _Db:
+    """The operator's season and CARD's window recorded for NFL (the sized domain)."""
+    db = _Db(season=None, window=None)
+    db.add(domain="nfl", stage="season_open", outcome="ABANDONED", reason_code="season_open",
+           idempotency_key="hunt-season:nfl:wx-2026",
+           reason_detail=json.dumps({"season": "wx-2026", "clock_end": "2026-12-31"}))  # fmt: skip
+    db.add(domain="nfl", stage="window_open", outcome="ABANDONED", reason_code="window_open",
+           idempotency_key="hunt-window:nfl:wx-2026-10", write_trigger="operator",
+           reason_detail=json.dumps({"window": "wx-2026-10",
+                                     "holdout": {"start": "2026-10-10", "end": "2026-10-20"},
+                                     "season": "wx-2026", "units": 60, "status": "open"}))  # fmt: skip
+    return db
 
 
 class _Conn:
@@ -681,7 +759,7 @@ def _window_row(db: _Db, window: str, start: str, end: str, *, units: int = 60,
                 season: str = "wx-2026") -> None:  # fmt: skip
     """The operator's ``window_open`` record (ADR-032 §3), as ``hunt.open_window`` writes it."""
     db.add(stage="window_open", outcome="ABANDONED", reason_code="window_open",
-           idempotency_key=f"hunt-window:weather:{window}", write_trigger="operator",
+           idempotency_key=f"hunt-window:{_dom()}:{window}", write_trigger="operator",
            reason_detail=json.dumps({"window": window, "holdout": {"start": start, "end": end},
                                      "season": season, "units": units, "status": "open"}))  # fmt: skip
 
@@ -726,6 +804,21 @@ def _set_clock(monkeypatch: pytest.MonkeyPatch, at: datetime) -> None:
 def _hunt_clock(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every test runs on TODAY's clock (REG) unless it sets another."""
     _set_clock(monkeypatch, REG)
+
+
+def no_sd_guard(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The sd-ratio guard stubbed to "not applicable". The ledger, look and fill tests run
+    on synthetic TRAIN books (every ticker settled one way, asks spread over 31-71c) that
+    the one-price simulation cannot model, so the guard would refuse every freeze before
+    the behaviour under test. The guard itself, its wiring into freeze and preflight and
+    its unburied refusal are pinned in test_hunt_sd_guard.py, which never takes this."""
+    monkeypatch.setattr(hunt, "sd_guard", lambda *a, **k: None)
+
+
+@pytest.fixture(autouse=True)
+def _sd_guard_not_applied(monkeypatch: pytest.MonkeyPatch) -> None:
+    """:func:`no_sd_guard` for every test in THIS module."""
+    no_sd_guard(monkeypatch)
 
 
 #: A forward card: its window's holdout ends before the forward span (today, the clock].
@@ -808,7 +901,7 @@ def test_freeze_charges_slot_one_at_alpha_one(calibrated) -> None:
     assert (r.kind, r.slot, r.alpha, r.n) == ("validate", 1, hunt.alpha_i(1), 50)
     (row,) = db.hunt
     assert (row["stage"], row["outcome"], row["reason_code"], row["idempotency_key"]) == (
-        "validate_charge", "INSUFFICIENT", "BUDGET_CHARGED_PRE_READ", "hunt-charge:weather:wx-2026-10:1",
+        "validate_charge", "INSUFFICIENT", "BUDGET_CHARGED_PRE_READ", f"hunt-charge:{_dom()}:wx-2026-10:1",
     )  # fmt: skip
     assert json.loads(row["reason_detail"]) == {
         "alpha": hunt.alpha_i(1),
@@ -817,8 +910,61 @@ def test_freeze_charges_slot_one_at_alpha_one(calibrated) -> None:
         "i": 1,
         "season": "wx-2026",
         "calibration": [hunt.SimCheck("power", 0.03, 1, 1, 1.0, 0.8, 1, True).__dict__],
+        **_unverified(),  # weather's declared fill mode (PLAN §20)
+        # the design (c)/(d) simulated: TRAIN's cluster sizes (#2670), 50 one-trade clusters
+        "cluster_sizes": [[1, 50]],
+        "cluster_sizes_digest": hunt.cluster_sizes_digest(((1, 50),)),
     }
-    assert row["subject_kind"] == "hunt_spec" and "lock:hunt:weather" in db.log
+    assert row["subject_kind"] == "hunt_spec" and f"lock:hunt:{_dom()}" in db.log
+
+
+#: _train_heavy's cluster sizes: heavy-tailed, as a real population's (#2670).
+HEAVY = ((1, 12), (2, 7), (3, 4), (4, 1), (8, 1))
+
+
+def _train_heavy() -> tuple[Book, dict[str, str]]:
+    """The TRAIN slice with its 50 decisions regrouped into clusters of HEAVY's sizes."""
+    import dataclasses
+
+    book, out = _train()
+    sizes = [t for t, k in HEAVY for _ in range(k)]
+    labels = [f"h{i}" for i, t in enumerate(sizes) for _ in range(t)]
+    decisions = [dataclasses.replace(d, cluster=c)
+                 for d, c in zip(book.decisions, labels, strict=True)]  # fmt: skip
+    return Book.build(decisions, [s for v in book.snapshots.values() for s in v]), out
+
+
+def test_freeze_simulates_and_records_trains_own_cluster_sizes(monkeypatch) -> None:
+    """#2670: every key freeze calibrates carries the spec's TRAIN distribution, computed
+    from its rule's TRAIN fills (never its declared trades_per_cluster), and the charge
+    row records it."""
+    keys: list[hunt.CalibrationKey] = []
+    ok = [hunt.SimCheck("power", 0.03, 1, 1, 1.0, 0.8, 1, True)]
+    monkeypatch.setattr(hunt, "calibrate", lambda key, **kw: keys.append(key) or ok)
+    db = _Db()
+    spec = _spec(calibration={"price_band": [30, 72], "rho": 0.0, "trades_per_cluster": 7})
+    _freeze(db, spec=spec, train=_train_heavy())
+    assert [k.cluster_sizes for k in keys] == [HEAVY]
+    assert keys[0].design == hunt.DESIGN_TRAIN_SIZES and keys[0].trades_per_cluster == 7
+    detail = json.loads(db.hunt[-1]["reason_detail"])
+    assert detail["cluster_sizes"] == [list(p) for p in HEAVY]
+    assert detail["cluster_sizes_digest"] == hunt.cluster_sizes_digest(HEAVY)
+
+
+def test_train_cluster_sizes_count_settled_trades_per_cluster(monkeypatch) -> None:
+    book, out = _train_heavy()
+    assert hunt.train_cluster_sizes(_spec(), _buy_yes, book, out) == HEAVY
+    eight = [d.tickers[0] for d in book.decisions if d.cluster == "h24"]
+    assert len(eight) == 8
+    part = {k: v for k, v in out.items() if k not in eight[:3]}  # 3 of its fills unsettled
+    assert hunt.train_cluster_sizes(_spec(), _buy_yes, book, part) == (*HEAVY[:4], (5, 1))
+    assert hunt.train_cluster_sizes(_spec(), _buy_yes, book, {}) == ()
+    monkeypatch.setattr(hunt, "_train_fills", lambda *a: [])
+    monkeypatch.setattr(hunt, "cluster_contracts", lambda fills, outcomes: {"c": 4})
+    assert hunt.train_cluster_sizes(_spec(trade_rule={"size": 2}), _buy_yes, book, out) == ((2, 1),)
+    monkeypatch.setattr(hunt, "cluster_contracts", lambda fills, outcomes: {"c": 3})
+    with pytest.raises(SpecRefused, match="whole trades"):
+        hunt.train_cluster_sizes(_spec(trade_rule={"size": 2}), _buy_yes, book, out)
 
 
 def test_the_ith_freeze_commits_alpha_i(calibrated) -> None:
@@ -827,7 +973,7 @@ def test_the_ith_freeze_commits_alpha_i(calibrated) -> None:
         _charge_row(db)
     r = _freeze(db)
     assert (r.slot, r.alpha) == (4, hunt.alpha_i(4))
-    assert db.hunt[-1]["idempotency_key"] == "hunt-charge:weather:wx-2026-10:4"
+    assert db.hunt[-1]["idempotency_key"] == f"hunt-charge:{_dom()}:wx-2026-10:4"
 
 
 def test_a_racing_freeze_that_took_the_slot_moves_this_one_on(calibrated) -> None:
@@ -837,14 +983,14 @@ def test_a_racing_freeze_that_took_the_slot_moves_this_one_on(calibrated) -> Non
     _charge_row(db)
     db.stale_reads = 2  # the window check's read and the first slot read miss the charge
     r = _freeze(db)
-    assert r.slot == 2 and db.hunt[-1]["idempotency_key"] == "hunt-charge:weather:wx-2026-10:2"
+    assert r.slot == 2 and db.hunt[-1]["idempotency_key"] == f"hunt-charge:{_dom()}:wx-2026-10:2"
 
 
 def test_a_taken_slot_key_is_never_reused(calibrated) -> None:
     """The UNIQUE key is the slot: a row already holding slot 1's key (whatever its stage)
     makes the insert a no-op, and this freeze does not claim that slot."""
     db = _Db()
-    db.add(stage="something_else", outcome="ABANDONED", idempotency_key="hunt-charge:weather:wx-2026-10:1",
+    db.add(stage="something_else", outcome="ABANDONED", idempotency_key=f"hunt-charge:{_dom()}:wx-2026-10:1",
            reason_detail=json.dumps({"window": "wx-2026-10"}))  # fmt: skip
     with pytest.raises(SpecRefused, match="contended"):
         _freeze(db)
@@ -971,9 +1117,12 @@ def test_a_fail_is_one_bit_with_one_reason_and_nothing_else(calibrated) -> None:
     assert (row["outcome"], row["reason_code"], row["n_observations"], row["bar"]) == (
         "FAIL", "HUNT_NON_PASS", None, None,
     )  # fmt: skip
-    # the only detail: the charge it binds to (the same whatever happened), ADR-032 §8
+    # the only detail: the charge it binds to (the same whatever happened), ADR-032 §8, and
+    # weather's declared fill mode (a property of the spec, PLAN §20)
     charge = next(x for x in db.hunt if x["stage"] == "validate_charge")
-    assert json.loads(row["reason_detail"]) == {"charge_verdict_id": charge["verdict_id"]}
+    assert json.loads(row["reason_detail"]) == {
+        "charge_verdict_id": charge["verdict_id"], **_unverified(),
+    }  # fmt: skip
     assert hunt.NOT_PASSED == "HUNT_NON_PASS"
 
 
@@ -1066,11 +1215,11 @@ def test_a_changed_spec_cannot_use_another_specs_charge(calibrated) -> None:
 def test_forward_charges_beta_j_in_commit_order(calibrated) -> None:
     db = _Db(window=None)
     r1 = _freeze(db, kind="forward")
-    r2 = _freeze(db, kind="forward", spec=_spec(trade_rule={"size": 1, "variant": 2}))
+    r2 = _freeze(db, kind="forward", spec=_spec(trade_rule=_tr(**{"variant": 2})))
     assert (r1.slot, r1.alpha, r2.slot, r2.alpha) == (1, hunt.alpha_i(1), 2, hunt.alpha_i(2))
     assert [x["idempotency_key"] for x in db.hunt] == [
-        "hunt-fwd:weather:wx-2026:1",
-        "hunt-fwd:weather:wx-2026:2",
+        f"hunt-fwd:{_dom()}:wx-2026:1",
+        f"hunt-fwd:{_dom()}:wx-2026:2",
     ]
     assert all(x["stage"] == "forward_charge" for x in db.hunt)
     # validate slots are a separate family (a window whose holdout no forward span reads)
@@ -1080,7 +1229,7 @@ def test_forward_charges_beta_j_in_commit_order(calibrated) -> None:
         "holdout": {"start": "2026-07-01", "end": "2026-07-31"},
     }
     _window_row(db, "wx-2026-07", "2026-07-01", "2026-07-31")
-    assert _freeze(db, spec=_spec(trade_rule={"size": 1, "variant": 3}), card=july).slot == 1
+    assert _freeze(db, spec=_spec(trade_rule=_tr(**{"variant": 3})), card=july).slot == 1
 
 
 def test_a_forward_look_reads_only_decisions_after_registration(calibrated, monkeypatch) -> None:
@@ -1186,30 +1335,30 @@ def test_a_card_naming_another_season_charges_nothing(calibrated) -> None:
 
 def test_open_season_is_one_at_a_time_and_never_a_window_id() -> None:
     db = _Db(season=None)
-    s = hunt.open_season(db, domain="weather", season="wx-2026", clock_end="2026-12-31",
+    s = hunt.open_season(db, domain=_dom(), season="wx-2026", clock_end="2026-12-31",
                          opened_by="operator", today=TODAY)  # fmt: skip
     assert s == hunt.Season("wx-2026", "2026-12-31")
-    assert db.rows[-1]["idempotency_key"] == "hunt-season:weather:wx-2026"
+    assert db.rows[-1]["idempotency_key"] == f"hunt-season:{_dom()}:wx-2026"
     with pytest.raises(SpecRefused, match="one at a time"):
-        hunt.open_season(db, domain="weather", season="wx-2027", clock_end="2027-12-31",
+        hunt.open_season(db, domain=_dom(), season="wx-2027", clock_end="2027-12-31",
                          opened_by="operator", today=TODAY)  # fmt: skip
     # after the clock passes, the next season may open
     later = date(2027, 1, 2)
-    hunt.open_season(db, domain="weather", season="wx-2027", clock_end="2027-12-31",
+    hunt.open_season(db, domain=_dom(), season="wx-2027", clock_end="2027-12-31",
                      opened_by="operator", today=later)  # fmt: skip
     _charge_row(db, window="wx-2027-03")
     with pytest.raises(SpecRefused, match="never a window"):
-        hunt.open_season(db, domain="weather", season="wx-2027-03", clock_end="2028-12-31",
+        hunt.open_season(db, domain=_dom(), season="wx-2027-03", clock_end="2028-12-31",
                          opened_by="operator", today=date(2028, 1, 1))  # fmt: skip
 
 
 def test_the_tenth_forward_charge_is_the_last(calibrated) -> None:
     db = _Db(window=None)
     for j in range(1, 11):
-        r = _freeze(db, kind="forward", spec=_spec(trade_rule={"size": 1, "variant": j}))
+        r = _freeze(db, kind="forward", spec=_spec(trade_rule=_tr(**{"variant": j})))
         assert (r.slot, r.alpha) == (j, hunt.alpha_i(j))
     with pytest.raises(SpecRefused, match="FORWARD_FAMILY_RETIRED"):
-        _freeze(db, kind="forward", spec=_spec(trade_rule={"size": 1, "variant": 11}))
+        _freeze(db, kind="forward", spec=_spec(trade_rule=_tr(**{"variant": 11})))
     last = db.hunt[-1]
     assert (last["reason_code"], last["stage"]) == (
         "FORWARD_FAMILY_RETIRED",
@@ -1434,13 +1583,13 @@ def test_the_specs_slippage_is_applied_and_floored() -> None:
     (f,) = hunt.run_rule(buy, book, quote_max_age_s=120, census={}, buffer=3)
     assert hunt.trade_pnl_cents(f, "YES") == 2 * 50 - kalshi_fee_cents(50, 2) - 2 * 3
     assert hunt.cluster_costs([f], {"A": "YES"}) == {"c1": 2 * 50 + kalshi_fee_cents(50, 2) + 6}
-    spec3 = _spec(trade_rule={"size": 1, "slippage_c": 3})
+    spec3 = _spec(trade_rule=_tr(**{"slippage_c": 3}))
     assert hunt.spec_buffer(spec3) == 3 and hunt.calibration_key(spec3).buffer == 3
     assert hunt.calibration_key(spec3).payoff_digest != hunt.calibration_key(_spec()).payoff_digest
     assert hunt.breakeven_p(50, 1, 3) > hunt.breakeven_p(50, 1)
     for bad in (0, -1, 1.5, "1"):
         assert any(
-            "slippage_c" in p for p in _problems(_spec(trade_rule={"size": 1, "slippage_c": bad}))
+            "slippage_c" in p for p in _problems(_spec(trade_rule=_tr(**{"slippage_c": bad})))
         )
 
 
@@ -1454,7 +1603,7 @@ def test_the_look_applies_the_specs_slippage(calibrated, monkeypatch) -> None:
 
     monkeypatch.setattr(hunt, "run_rule", spy)
     db = _Db()
-    spec = _spec(trade_rule={"size": 1, "slippage_c": 2})
+    spec = _spec(trade_rule=_tr(**{"slippage_c": 2}))
     r = _freeze(db, spec=spec)
     _validate(db, r, spec=spec)
     assert seen and set(seen) == {2}
@@ -1468,7 +1617,9 @@ def test_a_rule_trading_another_size_is_refused_at_freeze_before_any_charge(cali
     with pytest.raises(SpecRefused, match="trade_rule.size 1"):
         _freeze(db, rule=buy2)
     assert db.hunt == []
-    assert _freeze(db, rule=buy2, spec=_spec(trade_rule={"size": 2})).slot == 1
+    # a size-2 spec is NFL's shape (weather is size 1 only, PLAN §20)
+    nfl = _nfl_db()
+    assert _freeze(nfl, rule=buy2, spec=_nfl_spec(trade_rule={"size": 2})).slot == 1
 
 
 def test_signal_rule_ref_must_name_the_loaded_rule(calibrated) -> None:
@@ -1545,7 +1696,7 @@ def _shift(book: Book, days: int) -> Book:
 
 
 def _win_args(**over: Any) -> dict[str, Any]:
-    args = dict(domain="weather", window="wx-2026-11", start="2026-11-01", end="2026-11-10",
+    args = dict(domain=_dom(), window="wx-2026-11", start="2026-11-01", end="2026-11-10",
                 season="wx-2026", units=55, opened_by="operator", today=TODAY)  # fmt: skip
     args.update(over)
     return args
@@ -1574,7 +1725,7 @@ def test_open_window_records_the_operators_window() -> None:
     assert w == hunt.Window("wx-2026-11", "2026-11-01", "2026-11-10", "wx-2026", 55)
     row = db.rows[-1]
     assert (row["stage"], row["outcome"], row["write_trigger"], row["idempotency_key"]) == (
-        "window_open", "ABANDONED", "operator", "hunt-window:weather:wx-2026-11",
+        "window_open", "ABANDONED", "operator", f"hunt-window:{_dom()}:wx-2026-11",
     )  # fmt: skip
     assert json.loads(row["reason_detail"]) == {
         "window": "wx-2026-11", "holdout": {"start": "2026-11-01", "end": "2026-11-10"},
@@ -1631,15 +1782,15 @@ def test_open_window_refuses_a_range_a_charged_forward_span_reads(calibrated) ->
 
 def test_E15_every_charge_window_season_and_look_takes_the_one_domain_lock(calibrated) -> None:
     db = _Db(season=None, window=None)
-    hunt.open_season(db, domain="weather", season="wx-2026", clock_end="2026-12-31",
+    hunt.open_season(db, domain=_dom(), season="wx-2026", clock_end="2026-12-31",
                      opened_by="operator", today=TODAY)  # fmt: skip
     hunt.open_window(db, **_win_args(window="wx-2026-08", start="2026-08-01", end="2026-08-31"))
     r = _freeze(db, card=FWD_CARD)  # a validate in the August window
     _freeze(db, kind="forward")
     hunt.validate(_spec(), FWD_CARD, _buy_yes, r, holdout=_shift(_book(50, seed=3)[0], 60),
                   read_holdout_outcomes=dict, db=db)  # fmt: skip
-    assert {x for x in db.log if x.startswith("lock:")} == {"lock:hunt:weather"}
-    assert db.log.count("lock:hunt:weather") == 5
+    assert {x for x in db.log if x.startswith("lock:")} == {f"lock:hunt:{_dom()}"}
+    assert db.log.count(f"lock:hunt:{_dom()}") == 5
 
 
 def test_E15_a_forward_charge_cannot_interleave_with_a_window_being_opened(
@@ -1659,7 +1810,7 @@ def test_E15_a_forward_charge_cannot_interleave_with_a_window_being_opened(
         return real(cur, **f)
 
     monkeypatch.setattr(hunt, "_insert", racing)
-    with pytest.raises(_WouldBlock, match="hunt:weather"):
+    with pytest.raises(_WouldBlock, match=f"hunt:{_dom()}"):
         hunt.open_window(db, **_win_args())
     assert db.hunt == [] and not [r for r in db.rows if r["stage"] == "window_open"]
 
@@ -1695,7 +1846,7 @@ def test_E4b_a_second_charge_in_a_window_cannot_carry_another_range(calibrated) 
     _freeze(db)
     card_b = {**CARD, "holdout": {"start": "2026-10-10", "end": "2026-10-15"}}
     with pytest.raises(SpecRefused, match="is not window wx-2026-10's record"):
-        _freeze(db, spec=_spec(trade_rule={"size": 1, "v": 2}), card=card_b)
+        _freeze(db, spec=_spec(trade_rule=_tr(**{"v": 2})), card=card_b)
     assert len(_charges(db)) == 1
 
 
@@ -1799,7 +1950,7 @@ def test_E6d_a_target_the_margin_cannot_carry_is_refused() -> None:
     assert _problems(_spec(calibration={"price_band": [40, 93], **at})) == []
     assert _problems(_spec(calibration={"price_band": [40, 94], **at}))
     assert _problems(_spec(calibration={"price_band": [40, 93], **at},
-                           trade_rule={"size": 1, "slippage_c": 2}))  # fmt: skip
+                           trade_rule=_tr(**{"slippage_c": 2})))  # fmt: skip
     # the exact test is the near-riskless rule's test: no margin refusal
     exact = _spec(bar={"name": "x", "test": hunt.EXACT_TEST, "lb_gt_c": 0.0},
                   calibration={"price_band": [96, 99], **at})  # fmt: skip
@@ -1981,18 +2132,19 @@ def test_E7a_a_short_or_forged_cache_entry_is_recomputed(tmp_path, monkeypatch) 
     a = hunt.alpha_i(1)
     ran: list[str] = []
 
-    def size(*, alpha, reps=None, smoke=False, price=50, **kw):
+    def size(*, method, alpha, reps=None, smoke=False, price=50, **kw):
         ran.append("size")
         full = hunt.size_reps(alpha) if reps is None else reps
         return hunt.SimCheck("size_smoke" if smoke else "size", alpha, hunt.live_b(alpha),
-                             full, 0.0, hunt.size_limit(alpha), 1, True, price)  # fmt: skip
+                             full, 0.0, hunt.size_limit(alpha), 1, True, price, method)  # fmt: skip
 
     def power(*, alpha, reps=hunt.POWER_REPS, price=50, **kw):
         ran.append("power")
         return hunt.SimCheck("power", alpha, hunt.live_b(alpha), reps, 1.0, hunt.POWER_FLOOR, 1,
                              True, price)  # fmt: skip
 
-    monkeypatch.setattr(hunt, "size_check", size)
+    assert key.size_method == hunt.SIZE_METHOD_MULTINOMIAL
+    monkeypatch.setattr(hunt, "size_certificate", size)
     monkeypatch.setattr(hunt, "power_check", power)
     first = hunt.calibrate(key, alpha=a, target_c=5.0, cache=cache)
     n_checks = len(ran)
@@ -2011,7 +2163,10 @@ def test_E7a_a_short_or_forged_cache_entry_is_recomputed(tmp_path, monkeypatch) 
     cache.path.write_text(json.dumps(data))
     again = hunt.calibrate(key, alpha=a, target_c=5.0, cache=cache)
     assert ran == [] and [c.ok for c in again].count(False) == 1  # ok recomputed from the rate
-    for field_, bad in (("alpha", 0.5), ("b", 1), ("limit", 1.0), ("kind", "power"), ("price", 1)):
+    forged = (("alpha", 0.5), ("b", 1), ("limit", 1.0), ("kind", "power"), ("price", 1),
+              ("method", hunt.SIZE_METHOD_INDEX), ("near_ties", -1), ("near_ties", 0.0),
+              ("near_ties", 10**9))  # fmt: skip
+    for field_, bad in forged:
         data = json.loads(cache.path.read_text())
         data[tag] = {**data[tag], field_: bad}
         cache.path.write_text(json.dumps(data))
@@ -2033,6 +2188,20 @@ def test_the_charge_row_carries_its_admitting_checks(calibrated) -> None:
     _freeze(db)
     detail = json.loads(_charges(db)[0]["reason_detail"])
     assert detail["calibration"] == [hunt.SimCheck("power", 0.03, 1, 1, 1.0, 0.8, 1, True).__dict__]
+
+
+def test_the_charge_row_carries_the_size_method_and_near_ties(monkeypatch) -> None:
+    """PLAN §20 (tau 2026-10-22): the charge row's calibration block names each check's
+    method and its near-tie count (0 and index for the power check)."""
+    checks = [hunt.SimCheck("size", 0.03, 1, 1, 0.0, 1.0, 1, True, 50, "full_b_multinomial", 2),
+              hunt.SimCheck("power", 0.03, 1, 1, 1.0, 0.8, 1, True)]  # fmt: skip
+    monkeypatch.setattr(hunt, "calibrate", lambda *a, **k: checks)
+    db = _Db()
+    _freeze(db)
+    block = json.loads(_charges(db)[0]["reason_detail"])["calibration"]
+    assert [(c["method"], c["near_ties"]) for c in block] == [
+        ("full_b_multinomial", 2), ("full_b_index", 0),
+    ]  # fmt: skip
 
 
 # A8: one transaction per look; a lost insert returns no verdict
@@ -2077,7 +2246,7 @@ def test_the_look_is_lock_reread_read_insert_in_one_transaction(calibrated) -> N
     r = _freeze(db)
     _validate(db, r)
     tail = db.log[db.log.index("write:validate_charge:INSUFFICIENT") + 1 :]
-    assert tail == ["lock:hunt:weather", "read", "write:validate:FAIL"]
+    assert tail == [f"lock:hunt:{_dom()}", "read", "write:validate:FAIL"]
 
 
 # A12: the holdout is built inside the look; receipt_for resumes a charged, unread look
@@ -2118,7 +2287,7 @@ def test_receipt_for_resumes_a_charged_unread_look(calibrated) -> None:
 def test_E1_collisions_retry_until_a_slot_is_free(calibrated) -> None:
     db = _Db()
     db.add(stage="validate_charge", outcome="INSUFFICIENT", reason_code="BUDGET_CHARGED_PRE_READ",
-           subject_fingerprint="other", idempotency_key="hunt-charge:weather:wx-2026-10:1",
+           subject_fingerprint="other", idempotency_key=f"hunt-charge:{_dom()}:wx-2026-10:1",
            reason_detail=json.dumps({"window": "wx-2026-10"}),
            bar=json.dumps({"window": {"start": "2026-10-10", "end": "2026-10-20"}}))  # fmt: skip
     db.stale_reads = 6  # three attempts' reads miss the committed slot-1 row
@@ -2131,15 +2300,15 @@ def test_E1_collisions_retry_until_a_slot_is_free(calibrated) -> None:
 def test_the_size_certificate_runs_at_band_low_mid_and_high(monkeypatch) -> None:
     seen: list[tuple[str, float, int]] = []
 
-    def size(*, alpha, price, smoke=False, **kw):
+    def size(*, method, alpha, price, smoke=False, **kw):
         seen.append(("smoke" if smoke else "size", alpha, price))
-        return hunt.SimCheck("size", alpha, 1, 1, 0.0, 1.0, 1, True)
+        return hunt.SimCheck("size", alpha, 1, 1, 0.0, 1.0, 1, True, None, method)
 
     def power(*, alpha, price, **kw):
         seen.append(("power", alpha, price))
         return hunt.SimCheck("power", alpha, 1, 1, 1.0, 0.8, 1, True)
 
-    monkeypatch.setattr(hunt, "size_check", size)
+    monkeypatch.setattr(hunt, "size_certificate", size)
     monkeypatch.setattr(hunt, "power_check", power)
     a = hunt.alpha_i(1)
     key = hunt.calibration_key(_spec(calibration={"price_band": [40, 60], "rho": 0.0,
@@ -2226,7 +2395,8 @@ def test_valid_calibration_inputs_are_admitted() -> None:
     for cal in ({"price_band": [1, 93], "rho": 0.0, "trades_per_cluster": 1},
                 {"price_band": [30, 30], "rho": 1.0, "trades_per_cluster": 3}):  # fmt: skip
         assert _problems(_spec(calibration=cal)) == [], cal
-    assert _problems(_spec(decision_time={"quote_max_age_s": 30.5})) == []
+    dt = {"anchor": "quote_observed_at", "offset_s": 0, "quote_max_age_s": 30}
+    assert _problems(_spec(decision_time=dt)) == []
 
 
 def test_preflight_runs_freezes_train_checks(calibrated) -> None:
@@ -2242,7 +2412,30 @@ def test_preflight_runs_freezes_train_checks(calibrated) -> None:
     assert coin.refused and "TRAIN estimate" in coin.refused
     ok = hunt.preflight(_spec(), CARD, _buy_yes, train=tr, train_outcomes=yes, cache=None,
                         rule_ref=RULE_REF)  # fmt: skip
-    assert ok.refused is None
+    assert ok.refused is None and ok.cluster_sizes == ((1, 50),)
+
+
+def test_preflight_simulates_trains_own_cluster_sizes(monkeypatch) -> None:
+    keys: list[hunt.CalibrationKey] = []
+    ok = [hunt.SimCheck("power", 0.03, 1, 1, 1.0, 0.8, 1, True)]
+    monkeypatch.setattr(hunt, "calibrate", lambda key, **kw: keys.append(key) or ok)
+    tr, yes = _train_heavy()
+    pre = hunt.preflight(_spec(), CARD, _buy_yes, train=tr, train_outcomes=yes, cache=None,
+                         rule_ref=RULE_REF)  # fmt: skip
+    assert pre.refused is None and pre.cluster_sizes == HEAVY
+    assert [k.cluster_sizes for k in keys] == [HEAVY]
+    keys.clear()
+    none = hunt.preflight(_spec(), CARD, _buy_yes, train=tr, train_outcomes={}, cache=None,
+                          rule_ref=RULE_REF)  # fmt: skip
+    assert keys == [] and none.calibration == [] and none.cluster_sizes == ()
+    assert none.refused and "no TRAIN cluster sizes" in none.refused
+
+
+def test_size_n_never_runs_the_fixed_design() -> None:
+    with pytest.raises(TypeError):
+        hunt._size_n(_spec(), alpha=0.05, cache=None)  # type: ignore[call-arg]
+    with pytest.raises(ValueError, match="not a cluster-size distribution"):
+        hunt._size_n(_spec(), alpha=0.05, cache=None, cluster_sizes=())
 
 
 def test_the_graveyard_row_carries_every_tried_n(monkeypatch) -> None:
@@ -2315,7 +2508,7 @@ def test_the_tenth_charge_of_a_window_is_resumable_not_retired(calibrated) -> No
     with pytest.raises(hunt.AlreadyCharged):
         _freeze(db)
     with pytest.raises(SpecRefused, match="retired"):  # any other spec: retired
-        _freeze(db, spec=_spec(trade_rule={"size": 1, "v": 2}))
+        _freeze(db, spec=_spec(trade_rule=_tr(**{"v": 2})))
     # 10 < n clusters: a shortfall, so no bootstrap at alpha_10's B of ~33M resamples
     _validate(db, hunt.receipt_for(db, _spec(), CARD, _buy_yes, "validate"),
               holdout=_book(10, seed=3))  # fmt: skip
@@ -2491,7 +2684,7 @@ def test_F4_a_family_retired_under_the_lock_is_a_refusal_with_its_row(calibrated
     db = _Db(window=None)
     for j in range(1, 11):
         db.add(stage="forward_charge", outcome="INSUFFICIENT", reason_code="BUDGET_CHARGED_PRE_READ",
-               subject_fingerprint=f"fp{j}", idempotency_key=f"hunt-fwd:weather:wx-2026:{j}",
+               subject_fingerprint=f"fp{j}", idempotency_key=f"hunt-fwd:{_dom()}:wx-2026:{j}",
                reason_detail=json.dumps({"season": "wx-2026", "j": j}),
                bar=json.dumps({"season": "wx-2026",
                                "span": {"start": "2026-10-19", "end": "2026-12-31"}}))  # fmt: skip
@@ -2646,7 +2839,7 @@ def test_F9_M4_a_freeze_claims_within_eleven_attempts(calibrated, stale, slot) -
     control in the sweep.)"""
     db = _Db()
     db.add(stage="validate_charge", outcome="INSUFFICIENT", reason_code="BUDGET_CHARGED_PRE_READ",
-           subject_fingerprint="other", idempotency_key="hunt-charge:weather:wx-2026-10:1",
+           subject_fingerprint="other", idempotency_key=f"hunt-charge:{_dom()}:wx-2026-10:1",
            reason_detail=json.dumps({"window": "wx-2026-10"}),
            bar=json.dumps({"window": {"start": "2026-10-10", "end": "2026-10-20"}}))  # fmt: skip
     db.stale_reads = stale

@@ -15,5 +15,8 @@ The block above is PLAN §3 verbatim. Return exactly ONE fenced ```json block ho
   "SETTLEMENT_SOURCE_MISMATCH", "OTHER"
 - `citation`: the P### / T### id, venue rule or record your reason rests on
 - `confirming_query`: ONE SELECT over the TRAIN sandbox tables that would confirm the kill,
-  or null (an objection with null is recorded and ignored)
+  or null (an objection with null is recorded and ignored). The context's `sandbox_schema`
+  lists every table and column (SQLite types); name no other column. The context's
+  `cited_facts` holds only the card rows (P### / T### / A###) the specs cite, not the
+  full cards.
 - `confidence`: a number in [0, 1]

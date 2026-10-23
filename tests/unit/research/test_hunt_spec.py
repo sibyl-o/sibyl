@@ -8,12 +8,16 @@ hunt_packets.
 
 from __future__ import annotations
 
+import ast
 import copy
 import hashlib
 import importlib.util
 import inspect
 import json
 import os
+import re
+import subprocess
+import sys
 from collections.abc import Mapping
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -21,9 +25,12 @@ from typing import Any
 
 import pytest
 
+from sibyl.research import hunt, hunt_rules
 from sibyl.research import hunt_spec as hs
 
 REPO = Path(__file__).resolve().parents[3]
+#: A catalog rule_ref (V7 refuses one outside the hunt_rules catalog).
+RULE_REF = "sibyl.research.hunt_rules:band_ttc_side"
 
 
 # ── fakes for the Protocols ───────────────────────────────────────────────────
@@ -99,9 +106,17 @@ def _spec(**over: Any) -> dict[str, Any]:
         "venue_series": ["KXHIGHCHI"],
         "venue_terms_checked": ["T001"],
         "population": {"view": "wx_train", "filter": "quote_age_s <= 120"},
-        "decision_time": {"anchor": "metar_report_ts", "quote_max_age_s": 120},
-        "signal": {"kind": "rule_ref", "rule_ref": "m:f", "logic": "running max >= floor + 2"},
-        "trade_rule": {"size": 1, "fee": "kalshi_fee_cents(ask,size)", "slippage_c": 1},
+        # weather's canonical decision_time and fill (PLAN §20; hunt.decision_time_problems)
+        "decision_time": {"anchor": "quote_observed_at", "offset_s": 0, "quote_max_age_s": 120},
+        "signal": {"kind": "rule_ref", "rule_ref": RULE_REF, "logic": "running max >= floor + 2"},
+        "trade_rule": {
+            "size": 1,
+            "fee": "kalshi_fee_cents(ask,size)",
+            "slippage_c": 1,
+            "fill_mode": "size_unverified",
+            "legs": [{"side": "rule", "price": "ask"}],
+            "exit": "settlement",
+        },
         "unit": {"stat": "ratio_per_contract", "cluster": "series×target_date"},
         "bar": {"name": "venue-net-v1", "test": "bootstrap_t", "lb_gt_c": 0.0},
         "target_effect_c": 2.0,
@@ -138,6 +153,29 @@ def _codes(problems: list[str]) -> set[str]:
 
 def _problems(spec: Mapping[str, Any], packets: Any = PK, graveyard: Any = GY) -> list[str]:
     return hs.spec_problems(spec, packets, graveyard)
+
+
+#: The trade terms V7 requires in every domain (PLAN §20 #8): an override carries them.
+TERMS = {"legs": [{"side": "rule", "price": "ask"}], "exit": "settlement"}
+#: Weather's declared fill (PLAN §20) and the trade terms: a weather trade_rule override
+#: carries them.
+WX_TR = {"fill_mode": "size_unverified", **TERMS}
+#: NFL's canonical decision_time (PLAN §20): sized, next-snapshot, no fill_mode. The V5/e2
+#: checks at a size other than 1 run on NFL, since weather is size 1 only.
+NFL_DT = {"anchor": "kickoff", "offset_s": -7200, "quote_max_age_s": 120}
+NFL_PK = _Packets(facts={"P001": "nfl", "P002": "nfl", "T001": "nfl"},
+                  terms_unverified={"nfl": False})  # fmt: skip
+
+
+def _nfl_spec(**over: Any) -> dict[str, Any]:
+    """The baseline in NFL's canonical shape (its trade_rule without a fill_mode)."""
+    return _spec(**{"domain": "nfl", "decision_time": dict(NFL_DT),
+                    "trade_rule": {"size": 1, "fee": "kalshi_fee_cents(ask,size)",
+                                   "slippage_c": 1, **TERMS}, **over})  # fmt: skip
+
+
+def _nfl_problems(spec: Mapping[str, Any]) -> list[str]:
+    return _problems(spec, packets=NFL_PK)
 
 
 def test_baseline_spec_has_no_problems() -> None:
@@ -310,7 +348,7 @@ def test_v1_numbers_absent_is_accepted() -> None:
 def test_v1_structured_numbers_are_exempt() -> None:
     # trade_rule.size, target_effect_c, dates, quote_max_age_s and signal.logic are not
     # scanned: they are structured fields (or in the fingerprint), never prose claims.
-    assert _problems(_spec(target_effect_c=4.0, trade_rule={"size": 3})) == []
+    assert _nfl_problems(_nfl_spec(target_effect_c=4.0, trade_rule={"size": 3, **TERMS})) == []
 
 
 # ── V2: graveyard fingerprint refuses; a mechanism match only warns ──────────
@@ -366,7 +404,7 @@ def test_v2_fingerprint_ignores_prose_and_changes_with_trade_fields() -> None:
 
 def test_v2_fingerprint_drops_rule_digest_and_ignores_key_order() -> None:
     base = hs.spec_fingerprint(_spec())
-    sig = {"kind": "rule_ref", "rule_ref": "m:f", "logic": "running max >= floor + 2"}
+    sig = {"kind": "rule_ref", "rule_ref": RULE_REF, "logic": "running max >= floor + 2"}
     assert hs.spec_fingerprint(_spec(signal={**sig, "rule_digest": "ab" * 32})) == base
     reordered = dict(reversed(list(_spec().items())))
     assert hs.spec_fingerprint(reordered) == base
@@ -500,7 +538,12 @@ def test_v5_missing_target_is_refused() -> None:
 def _band(hi: int, lo: int = 40, size: int = 1) -> dict[str, Any]:
     return {
         "calibration": {"price_band": [lo, hi], "rho": 0.0, "trades_per_cluster": 1},
-        "trade_rule": {"size": size, "fee": "kalshi_fee_cents(ask,size)", "slippage_c": 1},
+        "trade_rule": {
+            "size": size,
+            "fee": "kalshi_fee_cents(ask,size)",
+            "slippage_c": 1,
+            **(WX_TR if size == 1 else TERMS),
+        },
     }
 
 
@@ -520,9 +563,9 @@ def test_v5_feasibility_fee_is_per_contract_at_the_declared_size() -> None:
     # hi=50, size 1: fee = ceil(7*50*50/10000) = ceil(1.75) = 2 -> cap 47.
     # hi=96, size 10: fee = ceil(7*10*96*4/10000) = ceil(2.688) = 3 -> 0.3/contract,
     # cap = 100 - 96 - 0.3 - 1 = 2.7; at size 1 the fee is 1 and cap is 2.
-    assert _problems(_spec(target_effect_c=2.7, **_band(96, size=10))) == []
+    assert _nfl_problems(_nfl_spec(target_effect_c=2.7, **_band(96, size=10))) == []
     assert "TARGET_INFEASIBLE" in _codes(
-        _problems(_spec(target_effect_c=2.71, **_band(96, size=10)))
+        _nfl_problems(_nfl_spec(target_effect_c=2.71, **_band(96, size=10)))
     )
     assert _problems(_spec(target_effect_c=2.0, **_band(96, size=1))) == []
     assert "TARGET_INFEASIBLE" in _codes(
@@ -647,7 +690,10 @@ def test_v6_bad_column_types_are_refused(over: dict[str, Any]) -> None:
     assert "DETECTABLE_EFFECT" in _codes(_problems(_spec(detectable_effect=[_row(**over)])))
 
 
-@pytest.mark.parametrize("over", [{"sd_c": 1e-9}, {"alpha": 0.999}, {"alpha": 1e-6}, {"sd_c": 3}])
+@pytest.mark.parametrize(
+    "over",
+    [{"sd_c": 1e-9}, {"alpha": hunt.alpha_i(1)}, {"alpha": hs.SLOT_ALPHAS[-1]}, {"sd_c": 3}],
+)
 def test_v6_column_values_inside_bounds_are_accepted(over: dict[str, Any]) -> None:
     assert _problems(_spec(detectable_effect=[_row(**over)])) == []
 
@@ -661,7 +707,12 @@ def test_v7_every_closed_domain_is_known(domain: str) -> None:
         facts={"P001": domain, "P002": domain, "T001": domain},
         terms_unverified={domain: False},
     )
-    assert _problems(_spec(domain=domain), packets=packets) == []
+    if domain == "weather":
+        assert _problems(_spec(), packets=packets) == []
+    elif domain == "nfl":
+        assert _problems(_nfl_spec(), packets=packets) == []
+    else:  # a closed-set domain with no canonical decision_time shape (PLAN §20)
+        assert _codes(_problems(_spec(domain=domain), packets=packets)) == {"DECISION_TIME"}
 
 
 @pytest.mark.parametrize("domain", ["nfl_props", "meta", "", None, "Weather"])
@@ -735,6 +786,97 @@ def test_v7_venue_terms_cite_from_another_domain_is_refused() -> None:
     assert "VENUE_TERMS_UNVERIFIED" in _codes(problems)
 
 
+@pytest.mark.parametrize(
+    "ref",
+    [
+        "sibyl.research.hunt_rules:no_such_rule",
+        "sibyl.research.hunt_rules:",
+        "sibyl.research.hunt_rules:Band_ttc_side",
+        "m:f",
+        "sibyl_hunt.rules.weather:certain_cell",
+        "band_ttc_side",
+        None,
+        3,
+    ],
+)
+def test_v7_rule_ref_outside_the_catalog_is_refused(ref: Any) -> None:
+    sig = {"kind": "rule_ref", "rule_ref": ref, "logic": "x"}
+    problems = _problems(_spec(signal=sig))
+    assert [hs.problem_code(p) for p in problems] == ["RULE_REF"], problems
+
+
+@pytest.mark.parametrize("entry", hunt_rules.catalog(), ids=lambda e: e["name"])
+def test_v7_every_catalog_rule_ref_is_accepted(entry: dict[str, Any]) -> None:
+    """V7 checks the name only; params (absent here) bind in the cycle's train_check."""
+    sig = {"kind": "rule_ref", "rule_ref": entry["rule_ref"], "logic": "x"}
+    assert _problems(_spec(signal=sig)) == []
+
+
+@pytest.mark.parametrize(
+    ("signal", "step"),
+    [
+        ({"kind": "rule_ref", "logic": "x"}, "presence"),  # missing
+        ({"kind": "rule_ref", "rule_ref": None, "logic": "x"}, "presence"),  # wrong type
+        ({"kind": "rule_ref", "rule_ref": 3, "logic": "x"}, "presence"),  # wrong type
+        ({"kind": "rule_ref", "rule_ref": "  ", "logic": "x"}, "presence"),  # blank
+        ({"kind": "rule_ref", "rule_ref": "sibyl.research.hunt_rules:no_such_rule"}, "catalog"),
+        ({"kind": "rule_ref", "rule_ref": "m:f", "logic": "x"}, "catalog"),
+    ],
+)
+def test_v7_rule_ref_is_one_check_in_two_steps_with_one_problem(
+    signal: dict[str, Any], step: str
+) -> None:
+    """tau 00:08: the presence step (freeze parity, audit #12) runs first; only a well-typed
+    rule_ref reaches the catalog step, so every bad rule_ref is exactly ONE RULE_REF."""
+    problems = _problems(_spec(signal=signal))
+    assert [hs.problem_code(p) for p in problems] == ["RULE_REF"], problems
+    presence = "is not a non-empty string" in problems[0]
+    assert presence is (step == "presence"), problems
+    assert hs._rule_ref_problems(signal) == ([] if step == "presence" else problems)
+
+
+def test_v7_a_catalog_rule_ref_has_zero_rule_ref_problems_and_absent_still_refuses_rule_for() -> (
+    None
+):
+    sig = {"kind": "rule_ref", "rule_ref": "sibyl.research.hunt_rules:band_ttc_side", "logic": "x"}
+    assert (
+        hs._rule_ref_problems(sig) == [] and hs._freeze_parity_v7_problems(_spec(signal=sig)) == []
+    )
+    with pytest.raises(hunt.SpecRefused, match="^RULE_REF:"):
+        hunt_rules.rule_for(_spec(signal={"kind": "rule_ref", "logic": "x"}))
+
+
+def _imported_modules(module: Any) -> set[str]:
+    """Every module ``module``'s source imports, anywhere in the file (function-local and
+    TYPE_CHECKING imports included), parsed from its AST: ``from a import b`` yields both
+    ``a`` and ``a.b``; a relative import resolves against the module's package."""
+    path = Path(module.__file__)
+    package = module.__name__.rpartition(".")[0]
+    found: set[str] = set()
+    for node in ast.walk(ast.parse(path.read_text(), filename=str(path))):
+        if isinstance(node, ast.Import):
+            found |= {a.name for a in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            if node.level:
+                parent = package.rsplit(".", node.level - 1)[0]
+                base = f"{parent}.{base}" if base else parent
+            found.add(base)
+            found |= {f"{base}.{a.name}" for a in node.names}
+    return found
+
+
+def test_import_graph_hunt_spec_to_hunt_rules_has_no_cycle() -> None:
+    """V7 imports hunt_rules; hunt_rules must not import hunt_spec, and hunt (which both
+    import) must import neither."""
+    ours = _imported_modules(hs)
+    assert "sibyl.research.hunt_rules" in ours  # the parser sees the edge V7 adds
+    assert "sibyl.research.hunt_spec" not in _imported_modules(hunt_rules)
+    theirs = _imported_modules(hunt)
+    assert "sibyl.research.hunt" in _imported_modules(hunt_rules)  # control: parsed
+    assert not {"sibyl.research.hunt_rules", "sibyl.research.hunt_spec"} & theirs
+
+
 def test_v7_unverified_terms_card_refuses_even_when_checked() -> None:
     packets = _Packets(terms_unverified={"weather": True})
     assert "VENUE_TERMS_UNVERIFIED" in _codes(_problems(_spec(), packets=packets))
@@ -749,7 +891,7 @@ def test_v7_nfl_terms_unverified_refuses_an_nfl_spec() -> None:
     packets = _Packets(
         facts={"P001": "nfl", "P002": "nfl", "T001": "nfl"}, terms_unverified={"nfl": True}
     )
-    problems = _problems(_spec(domain="nfl"), packets=packets)
+    problems = _problems(_nfl_spec(), packets=packets)
     assert _codes(problems) == {"VENUE_TERMS_UNVERIFIED"}
 
 
@@ -999,10 +1141,21 @@ HARNESS_TO_CODE = [
     ("inspired_by_data_seen entry", "SEEN_NOT_A_RANGE"),
     ("bar.lb_gt_c", "BAR_LB"),
     ("calibration.price_band", "CALIBRATION"),
+    # hunt.decision_time_problems, which spec_validate's V7 calls (PLAN §20): its key set,
+    # anchor, offset, freshness cap, domain shape, fill_mode and weather's size 1
+    ("decision_time", "DECISION_TIME"),
+    ("fill_mode", "DECISION_TIME"),
+    # audit #12: freeze checks the validator lacked (ported into V5/V7). freeze's own
+    # quote_max_age_s and non-mapping decision_time messages map to DECISION_TIME above.
+    ("signal.rule_ref is required", "RULE_REF"),
+    ("calibration.rho", "CALIBRATION"),
+    ("calibration.trades_per_cluster", "CALIBRATION"),
+    ("maximum net margin", "TARGET_INFEASIBLE"),
 ]
 #: Harness problems that need the rule function itself (its digest, or the --rule the CLI
-#: loaded); the generator stage has no rule, so the pin skips exactly these two.
-RULE_DEPENDENT = ("signal.rule_digest is not", "signal.rule_ref ")
+#: loaded); the generator stage has no rule, so the pin skips exactly these two. A MISSING
+#: ``signal.rule_ref`` needs no rule and is pinned (V7 ``RULE_REF``, audit #12).
+RULE_DEPENDENT = ("signal.rule_digest is not", "is not the rule loaded")
 
 
 # PLAN §4's filled example (PLAN.md lines 145-194), with ONE correction: its
@@ -1154,6 +1307,26 @@ def _corpus() -> list[dict[str, Any]]:
         _spec(detectable_effect=[_row(n_clusters=49)]),
         # size is refused with NO price band too (the harness checks it unconditionally).
         _spec(trade_rule={"size": 0, "slippage_c": 1}, calibration={"rho": 0.0}),
+        # PLAN §20: every non-canonical decision_time / fill shape must map to DECISION_TIME
+        _spec(decision_time={"anchor": "metar_report_ts", "quote_max_age_s": 120}),
+        _spec(
+            decision_time={"anchor": "quote_observed_at", "offset_s": 0, "quote_max_age_s": 121}
+        ),  # fmt: skip
+        _spec(
+            decision_time={
+                "anchor": "quote_observed_at",
+                "offset_s": 1,
+                "quote_max_age_s": 120,
+                "fill_at": "ask",
+            }
+        ),  # fmt: skip
+        _spec(trade_rule={**WX_TR, "size": 2, "slippage_c": 1}),
+        _spec(trade_rule={"size": 1, "slippage_c": 1}),
+        _nfl_spec(decision_time={**NFL_DT, "offset_s": -7199}),
+        _nfl_spec(trade_rule={**WX_TR, "size": 1, "slippage_c": 1}),
+        _spec(domain="crypto"),
+        # audit #12: specs freeze refused and spec_validate passed (ported into V5/V7).
+        *(_spec(**over) for _, over, _ in FREEZE_PARITY_CASES),
     ]
     return [copy.deepcopy(c) for c in corpus]
 
@@ -1198,6 +1371,212 @@ def test_e2_pin_harness_problems_are_a_subset_of_ours() -> None:
             assert set(codes) & ours, (message, sorted(ours), spec)
 
 
+@pytest.mark.parametrize(
+    "spec",
+    [
+        _spec(decision_time={"anchor": "metar_report_ts", "quote_max_age_s": 120}),
+        _spec(decision_time={"anchor": "quote_observed_at", "offset_s": 0,
+                             "quote_max_age_s": 121}),
+        _spec(trade_rule={**WX_TR, "size": 2, "slippage_c": 1}),
+        _spec(trade_rule={"size": 1, "slippage_c": 1}),
+        _nfl_spec(decision_time={**NFL_DT, "offset_s": -7199}),
+        _spec(domain="crypto"),
+    ],
+    ids=["metar-anchor", "age-121", "wx-size-2", "wx-no-fill-mode", "nfl-offset", "crypto"],
+)  # fmt: skip
+def test_e2_pin_a_bad_decision_time_is_refused_by_both_under_decision_time(spec) -> None:
+    hunt = _harness()
+    harness = hunt.decision_time_problems(spec)
+    assert harness, spec
+    ours = [p for p in _problems(spec) if p.startswith("DECISION_TIME:")]
+    assert ours == [f"DECISION_TIME:{p}" for p in harness]
+
+
+# ── audit #12: spec_validate never passes what freeze_problems refuses ─────────
+
+_BAND = [40, 60]
+#: Weather's canonical decision_time (the baseline's); a case perturbs one key of it.
+WX_DT = {"anchor": "quote_observed_at", "offset_s": 0, "quote_max_age_s": 120}
+# hi=94, size=3, slippage 2: the exact cap 100 - 94 - 1/3 - 2 = 10/3 rounds to
+# 3.3333333333333335, freeze's float margin to 3.333333333333333, so a target AT the exact
+# cap is refused by freeze (UNDECIDABLE_AT_FREEZE) and passed by an exact-only V5. NFL's
+# canonical shape, since weather is size 1 only (#2663).
+_FLOAT_MARGIN = {
+    "domain": "nfl",
+    "decision_time": dict(NFL_DT),
+    "calibration": {"price_band": [40, 94]},
+    "trade_rule": {"size": 3, "slippage_c": 2, **TERMS},
+    "target_effect_c": 3.3333333333333335,
+}
+#: (label, spec override, the hunt_spec code that must refuse it). Each is refused by the
+#: harness's freeze_problems; on ed934d445 spec_validate passed it (or refused it only for
+#: an unrelated reason: a quoted number is an UNCITED_NUMBER, not a bad simulation input).
+FREEZE_PARITY_CASES: list[tuple[str, dict[str, Any], str]] = [
+    ("rule_ref absent", {"signal": {"kind": "rule_ref", "logic": "x"}}, "RULE_REF"),
+    ("rule_ref None", {"signal": {"kind": "rule_ref", "rule_ref": None}}, "RULE_REF"),
+    ("signal empty", {"signal": {}}, "RULE_REF"),
+    ("rule_ref not a string", {"signal": {"kind": "rule_ref", "rule_ref": 5}}, "RULE_REF"),
+    ("rho -0.01", {"calibration": {"price_band": _BAND, "rho": -0.01}}, "CALIBRATION"),
+    ("rho 1.01", {"calibration": {"price_band": _BAND, "rho": 1.01}}, "CALIBRATION"),
+    ("rho 1.7", {"calibration": {"price_band": _BAND, "rho": 1.7}}, "CALIBRATION"),
+    ("rho 'high'", {"calibration": {"price_band": _BAND, "rho": "high"}}, "CALIBRATION"),
+    ("rho '0.5'", {"calibration": {"price_band": _BAND, "rho": "0.5"}}, "CALIBRATION"),
+    ("rho nan", {"calibration": {"price_band": _BAND, "rho": float("nan")}}, "CALIBRATION"),
+    ("rho True", {"calibration": {"price_band": _BAND, "rho": True}}, "CALIBRATION"),
+    ("rho None", {"calibration": {"price_band": _BAND, "rho": None}}, "CALIBRATION"),
+    ("tpc 0", {"calibration": {"price_band": _BAND, "trades_per_cluster": 0}}, "CALIBRATION"),
+    ("tpc 1.0", {"calibration": {"price_band": _BAND, "trades_per_cluster": 1.0}}, "CALIBRATION"),
+    ("tpc True", {"calibration": {"price_band": _BAND, "trades_per_cluster": True}}, "CALIBRATION"),
+    # quote_max_age_s and a non-mapping decision_time are hunt.decision_time_problems'
+    # (V7 DECISION_TIME, #2663); kept here so freeze parity still pins them.
+    ("age 0", {"decision_time": {**WX_DT, "quote_max_age_s": 0}}, "DECISION_TIME"),
+    ("age -5", {"decision_time": {**WX_DT, "quote_max_age_s": -5}}, "DECISION_TIME"),
+    ("age inf", {"decision_time": {**WX_DT, "quote_max_age_s": float("inf")}},
+     "DECISION_TIME"),
+    ("age None", {"decision_time": {**WX_DT, "quote_max_age_s": None}}, "DECISION_TIME"),
+    ("age '120'", {"decision_time": {**WX_DT, "quote_max_age_s": "120"}}, "DECISION_TIME"),
+    ("age absent", {"decision_time": {"anchor": "quote_observed_at", "offset_s": 0}},
+     "DECISION_TIME"),
+    ("decision_time str", {"decision_time": "T-2h"}, "DECISION_TIME"),
+    ("decision_time list", {"decision_time": ["a"]}, "DECISION_TIME"),
+    ("float margin", _FLOAT_MARGIN, "TARGET_INFEASIBLE"),
+]  # fmt: skip
+
+
+def _freeze(spec: Mapping[str, Any]) -> list[str]:
+    """The harness's own freeze_problems on ``spec``, loaded with the rule the spec names
+    (so only the rule-independent checks can refuse)."""
+    hunt = _harness()
+
+    def rule(rows: Any) -> list[Any]:
+        return []
+
+    card = {
+        "window_id": "wx-2026-10",
+        "season_id": "wx-2026",
+        "holdout": {"start": "2026-10-10", "end": "2026-10-20"},
+        "numbers": spec.get("numbers") or [],
+    }
+    return list(hunt.freeze_problems(spec, card, rule, rule_ref=_harness_rule_ref(spec)))
+
+
+@pytest.mark.parametrize(
+    ("over", "code"),
+    [pytest.param(over, code, id=label) for label, over, code in FREEZE_PARITY_CASES],
+)
+def test_audit12_validator_refuses_what_freeze_refuses(over: dict[str, Any], code: str) -> None:
+    spec = _spec(**copy.deepcopy(over))
+    assert _freeze(spec), "the case must be one freeze refuses"
+    refused = hs.refusals(_problems(spec))
+    assert code in _codes(refused), (code, refused)
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        pytest.param({"calibration": {"price_band": _BAND, "rho": 0}}, id="rho 0"),
+        pytest.param({"calibration": {"price_band": _BAND, "rho": 1}}, id="rho 1"),
+        pytest.param({"calibration": {"price_band": _BAND, "rho": 0.0}}, id="rho 0.0"),
+        pytest.param({"calibration": {"price_band": _BAND, "rho": 1.0}}, id="rho 1.0"),
+        pytest.param({"calibration": {"price_band": _BAND}}, id="rho, tpc absent"),
+        pytest.param({"calibration": {"price_band": _BAND, "trades_per_cluster": 1}}, id="tpc 1"),
+        pytest.param({"decision_time": {**WX_DT, "quote_max_age_s": 1}}, id="age 1"),
+        # any well-typed rule_ref passes freeze parity; V7 also needs a catalog entry
+        pytest.param({"signal": {"kind": "rule_ref", "rule_ref": RULE_REF}}, id="rule_ref catalog"),
+    ],
+)
+def test_audit12_boundary_values_pass_both(over: dict[str, Any]) -> None:
+    spec = _spec(**copy.deepcopy(over))
+    assert _freeze(spec) == []
+    assert _problems(spec) == []
+
+
+@pytest.mark.parametrize("ref", ["", "   "])
+def test_audit12_an_empty_rule_ref_is_refused(ref: str) -> None:
+    # Stricter than freeze (which compares to --rule only): a rule_ref is a non-empty string.
+    spec = _spec(signal={"kind": "rule_ref", "rule_ref": ref})
+    assert "RULE_REF" in _codes(_problems(spec))
+
+
+def test_audit12_float_margin_boundary_from_both_sides() -> None:
+    # One ulp below the float margin both accept; at the exact cap freeze refuses (above).
+    below = {**_FLOAT_MARGIN, "target_effect_c": 3.333333333333333}
+    assert _freeze(_spec(**copy.deepcopy(below))) == []
+    assert _nfl_problems(_spec(**copy.deepcopy(below))) == []
+
+
+def test_audit12_the_shared_predicates_are_freezes_own() -> None:
+    # One predicate per check, called by both sides, so the two cannot drift.
+    hunt = _harness()
+    for name in ("real_number", "rho_ok", "trades_per_cluster_ok", "max_net_margin_c",
+                 "decision_time_problems"):  # fmt: skip
+        assert getattr(hunt, name) is getattr(hs, name), name
+
+
+@pytest.mark.parametrize("code", ["QUOTE_MAX_AGE", "DECISION_TIME_NOT_MAPPING"])
+def test_audit12_decision_time_has_one_code(code: str) -> None:
+    # #2663: decision_time is hunt.decision_time_problems' alone; V5/V7 carry no twin code.
+    for _, over, _ in FREEZE_PARITY_CASES:
+        assert code not in _codes(_problems(_spec(**copy.deepcopy(over))))
+
+
+# The import direction is hunt_spec -> hunt, never the reverse: the harness is the
+# authority (PLAN §20) and hunt_spec re-exports from it.
+_SRC = Path(hs.__file__).resolve().parents[2]
+
+
+def _fresh_python(code: str) -> subprocess.CompletedProcess[str]:
+    """``code`` in a fresh interpreter on THIS tree's src (this process's sys.modules is
+    polluted by every test that already imported both modules)."""
+    env = {**os.environ, "PYTHONPATH": str(_SRC)}
+    return subprocess.run(
+        [sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=120
+    )
+
+
+def test_audit12_hunt_source_never_imports_hunt_spec() -> None:
+    hunt = _harness()
+    tree = ast.parse(Path(hunt.__file__).read_text(encoding="utf-8"))
+    bad: list[int] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            bad += [node.lineno for a in node.names if "hunt_spec" in a.name]
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            if "hunt_spec" in mod or any(a.name == "hunt_spec" for a in node.names):
+                bad.append(node.lineno)
+    assert bad == [], f"hunt.py imports hunt_spec at line(s) {bad}"
+
+
+def test_audit12_importing_hunt_does_not_load_hunt_spec() -> None:
+    _harness()
+    code = (
+        "import sys, sibyl.research.hunt as h\n"
+        f"assert h.__file__.startswith({str(_SRC)!r}), h.__file__\n"
+        "print('sibyl.research.hunt_spec' in sys.modules)\n"
+    )
+    proc = _fresh_python(code)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == "False", "importing hunt loaded hunt_spec"
+
+
+@pytest.mark.parametrize(
+    "order",
+    [("hunt_spec", "hunt"), ("hunt", "hunt_spec")],
+    ids=["hunt_spec first", "hunt first"],
+)
+def test_audit12_no_circular_import_either_order(order: tuple[str, str]) -> None:
+    _harness()
+    first, second = order
+    code = (
+        f"import sibyl.research.{first}\nimport sibyl.research.{second}\n"
+        "import sibyl.research.hunt as h, sibyl.research.hunt_spec as s\n"
+        "assert s.rho_ok is h.rho_ok\n"
+    )
+    proc = _fresh_python(code)
+    assert proc.returncode == 0, proc.stderr
+
+
 def test_e2_pin_corpus_mapping_covers_our_fixture() -> None:
     # Runs without PR1: every corpus spec except the baseline is refused by us.
     corpus = _corpus()
@@ -1236,9 +1615,10 @@ def test_v5_fractional_band_is_refused() -> None:  # V5-09
 def test_v5_absent_size_defaults_to_one() -> None:  # V5-16
     # hi=96: size 1 -> fee 1 -> cap 2; size 2 would give fee 1/2 -> cap 2.5.
     cal = {"price_band": [40, 96]}
-    problems = _problems(_spec(target_effect_c=2.4, calibration=cal, trade_rule={}))
+    rule = dict(TERMS)  # no size: the default 1
+    problems = _nfl_problems(_nfl_spec(target_effect_c=2.4, calibration=cal, trade_rule=rule))
     assert "TARGET_INFEASIBLE" in _codes(problems)
-    assert _problems(_spec(target_effect_c=2.0, calibration=cal, trade_rule={})) == []
+    assert _nfl_problems(_nfl_spec(target_effect_c=2.0, calibration=cal, trade_rule=rule)) == []
 
 
 @pytest.mark.parametrize("over", [{"n_clusters": 60.0}, {"alpha": "0.03"}])
@@ -1323,7 +1703,7 @@ def test_v1_optional_known_fields_are_accepted() -> None:
 @pytest.mark.parametrize(
     "over",
     [
-        {"signal": {"kind": "rule_ref", "rule_ref": "m:f", "logic": "x",
+        {"signal": {"kind": "rule_ref", "rule_ref": RULE_REF, "logic": "x",
                     "description": "fires when the 73% YES-rate holds"}},
         {"population": {"view": "wx_train", "filter": "x", "note": "about 412 games"}},
         {"provenance": {"generator": "g", "inspired_by_data_seen": [
@@ -1338,7 +1718,7 @@ def test_v1_prose_leaves_inside_structured_fields_are_scanned(over: dict[str, An
 
 
 def test_v1_cited_prose_leaf_inside_a_structured_field_is_accepted() -> None:
-    sig = {"kind": "rule_ref", "rule_ref": "m:f", "logic": "x",
+    sig = {"kind": "rule_ref", "rule_ref": RULE_REF, "logic": "x",
            "description": "fires when the 73% YES-rate holds (P001)"}  # fmt: skip
     assert _problems(_spec(signal=sig)) == []
     sig["description"] = "fires when the 73% YES-rate holds (P999)"
@@ -1352,21 +1732,21 @@ def test_v1_structured_expression_keys_and_numeric_leaves_are_exempt() -> None:
         signal={"kind": "rule_ref", "rule_ref": "m:f2", "logic": "max >= floor + 2",
                 "min_edge_c": 3},
         population={"view": "wx_train", "filter": "quote_age_s <= 120"},
-        decision_time={"anchor": "metar_report_ts", "offset": "+0s", "fill_at": "ask",
-                       "quote_max_age_s": 120},
-        trade_rule={"size": 1, "slippage_c": 1, "fee": "kalshi_fee_cents(ask,size)",
-                    "legs": [{"side": "YES", "price": "ask"}], "exit": "settlement",
-                    "min_net_margin_c": 2},
+        decision_time={"anchor": "quote_observed_at", "offset_s": 0, "quote_max_age_s": 120},
+        trade_rule={**WX_TR, "size": 1, "slippage_c": 1, "fee": "kalshi_fee_cents(ask,size)",
+                    "legs": [{"side": "rule", "price": "ask"}], "exit": "settlement"},
         provenance={"generator": "synthesis 2026-10-19", "parents": ["A:H3"],
                     "inspired_by_data_seen": [{"start": "2026-09-01", "end": "2026-09-30"}]},
     )  # fmt: skip
-    assert _problems(spec) == []
+    # "m:f2" keeps a digit in the exempt rule_ref: only V7's catalog check refuses it.
+    problems = _problems(spec)
+    assert len(problems) == 1 and _codes(problems) == {"RULE_REF"}, problems
 
 
 def test_v1_structured_exempt_keys_are_pinned_by_value() -> None:
     assert hs.STRUCTURED_EXEMPT_KEYS == frozenset(
         {
-            "view", "filter", "anchor", "offset", "fill_at", "kind", "rule_ref",
+            "view", "filter", "anchor", "kind", "rule_ref",
             "rule_digest", "logic", "fee", "side", "price", "exit", "stat", "cluster",
             "zero_trade_cluster", "name", "test", "start", "end", "date_reached",
             "generator", "parents",
@@ -1658,21 +2038,26 @@ def test_different_non_mapping_signals_do_not_collide() -> None:
 
 @pytest.mark.parametrize("slip", [0, -1, 1.5, "1", True, None])
 def test_e2_slippage_must_be_an_int_of_at_least_one(slip: Any) -> None:
-    problems = _problems(_spec(trade_rule={"size": 1, "slippage_c": slip}))
+    problems = _problems(_spec(trade_rule={**WX_TR, "size": 1, "slippage_c": slip}))
     assert "TRADE_RULE" in _codes(problems)
 
 
 @pytest.mark.parametrize("slip", [1, 2, 7])
 def test_e2_slippage_int_at_least_one_is_accepted(slip: int) -> None:
-    assert _problems(_spec(trade_rule={"size": 1, "slippage_c": slip})) == []
+    assert _problems(_spec(trade_rule={**WX_TR, "size": 1, "slippage_c": slip})) == []
 
 
 def test_e2_absent_slippage_defaults_to_the_one_cent_buffer() -> None:
-    assert _problems(_spec(trade_rule={"size": 1})) == []
+    assert _problems(_spec(trade_rule={**WX_TR, "size": 1})) == []
     # hi=94 size 1: fee 1; default buffer 1 -> cap 4.
     cal = {"price_band": [40, 94]}
-    assert _problems(_spec(target_effect_c=4.0, calibration=cal, trade_rule={"size": 1})) == []
-    problems = _problems(_spec(target_effect_c=4.01, calibration=cal, trade_rule={"size": 1}))
+    assert (
+        _problems(_spec(target_effect_c=4.0, calibration=cal, trade_rule={**WX_TR, "size": 1}))
+        == []
+    )
+    problems = _problems(
+        _spec(target_effect_c=4.01, calibration=cal, trade_rule={**WX_TR, "size": 1})
+    )
     assert "TARGET_INFEASIBLE" in _codes(problems)
 
 
@@ -1688,7 +2073,7 @@ def test_e2_feasibility_buffer_is_the_declared_slippage() -> None:
     def s(target: float, slip: int) -> dict[str, Any]:
         b = _band(94)
         return _spec(target_effect_c=target, calibration=b["calibration"],
-                     trade_rule={"size": 1, "slippage_c": slip})  # fmt: skip
+                     trade_rule={**WX_TR, "size": 1, "slippage_c": slip})  # fmt: skip
 
     assert _problems(s(3.0, 2)) == []
     assert "TARGET_INFEASIBLE" in _codes(_problems(s(3.01, 2)))
@@ -1702,10 +2087,13 @@ def test_e2_non_mapping_trade_rule_is_refused(rule: Any) -> None:
 
 
 def test_e2_absent_trade_rule_takes_the_harness_defaults() -> None:
-    # The harness reads trade_rule or {}: size 1, slippage 1.
-    spec = _spec()
+    # The harness reads trade_rule or {}: size 1, slippage 1, its own fee (NFL: weather must
+    # declare its fill_mode, PLAN §20). legs and exit have no harness default to fall back
+    # on (the harness reads neither), so V7 requires them: only they are refused.
+    spec = _nfl_spec()
     del spec["trade_rule"]
-    assert _problems(spec) == []
+    assert _codes(_nfl_problems(spec)) == {"TRADE_LEGS", "TRADE_EXIT"}
+    assert _nfl_problems(_nfl_spec(trade_rule=dict(TERMS))) == []
 
 
 # 5. batch duplicates
@@ -1720,7 +2108,7 @@ def test_batch_duplicate_fingerprint_refuses_the_second() -> None:
 
 
 def test_batch_distinct_specs_are_not_duplicates_and_keep_their_own_problems() -> None:
-    a, b = _spec(), _spec(target_effect_c=9.0, trade_rule={"size": 2, "slippage_c": 1})
+    a, b = _spec(), _spec(target_effect_c=9.0, trade_rule={**WX_TR, "size": 1, "slippage_c": 2})
     out = hs.batch_spec_problems([a, b, _spec()], PK, GY)
     assert out[0] == []
     assert _codes(out[1]) == {"TARGET_CAP"}
@@ -2088,7 +2476,355 @@ def test_r1_a8_trade_field_exemptions_and_non_trade_dates_still_hold() -> None:
     assert set(hs.NON_TRADE_EXEMPT_KEYS) == set(hs.STRUCTURED_FIELDS) - set(hs.TRADE_FIELDS)
 
 
+def test_generator_prompt_forbids_counts_written_as_words() -> None:
+    # cycle 1b attempt 1: both specs refused UNCITED_NUMBER:two for "either of two cases"
+    text = " ".join(hs.load_prompt("generator").split(hs.ADDENDUM_MARKER, 1)[1].split())
+    assert (
+        'In prose fields, do not write counts as words ("two", "three", "either of two '
+        'cases"); rephrase without the number, or cite it.'
+    ) in text
+    assert "SANDBOX SCHEMA block lists every column of each table" in text
+
+
+# ── the generator prompt states what the validator and sandbox enforce (10-22 audit) ──
+
+
+def _addendum_flat() -> str:
+    return " ".join(hs.load_prompt("generator").split(hs.ADDENDUM_MARKER, 1)[1].split())
+
+
+def test_generator_prompt_enums_and_caps_equal_the_code_constants() -> None:
+    from sibyl.research import hunt_cycle as hc
+
+    text = _addendum_flat()
+    (domains,) = re.findall(r"`domain`: one of (.*?) - `venue_series`", text)
+    assert set(re.findall(r'"([a-z]+)"', domains)) == set(hs.HUNT_DOMAINS)
+    assert f"at most {hs.MAX_SPECS_PER_BATCH} specs" in text
+    (inc,) = re.findall(r"any of the keys (.*?) is refused", text)
+    assert set(re.findall(r'"(\w+)"', inc)) == set(hs.INCUMBENT_KEYS)
+    assert f"longer than {hc.DEFAULT_SANDBOX_TIMEOUT_S:g} seconds" in text
+    assert f"n_clusters >= {hs.CLUSTER_FLOOR_N} and n_for_target >= {hs.CLUSTER_FLOOR_N}" in text
+    assert f"start on or after {hs.SEEN_EARLIEST.isoformat()}" in text
+
+
+def test_generator_prompt_exempt_keys_equal_the_validator_sets() -> None:
+    text = _addendum_flat()
+    (trade,) = re.findall(r"`unit` and `bar`: (.*?); inside `detectable_effect`", text)
+    assert {k.strip() for k in trade.split(",")} == set(hs.STRUCTURED_EXEMPT_KEYS)
+    (de,) = re.findall(r"inside `detectable_effect`: (.*?); inside `provenance`", text)
+    assert {k.strip() for k in de.split(",")} == set(hs.NON_TRADE_EXEMPT_KEYS["detectable_effect"])
+    (pv,) = re.findall(r"inside `provenance`: (.*?); nothing inside", text)
+    assert {k.strip() for k in pv.split(",")} == set(hs.NON_TRADE_EXEMPT_KEYS["provenance"])
+    assert "nothing inside `calibration` or `tail_bound`" in text
+    assert not hs.NON_TRADE_EXEMPT_KEYS["calibration"]
+    assert not hs.NON_TRADE_EXEMPT_KEYS["tail_bound"]
+    for field in ("population", "decision_time", "signal", "trade_rule", "unit", "bar"):
+        assert field in hs.TRADE_FIELDS
+
+
+def test_generator_prompt_forbidden_sql_words_are_exactly_the_refused_ones() -> None:
+    text = _addendum_flat()
+    (words,) = re.findall(r"the words (.*?) anywhere \(any case", text)
+    listed = [w.strip() for w in re.split(r",| and ", words) if w.strip()]
+    for w in listed:  # each listed word is refused, even inside a string literal
+        sql = f"SELECT 0 AS killed FROM wx_train WHERE ticker = '{w.lower()}'"
+        assert hs._FORBIDDEN_SQL_RE.search(sql), w
+    alternation = hs._FORBIDDEN_SQL_RE.pattern.split(r")\b|")[0].split("(", 1)[1]
+    assert set(alternation.split("|")) | {"REPLACE INTO"} == set(listed)
+
+
+def test_generator_prompt_pins_the_audited_rules() -> None:
+    text = _addendum_flat()
+    for line in (
+        "a `bar` holding any of the keys",
+        "fee is kalshi_fee_cents(p_max, size)",
+        "integer cents with 1 <= lo <= hi <= 99",
+        '"alpha" (a number strictly between 0 and 1)',
+        '"sd_c" (a number > 0)',
+        'a cite before a ";" does not cover the clause after it',
+        "A cite that does not exist in this domain's cards refuses the spec too",
+        "and to every KEY of a structured object",
+        "A JSON number value (not a string) inside a structured object is exempt",
+        'a `trade_rule` "legs" text',
+        "the character pairs `--` and `/*` anywhere, string literals included",
+        "neither a sandbox table nor a CTE named in the query's LEADING `WITH`",
+        "WITH RECURSIVE (the sandbox denies it)",
+        "start <= end",
+        "`inspired_by_data_seen` lives ONLY inside `provenance`",
+    ):
+        assert line in text, line
+
+
+def test_generator_prompt_claims_hold_against_the_validator() -> None:
+    # each claim the audit added, driven through spec_problems
+    legs = _spec(trade_rule={"size": 1, "slippage_c": 1, "legs": ["buy YES 1 lot"]})
+    assert "UNCITED_NUMBER:1" in _problems(legs)
+    semi = _spec(mechanism="Quotes survive 40 seconds (P001); 30 of them are stale.")
+    assert "UNCITED_NUMBER:30" in _problems(semi)
+    key = _spec(tail_bound={"loses 7 cents": True})
+    assert "UNCITED_NUMBER:7" in _problems(key)
+    top = _spec(inspired_by_data_seen=[{"start": "2026-09-01", "end": "2026-09-30"}])
+    assert "UNKNOWN_FIELD:inspired_by_data_seen" in _problems(top)
+    rev = _spec(
+        provenance={"inspired_by_data_seen": [{"start": "2026-09-30", "end": "2026-09-01"}]}
+    )
+    assert any(p.startswith("SEEN_NOT_A_RANGE") for p in _problems(rev))
+    band = _spec(calibration={"price_band": [60, 40]})
+    assert any(p.startswith("CALIBRATION") for p in _problems(band))
+    for row_over in ({"sd_c": 0}, {"alpha": 1}, {"n_clusters": 60.0}):
+        row = {**_spec()["detectable_effect"][0], **row_over}
+        bad = _spec(detectable_effect=[row])
+        assert any(p.startswith("DETECTABLE_EFFECT") for p in _problems(bad)), row_over
+    inc = _spec(bar={"test": "bootstrap_t", "lb_gt_c": 0.0, "vs_model": "v7"})
+    assert any(p.startswith("BAR_INCUMBENT") for p in _problems(inc))
+    for sql in (
+        "SELECT 0 AS killed FROM wx_train WHERE ticker = 'a--b'",
+        "SELECT 0 AS killed FROM json_each('[1]')",
+        "SELECT 0 AS killed FROM [wx_train]",
+        "SELECT 0 AS killed FROM wx_train WHERE x IN (WITH c AS (SELECT 1) SELECT * FROM c)",
+    ):
+        assert any(p.startswith("KILL_QUERY") for p in _problems(_spec(kill_query=sql))), sql
+
+
 def test_r1_a4_the_generator_prompt_bounds_seen_data_by_train_end_not_as_of() -> None:
     text = hs.load_prompt("generator")
     (line,) = [ln for ln in text.splitlines() if "end no later than" in ln]
     assert "train_end" in line and "as_of" not in line
+
+
+# ── the prompt's V1 trap examples cannot drift from V1 (10-22 peer audit) ─────────────
+
+
+def _trap_lists() -> tuple[list[str], list[str]]:
+    text = _addendum_flat()
+    (unsafe, safe) = re.findall(r"UNSAFE: (.*?) SAFE: (.*?) Dates belong", text)[0]
+    return re.findall(r"`([^`]+)`", unsafe), re.findall(r"`([^`]+)`", safe)
+
+
+def test_generator_prompt_lists_the_v1_traps() -> None:
+    unsafe, safe = _trap_lists()
+    assert len(unsafe) == 18 and len(safe) == 11
+    assert "KXNFLRECYDS-26OCT19CHIWAS-CHICWILLIAMS18-1" in unsafe
+    assert "3c vs. P001" in unsafe and "T-2h" in safe
+    assert '"vs." and "p.m." end a sentence' in _addendum_flat()
+    assert "A### anomaly id is not a cite" in _addendum_flat()
+
+
+def test_every_unsafe_trap_is_refused_and_every_safe_form_passes() -> None:
+    unsafe, safe = _trap_lists()
+    for form in unsafe:
+        problems = _problems(_spec(falsifier=f"Quotes near {form} stay stale."))
+        assert any(p.startswith("UNCITED_NUMBER") for p in problems), form
+    for form in safe:
+        assert _problems(_spec(falsifier=f"Quotes near {form} stay stale.")) == [], form
+    # an A### id is not a cite: the number beside it stays uncited
+    assert "UNCITED_NUMBER:40" in _problems(_spec(falsifier="A001 shows 40 stale quotes."))
+    # "p.m." splits the sentence like "vs." does
+    assert "UNCITED_NUMBER:3" in _problems(_spec(falsifier="At 3 p.m. P001 shows it."))
+
+
+def test_generator_prompt_states_the_freeze_rules_with_the_harness_values() -> None:
+    from sibyl.research import hunt
+    from sibyl.research import hunt_nfl_props as nfl
+
+    text = _addendum_flat()
+    a1, a2 = f"{hunt.alpha_i(1):.5f}", f"{hunt.alpha_i(2):.6f}"
+    assert f"(α_1 ≈ {a1}, α_2 ≈ {a2})" in text and (a1, a2) == ("0.03040", "0.007599")
+    assert "alpha_i = 0.05·6/(π²·i²)" in text
+    assert "must be one of these slot levels (within 0.1% relative)" in text
+    assert f"min({hunt.TARGET_CAP_C:g}, 0.5 × R_train)" in text
+    # the fill model is per domain in prose (the exact decision_time / trade_rule shapes
+    # are the DECISION TIME AND FILL block's, pinned by the v7harness tests): weather fills
+    # at the triggering quote's ask, nfl at the next snapshot after kickoff -2h, both held
+    # to settlement
+    assert "weather: the decision is made on one quote and fills at THAT quote's ask" in text
+    assert "displayed size is not verified for weather" in text
+    assert nfl.ANCHOR_HOURS == 2.0
+    assert "nfl: the decision is at kickoff −2h" in text
+    assert "the ask of the next snapshot at or after it" in text
+    assert "Both: positions are held to settlement" in text
+    assert "next_book_snapshot_ask" not in text
+
+
+# ── v7harness (PLAN §20 #8, #13): trade terms, slot alphas, the decision-time block ────
+
+
+@pytest.mark.parametrize("make", [_spec, _nfl_spec])
+@pytest.mark.parametrize(
+    ("over", "code"),
+    [
+        ({"legs": [{"side": "YES", "price": "ask"}]}, "TRADE_LEGS"),
+        ({"legs": [{"side": "rule", "price": "bid"}]}, "TRADE_LEGS"),
+        ({"legs": [{"side": "rule", "price": "ask"}] * 2}, "TRADE_LEGS"),
+        ({"legs": []}, "TRADE_LEGS"),
+        ({"legs": {"side": "rule", "price": "ask"}}, "TRADE_LEGS"),
+        ({"legs": None}, "TRADE_LEGS"),
+        ({"exit": "expiry"}, "TRADE_EXIT"),
+        ({"exit": "Settlement"}, "TRADE_EXIT"),
+        ({"exit": None}, "TRADE_EXIT"),
+        ({"fee": "kalshi_fee_cents(price,size)"}, "TRADE_FEE"),
+        ({"fee": "0"}, "TRADE_FEE"),
+        ({"fee": 0}, "TRADE_FEE"),
+        ({"fee": "kalshi_fee_cents(ask,size)*2"}, "TRADE_FEE"),
+        ({"min_net_margin_c": 2}, "TRADE_MIN_NET_MARGIN"),
+        ({"min_net_margin_c": 0}, "TRADE_MIN_NET_MARGIN"),
+    ],
+)  # fmt: skip
+def test_v7_trade_terms_other_than_the_harness_are_refused(
+    make: Any, over: dict[str, Any], code: str
+) -> None:
+    base = make()
+    packets = NFL_PK if base["domain"] == "nfl" else PK
+    assert _problems(base, packets=packets) == []
+    rule = {**base["trade_rule"], **over}
+    rule = {k: v for k, v in rule.items() if v is not None}  # None: the key is absent
+    problems = _problems(make(trade_rule=rule), packets=packets)
+    assert _codes(problems) == {code}, problems
+
+
+def test_v7_trade_terms_accept_exactly_the_harness_values() -> None:
+    # fee: absent is the harness's own model; whitespace is the fingerprint's canonical form
+    rule = {k: v for k, v in _spec()["trade_rule"].items() if k != "fee"}
+    assert _problems(_spec(trade_rule=rule)) == []
+    assert _problems(_spec(trade_rule={**rule, "fee": " kalshi_fee_cents( ask, size ) "})) == []
+    assert hs.TRADE_FEE == "kalshi_fee_cents(ask,size)"
+    assert hs.TRADE_LEGS == ({"side": "rule", "price": "ask"},) and hs.TRADE_EXIT == "settlement"
+    # the fee model V7 names is the one the harness builds every Fill with
+    assert hunt.kalshi_fee_cents is hs.kalshi_fee_cents
+    # hunt exports no legs/exit/fee constant (else hunt_spec must import it, not declare it)
+    assert not {"TRADE_LEGS", "TRADE_EXIT", "TRADE_FEE"} & set(vars(hunt))
+    # and what hunt does export is imported, never re-declared
+    for name in ("DECISION_TIME_KEYS", "DECISION_TIME_SHAPES", "TRIGGER_MAX_AGE_S",
+                 "MAX_VALIDATES_PER_WINDOW", "MAX_FORWARD_PER_SEASON", "alpha_i",
+                 "decision_time_problems"):  # fmt: skip
+        assert getattr(hs, name) is getattr(hunt, name), name
+
+
+def test_v7_absent_legs_or_exit_are_refused_both_domains() -> None:
+    for make, packets in ((_spec, PK), (_nfl_spec, NFL_PK)):
+        for key, code in (("legs", "TRADE_LEGS"), ("exit", "TRADE_EXIT")):
+            rule = {k: v for k, v in make()["trade_rule"].items() if k != key}
+            assert _codes(_problems(make(trade_rule=rule), packets=packets)) == {code}
+
+
+def test_v6_slot_alphas_are_the_harness_schedule() -> None:
+    top = max(hunt.MAX_VALIDATES_PER_WINDOW, hunt.MAX_FORWARD_PER_SEASON)
+    assert hs.SLOT_ALPHAS == tuple(hunt.alpha_i(i) for i in range(1, top + 1))
+    assert hs.ALPHA_REL_TOL == 1e-3
+
+
+@pytest.mark.parametrize("i", [1, 2, 10])
+@pytest.mark.parametrize(
+    ("rel", "ok"),
+    [(+0.0005, True), (-0.0005, True), (+0.002, False), (-0.002, False), (0.0, True)],
+)
+def test_v6_slot_alpha_tolerance_from_both_sides(i: int, rel: float, ok: bool) -> None:
+    # 0.05% off a slot level is that level (tau: 0.0304 vs 0.0303963 is the "two" trap
+    # class); 0.2% off is not. Each bound is pinned from above and below.
+    alpha = hunt.alpha_i(i) * (1 + rel)
+    problems = _problems(_spec(detectable_effect=[_row(alpha=alpha)]))
+    if ok:
+        assert problems == []
+    else:
+        assert problems == [f"SLOT_ALPHA:row 0 alpha={alpha!r} is not a slot level alpha_i"]
+
+
+def test_v6_slot_alpha_rounded_alpha_1_passes_and_non_slots_refuse() -> None:
+    assert _problems(_spec(detectable_effect=[_row(alpha=0.0304)])) == []  # alpha_1, rounded
+    top = len(hs.SLOT_ALPHAS)
+    assert _problems(_spec(detectable_effect=[_row(alpha=hunt.alpha_i(top))])) == []
+    for bad in (hunt.alpha_i(top + 1), 0.05, 0.02):
+        assert "SLOT_ALPHA" in _codes(_problems(_spec(detectable_effect=[_row(alpha=bad)])))
+    # a non-decidable row's alpha is checked too
+    rows = [_row(), _row(alpha=0.05, decidable=False)]
+    assert _codes(_problems(_spec(detectable_effect=rows))) == {"SLOT_ALPHA"}
+
+
+def _rendered_examples() -> dict[str, dict[str, Any]]:
+    """The examples as the generator reads them: parsed back out of the rendered block."""
+    out: dict[str, dict[str, Any]] = {}
+    for line in hs.decision_time_block().splitlines():
+        for domain in hunt.DECISION_TIME_SHAPES:
+            prefix = hs.EXAMPLE_PREFIX.format(domain=domain)
+            if line.startswith(prefix):
+                out[domain] = json.loads(line[len(prefix) :])
+    return out
+
+
+def test_decision_time_block_examples_pass_the_harness_check() -> None:
+    examples = _rendered_examples()
+    assert sorted(examples) == sorted(hunt.DECISION_TIME_SHAPES) == ["nfl", "weather"]
+    for domain, ex in examples.items():
+        assert hunt.decision_time_problems({"domain": domain, **ex}) == [], domain
+        # and the whole validator, on the baseline spec of that domain
+        make, packets = (_nfl_spec, NFL_PK) if domain == "nfl" else (_spec, PK)
+        assert _problems(make(**ex), packets=packets) == [], domain
+    # tau's canonical values (PLAN §20), literally, so a constant that drifts is seen
+    assert examples["weather"] == {
+        "decision_time": {"anchor": "quote_observed_at", "offset_s": 0, "quote_max_age_s": 120},
+        "trade_rule": {"size": 1, "fill_mode": "size_unverified",
+                       "legs": [{"side": "rule", "price": "ask"}], "exit": "settlement",
+                       "fee": "kalshi_fee_cents(ask,size)"},
+    }  # fmt: skip
+    assert examples["nfl"]["decision_time"] == {
+        "anchor": "kickoff", "offset_s": -7200, "quote_max_age_s": 120
+    }  # fmt: skip
+    assert "fill_mode" not in examples["nfl"]["trade_rule"]
+
+
+@pytest.mark.parametrize(
+    ("domain", "path", "value"),
+    [
+        ("nfl", ("decision_time", "offset_s"), -7199),
+        ("nfl", ("decision_time", "fill_at"), "next_book_snapshot_ask"),
+        ("nfl", ("decision_time", "offset"), "-2h"),
+        ("nfl", ("trade_rule", "fill_mode"), "size_unverified"),
+        ("weather", ("decision_time", "offset_s"), 1),
+        ("weather", ("decision_time", "quote_max_age_s"), 121),
+        ("weather", ("decision_time", "fill_at"), "trigger_quote_ask"),
+        ("weather", ("trade_rule", "fill_mode"), None),
+    ],
+)  # fmt: skip
+def test_a_mutated_example_is_refused_by_the_harness_check(
+    domain: str, path: tuple[str, str], value: Any
+) -> None:
+    ex = copy.deepcopy(_rendered_examples()[domain])
+    if value is None:
+        del ex[path[0]][path[1]]
+    else:
+        ex[path[0]][path[1]] = value
+    assert hunt.decision_time_problems({"domain": domain, **ex}) != []
+
+
+def test_decision_time_block_states_the_override_and_the_harness_shapes() -> None:
+    block = hs.decision_time_block()
+    keys = ", ".join(sorted(hunt.DECISION_TIME_KEYS))
+    override = hs.DECISION_TIME_OVERRIDE.format(keys=keys)
+    assert override in block.splitlines()
+    assert "REPLACE every other decision_time shape" in override
+    assert "no other keys are allowed" in override and "fill_at" in override
+    for domain, (anchor, offset_s, mode) in hunt.DECISION_TIME_SHAPES.items():
+        assert f"- {domain}: anchor {anchor!r}, offset_s {offset_s} (exactly)," in block
+    assert f"an int in 1..{hunt.TRIGGER_MAX_AGE_S}" in block
+    assert 'trade_rule.legs is exactly [{"side": "rule", "price": "ask"}]' in block
+    assert 'trade_rule.exit is exactly "settlement"' in block
+    assert "no min_net_margin_c" in block
+
+
+def test_generator_addendum_points_decision_time_at_the_block_and_overrides() -> None:
+    addendum = hs.load_prompt("generator").split(hs.ADDENDUM_MARKER, 1)[1]
+    flat = " ".join(addendum.split())
+    (line,) = [ln for ln in addendum.split("\n- ") if ln.startswith("`decision_time`")]
+    head = line.split("}", 1)[0]
+    assert set(re.findall(r'"(\w+)"', head)) == set(hunt.DECISION_TIME_KEYS)
+    assert "DECISION TIME AND FILL block" in flat
+    assert "REPLACE every other decision_time shape" in flat
+    assert "no other keys are allowed" in flat
+    # the stale shape and the unapplied margin are gone as fields; the exempt-key list
+    # names no decision_time key the harness refuses
+    assert '"offset", "fill_at"' not in flat
+    assert '"exit", "min_net_margin_c"}' not in flat
+    assert 'there is no "min_net_margin_c"' in flat
+    (exempt,) = re.findall(r"`unit` and `bar`: (.*?); inside `detectable_effect`", flat)
+    assert not {"offset", "fill_at"} & {k.strip() for k in exempt.split(",")}
+    assert '"legs": [{"side": "rule", "price": "ask"}]' in flat and '"settlement"' in flat

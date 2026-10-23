@@ -26,7 +26,13 @@ A ``hunt-spec-1`` trade spec is judged here, and only here:
   stamped at or after it, or not stamped at all, refuse the run.
 * **Executable fills.** The NEXT snapshot's ask (the first at or after ``decision_ts``)
   for the declared size, net of ``kalshi_fee_cents(ask, size)`` (ceil once) and 1¢ per
-  contract. Every no-fill is counted by its reason.
+  contract. Every no-fill is counted by its reason. The fill is implied by the spec's
+  canonical ``decision_time`` (:func:`decision_time_problems`, PLAN §20): NFL's ``kickoff``
+  anchor fills at the next snapshot; weather's ``quote_observed_at`` anchor at the
+  TRIGGERING quote (visible AT ``decision_ts``, never a later one), and, since that source
+  records no displayed size, under the declared ``trade_rule.fill_mode =
+  "size_unverified"`` at size 1, which skips the ask-size check only and is carried into
+  the charge, the verdict and the report as ``size_unverified: true``.
 * **One read, one bit.** VALIDATE reads the holdout's outcomes once, after its committed
   charge, at that charge's alpha, on exactly the declared n clusters inside the CHARGE's
   ``bar.window``; FORWARD likewise on decisions after the charge's own registration
@@ -54,6 +60,21 @@ A ``hunt-spec-1`` trade spec is judged here, and only here:
   cached by (statistic code digest, n, price band, rho, size, trades per cluster, level,
   price); a cached entry counts only if its kind, level, B, reps and limit are the ones
   asked for, and its ``ok`` is recomputed from its rate. The charge row carries them.
+  The bootstrap-t's (c) size checks (the certificate and the smoke) run the live test's
+  full-B bootstrap by multinomial COUNTS over the few distinct simulated cluster gains
+  (:func:`multinomial_size_check`, PLAN §20, tau 2026-10-22), with a stated near-tie
+  bound counted as a rejection; the power check and the real look keep index resampling.
+  Freeze and preflight simulate every (c) and (d) check with each cluster's trade count
+  drawn from the spec's OWN TRAIN cluster-size distribution (:func:`train_cluster_sizes`,
+  #2670), keyed by its digest and the design's code digest and recorded in the charge; a
+  fixed ``trades_per_cluster`` design (every entry written before it) never serves them.
+  Before ANY (c)/(d) check, both run one sd-ratio guard (:func:`sd_guard`, tau
+  2026-10-23) on a bootstrap-t spec: the design's simulated pooled-ratio sd at TRAIN's
+  sizes, rho and matched p and price (one fixed draw) over TRAIN's own, #2672's pin
+  formula on both sides. Below :data:`SD_RATIO_FLOOR` it refuses
+  ``SD_RATIO_UNMODELLED``: the simulator cannot model the population, nothing against
+  the trade, so the row is UNBURIED (``freeze_refused``, ``fingerprint: null``) and the
+  spec may be proposed again. The ratio is in the preflight and the charge row.
 
 Reuse (PLAN §6): the fee is ``alpha_event_ledger.kalshi_fee_cents``; the bootstrap-t is
 ``weather_paired_gate.own_bootstrap_t_lb``; the 1¢ buffer is
@@ -65,6 +86,7 @@ generalises. Nothing here calls the venue; the CLI writes only to a dev database
 from __future__ import annotations
 
 import ast
+import contextlib
 import dataclasses
 import dis
 import functools
@@ -73,7 +95,7 @@ import inspect
 import json
 import math
 import textwrap
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -83,6 +105,7 @@ import numpy as np
 
 from sibyl.civil import Basis, civil_day
 from sibyl.learning.alpha_event_ledger import kalshi_fee_cents
+from sibyl.research import hunt_nfl_props as _nfl_props
 from sibyl.research import weather_paired_gate as _wpg
 from sibyl.research.verdicts import HUNT_SUBJECT_KIND, insert_verdict_on, subject_fingerprint
 
@@ -140,6 +163,10 @@ VALIDATE_B_NUMERATOR = 10_000
 LIVE_SEED = 0
 #: Size check: reps = max(SIZE_REPS_FLOOR, ceil(SIZE_REPS_FLOOR / alpha)) (ADR-032 A2).
 SIZE_REPS_FLOOR = 2_000
+#: The two ways a (c) size check draws its full-B bootstrap (PLAN §20, tau 2026-10-22),
+#: recorded in each SimCheck, its cache entry and the charge row's calibration block.
+SIZE_METHOD_INDEX = "full_b_index"
+SIZE_METHOD_MULTINOMIAL = "full_b_multinomial"
 POWER_REPS = 500
 POWER_FLOOR = 0.80
 #: ADR-032 §6: a spec's planted target is capped at 5¢.
@@ -155,6 +182,31 @@ NO_FILL_REASONS = (
     "ask_size_short",  # the fill snapshot's ask size was below the declared size
     "unsettled",  # the ticker has no settled outcome
 )
+#: tau's ruling #2 (PLAN §20): a source with no displayed size (weather) may DECLARE this
+#: ``trade_rule.fill_mode``, at ``trade_rule.size`` = 1 contract only. Its fills skip the
+#: ask-size check (nothing else) and are counted under ``FILLED_SIZE_UNVERIFIED``; the
+#: charge, the verdict and the report carry ``size_unverified: true``. Never inferred from
+#: missing data: without the declaration a sizeless ask is ``ask_size_short``.
+FILL_MODE_SIZE_UNVERIFIED = "size_unverified"
+FILL_MODES = frozenset({FILL_MODE_SIZE_UNVERIFIED})
+FILLED_SIZE_UNVERIFIED = "filled_size_unverified"
+#: tau's canonical ``decision_time`` (PLAN §20, amending ruling #8): EXACTLY these keys, and
+#: per domain the anchor, ``offset_s`` and the fill that anchor implies (no ``fill_at`` key).
+#: Weather: ``quote_observed_at``, offset 0, ``quote_max_age_s`` an int in (0, 120], the
+#: fill is the TRIGGERING quote's ask (the signal is computed from that quote, so filling at
+#: it uses nothing later), and ``trade_rule`` must declare ``fill_mode = "size_unverified"``
+#: at size 1. NFL: ``kickoff`` at -ANCHOR_HOURS, the NEXT snapshot's ask, sized, no
+#: ``fill_mode``. Any other domain has no shape and is refused (:func:`decision_time_problems`).
+DECISION_TIME_KEYS = frozenset({"anchor", "offset_s", "quote_max_age_s"})
+TRIGGER_ANCHOR = "quote_observed_at"
+TRIGGER_MAX_AGE_S = 120
+NFL_ANCHOR = "kickoff"
+NFL_OFFSET_S = -round(_nfl_props.ANCHOR_HOURS * 3600)
+#: domain -> (anchor, offset_s, the fill mode trade_rule must declare: None = none at all)
+DECISION_TIME_SHAPES: dict[str, tuple[str, int, str | None]] = {
+    "weather": (TRIGGER_ANCHOR, 0, FILL_MODE_SIZE_UNVERIFIED),
+    "nfl": (NFL_ANCHOR, NFL_OFFSET_S, None),
+}
 
 
 def hunt_day(instant: datetime) -> str:
@@ -302,25 +354,35 @@ class Book:
 
 
 def visible_rows(
-    book: Book, decision: Decision, *, quote_max_age_s: float, census: dict[str, int]
-) -> list[DecisionRow]:
+    book: Book, decision: Decision, *, quote_max_age_s: float, census: dict[str, int],
+    at_trigger: bool = False,
+) -> list[DecisionRow]:  # fmt: skip
     """The rule's view of one decision: per ticker, its latest snapshot observed STRICTLY
     before ``decision_ts`` and at most ``quote_max_age_s`` old. A decision whose features
     are stamped at or after ``decision_ts``, or carry no stamp at all, refuses the run
-    (look-ahead: an unstamped feature can be the settlement itself)."""
+    (look-ahead: an unstamped feature can be the settlement itself). ``at_trigger`` (the
+    declared trigger-quote fill) admits a quote, and a feature stamp, AT ``decision_ts``
+    too: the trigger quote is observed at the decision; anything later is never seen."""
     if decision.features and decision.features_as_of is None:
         raise SpecRefused(
             f"look-ahead: decision {decision.decision_id} has unstamped features"
             " (features_as_of is required)"
         )
-    if decision.features_as_of is not None and not decision.features_as_of < decision.decision_ts:
+    stamp = decision.features_as_of
+    if stamp is not None and not (
+        stamp <= decision.decision_ts if at_trigger else stamp < decision.decision_ts
+    ):
         raise SpecRefused(
             f"look-ahead: decision {decision.decision_id} features as of "
-            f"{decision.features_as_of.isoformat()} >= decision_ts"
+            f"{stamp.isoformat()} {'>' if at_trigger else '>='} decision_ts"
         )
     rows: list[DecisionRow] = []
     for ticker in decision.tickers:
-        seen = [s for s in book.snapshots.get(ticker, []) if s.observed_at < decision.decision_ts]
+        seen = [
+            s for s in book.snapshots.get(ticker, [])
+            if (s.observed_at <= decision.decision_ts if at_trigger
+                else s.observed_at < decision.decision_ts)
+        ]  # fmt: skip
         if not seen:
             census["no_visible_quote"] = census.get("no_visible_quote", 0) + 1
             continue
@@ -377,15 +439,19 @@ def trade_pnl_cents(fill: Fill, settled_side: str) -> int:
 def run_rule(
     rule: Rule, book: Book, *, quote_max_age_s: float, census: dict[str, int],
     buffer: int = SLIPPAGE_BUFFER_CENTS, declared_size: int | None = None,
+    size_unverified: bool = False, fill_at_trigger: bool = False,
 ) -> list[Fill]:  # fmt: skip
     """Every fill the rule's decisions produce. The rule may trade only a ticker it was
     shown, on a side in SIDES, at a positive integer size (the spec's declared
     ``trade_rule.size`` when given); anything else refuses the run (a rule bug is never a
-    no-trade)."""
+    no-trade). ``size_unverified`` (the spec's declared fill mode, size 1 only) skips the
+    ask-size check and nothing else, and counts each such fill. ``fill_at_trigger`` (the
+    declared weather mode) fills at the visible quote the rule traded, never a later one."""
     fills: list[Fill] = []
     for decision in book.decisions:
-        rows = visible_rows(book, decision, quote_max_age_s=quote_max_age_s, census=census)
-        shown = {r.ticker for r in rows}
+        rows = visible_rows(book, decision, quote_max_age_s=quote_max_age_s, census=census,
+                            at_trigger=fill_at_trigger)  # fmt: skip
+        shown = {r.ticker: r.quote for r in rows}
         trades = rule(rows)
         if trades is None:
             raise SpecRefused("rule returned None (a rule bug is never a no-trade)")
@@ -400,7 +466,12 @@ def run_rule(
                 raise SpecRefused(
                     f"rule size {size} is not the spec's trade_rule.size {declared_size}"
                 )
-            nxt = next_snapshot(book, ticker, decision.decision_ts)
+            if size_unverified and size != 1:
+                raise SpecRefused(f"rule size {size} under size_unverified (size 1 only)")
+            nxt = (
+                shown[ticker] if fill_at_trigger
+                else next_snapshot(book, ticker, decision.decision_ts)
+            )  # fmt: skip
             if nxt is None:
                 census["no_next_snapshot"] = census.get("no_next_snapshot", 0) + 1
                 continue
@@ -408,7 +479,9 @@ def run_rule(
             if ask is None or not 0 < ask < 100:
                 census["no_ask"] = census.get("no_ask", 0) + 1
                 continue
-            if ask_size < size:
+            if size_unverified:
+                census[FILLED_SIZE_UNVERIFIED] = census.get(FILLED_SIZE_UNVERIFIED, 0) + 1
+            elif ask_size < size:
                 census["ask_size_short"] = census.get("ask_size_short", 0) + 1
                 continue
             fills.append(
@@ -576,12 +649,15 @@ def judge(
     quote_max_age_s: float,
     seed: int = 0,
     buffer: int = SLIPPAGE_BUFFER_CENTS,
+    size_unverified: bool = False,
+    fill_at_trigger: bool = False,
 ) -> Judgement:
     """Run ``rule`` over ``book`` and judge it at ``alpha``. PASS iff the bound exists and
     exceeds ``lb_gt_c``: cents PER CONTRACT for the bootstrap-t (the ratio statistic),
     per cluster for the exact bound. Zero-trade clusters are excluded and counted."""
     census: dict[str, int] = {}
-    fills = run_rule(rule, book, quote_max_age_s=quote_max_age_s, census=census, buffer=buffer)
+    fills = run_rule(rule, book, quote_max_age_s=quote_max_age_s, census=census, buffer=buffer,
+                     size_unverified=size_unverified, fill_at_trigger=fill_at_trigger)  # fmt: skip
     per = cluster_pnl(fills, outcomes, census)
     traded = {d.cluster for d in book.decisions}
     census["zero_trade_clusters"] = len(traded - set(per))
@@ -760,9 +836,42 @@ def spec_digest(spec: Mapping[str, Any], card: Mapping[str, Any], rule: Rule) ->
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
-def _real(x: Any) -> TypeGuard[float]:
+# ── shared spec predicates (audit #12): hunt_spec.spec_problems imports these ──────
+# The import direction is hunt_spec -> hunt, never the reverse (PLAN §20): the harness is
+# the authority, and the generator-stage validator calls the SAME predicates freeze does.
+
+
+def real_number(x: Any) -> TypeGuard[float]:
     """A finite int or float, never a bool."""
     return isinstance(x, int | float) and not isinstance(x, bool) and math.isfinite(x)
+
+
+_real = real_number
+
+
+def rho_ok(rho: Any) -> bool:
+    """``calibration.rho``: a finite number in [0, 1] (ADR-032 A23)."""
+    return real_number(rho) and 0.0 <= rho <= 1.0
+
+
+def trades_per_cluster_ok(tpc: Any) -> bool:
+    """``calibration.trades_per_cluster``: an int >= 1, never a bool or a float."""
+    return type(tpc) is int and tpc >= 1
+
+
+def quote_max_age_ok(age: Any) -> bool:
+    """``decision_time.quote_max_age_s``: a finite number > 0."""
+    return real_number(age) and age > 0
+
+
+def spec_mapping_ok(value: Any) -> bool:
+    """A spec field the harness reads as a mapping: empty/absent, or a mapping."""
+    return not value or isinstance(value, Mapping)
+
+
+def max_net_margin_c(hi: int, size: int, slip: int) -> float:
+    """The harness's float feasibility margin, ``100 - hi - fee(hi)/size - slippage``."""
+    return 100 - hi - kalshi_fee_cents(hi, size) / size - slip
 
 
 def _calibration_problems(spec: Mapping[str, Any]) -> list[str]:
@@ -780,13 +889,13 @@ def _calibration_problems(spec: Mapping[str, Any]) -> list[str]:
             f"calibration.price_band {band!r} is not [lo, hi] integer cents in 1..99, lo <= hi"
         )
     rho = cal.get("rho", 0.0) if isinstance(cal, Mapping) else None
-    if not (_real(rho) and 0.0 <= rho <= 1.0):
+    if not rho_ok(rho):
         out.append(f"calibration.rho {rho!r} is not a number in [0, 1]")
     tpc = cal.get("trades_per_cluster", 1) if isinstance(cal, Mapping) else None
-    if type(tpc) is not int or tpc < 1:
+    if not trades_per_cluster_ok(tpc):
         out.append(f"calibration.trades_per_cluster {tpc!r} is not an int >= 1")
     age = (spec.get("decision_time") or {}).get("quote_max_age_s", QUOTE_MAX_AGE_S_DEFAULT)
-    if not (_real(age) and age > 0):
+    if not quote_max_age_ok(age):
         out.append(f"decision_time.quote_max_age_s {age!r} is not a positive number")
     return out
 
@@ -806,7 +915,7 @@ def freeze_problems(
     (the graveyard row)."""
     shapes = [
         f"spec.{k} {spec.get(k)!r} is not a mapping"
-        for k in _SPEC_MAPPINGS if spec.get(k) and not isinstance(spec.get(k), Mapping)
+        for k in _SPEC_MAPPINGS if not spec_mapping_ok(spec.get(k))
     ]  # fmt: skip
     if card.get("holdout") and not isinstance(card.get("holdout"), Mapping):
         shapes.append(f"the card's holdout {card.get('holdout')!r} is not a mapping {{start, end}}")
@@ -866,6 +975,7 @@ def freeze_problems(
     size = trade.get("size", 1)
     if type(size) is not int or size < 1:
         problems.append("trade_rule.size must be a positive int")
+    problems += decision_time_problems(spec)
     declared_ref = (spec.get("signal") or {}).get("rule_ref")
     if declared_ref is None:
         problems.append("signal.rule_ref is required (PLAN §4): the rule the spec is judged with")
@@ -906,7 +1016,7 @@ def freeze_problems(
         # band's dearest price, 100 - hi - fee(hi)/size - slippage; else the rule is
         # near-riskless and its test is the exact one.
         hi = int(spec["calibration"]["price_band"][1])
-        margin = 100 - hi - kalshi_fee_cents(hi, size) / size - slip
+        margin = max_net_margin_c(hi, size, slip)
         if target > margin:
             problems.append(
                 f"{UNDECIDABLE_AT_FREEZE}: target_effect_c {target} exceeds the maximum net"
@@ -935,6 +1045,70 @@ def quote_max_age(spec: Mapping[str, Any]) -> float:
 def declared_size(spec: Mapping[str, Any]) -> int:
     """``trade_rule.size``: the contracts every trade the rule makes must be (ADR-032 §6)."""
     return int((spec.get("trade_rule") or {}).get("size", 1))
+
+
+def decision_time_problems(spec: Mapping[str, Any]) -> list[str]:
+    """Why the spec's ``decision_time`` (and the fill it implies) is not its domain's
+    canonical shape (:data:`DECISION_TIME_SHAPES`; empty: it is). The ONE check: freeze runs
+    it, and the cycle's spec_validate calls it. Fail closed: a missing or extra key, an
+    unknown domain, another anchor or offset, a freshness cap outside its bound, or a
+    ``trade_rule.fill_mode`` other than the domain's are each a problem."""
+    dt = spec.get("decision_time")
+    if not isinstance(dt, Mapping):
+        return [
+            f"decision_time {dt!r} is not a mapping {{{', '.join(sorted(DECISION_TIME_KEYS))}}}"
+        ]
+    out: list[str] = []
+    missing, extra = sorted(DECISION_TIME_KEYS - set(dt)), sorted(set(dt) - DECISION_TIME_KEYS)
+    if missing or extra:
+        out.append(f"decision_time keys must be exactly {sorted(DECISION_TIME_KEYS)}"
+                   f" (missing {missing}, not implemented {extra})")  # fmt: skip
+    age = dt.get("quote_max_age_s")
+    if not (type(age) is int and age > 0):
+        out.append(f"decision_time.quote_max_age_s {age!r} is not an int > 0 seconds")
+    domain = spec.get("domain")
+    shape = DECISION_TIME_SHAPES.get(domain) if isinstance(domain, str) else None
+    if shape is None:
+        return [*out, f"domain {domain!r} has no decision_time shape"
+                      f" (only {sorted(DECISION_TIME_SHAPES)})"]  # fmt: skip
+    anchor, offset, mode = shape
+    if dt.get("anchor") != anchor:
+        out.append(f"decision_time.anchor {dt.get('anchor')!r} is not {domain}'s {anchor!r}")
+    off = dt.get("offset_s")
+    if not (type(off) is int and off == offset):
+        out.append(f"decision_time.offset_s {off!r} is not {domain}'s {offset}")
+    if anchor == TRIGGER_ANCHOR and type(age) is int and age > TRIGGER_MAX_AGE_S:
+        out.append(f"decision_time.quote_max_age_s {age} exceeds {TRIGGER_MAX_AGE_S} s for a"
+                   " trigger-quote fill")  # fmt: skip
+    trade = spec.get("trade_rule")
+    declared = trade.get("fill_mode") if isinstance(trade, Mapping) else None
+    if declared != mode:
+        out.append(f"trade_rule.fill_mode {declared!r} is not {domain}'s {mode!r}")
+    size = trade.get("size") if isinstance(trade, Mapping) else None
+    if mode is not None and not (type(size) is int and size == 1):
+        out.append(f"trade_rule.size {size!r} must be declared as 1 contract for {domain}'s"
+                   f" fill_mode {mode!r}")  # fmt: skip
+    return out
+
+
+def fills_at_trigger(spec: Mapping[str, Any]) -> bool:
+    """The spec's anchor implies the trigger-quote fill (weather's ``quote_observed_at``;
+    :func:`decision_time_problems` refuses it in any other domain)."""
+    dt = spec.get("decision_time")
+    return isinstance(dt, Mapping) and dt.get("anchor") == TRIGGER_ANCHOR
+
+
+def size_unverified(spec: Mapping[str, Any]) -> bool:
+    """The spec DECLARES the size-agnostic fill mode (``trade_rule.fill_mode =
+    "size_unverified"``; freeze refuses it at any size but 1). Never inferred from data."""
+    trade = spec.get("trade_rule")
+    return isinstance(trade, Mapping) and trade.get("fill_mode") == FILL_MODE_SIZE_UNVERIFIED
+
+
+def _unverified_detail(spec: Mapping[str, Any]) -> dict[str, Any]:
+    """What a charge or verdict row adds for the mode: ``{"size_unverified": True}``, or
+    nothing (a sized spec's rows are byte-for-byte what they were)."""
+    return {"size_unverified": True} if size_unverified(spec) else {}
 
 
 def spec_buffer(spec: Mapping[str, Any]) -> int:
@@ -996,17 +1170,20 @@ class ControlResult:
 
 def controls_ab(
     book: Book, outcomes: Mapping[str, str], *, quote_max_age_s: float, test: str, b: int,
-    buffer: int = SLIPPAGE_BUFFER_CENTS,
+    buffer: int = SLIPPAGE_BUFFER_CENTS, size_unverified: bool = False,
+    fill_at_trigger: bool = False,
 ) -> list[ControlResult]:  # fmt: skip
     """(a) the venue-identity spec makes 0 trades and FAILs; (b) the oracle PASSes. Both at
     alpha 0.05 on the TRAIN slice, with the spec's own test."""
     a = judge(
         venue_identity_rule, book, outcomes, test=test, alpha=0.05, b=b, lb_gt_c=0.0,
-        quote_max_age_s=quote_max_age_s, buffer=buffer,
+        quote_max_age_s=quote_max_age_s, buffer=buffer, size_unverified=size_unverified,
+        fill_at_trigger=fill_at_trigger,
     )  # fmt: skip
     o = judge(
         oracle_rule(outcomes), book, outcomes, test=test, alpha=0.05, b=b, lb_gt_c=0.0,
-        quote_max_age_s=quote_max_age_s, buffer=buffer,
+        quote_max_age_s=quote_max_age_s, buffer=buffer, size_unverified=size_unverified,
+        fill_at_trigger=fill_at_trigger,
     )  # fmt: skip
     return [
         ControlResult(
@@ -1098,6 +1275,95 @@ def simulate_cluster_gains(
     return gains, np.full(n_clusters, cost, dtype=np.float64), contracts
 
 
+# ── the simulation design: TRAIN's cluster sizes (#2670) ───────────────────────
+#
+# A fixed ``trades_per_cluster`` gives every simulated cluster the same size, but a real
+# population's cluster sizes are heavy-tailed (weather G1 on W43 TRAIN: 1-11 trades, mean
+# 3.35), and the pooled ratio's variance grows with that spread: the fixed design's
+# per-cluster sd was 0.87x TRAIN's, so its power was optimistic and a certified n too
+# small. Freeze and preflight therefore simulate each cluster's trade count drawn i.i.d.
+# from the spec's OWN TRAIN cluster-size distribution (:func:`train_cluster_sizes`: the
+# rule's TRAIN fills, never the spec's text), for the size certificate AND the power check
+# (tau 2026-10-23, option 1). rho stays the declared latent correlation. A key with no
+# TRAIN sizes (a direct :func:`calibrate` call) keeps the fixed design, its code and its
+# cache text unchanged; it never serves a freeze.
+
+#: A key's design: every cluster ``trades_per_cluster`` trades (no TRAIN sizes).
+DESIGN_FIXED = "fixed_tpc"
+#: A key's design: each cluster's trade count drawn from TRAIN's distribution.
+DESIGN_TRAIN_SIZES = "train_sizes"
+
+#: Sorted ``(trades, clusters)`` pairs: how many TRAIN clusters traded each count.
+ClusterSizes = tuple[tuple[int, int], ...]
+
+
+def cluster_sizes_ok(sizes: Any) -> bool:
+    """A non-empty, strictly ascending sequence of ``(trades, clusters)`` int pairs, each
+    >= 1 (never a bool)."""
+    if not isinstance(sizes, Sequence) or isinstance(sizes, str) or not sizes:
+        return False
+    prev = 0
+    for pair in sizes:
+        if not (isinstance(pair, Sequence) and not isinstance(pair, str) and len(pair) == 2):
+            return False
+        t, c = pair
+        if type(t) is not int or type(c) is not int or t <= prev or c < 1:
+            return False
+        prev = t
+    return True
+
+
+def as_cluster_sizes(sizes: Any) -> ClusterSizes:
+    """``sizes`` as a :data:`ClusterSizes` tuple, or ValueError when it is not one."""
+    if not cluster_sizes_ok(sizes):
+        raise ValueError(f"not a cluster-size distribution: {sizes!r}")
+    return tuple((int(t), int(c)) for t, c in sizes)
+
+
+def cluster_sizes_digest(sizes: ClusterSizes) -> str:
+    """The distribution's identity in a cache key and a charge row."""
+    return hashlib.sha256(_canonical([list(p) for p in sizes]).encode("utf-8")).hexdigest()
+
+
+def simulate_sized_cluster_gains(
+    rng: np.random.Generator,
+    *,
+    n_clusters: int,
+    cluster_sizes: ClusterSizes,
+    price: int,
+    size: int,
+    p_win: float,
+    rho: float,
+    buffer: int = SLIPPAGE_BUFFER_CENTS,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """:func:`simulate_cluster_gains` with each cluster's trade count ``t_i`` drawn i.i.d.
+    from ``cluster_sizes`` (P(t) = clusters(t) / total): ``t_i`` buys at ``price``, wins
+    Bernoulli(``p_win``) marginally, correlated within the cluster by the shared latent of
+    correlation ``rho``. The latents are drawn first (z, then e at the largest t), the
+    counts last and only when the support has two or more sizes, so a one-point
+    distribution ``((tpc, c),)`` IS the fixed design, bit for bit (pinned by test)."""
+    from statistics import NormalDist
+
+    support = np.array([t for t, _ in cluster_sizes], dtype=np.int64)
+    weight = np.array([c for _, c in cluster_sizes], dtype=np.float64)
+    thresh = NormalDist().inv_cdf(min(max(p_win, 1e-12), 1 - 1e-12))
+    z = rng.standard_normal((n_clusters, 1))
+    e = rng.standard_normal((n_clusters, int(support.max())))
+    if support.shape[0] > 1:
+        trades = rng.choice(support, size=n_clusters, p=weight / weight.sum())
+    else:
+        trades = np.full(n_clusters, support[0], dtype=np.int64)
+    live = np.arange(e.shape[1])[None, :] < trades[:, None]
+    wins = ((math.sqrt(rho) * z + math.sqrt(1 - rho) * e) < thresh) & live
+    fee = kalshi_fee_cents(price, size)
+    win_net = size * (100 - price) - fee - size * buffer
+    loss_net = -size * price - fee - size * buffer
+    k = wins.sum(axis=1)
+    gains = (k * win_net + (trades - k) * loss_net).astype(np.float64)
+    costs = (trades * (size * price + fee + size * buffer)).astype(np.float64)
+    return gains, costs, (trades * size).astype(np.float64)
+
+
 @dataclass(frozen=True)
 class SimCheck:
     """One simulated check's result, with what it ran (reported in the calibration output).
@@ -1114,6 +1380,19 @@ class SimCheck:
     ok: bool
     #: The price (cents) the check simulated: (c) runs at the band's low, mid and high.
     price: int | None = None
+    #: How the check's full-B bootstrap was drawn (:data:`SIZE_METHOD_INDEX` or
+    #: :data:`SIZE_METHOD_MULTINOMIAL`). A row written before the count path has no field:
+    #: it was index resampling.
+    method: str = SIZE_METHOD_INDEX
+    #: Count-path reps whose |LB| fell within the stated near-tie bound
+    #: (:func:`near_tie_k`), each resolved in the check's conservative direction (a size
+    #: check: counted as a rejection, so ``rate`` can only rise). Always 0 on the index path.
+    near_ties: int = 0
+    #: The simulation design (:data:`DESIGN_FIXED` or :data:`DESIGN_TRAIN_SIZES`). A row
+    #: written before #2670 has no field: it was the fixed design.
+    design: str = DESIGN_FIXED
+    #: :func:`cluster_sizes_digest` of the TRAIN distribution simulated ("" when fixed).
+    sizes_digest: str = ""
 
 
 def size_reps(alpha: float) -> int:
@@ -1193,6 +1472,536 @@ def power_check(
                     rate >= POWER_FLOOR, price)  # fmt: skip
 
 
+def _sized_rate(
+    *, test: str, n: int, price: int, size: int, rho: float, cluster_sizes: ClusterSizes,
+    alpha: float, p_win: float, reps: int, seed: int, buffer: int = SLIPPAGE_BUFFER_CENTS,
+) -> tuple[float, int]:  # fmt: skip
+    """:func:`_simulated_rate` under the TRAIN-sizes design: the live test (memoized per
+    sorted (gain, contracts) multiset, exactly as there) over ``reps`` datasets of
+    :func:`simulate_sized_cluster_gains`."""
+    rng = np.random.default_rng(seed)
+    memo: dict[bytes, bool] = {}
+    passes = 0
+    for _ in range(reps):
+        g, c, m = simulate_sized_cluster_gains(
+            rng, n_clusters=n, cluster_sizes=cluster_sizes, price=price, size=size,
+            p_win=p_win, rho=rho, buffer=buffer,
+        )  # fmt: skip
+        order = np.lexsort((m, g))
+        key = g[order].tobytes() + m[order].tobytes()
+        hit = memo.get(key)
+        if hit is None:
+            lb = live_bound(test, g, c, m, alpha)
+            hit = memo[key] = lb is not None and lb > 0.0
+        passes += int(hit)
+    return passes / reps, len(memo)
+
+
+def sized_size_check(
+    *, test: str, n: int, price: int, size: int, rho: float, cluster_sizes: ClusterSizes,
+    alpha: float, reps: int | None = None, smoke: bool = False, seed: int = 0,
+    buffer: int = SLIPPAGE_BUFFER_CENTS,
+) -> SimCheck:  # fmt: skip
+    """:func:`size_check` (the same nulls, reps, limit and pass rule) under the TRAIN-sizes
+    design, by index resampling."""
+    reps = size_reps(alpha) if reps is None else reps
+    rate, distinct = _sized_rate(
+        test=test, n=n, price=price, size=size, rho=rho, cluster_sizes=cluster_sizes,
+        alpha=alpha, p_win=breakeven_p(price, size, buffer), reps=reps, seed=seed, buffer=buffer,
+    )  # fmt: skip
+    limit = size_limit(alpha)
+    return SimCheck("size_smoke" if smoke else "size", alpha, live_b(alpha), reps, rate, limit,
+                    distinct, rate <= limit, price, SIZE_METHOD_INDEX, 0, DESIGN_TRAIN_SIZES,
+                    cluster_sizes_digest(cluster_sizes))  # fmt: skip
+
+
+def sized_power_check(
+    *, test: str, n: int, price: int, size: int, rho: float, cluster_sizes: ClusterSizes,
+    alpha: float, target_c: float, reps: int = POWER_REPS, seed: int = 1,
+    buffer: int = SLIPPAGE_BUFFER_CENTS,
+) -> SimCheck:  # fmt: skip
+    """:func:`power_check` (the same planted target, reps and floor) under the TRAIN-sizes
+    design."""
+    if test == EXACT_TEST:
+        p1 = 1.0
+    else:
+        p1 = min(breakeven_p(price, size, buffer) + target_c / 100.0, 1.0)
+    rate, distinct = _sized_rate(
+        test=test, n=n, price=price, size=size, rho=rho, cluster_sizes=cluster_sizes,
+        alpha=alpha, p_win=p1, reps=reps, seed=seed, buffer=buffer,
+    )  # fmt: skip
+    return SimCheck("power", alpha, live_b(alpha), reps, rate, POWER_FLOOR, distinct,
+                    rate >= POWER_FLOOR, price, SIZE_METHOD_INDEX, 0, DESIGN_TRAIN_SIZES,
+                    cluster_sizes_digest(cluster_sizes))  # fmt: skip
+
+
+# ── (c) by multinomial counts: the live test's full B at O(B·K) (PLAN §20) ─────
+#
+# A simulated cluster's gain is fixed by its win count (0..tpc) and every cluster carries
+# tpc*size contracts, so a dataset holds at most K = tpc + 1 distinct (gain, contracts)
+# pairs. Resampling n of its rows uniformly with replacement (the live test's index matrix)
+# is then EQUAL IN DISTRIBUTION to drawing the class counts Multinomial(n, c_k / n), and
+# the live statistic is a function of those counts alone: the count path gives the live
+# test's full-B decision without forming the B x n matrix. It differs from the index path
+# in one place only, the floating-point summation order of SE* (bounded below, never zero),
+# so a rep whose |LB| lies within that bound is a NEAR-TIE, resolved in the check's
+# conservative direction (tau 2026-10-22: a size check counts it as a rejection).
+
+#: The count path's small-K guard. A check whose datasets can hold more than this many
+#: distinct (gain, contracts) pairs falls back to index resampling (method
+#: ``full_b_index``). Why 16: the count path costs O(B*K) per dataset against the index
+#: path's O(B*n), so at K <= 16 it is at least 3x cheaper even at the 50-cluster floor
+#: (16 * 3 < 50), and the near-tie bound's K term (K/2 ulps, :func:`near_tie_k`) stays
+#: within 8 ulps of the n term alone. Every realistic shape (tpc 1-3) is far inside it.
+COUNT_K_MAX = 16
+#: The near-tie bound's allowance for the per-operation roundings (derivation in
+#: :func:`near_tie_k`): 19 ulps of first-order terms and 13 of headroom for second order.
+NEAR_TIE_SLACK_ULPS = 32
+#: The size kinds whose near-ties resolve as rejections; the count path runs no other kind.
+NEAR_TIE_REJECTS = frozenset({"size", "size_smoke"})
+#: Reps per worker task: the progress grain and the parallel unit (any grain gives the same
+#: result, every rep having its own seed).
+COUNT_CHUNK = 256
+
+
+def count_k(trades_per_cluster: int) -> int:
+    """The most distinct (gain, contracts) pairs a simulated dataset can hold: one gain per
+    win count 0..tpc (:func:`simulate_cluster_gains`), one contract count."""
+    return int(trades_per_cluster) + 1
+
+
+def size_method(test: str, trades_per_cluster: int) -> str:
+    """The (c) size checks' method: counts for the bootstrap-t when K is small, else index
+    resampling (the exact bound has no bootstrap, so it is always the live test itself)."""
+    if test == BOOTSTRAP_TEST and count_k(trades_per_cluster) <= COUNT_K_MAX:
+        return SIZE_METHOD_MULTINOMIAL
+    return SIZE_METHOD_INDEX
+
+
+#: The TRAIN-sizes design's K guard (#2670). A cluster of t trades has t + 1 possible
+#: (gain, contracts) pairs, so K = sum over the support of (t + 1) (:func:`sized_count_k`):
+#: G1's TRAIN support 1..11 gives K = 77, G2's 1..8 gives 44. At that K the count path
+#: no longer wins on TIME: measured 2026-10-23 (M4, B = 40,000, G1 and G2 shapes at n =
+#: 386-772), one count-path class costs 10-12x one index-path cluster (the multinomial's
+#: per-class binomial draws), so at G1's n = 772 the two take about the same time. What it
+#: still buys at the live B is MEMORY: ~5 B x K arrays against the ratio path's ~6 B x n
+#: (~12 GB per worker at n = 772, B = 328,987; ~1.3 GB on counts), which is what lets a
+#: certificate run on several workers at all. The guard admits it when
+#: ``SIZED_COUNT_COST * K <= n`` (memory at most ~1/3 of the index path's, time at most
+#: ~4x) and ``K <= SIZED_COUNT_K_MAX``, which bounds the near-tie bound's K term (K/2
+#: ulps, :func:`near_tie_k`) inside the derivation's tested range; else index resampling
+#: (e.g. at the 50-cluster floor). Either method certifies the same live test (the count
+#: path up to its stated near-ties), so the guard sets cost, never the verdict.
+SIZED_COUNT_K_MAX = 256
+#: K's required margin under n for the count path (above).
+SIZED_COUNT_COST = 3
+
+
+def sized_count_k(cluster_sizes: ClusterSizes) -> int:
+    """The most distinct (gain, contracts) pairs a TRAIN-sizes dataset can hold: for each
+    trade count t in the support, one gain per win count 0..t at t * size contracts."""
+    return sum(int(t) + 1 for t, _ in cluster_sizes)
+
+
+def sized_size_method(test: str, cluster_sizes: ClusterSizes, n: int) -> str:
+    """The (c) size checks' method under the TRAIN-sizes design: counts for the bootstrap-t
+    when K is within the cap and the count path pays at this n, else index resampling."""
+    k = sized_count_k(cluster_sizes)
+    if test == BOOTSTRAP_TEST and k <= SIZED_COUNT_K_MAX and SIZED_COUNT_COST * k <= n:
+        return SIZE_METHOD_MULTINOMIAL
+    return SIZE_METHOD_INDEX
+
+
+def near_tie_k(n: int, k: int) -> int:
+    """k in the near-tie bound ``|LB_count - LB_index| <= k * ulp(scale)``, with
+    ``scale = (M * se + |mean|) / m`` (:func:`count_bound_lb`): ``ceil((n - 1 + K) / 2) +
+    NEAR_TIE_SLACK_ULPS``. Derived from the computation, not from any observed gap.
+
+    Let u = 2^-53 and gamma_j = j u / (1 - j u).
+
+    1. mean*: a replicate's sum S of whole-cent gains is an integer below 2^53 (checked),
+       so every summation order computes it exactly and ``mean* = S / n`` is bit-equal.
+    2. sum of squares: numpy's ``std`` forms ``t_i = (x_i - mean*)^2`` (two rounded ops) for
+       each of the n entries; each x_i is one of the K values, so its terms are EXACTLY the
+       count path's K terms t_k repeated c_k times. Only the summation differs: numpy adds
+       n non-negative terms in some tree of n - 1 rounded additions (relative error <=
+       gamma_{n-1}, whatever the order), the count path forms K rounded products c_k t_k
+       and adds them (<= gamma_K). Both approximate the same exact sum, so they differ by
+       at most eps_S = (gamma_{n-1} + gamma_K) / (1 - gamma_K) relative to the count's.
+    3. se* = sqrt(sum / (n - 1)) / sqrt(n), the same ops on both sides: the division adds a
+       rounding per side (2u), sqrt halves the gap and adds 2u, the last division 2u:
+       eps_se <= eps_S / 2 + 5u.
+    4. T* = (mean* - mean) / se*, the numerator bit-equal: eps_T <= eps_se + 2u. (A
+       replicate whose se* is within eps_T of ZERO_SE_TOL could be scored by sign on one
+       side only: :func:`count_bound_lb` flags it as a near-tie.)
+    5. The quantile: every T*_b moves by at most eps_T |T*_b|, and x -+ eps |x| are both
+       increasing in x, so each order statistic moves by at most eps_T times its own size;
+       q (an order statistic, or the lerp of the bracketing two, T_lo and T_hi) moves by at
+       most eps_T * M, M = max(|T_lo|, |T_hi|), plus each side's lerp rounding (3u M each).
+       crit = max(q, 0) is 1-Lipschitz.
+    6. LB = (mean - crit * se) / m: the product, the difference and the division add 2u
+       each (both sides) relative to ``scale``, which bounds crit * se / m and |LB|.
+
+    So |dLB| <= (eps_S / 2 + 7u + 6u + 6u) scale + O(u^2) = ((n - 1 + K) / 2 + 19) u scale
+    + O(u^2); the slack's 13 spare ulps cover the second-order terms (and M read off the
+    count side) for any n below 10^6, and u * scale <= ulp(scale). The one assumption,
+    numpy's float64 reduction being a tree of correctly rounded additions (no extended
+    precision, no fused ops), is pinned on the live index matrix by test."""
+    return (n - 1 + k + 1) // 2 + NEAR_TIE_SLACK_ULPS
+
+
+def count_sums(values: np.ndarray, counts: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """``(S, Q)``: each replicate's exact integer sum and sum of squares of the gains it
+    drew, from its class ``counts`` (B x K) over the K whole-cent ``values``."""
+    v = values.astype(np.int64)
+    if not np.array_equal(v, values):
+        raise ValueError("the count path needs whole-cent gains")
+    c = counts.astype(np.int64)
+    return c @ v, c @ (v * v)
+
+
+def count_bound_lb(
+    values: np.ndarray, counts: np.ndarray, gains: np.ndarray, contracts: float, alpha: float
+) -> tuple[float, float, bool] | None:
+    """The live bound (:func:`ratio_bootstrap_t_lb` at equal contracts ``m``) from class
+    ``counts`` (B x K) over the sorted distinct ``values`` of the dataset ``gains``:
+    ``(LB, bound, near_tie)``, LB per contract and ``bound = near_tie_k(n, K) *
+    ulp(scale)``; ``near_tie`` when ``|LB| <= bound`` or a replicate's SE* is within the
+    bound's relative gap of ZERO_SE_TOL (the index path could decide either way). None
+    exactly where the live bound is None (fewer than 2 clusters or a zero plug-in SE)."""
+    n = int(gains.shape[0])
+    if n < 2:
+        return None
+    gs = np.sort(gains.astype(np.float64))
+    se = float(gs.std(ddof=1)) / math.sqrt(n)  # the plug-in, exactly as the live test
+    if se <= _wpg.ZERO_SE_TOL:
+        return None
+    mean = float(gs.mean())
+    vals = values.astype(np.float64)
+    if n * float(np.abs(vals).max()) >= 2.0**53:
+        raise ValueError("a replicate sum could exceed 2^53: the count path is not exact")
+    s, _ = count_sums(vals, counts)
+    m_star = s.astype(np.float64) / n
+    d = vals[None, :] - m_star[:, None]
+    ss = (counts.astype(np.float64) * (d * d)).sum(axis=1)
+    se_star = np.sqrt(ss / (n - 1)) / math.sqrt(n)
+    tstar = _wpg._studentized(m_star, se_star, mean)
+    q = _wpg._quantile(tstar, 1.0 - alpha)
+    crit = max(q, 0.0)
+    lb = float(mean - crit * se) / contracts
+    k = near_tie_k(n, int(vals.shape[0]))
+    if not math.isfinite(q):  # +inf: LB = -inf on both sides; -inf: crit 0 on both
+        return lb, 0.0, False
+    h = (tstar.shape[0] - 1) * (1.0 - alpha)
+    lo, hi = int(math.floor(h)), int(math.ceil(h))
+    part = np.partition(tstar, (lo, hi))
+    brackets = [abs(float(x)) for x in (part[lo], part[hi]) if math.isfinite(x)]
+    big = max(brackets, default=0.0)
+    scale = (big * se + abs(mean)) / contracts
+    bound = k * float(np.spacing(scale))
+    return lb, bound, is_near_tie(lb, bound) or se_near_tol(se_star, k * 2.0**-53)
+
+
+def count_ratio_lb(
+    gvals: np.ndarray, mvals: np.ndarray, counts: np.ndarray, gains: np.ndarray,
+    contracts: np.ndarray, alpha: float,
+) -> tuple[float, float, bool] | None:  # fmt: skip
+    """The live ratio bound (:func:`ratio_bootstrap_t_lb`, UNEQUAL contracts) from class
+    ``counts`` (B x K) over the K distinct ``(gvals[k], mvals[k])`` pairs of the dataset
+    ``(gains, contracts)``: ``(LB, bound, near_tie)`` as :func:`count_bound_lb`, with
+    ``scale = M * se + |R|`` (the LB is already per contract) and the same
+    ``near_tie_k(n, K)``. The derivation of :func:`near_tie_k` carries over op for op:
+    R* = S_g / S_m from two exact integer sums (bit-equal); each residual ``e = g - R* m``
+    and its square are the same two-plus-one roundings of the same operands on both sides,
+    so the n squared terms are EXACTLY the K class terms repeated (step 2, eps_S); SE* =
+    sqrt(G/(G-1) * sum) / S_m is a product, a sqrt and a division (step 3, eps_S/2 + 5u);
+    T* and the quantile are steps 4-5; LB = R - crit * se is two roundings (fewer than step
+    6's three). None exactly where the live bound is None."""
+    g = int(gains.shape[0])
+    if g < 2 or contracts.shape[0] != g:
+        return None
+    t = gains.astype(np.float64)
+    m = contracts.astype(np.float64)
+    if (m <= 0).any():
+        raise ValueError("every cluster's contract count must be positive")
+    order = np.lexsort((m, t))
+    t, m = t[order], m[order]
+    r = float(t.sum() / m.sum())  # the plug-in, exactly as the live test
+    se = math.sqrt(g / (g - 1) * float(((t - r * m) ** 2).sum())) / float(m.sum())
+    if se <= _wpg.ZERO_SE_TOL:
+        return None
+    gv = gvals.astype(np.float64)
+    mv = mvals.astype(np.float64)
+    if g * float(np.abs(gv).max()) >= 2.0**53 or g * float(mv.max()) >= 2.0**53:
+        raise ValueError("a replicate sum could exceed 2^53: the count path is not exact")
+    s_g, _ = count_sums(gv, counts)
+    s_m, _ = count_sums(mv, counts)
+    sm = s_m.astype(np.float64)
+    r_star = s_g.astype(np.float64) / sm
+    e = gv[None, :] - r_star[:, None] * mv[None, :]
+    ss = (counts.astype(np.float64) * e**2).sum(axis=1)
+    se_star = np.sqrt(g / (g - 1) * ss) / sm
+    tstar = _wpg._studentized(r_star, se_star, r)
+    q = _wpg._quantile(tstar, 1.0 - alpha)
+    crit = max(q, 0.0)
+    lb = float(r - crit * se)
+    k = near_tie_k(g, int(gv.shape[0]))
+    if not math.isfinite(q):
+        return lb, 0.0, False
+    h = (tstar.shape[0] - 1) * (1.0 - alpha)
+    lo, hi = int(math.floor(h)), int(math.ceil(h))
+    part = np.partition(tstar, (lo, hi))
+    brackets = [abs(float(x)) for x in (part[lo], part[hi]) if math.isfinite(x)]
+    big = max(brackets, default=0.0)
+    bound = k * float(np.spacing(big * se + abs(r)))
+    return lb, bound, is_near_tie(lb, bound) or se_near_tol(se_star, k * 2.0**-53)
+
+
+def is_near_tie(lb: float, bound: float) -> bool:
+    """The count LB is within ``bound`` of 0 (inclusive): the index path's sign could
+    differ."""
+    return abs(lb) <= bound
+
+
+def se_near_tol(se_star: np.ndarray, gap: float) -> bool:
+    """Some replicate's nonzero SE* is within relative ``gap`` (inclusive) of ZERO_SE_TOL,
+    so the index path could score it by sign where the count path did not, or back."""
+    tol = _wpg.ZERO_SE_TOL
+    return bool(np.any((se_star > 0.0) & (np.abs(se_star - tol) <= gap * se_star)))
+
+
+def counts_rejects(kind: str, *, passed: bool, near_tie: bool) -> bool:
+    """A count-path rep's verdict in check ``kind``'s conservative direction: a size check
+    (the certificate or the smoke, both passing only at a LOW rate) counts a near-tie as a
+    rejection, so its rate can only rise. No other kind runs on the count path."""
+    if kind not in NEAR_TIE_REJECTS:
+        raise ValueError(f"no near-tie direction for {kind!r}: only size checks use counts")
+    return passed or near_tie
+
+
+def _count_rep(rep: int, p: Mapping[str, Any]) -> tuple[bool, bool, bytes]:
+    """One count-path rep: its dataset and its B multinomial count draws, from its OWN
+    stream ``SeedSequence(seed, spawn_key=(rep,))`` (the rep-th child of the check's seed,
+    so the result is the same for any worker count): ``(LB > 0, near_tie, multiset)``.
+    A TRAIN-sizes check (``cluster_sizes`` in ``p``) runs :func:`_sized_count_rep`."""
+    if "cluster_sizes" in p:
+        return _sized_count_rep(rep, p)
+    rng = np.random.default_rng(np.random.SeedSequence(p["seed"], spawn_key=(rep,)))
+    g, _, m = simulate_cluster_gains(
+        rng, n_clusters=p["n"], trades_per_cluster=p["trades_per_cluster"], price=p["price"],
+        size=p["size"], p_win=p["p_win"], rho=p["rho"], buffer=p["buffer"],
+    )  # fmt: skip
+    order = np.lexsort((m, g))
+    seen = hashlib.blake2b(g[order].tobytes() + m[order].tobytes(), digest_size=16).digest()
+    if not np.all(m == m[0]):
+        raise ValueError("the count path needs equal contracts per cluster")
+    values, cnt = np.unique(g, return_counts=True)
+    if values.shape[0] > count_k(p["trades_per_cluster"]):
+        raise ValueError(f"{values.shape[0]} distinct gains exceed K = tpc + 1")
+    n = int(g.shape[0])
+    if n < 2 or values.shape[0] < 2:  # the live bound is None (zero SE): no draws needed
+        return False, False, seen
+    counts = rng.multinomial(n, cnt / n, size=p["b"])
+    out = count_bound_lb(values, counts, g, float(m[0]), p["alpha"])
+    if out is None:
+        return False, False, seen
+    lb, _, near = out
+    return lb > 0.0, near, seen
+
+
+def _sized_count_rep(rep: int, p: Mapping[str, Any]) -> tuple[bool, bool, bytes]:
+    """:func:`_count_rep` under the TRAIN-sizes design: the dataset from
+    :func:`simulate_sized_cluster_gains` on the rep's own stream, its classes the distinct
+    (gain, contracts) PAIRS (at most :func:`sized_count_k`, else it fails closed), and the
+    live statistic's own branch: equal contracts the plain mean (:func:`count_bound_lb`),
+    unequal the ratio (:func:`count_ratio_lb`), as :func:`ratio_bootstrap_t_lb` decides."""
+    rng = np.random.default_rng(np.random.SeedSequence(p["seed"], spawn_key=(rep,)))
+    sizes = p["cluster_sizes"]
+    g, _, m = simulate_sized_cluster_gains(
+        rng, n_clusters=p["n"], cluster_sizes=sizes, price=p["price"], size=p["size"],
+        p_win=p["p_win"], rho=p["rho"], buffer=p["buffer"],
+    )  # fmt: skip
+    order = np.lexsort((m, g))
+    seen = hashlib.blake2b(g[order].tobytes() + m[order].tobytes(), digest_size=16).digest()
+    pairs, cnt = np.unique(np.stack([g, m], axis=1), axis=0, return_counts=True)
+    if pairs.shape[0] > sized_count_k(sizes):
+        raise ValueError(f"{pairs.shape[0]} distinct (gain, contracts) pairs exceed K")
+    n = int(g.shape[0])
+    if n < 2 or pairs.shape[0] < 2:  # one pair: zero SE, the live bound is None
+        return False, False, seen
+    counts = rng.multinomial(n, cnt / n, size=p["b"])
+    if np.all(m == m[0]):
+        out = count_bound_lb(pairs[:, 0], counts, g, float(m[0]), p["alpha"])
+    else:
+        out = count_ratio_lb(pairs[:, 0], pairs[:, 1], counts, g, m, p["alpha"])
+    if out is None:
+        return False, False, seen
+    lb, _, near = out
+    return lb > 0.0, near, seen
+
+
+def _count_chunk(task: tuple[int, int, Mapping[str, Any]]) -> list[tuple[bool, bool, bytes]]:
+    start, stop, p = task
+    return [_count_rep(r, p) for r in range(start, stop)]
+
+
+@dataclass
+class CertificateRuntime:
+    """How the count path runs, never what it computes: ``workers`` processes (1 = in
+    process) and a ``progress`` callback receiving event dicts. Set by
+    :func:`certificate_runtime`; every worker count gives bit-identical checks."""
+
+    workers: int = 1
+    progress: Callable[[dict[str, Any]], None] | None = None
+
+
+_RUNTIME = CertificateRuntime()
+
+
+@contextlib.contextmanager
+def certificate_runtime(
+    *, workers: int = 1, progress: Callable[[dict[str, Any]], None] | None = None
+) -> Iterator[CertificateRuntime]:
+    """Run the count path's reps on ``workers`` processes (with ``progress`` events) inside
+    the block, e.g. around :func:`preflight`, whose code path stays the freeze's."""
+    global _RUNTIME
+    if workers < 1:
+        raise ValueError("workers must be >= 1")
+    prev, _RUNTIME = _RUNTIME, CertificateRuntime(workers, progress)
+    try:
+        yield _RUNTIME
+    finally:
+        _RUNTIME = prev
+
+
+def _emit(event: dict[str, Any]) -> None:
+    if _RUNTIME.progress is not None:
+        _RUNTIME.progress(event)
+
+
+def _count_rate(*, kind: str, reps: int, **p: Any) -> tuple[float, int, int]:
+    """``(rate, distinct, near_ties)`` over ``reps`` count-path reps, near-ties resolved by
+    :func:`counts_rejects` for ``kind``; chunks run on the runtime's workers."""
+    import multiprocessing
+    import time
+
+    tasks = [(s, min(s + COUNT_CHUNK, reps), p) for s in range(0, reps, COUNT_CHUNK)]
+    rejects = near_ties = done = 0
+    seen: set[bytes] = set()
+    t0 = time.monotonic()
+
+    def take(rows: list[tuple[bool, bool, bytes]]) -> None:
+        nonlocal rejects, near_ties, done
+        for passed, near, ms in rows:
+            rejects += int(counts_rejects(kind, passed=passed, near_tie=near))
+            near_ties += int(near)
+            seen.add(ms)
+        done += len(rows)
+        _emit({"event": "reps", "kind": kind, "done": done, "total": reps,
+               "near_ties": near_ties, "elapsed_s": time.monotonic() - t0})  # fmt: skip
+
+    workers = _RUNTIME.workers
+    if workers == 1 or len(tasks) <= 1:
+        for task in tasks:
+            take(_count_chunk(task))
+    else:
+        ctx = multiprocessing.get_context("spawn")
+        with ctx.Pool(min(workers, len(tasks))) as pool:
+            for rows in pool.imap(_count_chunk, tasks):  # in task order
+                take(rows)
+    return rejects / reps, len(seen), near_ties
+
+
+def multinomial_size_check(
+    *, test: str, n: int, price: int, size: int, rho: float, trades_per_cluster: int,
+    alpha: float, reps: int | None = None, smoke: bool = False, seed: int = 0,
+    buffer: int = SLIPPAGE_BUFFER_CENTS,
+) -> SimCheck:  # fmt: skip
+    """:func:`size_check` with each rep's live full-B bootstrap drawn as multinomial counts
+    (:func:`count_bound_lb`): the same reps, B, nulls, limit and pass rule; a near-tie
+    counts as a rejection. The datasets come from per-rep streams (:func:`_count_rep`), not
+    :func:`_simulated_rate`'s one stream, and every rep draws its own bootstrap (no memo):
+    the size of the bootstrap test, which the fixed LIVE_SEED matrix's size estimates."""
+    if size_method(test, trades_per_cluster) != SIZE_METHOD_MULTINOMIAL:
+        raise ValueError(f"the count path does not certify {test!r} at tpc={trades_per_cluster}")
+    reps = size_reps(alpha) if reps is None else reps
+    kind = "size_smoke" if smoke else "size"
+    rate, distinct, near = _count_rate(
+        kind=kind, reps=reps, n=n, price=price, size=size, rho=rho,
+        trades_per_cluster=trades_per_cluster, alpha=alpha, b=live_b(alpha),
+        p_win=breakeven_p(price, size, buffer), seed=seed, buffer=buffer,
+    )  # fmt: skip
+    limit = size_limit(alpha)
+    return SimCheck(kind, alpha, live_b(alpha), reps, rate, limit, distinct, rate <= limit,
+                    price, SIZE_METHOD_MULTINOMIAL, near)  # fmt: skip
+
+
+def sized_multinomial_size_check(
+    *, test: str, n: int, price: int, size: int, rho: float, cluster_sizes: ClusterSizes,
+    alpha: float, reps: int | None = None, smoke: bool = False, seed: int = 0,
+    buffer: int = SLIPPAGE_BUFFER_CENTS,
+) -> SimCheck:  # fmt: skip
+    """:func:`multinomial_size_check` under the TRAIN-sizes design (:func:`_sized_count_rep`):
+    the same reps, B, nulls, limit, pass rule and near-tie rule."""
+    if sized_size_method(test, cluster_sizes, n) != SIZE_METHOD_MULTINOMIAL:
+        raise ValueError(
+            f"the count path does not certify {test!r} at K={sized_count_k(cluster_sizes)}, n={n}"
+        )
+    reps = size_reps(alpha) if reps is None else reps
+    kind = "size_smoke" if smoke else "size"
+    rate, distinct, near = _count_rate(
+        kind=kind, reps=reps, n=n, price=price, size=size, rho=rho,
+        cluster_sizes=cluster_sizes, alpha=alpha, b=live_b(alpha),
+        p_win=breakeven_p(price, size, buffer), seed=seed, buffer=buffer,
+    )  # fmt: skip
+    limit = size_limit(alpha)
+    return SimCheck(kind, alpha, live_b(alpha), reps, rate, limit, distinct, rate <= limit,
+                    price, SIZE_METHOD_MULTINOMIAL, near, DESIGN_TRAIN_SIZES,
+                    cluster_sizes_digest(cluster_sizes))  # fmt: skip
+
+
+def size_certificate(*, method: str, **kw: Any) -> SimCheck:
+    """A (c) size check by ``method``: :func:`size_check` (index, unchanged) or
+    :func:`multinomial_size_check`; under the TRAIN-sizes design (``cluster_sizes`` given)
+    :func:`sized_size_check` or :func:`sized_multinomial_size_check`."""
+    sized = "cluster_sizes" in kw
+    if method == SIZE_METHOD_INDEX:
+        return sized_size_check(**kw) if sized else size_check(**kw)
+    if method == SIZE_METHOD_MULTINOMIAL:
+        return sized_multinomial_size_check(**kw) if sized else multinomial_size_check(**kw)
+    raise ValueError(f"unknown size method {method!r}")
+
+
+def count_code_digest() -> str:
+    """The count path's code, in its cache entries' method tag: a change to it misses
+    every multinomial entry and no index entry (whose key text is unchanged)."""
+    parts = [
+        inspect.getsource(f)
+        for f in (count_k, size_method, near_tie_k, count_sums, count_bound_lb, is_near_tie,
+                  se_near_tol, counts_rejects, _count_rep, _count_chunk, _count_rate,
+                  multinomial_size_check, sized_count_k, sized_size_method, count_ratio_lb,
+                  _sized_count_rep, sized_multinomial_size_check)
+    ]  # fmt: skip
+    parts.append(f"COUNT_K_MAX={COUNT_K_MAX!r}|SLACK={NEAR_TIE_SLACK_ULPS!r}")
+    parts.append(f"REJECTS={sorted(NEAR_TIE_REJECTS)!r}")
+    parts.append(f"SIZED_K_MAX={SIZED_COUNT_K_MAX!r}|SIZED_COST={SIZED_COUNT_COST!r}")
+    return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
+
+
+def design_code_digest() -> str:
+    """The TRAIN-sizes design's simulation code, in every TRAIN-sizes cache key: a change
+    to it misses every such entry and no fixed-design one (:func:`statistic_code_digest`
+    still covers the live statistic and the fixed design, unchanged)."""
+    parts = [
+        inspect.getsource(f)
+        for f in (cluster_sizes_ok, as_cluster_sizes, cluster_sizes_digest,
+                  simulate_sized_cluster_gains, _sized_rate, sized_size_check,
+                  sized_power_check, sized_size_method, sized_count_k)
+    ]  # fmt: skip
+    parts.append(f"SIZED_K_MAX={SIZED_COUNT_K_MAX!r}|SIZED_COST={SIZED_COUNT_COST!r}")
+    return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
+
+
 @dataclass(frozen=True)
 class CalibrationKey:
     statistic_digest: str
@@ -1206,9 +2015,32 @@ class CalibrationKey:
     cluster: str = ""
     payoff_digest: str = ""
     buffer: int = SLIPPAGE_BUFFER_CENTS
+    #: The spec's TRAIN cluster-size distribution (:func:`train_cluster_sizes`); empty for
+    #: the fixed design. Never in :meth:`text`: :func:`calibrate` keys a TRAIN-sizes check
+    #: by its design, its :func:`cluster_sizes_digest` and :func:`design_code_digest`.
+    cluster_sizes: ClusterSizes = ()
 
     def text(self) -> str:
-        return _canonical(self.__dict__)
+        """The fixed design's key text, byte for byte the one written before #2670."""
+        return _canonical({k: v for k, v in self.__dict__.items() if k != "cluster_sizes"})
+
+    @property
+    def design(self) -> str:
+        return DESIGN_TRAIN_SIZES if self.cluster_sizes else DESIGN_FIXED
+
+    @property
+    def sizes_digest(self) -> str:
+        return cluster_sizes_digest(self.cluster_sizes) if self.cluster_sizes else ""
+
+    @property
+    def size_method(self) -> str:
+        """The (c) size checks' method (:func:`size_method`): derived from the key's own
+        test and trades per cluster, so it is not a field and the key text is unchanged
+        (an index-method entry's cache key is the one written before the count path).
+        Under the TRAIN-sizes design, :func:`sized_size_method` at the key's n."""
+        if self.cluster_sizes:
+            return sized_size_method(self.test, self.cluster_sizes, self.n)
+        return size_method(self.test, self.trades_per_cluster)
 
 
 class CalibrationCache:
@@ -1270,11 +2102,16 @@ def declared_ns(spec: Mapping[str, Any]) -> list[int]:
     return ns
 
 
-def calibration_key(spec: Mapping[str, Any], n: int | None = None) -> CalibrationKey:
+def calibration_key(
+    spec: Mapping[str, Any], n: int | None = None, *, cluster_sizes: ClusterSizes | None = None
+) -> CalibrationKey:
     """The cache key of a spec's (c)/(d) checks, from its ``calibration`` block
     (``price_band`` [lo, hi] in cents, latent ``rho``, ``trades_per_cluster``), its trade
     size, its test, its cluster definition, its payoff model and ``n`` (default: the first
-    decidable n). The level and its B are part of each check's cache entry."""
+    decidable n). The level and its B are part of each check's cache entry.
+    ``cluster_sizes`` (the spec's TRAIN distribution, :func:`train_cluster_sizes`) selects
+    the TRAIN-sizes design, which freeze and preflight always pass; without it the key is
+    the fixed design at ``trades_per_cluster`` (a direct call, never a freeze)."""
     cal = spec.get("calibration") or {}
     band = cal.get("price_band")
     if not (isinstance(band, Sequence) and len(band) == 2):
@@ -1294,15 +2131,21 @@ def calibration_key(spec: Mapping[str, Any], n: int | None = None) -> Calibratio
         cluster=str((spec.get("unit") or {}).get("cluster") or ""),
         payoff_digest=payoff_digest(pb, size, tpc, buffer),
         buffer=buffer,
+        cluster_sizes=() if cluster_sizes is None else as_cluster_sizes(cluster_sizes),
     )
 
 
 def _checked_hit(
-    hit: Mapping[str, Any], *, kind: str, alpha: float, price: int, reps_min: int
-) -> SimCheck | None:
+    hit: Mapping[str, Any], *, kind: str, alpha: float, price: int, reps_min: int,
+    method: str = SIZE_METHOD_INDEX, design: str = DESIGN_FIXED, sizes_digest: str = "",
+) -> SimCheck | None:  # fmt: skip
     """A cached check counts only when it IS the check asked for (ADR-032 A7): its kind,
-    level, live B, price and limit are the requested ones and it ran at least the required
-    reps; its ``ok`` is recomputed from its rate, never read. Anything else is recomputed."""
+    level, live B, price, limit and method are the requested ones, it ran at least the
+    required reps and its near-tie count is a count (0 on the index path); its ``ok`` is
+    recomputed from its rate, never read. Anything else is recomputed (an entry written
+    before the count path reads as index, so it never counts as a multinomial one; one
+    written before #2670 reads as the fixed design, so it never serves a TRAIN-sizes
+    check, and a TRAIN-sizes entry serves only its own distribution's digest)."""
     try:
         c = SimCheck(**hit)
     except TypeError:
@@ -1311,6 +2154,9 @@ def _checked_hit(
     if (
         c.kind != kind or c.alpha != alpha or c.b != live_b(alpha) or c.price != price
         or c.limit != limit or not _real(c.rate) or type(c.reps) is not int or c.reps < reps_min
+        or c.method != method or type(c.near_ties) is not int or not 0 <= c.near_ties <= c.reps
+        or (c.method == SIZE_METHOD_INDEX and c.near_ties != 0)
+        or c.design != design or c.sizes_digest != sizes_digest
     ):  # fmt: skip
         return None
     ok = c.rate >= limit if kind == "power" else c.rate <= limit
@@ -1319,15 +2165,30 @@ def _checked_hit(
 
 def _cached(
     cache: CalibrationCache | None, key: str, run: Callable[[], SimCheck], *, kind: str,
-    alpha: float, price: int, reps_min: int,
+    alpha: float, price: int, reps_min: int, method: str = SIZE_METHOD_INDEX,
+    design: str = DESIGN_FIXED, sizes_digest: str = "",
 ) -> SimCheck:  # fmt: skip
+    label = {"kind": kind, "alpha": alpha, "price": price, "method": method}
     if cache is not None and (hit := cache.get(key)) is not None:
-        checked = _checked_hit(hit, kind=kind, alpha=alpha, price=price, reps_min=reps_min)
+        checked = _checked_hit(
+            hit,
+            kind=kind,
+            alpha=alpha,
+            price=price,
+            reps_min=reps_min,
+            method=method,
+            design=design,
+            sizes_digest=sizes_digest,
+        )
         if checked is not None:
+            _emit({"event": "check_cached", **label, "rate": checked.rate})
             return checked
+    _emit({"event": "check_start", **label})
     out = run()
     if cache is not None:
         cache.put(key, out.__dict__)
+    _emit({"event": "check_done", **label, "rate": out.rate, "ok": out.ok,
+           "near_ties": out.near_ties})  # fmt: skip
     return out
 
 
@@ -1350,32 +2211,55 @@ def calibrate(
     band's low, mid and high price, and the power check of the spec's target at the mid:
     each computed lazily per level and price and cached by key. ``reps_override`` and
     ``power_reps`` are for this function's own tests: :func:`freeze` takes neither, and a
-    cached short run never counts at the full reps."""
+    cached short run never counts at the full reps. The size checks run by
+    ``key.size_method`` (:func:`size_certificate`): an index-method entry's key is the text
+    written before the count path; a multinomial entry's adds its method and
+    :func:`count_code_digest`. The power check is unchanged (index, full B).
+
+    A TRAIN-sizes key (#2670) runs every check, size and power, under that design
+    (:func:`size_certificate`, :func:`sized_power_check`), and each of its keys adds
+    ``|design=train_sizes|sizes=<cluster_sizes_digest>|sim=<design_code_digest>`` after the
+    reps, so a fixed-design entry (every entry written before #2670) never serves it and a
+    certificate for one distribution never serves another."""
     mid = (key.price_band[0] + key.price_band[1]) // 2
+    sized = bool(key.cluster_sizes)
+    design_kw: dict[str, Any] = (
+        {"cluster_sizes": key.cluster_sizes} if sized
+        else {"trades_per_cluster": key.trades_per_cluster}
+    )  # fmt: skip
     common: dict[str, Any] = {
-        "test": key.test, "n": key.n, "size": key.size, "rho": key.rho,
-        "trades_per_cluster": key.trades_per_cluster, "buffer": key.buffer,
+        "test": key.test, "n": key.n, "size": key.size, "rho": key.rho, **design_kw,
+        "buffer": key.buffer,
     }  # fmt: skip
-    tag = f"{key.text()}|reps={reps_override}"
+    dtag = (
+        f"|design={DESIGN_TRAIN_SIZES}|sizes={key.sizes_digest}|sim={design_code_digest()}"
+        if sized else ""
+    )  # fmt: skip
+    tag = f"{key.text()}|reps={reps_override}{dtag}"
+    sm = key.size_method
+    ident: dict[str, Any] = {"design": key.design, "sizes_digest": key.sizes_digest}
+    power = sized_power_check if sized else power_check
+    mtag = "" if sm == SIZE_METHOD_INDEX else f"|method={sm}|count={count_code_digest()}"
 
     def need(a: float) -> int:
         return size_reps(a) if reps_override is None else reps_override
 
     out = [
-        _cached(cache, f"{tag}|size@0.05|B={live_b(0.05)}|p={mid}", lambda: size_check(
-            **common, price=mid, alpha=0.05, reps=reps_override, smoke=True),
-            kind="size_smoke", alpha=0.05, price=mid, reps_min=need(0.05)),
+        _cached(cache, f"{tag}|size@0.05|B={live_b(0.05)}{mtag}|p={mid}", lambda: size_certificate(
+            method=sm, **common, price=mid, alpha=0.05, reps=reps_override, smoke=True),
+            kind="size_smoke", alpha=0.05, price=mid, reps_min=need(0.05), method=sm, **ident),
     ]  # fmt: skip
     for price in band_prices(key.price_band):
         out.append(_cached(
-            cache, f"{tag}|size@{alpha!r}|B={live_b(alpha)}|p={price}",
-            functools.partial(size_check, **common, price=price, alpha=alpha, reps=reps_override),
-            kind="size", alpha=alpha, price=price, reps_min=need(alpha),
+            cache, f"{tag}|size@{alpha!r}|B={live_b(alpha)}{mtag}|p={price}",
+            functools.partial(size_certificate, method=sm, **common, price=price, alpha=alpha,
+                              reps=reps_override),
+            kind="size", alpha=alpha, price=price, reps_min=need(alpha), method=sm, **ident,
         ))  # fmt: skip
     out.append(_cached(
         cache, f"{tag}|power@{alpha!r}|B={live_b(alpha)}|t={target_c!r}|r={power_reps}|p={mid}",
-        lambda: power_check(**common, price=mid, alpha=alpha, target_c=target_c, reps=power_reps),
-        kind="power", alpha=alpha, price=mid, reps_min=power_reps,
+        lambda: power(**common, price=mid, alpha=alpha, target_c=target_c, reps=power_reps),
+        kind="power", alpha=alpha, price=mid, reps_min=power_reps, **ident,
     ))  # fmt: skip
     return out
 
@@ -1541,17 +2425,19 @@ def _insert(cur: Any, **fields: Any) -> int | None:
 
 def _not_passed_row(
     cur: Any, *, fp: str, name: str, domain: str, definition: Mapping[str, Any], stage: str,
-    key: str, written_by: str, charge_id: Any,
+    key: str, written_by: str, charge_id: Any, extra: Mapping[str, Any] | None = None,
 ) -> int | None:  # fmt: skip
     """Every non-PASS outcome (FAIL, INSUFFICIENT, a shortfall, a crash) as ONE value:
     outcome FAIL, reason_code ``HUNT_NON_PASS`` (ADR-032 §4), visible as that one value to
     ``recent_failures``. The only detail is the charge it binds to (§8), which is the same
     whatever happened; no bound, n, effect, runtime or B, in any column. Nothing else
-    reports it either: no log line tells a crash from a FAIL (ADR-032 A13)."""
+    reports it either: no log line tells a crash from a FAIL (ADR-032 A13). ``extra`` is the
+    spec's declared fill mode (``size_unverified``): a property of the SPEC, the same
+    whatever happened, so it tells nothing about the outcome."""
     return _insert(
         cur, subject_id=name, domain=domain, definition=definition, outcome="FAIL", stage=stage,
         reason_code=NOT_PASSED, idempotency_key=key, written_by=written_by,
-        reason_detail={"charge_verdict_id": charge_id},
+        reason_detail={"charge_verdict_id": charge_id, **(extra or {})},
     )  # fmt: skip
 
 
@@ -1721,14 +2607,16 @@ def _schedule(slot: int) -> float:
 
 def _size_n(
     spec: Mapping[str, Any], *, alpha: float, cache: CalibrationCache | None,
-    fits: Callable[[int], str | None] | None = None,
+    cluster_sizes: ClusterSizes, fits: Callable[[int], str | None] | None = None,
 ) -> tuple[int | None, list[SimCheck], list[dict[str, Any]], list[str]]:  # fmt: skip
     """n at ``alpha``: the smallest declared decidable n that fits the unseen units
     (``fits`` returns why it does not, §6) and whose size certificate and target power both
     pass there (ADR-032 A9, B6: n is computed at the alpha the charge commits). An n that
     does not fit is skipped, never calibrated, so a larger reachable n is still tried.
     Returns n (None if none passes), its checks, every calibrated n's checks (A26), and
-    why each skipped n did not fit."""
+    why each skipped n did not fit. Every check simulates the spec's TRAIN
+    ``cluster_sizes`` (#2670; required, never the fixed design)."""
+    sizes = as_cluster_sizes(cluster_sizes)
     target = float(spec["target_effect_c"])
     last: list[SimCheck] = []
     tried: list[dict[str, Any]] = []
@@ -1738,11 +2626,194 @@ def _size_n(
         if why:
             short.append(why)
             continue
-        last = calibrate(calibration_key(spec, n), alpha=alpha, target_c=target, cache=cache)
+        key = calibration_key(spec, n, cluster_sizes=sizes)
+        last = calibrate(key, alpha=alpha, target_c=target, cache=cache)
         tried.append({"n": n, "checks": [c.__dict__ for c in last]})
         if all(c.ok for c in last):
             return n, last, tried, short
     return None, last, tried, short
+
+
+def _train_fills(spec: Mapping[str, Any], rule: Rule, train: Book) -> list[Fill]:
+    """The spec's own rule once over TRAIN, as freeze runs it: its quote age, buffer,
+    declared size and fill mode (a rule bug raises SpecRefused)."""
+    return run_rule(
+        rule, train, quote_max_age_s=quote_max_age(spec), census={},
+        buffer=spec_buffer(spec), declared_size=declared_size(spec),
+        size_unverified=size_unverified(spec), fill_at_trigger=fills_at_trigger(spec),
+    )  # fmt: skip
+
+
+def train_cluster_sizes(
+    spec: Mapping[str, Any], rule: Rule, train: Book, train_outcomes: Mapping[str, str]
+) -> ClusterSizes:
+    """The spec's TRAIN cluster-size distribution (#2670): its OWN rule's TRAIN fills
+    (:func:`_train_fills`, as :func:`train_estimate` counts them: settled fills only), each
+    cluster's trade count ``m_g / size``, tallied as sorted ``(trades, clusters)`` pairs.
+    Computed from TRAIN, never read from the spec, so a spec cannot declare a friendlier
+    design; empty when no fill settles (:func:`train_problems` refuses that spec)."""
+    size = declared_size(spec)
+    tally: dict[int, int] = {}
+    for m in cluster_contracts(_train_fills(spec, rule, train), train_outcomes).values():
+        if m % size:
+            raise SpecRefused(f"a TRAIN cluster's {m} contracts are not whole trades of {size}")
+        tally[m // size] = tally.get(m // size, 0) + 1
+    return tuple(sorted(tally.items()))
+
+
+def _sizes_detail(sizes: ClusterSizes) -> dict[str, Any]:
+    """The charge row's record of the design it was admitted on."""
+    return {"cluster_sizes": [list(p) for p in sizes],
+            "cluster_sizes_digest": cluster_sizes_digest(sizes)}  # fmt: skip
+
+
+def train_estimate(
+    spec: Mapping[str, Any], rule: Rule, train: Book, train_outcomes: Mapping[str, str]
+) -> float | None:
+    """ADR-032 §6's TRAIN estimate ``R = sum T_g / sum m_g``: net cents (after the fee and
+    ``size * slippage_c``) per SETTLED contract, over the spec's own rule's TRAIN fills
+    (:func:`_train_fills`; a fill on an unsettled ticker counts in neither sum). None when
+    no contract settles. Read-only and deterministic: the cap a cycle applies before any
+    alpha, ``min(5, 0.5 * R)``, is the one :func:`train_problems` enforces with it."""
+    fills = _train_fills(spec, rule, train)
+    contracts = sum(cluster_contracts(fills, train_outcomes).values())
+    if contracts == 0:
+        return None
+    return sum(cluster_pnl(fills, train_outcomes, {}).values()) / contracts
+
+
+# ── the sd-ratio guard (tau 2026-10-23): can the simulator model this population? ──
+#
+# (c) and (d) certify the live test on the TRAIN-sizes design (#2670). That is only
+# meaningful if the design's per-cluster spread matches the population's: a simulation
+# whose pooled-ratio sd is below TRAIN's makes power optimistic and a certified n too
+# small. So, before ANY calibration check runs, freeze and preflight compare the two with
+# exactly the quantities #2672's sd pin uses (test_hunt_cluster_sizes.py), and refuse when
+# the simulated sd is below SD_RATIO_FLOOR x TRAIN's. The refusal says the simulator cannot
+# model the population, nothing against the trade: it is UNBURIED (the class of #2665's
+# N_FOR_TARGET_UNDERPOWERED), so the fingerprint stays free. Rho calibration is not done
+# here; this is the tripwire. Only the bootstrap-t (the pooled ratio) is guarded.
+
+#: Refuse when sd_sim / sd_train < this. Strict: a ratio of exactly 0.95 PASSES.
+SD_RATIO_FLOOR = 0.95
+#: The guard's simulation is ONE fixed draw: deterministic, and cheap at this size.
+SD_GUARD_SEED = 0
+SD_GUARD_CLUSTERS = 200_000
+#: The refusal's code (never buries the fingerprint).
+SD_RATIO_UNMODELLED = "SD_RATIO_UNMODELLED"
+#: The stage of an unburied freeze refusal: not in ``verdicts.HUNT_VISIBLE_STAGES``, so
+#: ``recent_failures`` never lists the spec as tried and failed.
+STAGE_FREEZE_REFUSED = STAGE_FREEZE + "_refused"
+
+
+def pooled_ratio_sd(gains: np.ndarray, contracts: np.ndarray) -> float | None:
+    """The pooled ratio's effective per-cluster sd, #2672's pin formula: sd(T_g - R m_g,
+    ddof=1) / mean(m), R = sum T / sum m. None for fewer than 2 clusters."""
+    if gains.shape[0] < 2:
+        return None
+    r = gains.sum() / contracts.sum()
+    return float(np.std(gains - r * contracts, ddof=1) / contracts.mean())
+
+
+def sd_ratio_refused(sd_sim: float, sd_train: float | None) -> bool:
+    """True unless ``sd_sim / sd_train >= SD_RATIO_FLOOR`` (strict ``<`` refuses, so the
+    floor itself passes). An unmeasurable TRAIN sd (None, NaN, <= 0) refuses: fail
+    closed."""
+    if sd_train is None or not sd_train > 0:
+        return True
+    return sd_sim / sd_train < SD_RATIO_FLOOR
+
+
+@dataclass(frozen=True)
+class SdRatio:
+    """The guard's measurement: both sds (cents per contract), their ratio, the inputs
+    the simulation was matched to, and the verdict."""
+
+    sd_sim_c: float
+    sd_train_c: float | None
+    ratio: float | None
+    p_win: float
+    price: int
+    size: int
+    rho: float
+    buffer: int
+    cluster_sizes: ClusterSizes
+    seed: int
+    clusters: int
+    floor: float
+    refused: bool
+
+    def detail(self) -> dict[str, Any]:
+        """The record in the preflight JSON, the refusal row and the charge row."""
+        return {
+            "sd_sim_c": self.sd_sim_c, "sd_train_c": self.sd_train_c, "ratio": self.ratio,
+            "floor": self.floor, "refused": self.refused, "p_win": self.p_win,
+            "price": self.price, "size": self.size, "rho": self.rho, "buffer": self.buffer,
+            "cluster_sizes": [list(p) for p in self.cluster_sizes],
+            "seed": self.seed, "clusters": self.clusters,
+        }  # fmt: skip
+
+
+def sd_ratio(
+    gains: np.ndarray, contracts: np.ndarray, *, cluster_sizes: ClusterSizes, p_win: float,
+    price: int, size: int, rho: float, buffer: int,
+) -> SdRatio:  # fmt: skip
+    """TRAIN's ``[T_g, m_g]`` against :func:`simulate_sized_cluster_gains` at TRAIN's
+    cluster sizes, ``rho`` and the matched ``p_win`` / ``price`` (seed
+    :data:`SD_GUARD_SEED`, :data:`SD_GUARD_CLUSTERS` clusters), each by
+    :func:`pooled_ratio_sd`."""
+    sizes = as_cluster_sizes(cluster_sizes)
+    sd_train = pooled_ratio_sd(gains, contracts)
+    g, _, m = simulate_sized_cluster_gains(
+        np.random.default_rng(SD_GUARD_SEED), n_clusters=SD_GUARD_CLUSTERS,
+        cluster_sizes=sizes, price=price, size=size, p_win=p_win, rho=rho, buffer=buffer,
+    )  # fmt: skip
+    sd_sim = pooled_ratio_sd(g, m)
+    assert sd_sim is not None  # SD_GUARD_CLUSTERS >= 2
+    ratio = sd_sim / sd_train if sd_train is not None and sd_train > 0 else None
+    return SdRatio(sd_sim, sd_train, ratio, p_win, price, size, rho, buffer, sizes,
+                   SD_GUARD_SEED, SD_GUARD_CLUSTERS, SD_RATIO_FLOOR,
+                   sd_ratio_refused(sd_sim, sd_train))  # fmt: skip
+
+
+def sd_guard(
+    spec: Mapping[str, Any], rule: Rule, train: Book, train_outcomes: Mapping[str, str],
+    cluster_sizes: ClusterSizes,
+) -> SdRatio | None:  # fmt: skip
+    """The guard freeze and preflight both run, on the spec's OWN rule's settled TRAIN
+    fills (:func:`_train_fills`): T_g = :func:`cluster_pnl`, m_g = :func:`cluster_contracts`,
+    p = their win rate, price = their mean ask (rounded), at the spec's declared size, rho
+    and buffer. None for a spec it does not apply to (the exact test, which judges no
+    ratio)."""
+    if str(spec["bar"]["test"]) != BOOTSTRAP_TEST:
+        return None
+    fills = _train_fills(spec, rule, train)
+    settled = [f for f in fills if train_outcomes.get(f.ticker) in SIDES]
+    if not settled:
+        raise SpecRefused("the rule settles no TRAIN trade: no sd to guard")
+    pnl = cluster_pnl(fills, train_outcomes, {})
+    contracts = cluster_contracts(fills, train_outcomes)
+    keys = sorted(contracts)
+    return sd_ratio(
+        np.array([pnl[k] for k in keys], dtype=np.float64),
+        np.array([contracts[k] for k in keys], dtype=np.float64),
+        cluster_sizes=cluster_sizes,
+        p_win=sum(1 for f in settled if train_outcomes[f.ticker] == f.side) / len(settled),
+        price=round(sum(f.ask for f in settled) / len(settled)), size=declared_size(spec),
+        rho=float(spec["calibration"]["rho"]), buffer=spec_buffer(spec),
+    )  # fmt: skip
+
+
+def sd_ratio_problem(check: SdRatio | None) -> str | None:
+    """The refusal text (code first), or None when the guard passes or does not apply."""
+    if check is None or not check.refused:
+        return None
+    shown = "unmeasurable" if check.ratio is None else f"{check.ratio:.4f}"
+    return (
+        f"{SD_RATIO_UNMODELLED}: the simulated per-cluster sd {check.sd_sim_c:.4g}c is"
+        f" {shown} x TRAIN's {check.sd_train_c!r}c, below the {check.floor} floor: the"
+        " simulator cannot model this population (nothing against the trade)"
+    )
 
 
 def train_problems(spec: Mapping[str, Any], rule: Rule, train: Book,
@@ -1754,10 +2825,7 @@ def train_problems(spec: Mapping[str, Any], rule: Rule, train: Book,
     ``R = sum T_g / sum m_g``), so an estimate <= 0 admits no target (plausibility); and a
     perfect-rule (exact test) admission has >= 1 traded TRAIN cluster and 0 losing ones.
     Every refusal but the band is ``UNDECIDABLE_AT_FREEZE`` (the graveyard)."""
-    fills = run_rule(
-        rule, train, quote_max_age_s=quote_max_age(spec), census={},
-        buffer=spec_buffer(spec), declared_size=declared_size(spec),
-    )  # fmt: skip
+    fills = _train_fills(spec, rule, train)
     problems: list[str] = []
     lo, hi = (int(x) for x in spec["calibration"]["price_band"])
     outside = sorted({f.ask for f in fills if not lo <= f.ask <= hi})
@@ -1767,15 +2835,14 @@ def train_problems(spec: Mapping[str, Any], rule: Rule, train: Book,
             " the size certificate does not cover them"
         )
     per = cluster_pnl(fills, train_outcomes, {})
-    contracts = sum(cluster_contracts(fills, train_outcomes).values())
     target = float(spec["target_effect_c"])
-    if contracts == 0:
+    r_train = train_estimate(spec, rule, train, train_outcomes)
+    if r_train is None:
         problems.append(
             f"{UNDECIDABLE_AT_FREEZE}: the rule settles no TRAIN trade, so there is no TRAIN"
             " estimate to cap the target at"
         )
     else:
-        r_train = sum(per.values()) / contracts
         cap = min(TARGET_CAP_C, 0.5 * r_train)
         if target > cap:
             problems.append(
@@ -1822,6 +2889,29 @@ def _record_undecidable(
                 "detectable_effect": list(spec.get("detectable_effect") or []),
                 "slot": slot, "checks": checks, "why": list(why),
             },
+        )  # fmt: skip
+
+
+def _record_unburied(
+    db: Any, spec: Mapping[str, Any], card: Mapping[str, Any], rule: Rule, kind: str,
+    written_by: str, *, code: str, why: str, detail: Mapping[str, Any],
+) -> None:  # fmt: skip
+    """A freeze refusal that says nothing against the trade (the class of #2665's
+    ``N_FOR_TARGET_UNDERPOWERED``): recorded ABANDONED at :data:`STAGE_FREEZE_REFUSED`
+    (never a stage ``recent_failures`` reads) with ``fingerprint: null`` and the spec's
+    fingerprint under ``unburied_fingerprint``, so the same spec may be proposed again.
+    Idempotent per (fingerprint, measurement): a repeat writes nothing."""
+    domain = str(spec.get("domain") or "")
+    fp = spec_fingerprint(spec, card, rule, kind)
+    body = {"why": why, "fingerprint": None, "unburied_fingerprint": fp, **detail}
+    key = hashlib.sha256(_canonical(body).encode("utf-8")).hexdigest()[:16]
+    with db.transaction() as conn, conn.cursor() as cur:
+        _insert(
+            cur, subject_id=str(spec.get("name") or fp[:12]), domain=domain,
+            definition=fingerprint_definition(spec, card, rule, kind), outcome="ABANDONED",
+            stage=STAGE_FREEZE_REFUSED, reason_code=code, written_by=written_by,
+            write_trigger="freeze", idempotency_key=f"hunt-unburied:{code}:{fp}:{key}",
+            reason_detail=body,
         )  # fmt: skip
 
 
@@ -1960,7 +3050,8 @@ def freeze(
     test = str(spec["bar"]["test"])
     controls = controls_ab(
         train, train_outcomes, quote_max_age_s=quote_max_age(spec), test=test, b=live_b(0.05),
-        buffer=spec_buffer(spec),
+        buffer=spec_buffer(spec), size_unverified=size_unverified(spec),
+        fill_at_trigger=fills_at_trigger(spec),
     )  # fmt: skip
     bad = [c.name for c in controls if not c.ok]
     if bad:
@@ -1971,6 +3062,15 @@ def freeze(
             _record_undecidable(db, spec, card, rule, kind, written_by, checks=[], slot=None,
                                 why=_undecidable(trained))  # fmt: skip
         raise SpecRefused("; ".join(trained))
+    sizes = train_cluster_sizes(spec, rule, train, train_outcomes)
+    # The sd-ratio guard, BEFORE any (c)/(d) check: preflight runs the same function.
+    guard = sd_guard(spec, rule, train, train_outcomes, sizes)
+    unmodelled = sd_ratio_problem(guard)
+    if unmodelled:
+        assert guard is not None
+        _record_unburied(db, spec, card, rule, kind, written_by, code=SD_RATIO_UNMODELLED,
+                         why=unmodelled, detail={"sd_ratio": guard.detail()})  # fmt: skip
+        raise SpecRefused(unmodelled)
     fp = spec_fingerprint(spec, card, rule, kind)
     digest = spec_digest(spec, card, rule)
     definition = fingerprint_definition(spec, card, rule, kind)
@@ -2000,7 +3100,7 @@ def freeze(
             raise family_retired() from None
         a = _schedule(slot)
         n, checks, tried, short = _size_n(
-            spec, alpha=a, cache=cache,
+            spec, alpha=a, cache=cache, cluster_sizes=sizes,
             fits=lambda m: _availability_problem(spec, kind=kind, n=m, record=record, clock=clock),
         )  # fmt: skip
         if n is None:
@@ -2014,6 +3114,9 @@ def freeze(
                                 why=[why, *short])  # fmt: skip
             raise SpecRefused(why)
         admitted = [c.__dict__ for c in checks]  # the pre-read simulation facts (A7)
+        extra = {**_unverified_detail(spec), **_sizes_detail(sizes)}  # and the design (#2670)
+        if guard is not None:  # and the sd ratio it was admitted on
+            extra["sd_ratio"] = guard.detail()
         try:
             with db.transaction() as conn, conn.cursor() as cur:
                 cur.execute(_LOCK, (domain_lock(domain),))
@@ -2024,7 +3127,7 @@ def freeze(
                 vid = _claim(cur, kind=kind, domain=domain, window=window, season=season,
                              slot=slot, alpha=a, n=n, test=test, lo=lo, hi=hi, clock=clock,
                              today=today, admitted=admitted, name=name, definition=definition,
-                             written_by=written_by)  # fmt: skip
+                             written_by=written_by, extra=extra)  # fmt: skip
                 if vid is None:
                     continue  # the slot was taken (the UNIQUE key): back to 3 at the next alpha
         except _ForwardFamilyRetired:
@@ -2049,6 +3152,7 @@ def _claim(
     cur: Any, *, kind: str, domain: str, window: str, season: str, slot: int, alpha: float,
     n: int, test: str, lo: str, hi: str, clock: str, today: date,
     admitted: list[dict[str, Any]], name: str, definition: dict[str, Any], written_by: str,
+    extra: Mapping[str, Any] | None = None,
 ) -> int | None:  # fmt: skip
     """Write the charge row under the lock (the strict writer; None: the key was taken).
     A forward charge's registration instant is the hunt clock, read HERE, and its ET day
@@ -2077,6 +3181,7 @@ def _claim(
                   "clock_end": clock, "calibration": admitted}  # fmt: skip
         span = {"start": today.isoformat(), "end": clock, "start_ts": stamp}
         bar = {"season": season, "alpha": a, "slot": slot, "test": test, "span": span}
+    detail.update(extra or {})  # the spec's declared fill mode (size_unverified), if any
     return _insert(
         cur, subject_id=name, domain=domain, definition=definition, outcome=CHARGE_OUTCOME,
         stage=STAGE_CHARGE if kind == "validate" else STAGE_FWD_CHARGE,
@@ -2266,6 +3371,7 @@ def _judge_once(
             fills = run_rule(
                 rule, book, quote_max_age_s=quote_max_age(spec), census=census,
                 buffer=spec_buffer(spec), declared_size=declared_size(spec),
+                size_unverified=size_unverified(spec), fill_at_trigger=fills_at_trigger(spec),
             )  # fmt: skip
             per = cluster_pnl(fills, outcomes, census)
             # Exactly the declared n (fixed at freeze): the first n clusters in decision order.
@@ -2295,7 +3401,8 @@ def _judge_once(
         else:
             vid = _not_passed_row(cur, fp=fp, name=name, domain=domain, definition=definition,
                                   stage=stage, key=key, written_by=written_by,
-                                  charge_id=charge.get("charge_verdict_id"))  # fmt: skip
+                                  charge_id=charge.get("charge_verdict_id"),
+                                  extra=_unverified_detail(spec))  # fmt: skip
         if vid is None:
             raise SpecRefused("a concurrent look won: this look's verdict was not recorded")
     return verdict
@@ -2372,6 +3479,10 @@ class Preflight:
     calibration: list[SimCheck]
     refused: str | None
     n: int | None = None
+    #: The TRAIN cluster-size distribution (c)/(d) simulated (#2670); empty if none.
+    cluster_sizes: ClusterSizes = ()
+    #: The sd-ratio guard's measurement (None: not run, or not a bootstrap-t spec).
+    sd_ratio: SdRatio | None = None
 
 
 def preflight(
@@ -2391,16 +3502,31 @@ def preflight(
     controls = controls_ab(
         train, train_outcomes, quote_max_age_s=quote_max_age(spec),
         test=str(spec["bar"]["test"]), b=live_b(0.05), buffer=spec_buffer(spec),
+        size_unverified=size_unverified(spec), fill_at_trigger=fills_at_trigger(spec),
     )  # fmt: skip
     try:
         trained = train_problems(spec, rule, train, train_outcomes)
+        sizes = train_cluster_sizes(spec, rule, train, train_outcomes)
     except SpecRefused as exc:
-        trained = [exc.reason]
-    n, checks, _, _ = _size_n(spec, alpha=a, cache=cache)
+        trained, sizes = [exc.reason], ()
+    n: int | None = None
+    checks: list[SimCheck] = []
+    guard: SdRatio | None = None
+    if sizes:  # non-empty sizes: some TRAIN fill settled, so the guard can measure
+        # freeze's guard, the same function, BEFORE any (c)/(d) check
+        guard = sd_guard(spec, rule, train, train_outcomes, sizes)
+        unmodelled = sd_ratio_problem(guard)
+        if unmodelled:
+            prior = [c.name for c in controls if not c.ok] + trained
+            return Preflight(digest, fp, slot, a, controls, [], "; ".join([unmodelled, *prior]),
+                             None, sizes, guard)  # fmt: skip
+        n, checks, _, _ = _size_n(spec, alpha=a, cache=cache, cluster_sizes=sizes)
     bad = (
         [c.name for c in controls if not c.ok]
         + trained
+        + ([] if sizes else ["no TRAIN cluster sizes: (c)/(d) not run"])
         + [f"{c.kind}@{c.alpha:.4g}" for c in checks if not c.ok]
     )
     return Preflight(digest, fp, slot, a, controls, checks,
-                     ("calibration failed: " + ", ".join(bad)) if bad else None, n)  # fmt: skip
+                     ("calibration failed: " + ", ".join(bad)) if bad else None, n,
+                     sizes, guard)  # fmt: skip
