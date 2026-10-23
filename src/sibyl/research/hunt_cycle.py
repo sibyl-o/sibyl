@@ -201,7 +201,7 @@ TARGET_ABOVE_CAP = "TARGET_ABOVE_CAP"
 #: that row's own ``alpha`` (a G1 spec sized n at alpha 0.1 while declaring alpha_1).
 N_FOR_TARGET_UNDERPOWERED = "N_FOR_TARGET_UNDERPOWERED"
 #: The power :func:`n_floor` sizes n for (one-sided). A FLOOR: freeze's simulated
-#: power_check (rho, trades_per_cluster) is the binding test.
+#: power_check (rho, the rule's own TRAIN cluster sizes since #2672) is the binding test.
 FLOOR_POWER = 0.80
 #: The operator's time-box decision date (hunt-only until then; MEMORY 10-19), the one
 #: place it is written: the operator's criterion is a forward PASS by this day. It gates
@@ -1037,7 +1037,8 @@ def n_floor(sd_c: float, target_c: float, alpha: float) -> int:
     :data:`FLOOR_POWER` against ``target_c`` when the per-cluster sd is ``sd_c``:
     ``ceil(((z(1 - alpha) + z(0.80)) * sd_c / target_c) ** 2)`` (z the standard normal
     quantile; the ``1e-9`` only absorbs float noise at an exact integer). A FLOOR, never
-    the binding test: freeze's simulated power_check models rho and trades_per_cluster."""
+    the binding test: freeze's simulated power_check models rho and draws each cluster's
+    trade count from the rule's own TRAIN cluster sizes (#2672), never trades_per_cluster."""
     z = statistics.NormalDist().inv_cdf
     return math.ceil(((z(1 - alpha) + z(FLOOR_POWER)) * sd_c / target_c) ** 2 - 1e-9)
 
