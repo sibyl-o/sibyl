@@ -825,9 +825,42 @@ def spec_digest(spec: Mapping[str, Any], card: Mapping[str, Any], rule: Rule) ->
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
-def _real(x: Any) -> TypeGuard[float]:
+# ── shared spec predicates (audit #12): hunt_spec.spec_problems imports these ──────
+# The import direction is hunt_spec -> hunt, never the reverse (PLAN §20): the harness is
+# the authority, and the generator-stage validator calls the SAME predicates freeze does.
+
+
+def real_number(x: Any) -> TypeGuard[float]:
     """A finite int or float, never a bool."""
     return isinstance(x, int | float) and not isinstance(x, bool) and math.isfinite(x)
+
+
+_real = real_number
+
+
+def rho_ok(rho: Any) -> bool:
+    """``calibration.rho``: a finite number in [0, 1] (ADR-032 A23)."""
+    return real_number(rho) and 0.0 <= rho <= 1.0
+
+
+def trades_per_cluster_ok(tpc: Any) -> bool:
+    """``calibration.trades_per_cluster``: an int >= 1, never a bool or a float."""
+    return type(tpc) is int and tpc >= 1
+
+
+def quote_max_age_ok(age: Any) -> bool:
+    """``decision_time.quote_max_age_s``: a finite number > 0."""
+    return real_number(age) and age > 0
+
+
+def spec_mapping_ok(value: Any) -> bool:
+    """A spec field the harness reads as a mapping: empty/absent, or a mapping."""
+    return not value or isinstance(value, Mapping)
+
+
+def max_net_margin_c(hi: int, size: int, slip: int) -> float:
+    """The harness's float feasibility margin, ``100 - hi - fee(hi)/size - slippage``."""
+    return 100 - hi - kalshi_fee_cents(hi, size) / size - slip
 
 
 def _calibration_problems(spec: Mapping[str, Any]) -> list[str]:
@@ -845,13 +878,13 @@ def _calibration_problems(spec: Mapping[str, Any]) -> list[str]:
             f"calibration.price_band {band!r} is not [lo, hi] integer cents in 1..99, lo <= hi"
         )
     rho = cal.get("rho", 0.0) if isinstance(cal, Mapping) else None
-    if not (_real(rho) and 0.0 <= rho <= 1.0):
+    if not rho_ok(rho):
         out.append(f"calibration.rho {rho!r} is not a number in [0, 1]")
     tpc = cal.get("trades_per_cluster", 1) if isinstance(cal, Mapping) else None
-    if type(tpc) is not int or tpc < 1:
+    if not trades_per_cluster_ok(tpc):
         out.append(f"calibration.trades_per_cluster {tpc!r} is not an int >= 1")
     age = (spec.get("decision_time") or {}).get("quote_max_age_s", QUOTE_MAX_AGE_S_DEFAULT)
-    if not (_real(age) and age > 0):
+    if not quote_max_age_ok(age):
         out.append(f"decision_time.quote_max_age_s {age!r} is not a positive number")
     return out
 
@@ -871,7 +904,7 @@ def freeze_problems(
     (the graveyard row)."""
     shapes = [
         f"spec.{k} {spec.get(k)!r} is not a mapping"
-        for k in _SPEC_MAPPINGS if spec.get(k) and not isinstance(spec.get(k), Mapping)
+        for k in _SPEC_MAPPINGS if not spec_mapping_ok(spec.get(k))
     ]  # fmt: skip
     if card.get("holdout") and not isinstance(card.get("holdout"), Mapping):
         shapes.append(f"the card's holdout {card.get('holdout')!r} is not a mapping {{start, end}}")
@@ -972,7 +1005,7 @@ def freeze_problems(
         # band's dearest price, 100 - hi - fee(hi)/size - slippage; else the rule is
         # near-riskless and its test is the exact one.
         hi = int(spec["calibration"]["price_band"][1])
-        margin = 100 - hi - kalshi_fee_cents(hi, size) / size - slip
+        margin = max_net_margin_c(hi, size, slip)
         if target > margin:
             problems.append(
                 f"{UNDECIDABLE_AT_FREEZE}: target_effect_c {target} exceeds the maximum net"

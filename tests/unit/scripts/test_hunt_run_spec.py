@@ -415,6 +415,91 @@ def test_F6_a_string_holdout_is_a_refusal_never_a_traceback(files, capsys) -> No
     assert rc == 2 and "holdout" in out["refused"] and "not a mapping" in out["refused"]
 
 
+# ── a catalog rule_ref (sibyl.research.hunt_rules, PLAN §20 #1) ─────────────────
+
+G1_SIGNAL = {
+    "kind": "rule_ref",
+    "rule_ref": "sibyl.research.hunt_rules:band_ttc_side",
+    "params": {"side": "YES", "ask_lo_c": 41, "ask_hi_c": 60, "ttc_lo_h": 24, "ttc_hi_h": 48,
+               "require_two_sided": True},
+}  # fmt: skip
+
+
+def _catalog_spec(**params: Any) -> dict[str, Any]:
+    from unit.research.test_hunt import _spec
+
+    signal = {**G1_SIGNAL, "params": {**G1_SIGNAL["params"], **params}}
+    return _spec(signal=signal)
+
+
+def test_the_loader_binds_a_catalog_rule_exactly_as_rule_for() -> None:
+    """The cycle (``rule_for``) and the freeze (``--rule``) bind one spec to one identity."""
+    from sibyl.research import hunt_rules
+
+    ref = G1_SIGNAL["rule_ref"]
+    loaded = cli.load_rule(ref, _catalog_spec())
+    assert hunt.rule_ast_digest(loaded) == hunt.rule_ast_digest(
+        hunt_rules.rule_for(_catalog_spec())
+    )
+    other = cli.load_rule(ref, _catalog_spec(ask_lo_c=61, ask_hi_c=80))
+    assert hunt.rule_ast_digest(other) != hunt.rule_ast_digest(loaded)
+    # freeze's byte-for-byte rule_ref check holds for the loaded catalog rule
+    problems = hunt.freeze_problems(_catalog_spec(), CARD, loaded, ref)
+    assert not [p for p in problems if "rule_ref" in p], problems
+
+
+def test_a_catalog_rule_ref_needs_the_spec_and_must_be_the_specs() -> None:
+    ref = G1_SIGNAL["rule_ref"]
+    with pytest.raises(hunt.SpecRefused, match="needs the spec"):
+        cli.load_rule(ref)
+    with pytest.raises(hunt.SpecRefused, match="is not the spec's signal.rule_ref"):
+        cli.load_rule("sibyl.research.hunt_rules:tail_geometry_side", _catalog_spec())
+
+
+def test_a_bad_catalog_param_is_a_refusal_exit_2(files, capsys) -> None:
+    spec_ = _catalog_spec(ask_lo_c=70)
+    (files / "spec.json").write_text(json.dumps(spec_))
+    argv = [
+        "--spec", str(files / "spec.json"), "--card", str(files / "card.json"),
+        "--rule", G1_SIGNAL["rule_ref"], "--cache", str(files / "cache.json"),
+    ]  # fmt: skip
+    for what in ("decisions", "snapshots", "outcomes"):
+        argv += [f"--train-{what}", str(files / f"train_{what}.jsonl")]
+    assert cli.main(argv, db_factory=lambda: pytest.fail("no database")) == 2
+    out = json.loads(capsys.readouterr().out)
+    assert out["mode"] == "preflight"
+    assert "ask band [70, 60] is inverted" in out["refused"]
+
+
+@pytest.mark.parametrize(
+    ("rule", "needle"),
+    [
+        ("no_colon_here", "--rule must be <file.py|module>:<function>"),
+        ("missing_file.py:rule", "cannot load"),
+        ("sibyl.research.no_such_module:rule", "cannot load"),
+        ("sibyl.research.hunt:no_such_function", "has no"),
+        ("sibyl.research.hunt:SLIPPAGE_BUFFER_CENTS", "is not callable"),
+        ("sibyl.research.hunt_rules:band_ttc_rule", "not in the hunt_rules catalog"),
+    ],
+)
+def test_a_bad_rule_ref_is_a_refusal_exit_2(files, capsys, rule: str, needle: str) -> None:
+    """Every --rule the CLI cannot bind is a refusal (exit 2, a JSON reason), never exit 1."""
+    spec_ = json.loads((files / "spec.json").read_text())
+    if "hunt_rules" in rule:
+        spec_ = _catalog_spec()
+    spec_["signal"] = {**spec_["signal"], "rule_ref": rule}
+    (files / "spec.json").write_text(json.dumps(spec_))
+    argv = [
+        "--spec", str(files / "spec.json"), "--card", str(files / "card.json"),
+        "--rule", rule, "--cache", str(files / "cache.json"),
+    ]  # fmt: skip
+    for what in ("decisions", "snapshots", "outcomes"):
+        argv += [f"--train-{what}", str(files / f"train_{what}.jsonl")]
+    assert cli.main(argv, db_factory=lambda: pytest.fail("no database")) == 2
+    out = json.loads(capsys.readouterr().out)
+    assert needle in out["refused"], out
+
+
 # ── PLAN §20: weather's size-unverified fill reaches the report ─────────────────
 
 

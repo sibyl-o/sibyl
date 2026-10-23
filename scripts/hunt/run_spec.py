@@ -11,7 +11,8 @@ Inputs are files, never the venue (no Kalshi call is possible from here):
 
 * ``--spec`` / ``--card``: JSON. The card names ``window_id`` and ``holdout {start, end}``.
 * ``--rule``: ``path/to/file.py:function`` or ``package.module:function``, a pure
-  ``(decision_rows) -> [(ticker, side, size)]``.
+  ``(decision_rows) -> [(ticker, side, size)]``; or a catalog rule
+  ``sibyl.research.hunt_rules:<name>``, bound to the spec's ``signal.params`` (PLAN §20 #1).
 * ``--{train,holdout}-decisions``: JSONL ``{decision_id, decision_ts, cluster, tickers,
   features?, features_as_of?}`` (features need their ``features_as_of`` stamp).
 * ``--{train,holdout}-snapshots``: JSONL ``{ticker, observed_at, yes_bid, yes_ask,
@@ -53,7 +54,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from sibyl.research import hunt
+from sibyl.research import hunt, hunt_rules
 
 #: The only databases ``--validate`` may write to: the Mac dev copies (gmk's is ``sibyl``).
 DEV_DATABASES = frozenset({"sibyl_gmk", "sibyl_gmk_test"})
@@ -101,22 +102,41 @@ def load_outcomes(path: Path) -> dict[str, str]:
     return {str(r["ticker"]): str(r["settled_side"]) for r in _jsonl(path)}
 
 
-def load_rule(ref: str) -> hunt.Rule:
+def load_rule(ref: str, spec: Mapping[str, Any] | None = None) -> hunt.Rule:
+    """``--rule``. A ``sibyl.research.hunt_rules:<name>`` ref is a CATALOG rule: it is bound
+    to the spec's ``signal.params`` by :func:`hunt_rules.rule_for` (the cycle's own
+    binding), and must be the spec's ``signal.rule_ref``; a bad binding refuses
+    (:class:`hunt.SpecRefused`). Every ref it cannot load or bind is a refusal (the CLI's
+    exit 2), never an exit 1."""
     target, _, name = ref.rpartition(":")
     if not target or not name:
-        raise SystemExit(f"--rule must be <file.py|module>:<function>, got {ref!r}")
-    if target.endswith(".py"):
-        spec = importlib.util.spec_from_file_location(f"_hunt_rule_{Path(target).stem}", target)
-        if spec is None or spec.loader is None:
-            raise SystemExit(f"cannot load {target}")
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules[spec.name] = mod
-        spec.loader.exec_module(mod)
-    else:
-        mod = importlib.import_module(target)
+        raise hunt.SpecRefused(f"--rule must be <file.py|module>:<function>, got {ref!r}")
+    if target == hunt_rules.MODULE:
+        if spec is None:
+            raise hunt.SpecRefused(f"--rule {ref!r} is a catalog rule: it needs the spec")
+        declared = (spec.get("signal") or {}).get("rule_ref")
+        if declared != ref:
+            raise hunt.SpecRefused(f"--rule {ref!r} is not the spec's signal.rule_ref {declared!r}")
+        return hunt_rules.rule_for(spec)
+    try:
+        if target.endswith(".py"):
+            mspec = importlib.util.spec_from_file_location(
+                f"_hunt_rule_{Path(target).stem}", target
+            )
+            if mspec is None or mspec.loader is None:
+                raise ImportError(target)
+            mod = importlib.util.module_from_spec(mspec)
+            sys.modules[mspec.name] = mod
+            mspec.loader.exec_module(mod)
+        else:
+            mod = importlib.import_module(target)
+    except (ImportError, OSError, SyntaxError) as exc:
+        raise hunt.SpecRefused(f"--rule {ref!r}: cannot load {target} ({exc})") from None
+    if not hasattr(mod, name):
+        raise hunt.SpecRefused(f"--rule {ref!r}: {target} has no {name!r}")
     rule = getattr(mod, name)
     if not callable(rule):
-        raise SystemExit(f"{ref} is not callable")
+        raise hunt.SpecRefused(f"--rule {ref!r} is not callable")
     return rule  # type: ignore[no-any-return]
 
 
@@ -218,7 +238,12 @@ def main(argv: list[str] | None = None, *, db_factory: Callable[[], Any] = dev_d
 
     spec: Mapping[str, Any] = json.loads(args.spec.read_text())
     card: Mapping[str, Any] = json.loads(args.card.read_text())
-    rule = load_rule(args.rule)
+    try:
+        rule = load_rule(args.rule, spec)
+    except hunt.SpecRefused as exc:
+        mode = "validate" if args.validate else "preflight"
+        print(json.dumps({"mode": mode, "refused": exc.reason, "result": None}, indent=1))
+        return 2
     train = load_book(args.train_decisions, args.train_snapshots)
     train_outcomes = load_outcomes(args.train_outcomes)
     cache = hunt.CalibrationCache(args.cache)
