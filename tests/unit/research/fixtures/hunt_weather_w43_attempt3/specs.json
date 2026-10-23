@@ -1,0 +1,386 @@
+{
+ "source": "pr3_cycle1b/run_live_weather_3/generate/specs/{G1,G2}.spec.json (weather attempt 3, packet 2026-W43)",
+ "edit": "calibration.trades_per_cluster rounded to an int; every other byte of each spec is the generator's",
+ "original_trades_per_cluster": {
+  "G1": 1.9,
+  "G2": 3.35
+ },
+ "train_end": "2026-10-21",
+ "cited_ids": [
+  "P013",
+  "P020",
+  "P025",
+  "P027",
+  "P029",
+  "P038",
+  "P047",
+  "P055",
+  "P056",
+  "P057",
+  "P058",
+  "P059",
+  "P060",
+  "P061",
+  "P062",
+  "P127",
+  "P191",
+  "P253",
+  "P319",
+  "P386",
+  "T001",
+  "T004",
+  "T005",
+  "T006",
+  "T013",
+  "T014",
+  "T015",
+  "T019",
+  "T020",
+  "T021",
+  "T027",
+  "T028",
+  "T029",
+  "T035",
+  "T036",
+  "T037"
+ ],
+ "specs": {
+  "G1": {
+   "bar": {
+    "lb_gt_c": 0,
+    "name": "cluster_bootstrap_lower_bound",
+    "test": "bootstrap_t"
+   },
+   "calibration": {
+    "price_band": [
+     61,
+     80
+    ],
+    "rho": 0.3,
+    "trades_per_cluster": 2
+   },
+   "counterparty": "The seller of the favourite YES loses: makers who lean the ladder toward the tails because lottery demand fills the cheap cells, and NO buyers on the modal bracket, whose NO settles below its price (P013).",
+   "decision_time": {
+    "anchor": "quote_observed_at",
+    "offset_s": 0,
+    "quote_max_age_s": 120
+   },
+   "detectable_effect": [
+    {
+     "alpha": 0.030396,
+     "date_reached": "2027-07-15",
+     "decidable": true,
+     "n_clusters": 650,
+     "n_for_target": 1300,
+     "sd_c": 40
+    }
+   ],
+   "domain": "weather",
+   "falsifier": "The spec is dead if the TRAIN mean net cents per contract of the kill_query population, after the kalshi fee and the slippage charge, is not positive.",
+   "kill_query": "WITH v AS (SELECT ticker, MAX(CASE WHEN LOWER(venue_result) = 'yes' THEN 1 ELSE 0 END) AS yes_win FROM wx_verdicts GROUP BY ticker), t AS (SELECT q.event_ticker AS ev, q.yes_ask AS ask, v.yes_win AS yes_win, (0.07 * q.yes_ask * (100 - q.yes_ask) / 100.0) AS fx FROM wx_quotes q LEFT JOIN v ON v.ticker = q.ticker WHERE q.yes_ask >= 61 AND q.yes_ask <= 80 AND q.ttc_h >= 12 AND q.ttc_h < 48 AND q.yes_bid >= 1 AND q.yes_ask <= 99 AND q.yes_ask > q.yes_bid), p AS (SELECT ev, yes_win * 100 - ask - (CAST(fx AS INTEGER) + (fx > CAST(fx AS INTEGER))) - 1 AS net FROM t) SELECT CASE WHEN COUNT(net) = 0 OR AVG(net) <= 0 THEN 1 ELSE 0 END AS killed, COUNT(DISTINCT ev) AS n_units, COUNT(*) AS n_rows FROM p",
+   "lens": "behavioural",
+   "mechanism": "Takers on the daily-high ladder overpay for cheap tail cells and leave the modal YES cell underpriced, so a YES whose ask already sits in the favourite band settles YES more often than its price implies (P061, P062). The mirror image shows on the cheap YES side, where realised win rates sit below the ask (P038, P047).",
+   "name": "wx-yes-favourite-band-pre-afternoon",
+   "numbers": [
+    {
+     "cite": "P061",
+     "value": 0.7917
+    },
+    {
+     "cite": "P061",
+     "value": 67.17
+    },
+    {
+     "cite": "P061",
+     "value": 120
+    },
+    {
+     "cite": "P061",
+     "value": 83
+    },
+    {
+     "cite": "P061",
+     "value": 2
+    },
+    {
+     "cite": "P062",
+     "value": 0.8163
+    },
+    {
+     "cite": "P062",
+     "value": 67.71
+    },
+    {
+     "cite": "P062",
+     "value": 98
+    },
+    {
+     "cite": "P060",
+     "value": 0.6538
+    },
+    {
+     "cite": "P060",
+     "value": 71.31
+    },
+    {
+     "cite": "P027",
+     "value": 0.8905
+    },
+    {
+     "cite": "P027",
+     "value": 85.56
+    },
+    {
+     "cite": "P013",
+     "value": 0.2189
+    },
+    {
+     "cite": "P013",
+     "value": 32.96
+    }
+   ],
+   "population": {
+    "filter": "side YES; yes_ask in [61,80] inclusive; ttc_h >= 12 AND ttc_h < 48; yes_bid >= 1 AND yes_ask <= 99 AND yes_ask > yes_bid",
+    "view": "wx_quotes"
+   },
+   "provenance": {
+    "generator": "claude-opus-5-5 hunt generator",
+    "inspired_by_data_seen": [
+     {
+      "end": "2026-10-21",
+      "start": "2026-09-07",
+      "what": "data card YES favourite band cells by time to close (P059, P060, P061, P062) and the cheap YES cells (P038, P047), all with outcome columns"
+     }
+    ],
+    "parents": []
+   },
+   "rank": 1,
+   "rationale": "No microstructure spec: the catalog rules cannot condition on spread, depth or quote age and displayed size is not stored, so a microstructure spec collapses into a price band already covered here. No settlement-terms spec: the cards carry no split by strike geometry or by the NWS-to-TWC source switch (T001, T004), and the tail-favourite NO cells net little after fee and slippage (P025, P029).",
+   "second_cell_prediction": "On the NO side the favourite band at the target-day morning horizon must also settle above its mean price, the same favourite-underpricing sign (P027).",
+   "signal": {
+    "kind": "rule_ref",
+    "logic": "buy YES on every visible quote whose YES ask is 61-80c and whose ttc_h is in [12,48), book two-sided",
+    "params": {
+     "ask_hi_c": 80,
+     "ask_lo_c": 61,
+     "require_two_sided": true,
+     "side": "YES",
+     "ttc_hi_h": 48,
+     "ttc_lo_h": 12
+    },
+    "rule_ref": "sibyl.research.hunt_rules:band_ttc_side"
+   },
+   "spec_version": "hunt-spec-1",
+   "target_effect_c": 3.5,
+   "trade_rule": {
+    "exit": "settlement",
+    "fee": "kalshi_fee_cents(ask,size)",
+    "fill_mode": "size_unverified",
+    "legs": [
+     {
+      "price": "ask",
+      "side": "rule"
+     }
+    ],
+    "size": 1,
+    "slippage_c": 1
+   },
+   "unit": {
+    "cluster": "event_ticker",
+    "stat": "ratio_per_contract",
+    "zero_trade_cluster": "excluded_and_counted"
+   },
+   "venue_series": [
+    "KXHIGHCHI",
+    "KXHIGHDEN",
+    "KXHIGHLAX",
+    "KXHIGHMIA",
+    "KXHIGHNY"
+   ],
+   "venue_terms_checked": [
+    "T004",
+    "T005",
+    "T006",
+    "T013",
+    "T014",
+    "T015",
+    "T019",
+    "T020",
+    "T021",
+    "T027",
+    "T028",
+    "T029",
+    "T035",
+    "T036",
+    "T037"
+   ],
+   "why_not_arbitraged": "Displayed size is not stored in our data, so capacity is unknown and each event offers only a few favourite quotes (P061); the edge is a calibration tilt that needs months of settlements to confirm, too small to draw a dedicated maker; and the favourite band reverses on the target-day afternoon (P060), so an all-hours buyer sees a muddied signal."
+  },
+  "G2": {
+   "bar": {
+    "lb_gt_c": 0,
+    "name": "cluster_bootstrap_lower_bound",
+    "test": "bootstrap_t"
+   },
+   "calibration": {
+    "price_band": [
+     41,
+     60
+    ],
+    "rho": 0.3,
+    "trades_per_cluster": 3
+   },
+   "counterparty": "Day-ahead sellers of the modal YES lose: makers who widen their implied distribution overnight to guard against forecast updates, and NO buyers on the modal cell whose NO settles well below its price (P020).",
+   "decision_time": {
+    "anchor": "quote_observed_at",
+    "offset_s": 0,
+    "quote_max_age_s": 120
+   },
+   "detectable_effect": [
+    {
+     "alpha": 0.007599,
+     "date_reached": "2027-07-15",
+     "decidable": true,
+     "n_clusters": 1060,
+     "n_for_target": 3600,
+     "sd_c": 49
+    }
+   ],
+   "domain": "weather",
+   "falsifier": "The spec is dead if the TRAIN mean net cents per contract of the kill_query population, after the kalshi fee and the slippage charge, is not positive.",
+   "kill_query": "WITH v AS (SELECT ticker, MAX(CASE WHEN LOWER(venue_result) = 'yes' THEN 1 ELSE 0 END) AS yes_win FROM wx_verdicts GROUP BY ticker), t AS (SELECT q.event_ticker AS ev, q.yes_ask AS ask, v.yes_win AS yes_win, (0.07 * q.yes_ask * (100 - q.yes_ask) / 100.0) AS fx FROM wx_quotes q LEFT JOIN v ON v.ticker = q.ticker WHERE q.yes_ask >= 41 AND q.yes_ask <= 60 AND q.ttc_h >= 24 AND q.ttc_h < 48 AND q.yes_bid >= 1 AND q.yes_ask <= 99 AND q.yes_ask > q.yes_bid), p AS (SELECT ev, yes_win * 100 - ask - (CAST(fx AS INTEGER) + (fx > CAST(fx AS INTEGER))) - 1 AS net FROM t) SELECT CASE WHEN COUNT(net) = 0 OR AVG(net) <= 0 THEN 1 ELSE 0 END AS killed, COUNT(DISTINCT ev) AS n_units, COUNT(*) AS n_rows FROM p",
+   "lens": "information timing",
+   "mechanism": "On the day before the target date the cell priced near a coin flip is usually the forecast modal bracket, and later model cycles tend to confirm the mode, yet day-ahead quotes price it as if forecast error were wider than it is (P058). By the target-day morning the same band has been repriced and the sign reverses (P057), which locates the mispricing in the timing of information rather than in the cell.",
+   "name": "wx-yes-modal-coinflip-day-ahead",
+   "numbers": [
+    {
+     "cite": "P058",
+     "value": 0.593
+    },
+    {
+     "cite": "P058",
+     "value": 47.99
+    },
+    {
+     "cite": "P058",
+     "value": 597
+    },
+    {
+     "cite": "P058",
+     "value": 178
+    },
+    {
+     "cite": "P058",
+     "value": 2
+    },
+    {
+     "cite": "P057",
+     "value": 0.4502
+    },
+    {
+     "cite": "P057",
+     "value": 49.82
+    },
+    {
+     "cite": "P020",
+     "value": 0.3969
+    },
+    {
+     "cite": "P020",
+     "value": 53.08
+    },
+    {
+     "cite": "P062",
+     "value": 0.8163
+    },
+    {
+     "cite": "P062",
+     "value": 67.71
+    },
+    {
+     "cite": "P319",
+     "value": 0.5519
+    },
+    {
+     "cite": "P319",
+     "value": 48.12
+    }
+   ],
+   "population": {
+    "filter": "side YES; yes_ask in [41,60] inclusive; ttc_h >= 24 AND ttc_h < 48; yes_bid >= 1 AND yes_ask <= 99 AND yes_ask > yes_bid",
+    "view": "wx_quotes"
+   },
+   "provenance": {
+    "generator": "claude-opus-5-5 hunt generator",
+    "inspired_by_data_seen": [
+     {
+      "end": "2026-10-21",
+      "start": "2026-09-07",
+      "what": "data card YES coin-flip band by time to close (P055, P056, P057, P058), its per-series day-ahead cells (P127, P191, P253, P319, P386) and the NO mirror (P020), all with outcome columns"
+     }
+    ],
+    "parents": []
+   },
+   "rank": 2,
+   "second_cell_prediction": "The higher favourite YES band at the same day-ahead horizon must also settle above its mean price (P062).",
+   "signal": {
+    "kind": "rule_ref",
+    "logic": "buy YES on every visible quote whose YES ask is 41-60c and whose ttc_h is in [24,48), book two-sided",
+    "params": {
+     "ask_hi_c": 60,
+     "ask_lo_c": 41,
+     "require_two_sided": true,
+     "side": "YES",
+     "ttc_hi_h": 48,
+     "ttc_lo_h": 24
+    },
+    "rule_ref": "sibyl.research.hunt_rules:band_ttc_side"
+   },
+   "spec_version": "hunt-spec-1",
+   "target_effect_c": 3.5,
+   "trade_rule": {
+    "exit": "settlement",
+    "fee": "kalshi_fee_cents(ask,size)",
+    "fill_mode": "size_unverified",
+    "legs": [
+     {
+      "price": "ask",
+      "side": "rule"
+     }
+    ],
+    "size": 1,
+    "slippage_c": 1
+   },
+   "unit": {
+    "cluster": "event_ticker",
+    "stat": "ratio_per_contract",
+    "zero_trade_cluster": "excluded_and_counted"
+   },
+   "venue_series": [
+    "KXHIGHCHI",
+    "KXHIGHDEN",
+    "KXHIGHLAX",
+    "KXHIGHMIA",
+    "KXHIGHNY"
+   ],
+   "venue_terms_checked": [
+    "T004",
+    "T005",
+    "T006",
+    "T013",
+    "T014",
+    "T015",
+    "T019",
+    "T020",
+    "T021",
+    "T027",
+    "T028",
+    "T029",
+    "T035",
+    "T036",
+    "T037"
+   ],
+   "why_not_arbitraged": "Sizing it needs a calibrated day-ahead forecast; the data carries no displayed size; and the sign flips within hours (P057), so a maker who tightens day-ahead quotes is adversely selected when the morning runs land."
+  }
+ }
+}

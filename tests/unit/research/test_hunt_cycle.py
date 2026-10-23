@@ -2745,6 +2745,152 @@ def test_cycle_resume_on_a_later_day_renders_the_same_report(
     assert b"run_date=2026-10-22" in before
 
 
+# ── CALENDAR_INFEASIBLE: the smallest declared n must be reached by the time box ──
+
+
+def test_calendar_reached_exactly_on_the_timebox_passes_and_one_day_later_refuses() -> None:
+    """60 clusters / 30 days = 2/day from 2026-10-28: n 150 -> +75 days = 2027-01-11."""
+    on = hc.calendar_check(_floor_rows(150), 60, 30, date(2026, 10, 28))
+    assert (on.code, on.checked, on.reach, on.days) == (None, True, "2027-01-11", 75)
+    assert on.deadline == hc.TIMEBOX_DECISION_DATE.isoformat() == "2027-01-11"
+    late = hc.calendar_check(_floor_rows(150), 60, 30, date(2026, 10, 29))
+    assert (late.code, late.reach) == ("CALENDAR_INFEASIBLE", "2027-01-12")
+    assert late.code == hc.CALENDAR_INFEASIBLE
+    assert "n reached 2027-01-12 (run_date + 75 days); deadline 2027-01-11: after it" in (
+        late.detail
+    )
+    # the ceil is exact: n 151 at 2/day is 76 days, one day past from the passing run date
+    assert hc.calendar_check(_floor_rows(151), 60, 30, date(2026, 10, 28)).code == (
+        hc.CALENDAR_INFEASIBLE
+    )
+
+
+def test_calendar_rate_unavailable_is_unchecked_never_refused() -> None:
+    for clusters, days in ((None, None), (60, None), (None, 30), (0, 30)):
+        cal = hc.calendar_check(_floor_rows(10**9), clusters, days, date(2026, 12, 31))
+        assert (cal.code, cal.checked) == (None, False)
+        assert cal.detail == "calendar unchecked: rate unavailable (no matched TRAIN population)"
+    assert hc.calendar_check([], 60, 30, date(2026, 10, 1)).checked is False
+
+
+def test_calendar_uses_the_smallest_decidable_n_one_reachable_row_is_enough() -> None:
+    """Row 1 (n 150) lands 2027-01-11, row 2 (n 900) years later: passes on row 1, while
+    the report-only reach line still reports row 2, the largest."""
+    rows = _floor_rows(900, 150)
+    cal = hc.calendar_check(rows, 60, 30, date(2026, 10, 28))
+    assert (cal.code, cal.row, cal.n_for_target, cal.reach) == (None, 2, 150, "2027-01-11")
+    assert "row 2 declares the smallest n_for_target=150 of 2 decidable rows" in cal.detail
+    line = hc.reach_line(rows, 60, 30, date(2026, 10, 28))
+    assert "row 1 declares the largest n_for_target=900" in line
+    assert line.endswith("date > 2027-01-11")
+    # both rows unreachable: refused, on the smallest
+    both = hc.calendar_check(_floor_rows(900, 151), 60, 30, date(2026, 10, 28))
+    assert (both.code, both.n_for_target) == (hc.CALENDAR_INFEASIBLE, 151)
+
+
+def test_calendar_and_reach_line_share_one_date_helper() -> None:
+    assert hc.reach_date(150, 60, 30, date(2026, 10, 28)) == (75, date(2027, 1, 11))
+    assert hc.reach_date(61, 60, 1, date(2026, 10, 1)) == (2, date(2026, 10, 3))
+
+
+def _calendar_spec(n_for_target: int) -> dict[str, Any]:
+    s = spec("wx-survivor", logic="calendar")
+    s["detectable_effect"][0]["n_for_target"] = n_for_target
+    return s
+
+
+def _calendar_pair(n_for_target: int) -> list[dict[str, Any]]:
+    """G1 wx-survivor and G2 wx-confirmed (the fixture panel's legs name both), same n."""
+    two = [_calendar_spec(n_for_target), spec("wx-confirmed", logic="calendar pair")]
+    two[1]["detectable_effect"][0]["n_for_target"] = n_for_target
+    return two
+
+
+@pytest.mark.parametrize(("n", "refused"), [(4800, False), (4801, True)])
+def test_cycle_calendar_infeasible_stops_before_the_panel_unburied(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, n: int, refused: bool
+) -> None:
+    """The fixture's population is 60 clusters over 1 day. From run date 2026-10-23,
+    2027-01-11 is +80 days: n 4800 lands on it (passes, to the panel), 4801 a day later."""
+    _pin_clock(monkeypatch, "2026-10-23T12:00:00Z")
+    res, llm, rt = run(tmp_path, gen=generator_text(_calendar_pair(n)))
+    c = json.loads((res.run_dir / "train" / "checks.json").read_text())["G1"]
+    assert c["code"] is None and c["power_floor"]["code"] is None
+    cal = c["calendar"]
+    assert (cal["checked"], cal["n_for_target"], cal["clusters"], cal["train_days"]) == (
+        True, n, 60, 1,
+    )  # fmt: skip
+    report = (res.run_dir / "report.md").read_text()
+    if not refused:
+        assert cal["code"] is None and cal["reach"] == "2027-01-11"
+        assert len(rt.calls) == 1  # survived the TRAIN check: the panel is called
+        assert "calendar (gates CALENDAR_INFEASIBLE; the SMALLEST decidable" in report
+        assert ": PASS: row 1 declares the smallest n_for_target=4800" in report
+        return
+    assert cal["code"] == "CALENDAR_INFEASIBLE" and cal["reach"] == "2027-01-12"
+    assert rt.calls == [] and [r.role for r in llm.calls] == ["generator"]
+    row = _graveyard_rows(res.run_dir)["wx-survivor"]
+    assert (row["stage"], row["reason_code"]) == (hc.TRAIN_STAGE, "CALENDAR_INFEASIBLE")
+    assert row["fingerprint"] is None  # never buried
+    assert res.summary["train_check_reasons"] == {"CALENDAR_INFEASIBLE": 2}
+    assert "  - CALENDAR_INFEASIBLE: 2 of 2" in report
+    assert ": REFUSED CALENDAR_INFEASIBLE: row 1 declares the smallest n_for_target=4801" in (
+        report
+    )
+    assert "- G1 wx-survivor: train_check CALENDAR_INFEASIBLE" in report
+
+
+def test_cycle_calendar_is_the_last_stop_reason_and_every_code_is_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Underpowered AND unreachable: the floor is the stop reason; checks.json still
+    carries the calendar's refusal."""
+    _pin_clock(monkeypatch, "2026-10-23T12:00:00Z")
+    s = _calendar_spec(5000)
+    s["detectable_effect"][0]["sd_c"] = 500.0  # floor far above 5000
+    res, _, rt = run(tmp_path, gen=generator_text([s]))
+    c = json.loads((res.run_dir / "train" / "checks.json").read_text())["G1"]
+    assert c["power_floor"]["code"] == hc.N_FOR_TARGET_UNDERPOWERED
+    assert c["calendar"]["code"] == hc.CALENDAR_INFEASIBLE
+    assert rt.calls == []
+    row = _graveyard_rows(res.run_dir)["wx-survivor"]
+    assert row["reason_code"] == hc.N_FOR_TARGET_UNDERPOWERED
+
+
+def test_cycle_calendar_rate_unavailable_passes_with_the_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No matched population (POPULATION_UNAVAILABLE stops it on its own code): the
+    calendar is unchecked, never the refusal, and report.md says so."""
+
+    def unavailable(domain: str, s: Any, path: Path, cols: Any, row: Any) -> hc.TrainCheck:
+        return hc.TrainCheck(hc.POP_UNAVAILABLE, "no TRAIN book", 60, 60)
+
+    monkeypatch.setattr(hc, "train_check", unavailable)
+    res, _, _ = run(tmp_path, gen=generator_text([_calendar_spec(10**6)]))
+    c = json.loads((res.run_dir / "train" / "checks.json").read_text())["G1"]
+    assert (c["calendar"]["code"], c["calendar"]["checked"]) == (None, False)
+    row = _graveyard_rows(res.run_dir)["wx-survivor"]
+    assert row["reason_code"] == hc.POP_UNAVAILABLE
+    report = (res.run_dir / "report.md").read_text()
+    assert "  - calendar unchecked: rate unavailable (no matched TRAIN population); " in report
+
+
+def test_cycle_calendar_unchecked_alone_does_not_stop_a_spec(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A matched-shape check with no rate (train_days None) and no other code: the spec
+    goes to the panel; the calendar never refuses without a rate."""
+
+    def no_rate(domain: str, s: Any, path: Path, cols: Any, row: Any) -> hc.TrainCheck:
+        return hc.TrainCheck(None, "matched; no rate", 60, 60, 60, 60, 10.0, 5.0, None)
+
+    monkeypatch.setattr(hc, "train_check", no_rate)
+    res, _, rt = run(tmp_path, gen=generator_text(_calendar_pair(10**6)))
+    assert len(rt.calls) == 1
+    assert "calendar unchecked: rate unavailable" in (res.run_dir / "report.md").read_text()
+
+
 def test_generator_prompt_states_the_n_floor_formula_and_that_it_is_a_floor() -> None:
     addendum = " ".join(hs.load_prompt("generator").split(hs.ADDENDUM_MARKER, 1)[1].split())
     formula = "n_floor = ceil(((z(1 - alpha) + z(0.80)) * sd_c / target_effect_c) ** 2)"
@@ -2755,8 +2901,8 @@ def test_generator_prompt_states_the_n_floor_formula_and_that_it_is_a_floor() ->
         "alpha = the row's slot alpha", "sd_c = the row's `sd_c`",
         "target_effect_c = the spec's `target_effect_c`", "rounded up",
         hc.N_FOR_TARGET_UNDERPOWERED, "This is a FLOOR",
-        "freeze's simulated power_check, which models `rho` and `trades_per_cluster`, is the "
-        "binding test",
+        "freeze's simulated power_check, which models `rho` and your rule's TRAIN cluster "
+        "sizes (not `trades_per_cluster`), is the binding test",
         f"gives n_floor {hc.n_floor(44.7, 4, 0.0304)}",
         f"would give {hc.n_floor(44.7, 4, 0.1)}",
     ):  # fmt: skip

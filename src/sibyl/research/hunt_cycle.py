@@ -13,7 +13,9 @@ Stages, in order:
    prompts and the decision-time block rendered from the harness
    (``hunt_spec.decision_time_block``) are the user text. The LLM's reply is saved verbatim.
 3. **spec_validate**: ``hunt_spec.parse_generator_output`` + ``batch_problems`` (V9) +
-   ``spec_problems`` (V1-V8). A spec with any refusal is VOID.
+   ``spec_problems`` (V1-V8), then :data:`EXAMPLE_COPY`: a spec whose ``signal.rule_ref``
+   and ``signal.params`` equal the prompt's format example (:func:`format_example`, read
+   from the system text sent) is refused. A spec with any refusal is VOID (unburied).
 4. **kill_query**: each valid spec's own ``kill_query`` runs in the TRAIN sandbox
    (``hunt_sandbox.TrainSandbox``). It must return exactly ONE row with an integer column
    :data:`KILL_COLUMN` (``killed``): 1 = the TRAIN data falsifies the spec, 0 = it does not.
@@ -35,9 +37,12 @@ Stages, in order:
    population gate (every domain), :func:`power_floor_check` refuses a decidable
    ``detectable_effect`` row whose ``n_for_target`` is below :func:`n_floor` at that row's
    own alpha (``N_FOR_TARGET_UNDERPOWERED``, reported first). report.md also prints a
-   report-only reach line (:func:`reach_line`: the declared n, its floor and the date it
-   is reached from the run date at the TRAIN cluster rate). No alpha is spent; no stop
-   here buries.
+   report-only reach line (:func:`reach_line`: the largest declared n, its floor and the
+   date it is reached from the run date at the TRAIN cluster rate). On a matched
+   population, :func:`calendar_check` refuses a spec whose SMALLEST decidable n is reached
+   after :data:`TIMEBOX_DECISION_DATE` (``CALENDAR_INFEASIBLE``, the last stop reason
+   after the floor and the population/R_train/cap codes); with no rate it is unchecked and
+   flagged. No alpha is spent; no stop here buries.
 5. **red_team**: the survivors are anonymised (``name``/``rank``/``provenance`` dropped)
    and shuffled to ``S1..Sk`` (the map stays in ``redteam/anon_map.json``, never in the
    payload). One ``panel_consult`` call, preceded by its intent record
@@ -193,9 +198,18 @@ N_FOR_TARGET_UNDERPOWERED = "N_FOR_TARGET_UNDERPOWERED"
 #: The power :func:`n_floor` sizes n for (one-sided). A FLOOR: freeze's simulated
 #: power_check (rho, trades_per_cluster) is the binding test.
 FLOOR_POWER = 0.80
-#: The operator's time-box decision date (hunt-only until then; MEMORY 10-19): a spec whose
-#: declared n is reached after it is flagged in report.md (report only, gates nothing).
+#: The operator's time-box decision date (hunt-only until then; MEMORY 10-19), the one
+#: place it is written: the operator's criterion is a forward PASS by this day. It gates
+#: the TRAIN stage (:func:`calendar_check`, :data:`CALENDAR_INFEASIBLE`) and flags the
+#: report-only :func:`reach_line`; moving the date is this one line.
 TIMEBOX_DECISION_DATE = date(2027, 1, 11)
+#: A spec whose SMALLEST declared decidable ``n_for_target`` is reached, at its rule's TRAIN
+#: cluster rate counted from the run date, after :data:`TIMEBOX_DECISION_DATE`: it cannot
+#: meet the operator's criterion, so it stops at the TRAIN check, unburied.
+CALENDAR_INFEASIBLE = "CALENDAR_INFEASIBLE"
+#: A spec whose ``signal.rule_ref`` and ``signal.params`` equal the generator prompt's
+#: format example (:func:`format_example`): refused at spec_validate, unburied.
+EXAMPLE_COPY = "EXAMPLE_COPY"
 RULING_LABELS = ("CONFIRMED", "REFUTED", "INCONCLUSIVE")
 #: The single graveyard outcome this DRY cycle writes (no spec can PASS without alpha).
 GRAVEYARD_OUTCOME = "NON_PASS"
@@ -1077,8 +1091,7 @@ def reach_line(
     )
     if not clusters or not train_days:
         return f"{head}; rate unavailable (no matched TRAIN population); run_date={run_date}"
-    days = -(-n * train_days // clusters)  # ceil(n / (clusters / train_days)), exact
-    reached = run_date + timedelta(days=days)
+    days, reached = reach_date(n, clusters, train_days, run_date)
     line = (
         f"{head}; rate={clusters} clusters / {train_days} days = "
         f"{clusters / train_days:.3f}/day; run_date={run_date}; n reached {reached} "
@@ -1087,6 +1100,96 @@ def reach_line(
     if reached > TIMEBOX_DECISION_DATE:
         line += f"; date > {TIMEBOX_DECISION_DATE.isoformat()}"
     return line
+
+
+def reach_date(n: int, clusters: int, train_days: int, run_date: date) -> tuple[int, date]:
+    """The one date arithmetic :func:`reach_line` and :func:`calendar_check` share: ``n``
+    clusters at the TRAIN rate ``clusters / train_days`` per day, counted from ``run_date``,
+    are reached ``ceil(n / rate)`` days later (exact integer ceil). Returns (days, date)."""
+    days = -(-n * train_days // clusters)  # ceil(n / (clusters / train_days)), exact
+    return days, run_date + timedelta(days=days)
+
+
+class CalendarCheck(NamedTuple):
+    """The TRAIN-stage calendar gate. ``checked`` False = no rate (no matched TRAIN
+    population): never a refusal, flagged in report.md. ``reach`` / ``deadline`` are ISO
+    dates (checks.json is JSON)."""
+
+    code: str | None
+    detail: str
+    checked: bool
+    row: int | None = None
+    n_for_target: int | None = None
+    clusters: int | None = None
+    train_days: int | None = None
+    days: int | None = None
+    reach: str | None = None
+    deadline: str = TIMEBOX_DECISION_DATE.isoformat()
+
+
+def calendar_check(
+    floor_rows: Sequence[Mapping[str, Any]],
+    clusters: int | None,
+    train_days: int | None,
+    run_date: date,
+) -> CalendarCheck:
+    """Refuse :data:`CALENDAR_INFEASIBLE` when the SMALLEST declared ``n_for_target``
+    among decidable rows (``floor_rows``, :func:`power_floor_check`'s rows; one reachable
+    decidable row is enough) is reached after :data:`TIMEBOX_DECISION_DATE` at the matched
+    TRAIN cluster rate ``clusters / train_days`` from ``run_date`` (:func:`reach_date`, the
+    arithmetic :func:`reach_line` uses with the LARGEST n). Reached ON the date passes. No
+    rate (no matched population, e.g. :data:`POP_UNAVAILABLE`): unchecked, never refused."""
+    if not floor_rows:
+        return CalendarCheck(None, "calendar unchecked: no decidable row", False)
+    low = min(floor_rows, key=lambda r: r["n_for_target"])  # first row on a tie
+    n = int(low["n_for_target"])
+    if not clusters or not train_days:
+        return CalendarCheck(
+            None,
+            "calendar unchecked: rate unavailable (no matched TRAIN population)",
+            False,
+            row=low["row"],
+            n_for_target=n,
+        )
+    days, reached = reach_date(n, clusters, train_days, run_date)
+    detail = (
+        f"row {low['row']} declares the smallest n_for_target={n} of {len(floor_rows)} "
+        f"decidable rows; rate={clusters} clusters / {train_days} days = "
+        f"{clusters / train_days:.3f}/day; run_date={run_date}; n reached {reached} "
+        f"(run_date + {days} days); deadline {TIMEBOX_DECISION_DATE.isoformat()}"
+    )
+    found = {
+        "row": low["row"], "n_for_target": n, "clusters": clusters,
+        "train_days": train_days, "days": days, "reach": reached.isoformat(),
+    }  # fmt: skip
+    if reached > TIMEBOX_DECISION_DATE:
+        return CalendarCheck(CALENDAR_INFEASIBLE, f"{detail}: after it", True, **found)
+    return CalendarCheck(None, f"{detail}: on or before it", True, **found)
+
+
+def format_example(prompt: str | None = None) -> dict[str, Any]:
+    """The generator prompt's worked FORMAT example (not a thesis), parsed at runtime from
+    the prompt's one ```json fence (``prompt``: the system text the generator was sent;
+    default the committed generator prompt). One reader for the cycle's
+    :data:`EXAMPLE_COPY` refusal and the tests, so code and prompt cannot drift."""
+    text = hs.load_prompt("generator") if prompt is None else prompt
+    (spec,) = hs.parse_generator_output(text)
+    return spec
+
+
+def example_copy_problem(spec: Mapping[str, Any], example: Mapping[str, Any]) -> str | None:
+    """``EXAMPLE_COPY:<detail>`` when ``spec``'s ``signal.rule_ref`` AND ``signal.params``
+    equal the format ``example``'s (one changed param is not a copy); else None."""
+    sig, ex = spec.get("signal"), example["signal"]
+    if not isinstance(sig, Mapping):
+        return None
+    if sig.get("rule_ref") != ex["rule_ref"] or sig.get("params") != ex["params"]:
+        return None
+    return (
+        f"{EXAMPLE_COPY}:signal.rule_ref {ex['rule_ref']!r} with signal.params "
+        f"{json.dumps(ex['params'], sort_keys=True)} is the generator prompt's format "
+        "example, not a thesis"
+    )
 
 
 def _one_json_fence(text: str) -> Any:
@@ -1576,9 +1679,13 @@ def _run_cycle_locked(
         raw_specs, packets, graveyard, as_of=date.fromisoformat(packets.train_ends[domain])
     )
     validation = []
+    example = format_example(gen_req.system)
     for s, problems in zip(specs, per_spec, strict=True):
         rd.ensure("spec_validate", f"generate/specs/{s.sid}.spec.json", _canon(s.spec))
         s.problems = list(batch_refusal) or problems
+        copied = example_copy_problem(s.spec, example)
+        if copied and not batch_refusal:
+            s.problems.append(copied)
         refused = hs.refusals(s.problems)
         if refused:
             s.stop("spec_validate", hs.problem_code(refused[0]), "; ".join(refused))
@@ -1631,6 +1738,7 @@ def _run_cycle_locked(
 
         # ── train_check: population gate, then R_train + cap (DRY, no alpha) ──
         train_checks: dict[str, Any] = {}
+        run_date = _run_date(rd)
         for s in validated:
             if s.stage != SURVIVOR_STAGE:
                 continue
@@ -1638,16 +1746,24 @@ def _run_cycle_locked(
             # The power floor is spec-only: it runs for every survivor, whatever the
             # population gate said, and its refusal is reported first.
             floor = power_floor_check(s.spec)
+            # The calendar needs the matched population's rate (train_days is set only on
+            # a match), so it is computed after the population gate; every code is
+            # recorded, and the stop reason is the first of floor, population/R_train/cap,
+            # calendar.
+            cal = calendar_check(floor.rows, check.rule_clusters, check.train_days, run_date)
             train_checks[s.sid] = {
                 "name": s.name,
                 "target_effect_c": s.spec.get("target_effect_c"),
                 **check._asdict(),
                 "power_floor": floor._asdict(),
+                "calendar": cal._asdict(),
             }
             if floor.code is not None:
                 s.stop(TRAIN_STAGE, floor.code, floor.detail)
             elif check.code is not None:
                 s.stop(TRAIN_STAGE, check.code, check.detail)
+            elif cal.code is not None:
+                s.stop(TRAIN_STAGE, cal.code, cal.detail)
         if train_checks:
             rd.ensure(TRAIN_STAGE, "train/checks.json", _canon(train_checks))
         to_panel = [s for s in validated if s.stage == SURVIVOR_STAGE]
@@ -2144,6 +2260,16 @@ def _train_lines(train_checks: Mapping[str, Mapping[str, Any]], run_date: date) 
         lines.append(
             "  - " + reach_line(floor["rows"], c["rule_clusters"], c["train_days"], run_date)
         )
+        cal = c["calendar"]
+        if not cal["checked"]:
+            lines.append(f"  - {cal['detail']}; deadline {cal['deadline']}")
+        else:
+            verdict = f"REFUSED {cal['code']}" if cal["code"] else "PASS"
+            lines.append(
+                f"  - calendar (gates {CALENDAR_INFEASIBLE}; the SMALLEST decidable "
+                f"n_for_target, where the reach line above reports the largest): {verdict}: "
+                f"{cal['detail']}"
+            )
     return lines
 
 
