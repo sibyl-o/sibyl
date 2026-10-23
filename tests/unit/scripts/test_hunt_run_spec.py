@@ -16,7 +16,29 @@ import numpy as np
 import pytest
 
 from sibyl.research import hunt
-from unit.research.test_hunt import _SHAPE, CARD, FWD_CARD, SHAPES, _book, _Db, _dom, _spec
+from unit.research.test_hunt import (
+    _SHAPE,
+    CARD,
+    FWD_CARD,
+    SHAPES,
+    _book,
+    _Db,
+    _dom,
+    _spec,
+    no_sd_guard,
+)
+
+#: The real guard, before any fixture stubs it.
+REAL_SD_GUARD = hunt.sd_guard
+
+
+@pytest.fixture(autouse=True)
+def _sd_guard_not_applied(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These CLI tests run on synthetic TRAIN slices the one-price simulation cannot model
+    (test_hunt.no_sd_guard); the guard's own CLI output is pinned in
+    test_a_preflight_prints_the_sd_ratio_and_refuses_before_any_calibration."""
+    no_sd_guard(monkeypatch)
+
 
 REPO = Path(__file__).resolve().parents[3]
 SCRIPT = REPO / "scripts" / "hunt" / "run_spec.py"
@@ -181,6 +203,24 @@ def test_a_preflight_runs_every_check_and_writes_nothing(files, capsys, monkeypa
         assert size["ok"] is True  # the live test holds its size at alpha_1, at each price
     assert rc == 2 and "power" in out["refused"] and out["result"] is None
     assert len(out["digest"]) == 64 and len(out["fingerprint"]) == 64
+
+
+def test_a_preflight_prints_the_sd_ratio_and_refuses_before_any_calibration(
+    files, capsys, monkeypatch
+) -> None:
+    """The REAL guard: this TRAIN slice (every ticker settled YES, asks spread) is not a
+    population the one-price simulation models, so preflight refuses
+    SD_RATIO_UNMODELLED, runs no (c)/(d) check, and prints both sds and the ratio."""
+    monkeypatch.setattr(hunt, "sd_guard", REAL_SD_GUARD)
+    monkeypatch.setattr(hunt, "calibrate", lambda *a, **k: pytest.fail("no calibration"))
+    rc = cli.main(_args(files, "buy_yes"), db_factory=lambda: pytest.fail("no db"))
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 2 and out["refused"].startswith(hunt.SD_RATIO_UNMODELLED)
+    assert out["calibration"] == [] and out["n"] is None
+    sd = out["sd_ratio"]
+    assert sd["refused"] is True and sd["floor"] == hunt.SD_RATIO_FLOOR
+    assert sd["ratio"] == sd["sd_sim_c"] / sd["sd_train_c"] < hunt.SD_RATIO_FLOOR
+    assert (sd["seed"], sd["clusters"]) == (hunt.SD_GUARD_SEED, hunt.SD_GUARD_CLUSTERS)
 
 
 @pytest.fixture()

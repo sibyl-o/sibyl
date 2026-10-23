@@ -806,6 +806,21 @@ def _hunt_clock(monkeypatch: pytest.MonkeyPatch) -> None:
     _set_clock(monkeypatch, REG)
 
 
+def no_sd_guard(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The sd-ratio guard stubbed to "not applicable". The ledger, look and fill tests run
+    on synthetic TRAIN books (every ticker settled one way, asks spread over 31-71c) that
+    the one-price simulation cannot model, so the guard would refuse every freeze before
+    the behaviour under test. The guard itself, its wiring into freeze and preflight and
+    its unburied refusal are pinned in test_hunt_sd_guard.py, which never takes this."""
+    monkeypatch.setattr(hunt, "sd_guard", lambda *a, **k: None)
+
+
+@pytest.fixture(autouse=True)
+def _sd_guard_not_applied(monkeypatch: pytest.MonkeyPatch) -> None:
+    """:func:`no_sd_guard` for every test in THIS module."""
+    no_sd_guard(monkeypatch)
+
+
 #: A forward card: its window's holdout ends before the forward span (today, the clock].
 FWD_CARD = {
     **CARD,

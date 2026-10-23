@@ -10,6 +10,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from sibyl.research import hunt, hunt_weather
 
 REPO = Path(__file__).resolve().parents[3]
@@ -146,7 +148,9 @@ def test_a_catalog_rule_spec_runs_the_certificate_end_to_end(tmp_path, monkeypat
     checks cannot certify, so this pins that the catalog rule is bound and the preflight runs
     every check through the live code, not the verdict."""
     from sibyl.research import hunt_rules
+    from unit.research.test_hunt import no_sd_guard
 
+    no_sd_guard(monkeypatch)  # rho 0 cannot model G1: pinned by the test below
     monkeypatch.setattr(hunt, "SIZE_REPS_FLOOR", 50)  # production 2_000
     monkeypatch.setattr(hunt, "VALIDATE_B_NUMERATOR", 100)  # production 10_000
     bound: dict[str, Any] = {}
@@ -168,6 +172,24 @@ def test_a_catalog_rule_spec_runs_the_certificate_end_to_end(tmp_path, monkeypat
     assert out["refused"] is None or out["refused"].startswith("calibration failed")
     assert rc == (2 if out["refused"] else 0)
     assert out["size_unverified"] is True
+
+
+def test_the_sd_guard_refuses_g1_at_rho_zero_before_any_calibration(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    """The REAL guard on the W43 fixture sandbox's G1 population at the spec's rho 0.0:
+    with no within-cluster correlation the simulated sd is below TRAIN's, so the
+    certificate refuses SD_RATIO_UNMODELLED, runs no (c)/(d) check, and the final JSON
+    carries both sds and the ratio."""
+    monkeypatch.setattr(hunt, "calibrate", lambda *a, **k: pytest.fail("no calibration"))
+    rc = cli.main([*_catalog_files(tmp_path), "--rule", CATALOG_REF])
+    out = json.loads(capsys.readouterr().out)
+    assert out == json.loads((tmp_path / "c.json").read_text())
+    assert rc == 2 and out["refused"].startswith(hunt.SD_RATIO_UNMODELLED)
+    assert out["calibration"] == [] and out["n"] is None
+    sd = out["sd_ratio"]
+    assert sd["rho"] == 0.0 and sd["refused"] is True
+    assert sd["ratio"] == sd["sd_sim_c"] / sd["sd_train_c"] < hunt.SD_RATIO_FLOOR
 
 
 def test_a_rule_that_is_not_the_specs_rule_ref_is_refused_exit_2(tmp_path, capsys) -> None:
