@@ -604,7 +604,11 @@ def test_calibration_runs_smoke_certificate_and_power_and_is_cached(tmp_path, mo
     def _ran(**kw: Any) -> Any:
         raise _Ran
 
+    assert [c.method for c in first] == [hunt.SIZE_METHOD_MULTINOMIAL] * 4 + [
+        hunt.SIZE_METHOD_INDEX
+    ]  # the bootstrap-t's size checks by counts (tpc 1: K = 2), power by index
     monkeypatch.setattr(hunt, "size_check", _ran)
+    monkeypatch.setattr(hunt, "size_certificate", _ran)  # (not in the count digest)
     monkeypatch.setattr(hunt, "power_check", _ran)
     assert (
         hunt.calibrate(key, alpha=a, target_c=5.0, cache=cache, reps_override=60, power_reps=20)
@@ -2042,18 +2046,19 @@ def test_E7a_a_short_or_forged_cache_entry_is_recomputed(tmp_path, monkeypatch) 
     a = hunt.alpha_i(1)
     ran: list[str] = []
 
-    def size(*, alpha, reps=None, smoke=False, price=50, **kw):
+    def size(*, method, alpha, reps=None, smoke=False, price=50, **kw):
         ran.append("size")
         full = hunt.size_reps(alpha) if reps is None else reps
         return hunt.SimCheck("size_smoke" if smoke else "size", alpha, hunt.live_b(alpha),
-                             full, 0.0, hunt.size_limit(alpha), 1, True, price)  # fmt: skip
+                             full, 0.0, hunt.size_limit(alpha), 1, True, price, method)  # fmt: skip
 
     def power(*, alpha, reps=hunt.POWER_REPS, price=50, **kw):
         ran.append("power")
         return hunt.SimCheck("power", alpha, hunt.live_b(alpha), reps, 1.0, hunt.POWER_FLOOR, 1,
                              True, price)  # fmt: skip
 
-    monkeypatch.setattr(hunt, "size_check", size)
+    assert key.size_method == hunt.SIZE_METHOD_MULTINOMIAL
+    monkeypatch.setattr(hunt, "size_certificate", size)
     monkeypatch.setattr(hunt, "power_check", power)
     first = hunt.calibrate(key, alpha=a, target_c=5.0, cache=cache)
     n_checks = len(ran)
@@ -2072,7 +2077,10 @@ def test_E7a_a_short_or_forged_cache_entry_is_recomputed(tmp_path, monkeypatch) 
     cache.path.write_text(json.dumps(data))
     again = hunt.calibrate(key, alpha=a, target_c=5.0, cache=cache)
     assert ran == [] and [c.ok for c in again].count(False) == 1  # ok recomputed from the rate
-    for field_, bad in (("alpha", 0.5), ("b", 1), ("limit", 1.0), ("kind", "power"), ("price", 1)):
+    forged = (("alpha", 0.5), ("b", 1), ("limit", 1.0), ("kind", "power"), ("price", 1),
+              ("method", hunt.SIZE_METHOD_INDEX), ("near_ties", -1), ("near_ties", 0.0),
+              ("near_ties", 10**9))  # fmt: skip
+    for field_, bad in forged:
         data = json.loads(cache.path.read_text())
         data[tag] = {**data[tag], field_: bad}
         cache.path.write_text(json.dumps(data))
@@ -2094,6 +2102,20 @@ def test_the_charge_row_carries_its_admitting_checks(calibrated) -> None:
     _freeze(db)
     detail = json.loads(_charges(db)[0]["reason_detail"])
     assert detail["calibration"] == [hunt.SimCheck("power", 0.03, 1, 1, 1.0, 0.8, 1, True).__dict__]
+
+
+def test_the_charge_row_carries_the_size_method_and_near_ties(monkeypatch) -> None:
+    """PLAN §20 (tau 2026-10-22): the charge row's calibration block names each check's
+    method and its near-tie count (0 and index for the power check)."""
+    checks = [hunt.SimCheck("size", 0.03, 1, 1, 0.0, 1.0, 1, True, 50, "full_b_multinomial", 2),
+              hunt.SimCheck("power", 0.03, 1, 1, 1.0, 0.8, 1, True)]  # fmt: skip
+    monkeypatch.setattr(hunt, "calibrate", lambda *a, **k: checks)
+    db = _Db()
+    _freeze(db)
+    block = json.loads(_charges(db)[0]["reason_detail"])["calibration"]
+    assert [(c["method"], c["near_ties"]) for c in block] == [
+        ("full_b_multinomial", 2), ("full_b_index", 0),
+    ]  # fmt: skip
 
 
 # A8: one transaction per look; a lost insert returns no verdict
@@ -2192,15 +2214,15 @@ def test_E1_collisions_retry_until_a_slot_is_free(calibrated) -> None:
 def test_the_size_certificate_runs_at_band_low_mid_and_high(monkeypatch) -> None:
     seen: list[tuple[str, float, int]] = []
 
-    def size(*, alpha, price, smoke=False, **kw):
+    def size(*, method, alpha, price, smoke=False, **kw):
         seen.append(("smoke" if smoke else "size", alpha, price))
-        return hunt.SimCheck("size", alpha, 1, 1, 0.0, 1.0, 1, True)
+        return hunt.SimCheck("size", alpha, 1, 1, 0.0, 1.0, 1, True, None, method)
 
     def power(*, alpha, price, **kw):
         seen.append(("power", alpha, price))
         return hunt.SimCheck("power", alpha, 1, 1, 1.0, 0.8, 1, True)
 
-    monkeypatch.setattr(hunt, "size_check", size)
+    monkeypatch.setattr(hunt, "size_certificate", size)
     monkeypatch.setattr(hunt, "power_check", power)
     a = hunt.alpha_i(1)
     key = hunt.calibration_key(_spec(calibration={"price_band": [40, 60], "rho": 0.0,

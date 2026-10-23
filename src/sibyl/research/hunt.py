@@ -60,6 +60,10 @@ A ``hunt-spec-1`` trade spec is judged here, and only here:
   cached by (statistic code digest, n, price band, rho, size, trades per cluster, level,
   price); a cached entry counts only if its kind, level, B, reps and limit are the ones
   asked for, and its ``ok`` is recomputed from its rate. The charge row carries them.
+  The bootstrap-t's (c) size checks (the certificate and the smoke) run the live test's
+  full-B bootstrap by multinomial COUNTS over the few distinct simulated cluster gains
+  (:func:`multinomial_size_check`, PLAN §20, tau 2026-10-22), with a stated near-tie
+  bound counted as a rejection; the power check and the real look keep index resampling.
 
 Reuse (PLAN §6): the fee is ``alpha_event_ledger.kalshi_fee_cents``; the bootstrap-t is
 ``weather_paired_gate.own_bootstrap_t_lb``; the 1¢ buffer is
@@ -71,6 +75,7 @@ generalises. Nothing here calls the venue; the CLI writes only to a dev database
 from __future__ import annotations
 
 import ast
+import contextlib
 import dataclasses
 import dis
 import functools
@@ -79,7 +84,7 @@ import inspect
 import json
 import math
 import textwrap
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -147,6 +152,10 @@ VALIDATE_B_NUMERATOR = 10_000
 LIVE_SEED = 0
 #: Size check: reps = max(SIZE_REPS_FLOOR, ceil(SIZE_REPS_FLOOR / alpha)) (ADR-032 A2).
 SIZE_REPS_FLOOR = 2_000
+#: The two ways a (c) size check draws its full-B bootstrap (PLAN §20, tau 2026-10-22),
+#: recorded in each SimCheck, its cache entry and the charge row's calibration block.
+SIZE_METHOD_INDEX = "full_b_index"
+SIZE_METHOD_MULTINOMIAL = "full_b_multinomial"
 POWER_REPS = 500
 POWER_FLOOR = 0.80
 #: ADR-032 §6: a spec's planted target is capped at 5¢.
@@ -1271,6 +1280,14 @@ class SimCheck:
     ok: bool
     #: The price (cents) the check simulated: (c) runs at the band's low, mid and high.
     price: int | None = None
+    #: How the check's full-B bootstrap was drawn (:data:`SIZE_METHOD_INDEX` or
+    #: :data:`SIZE_METHOD_MULTINOMIAL`). A row written before the count path has no field:
+    #: it was index resampling.
+    method: str = SIZE_METHOD_INDEX
+    #: Count-path reps whose |LB| fell within the stated near-tie bound
+    #: (:func:`near_tie_k`), each resolved in the check's conservative direction (a size
+    #: check: counted as a rejection, so ``rate`` can only rise). Always 0 on the index path.
+    near_ties: int = 0
 
 
 def size_reps(alpha: float) -> int:
@@ -1350,6 +1367,308 @@ def power_check(
                     rate >= POWER_FLOOR, price)  # fmt: skip
 
 
+# ── (c) by multinomial counts: the live test's full B at O(B·K) (PLAN §20) ─────
+#
+# A simulated cluster's gain is fixed by its win count (0..tpc) and every cluster carries
+# tpc*size contracts, so a dataset holds at most K = tpc + 1 distinct (gain, contracts)
+# pairs. Resampling n of its rows uniformly with replacement (the live test's index matrix)
+# is then EQUAL IN DISTRIBUTION to drawing the class counts Multinomial(n, c_k / n), and
+# the live statistic is a function of those counts alone: the count path gives the live
+# test's full-B decision without forming the B x n matrix. It differs from the index path
+# in one place only, the floating-point summation order of SE* (bounded below, never zero),
+# so a rep whose |LB| lies within that bound is a NEAR-TIE, resolved in the check's
+# conservative direction (tau 2026-10-22: a size check counts it as a rejection).
+
+#: The count path's small-K guard. A check whose datasets can hold more than this many
+#: distinct (gain, contracts) pairs falls back to index resampling (method
+#: ``full_b_index``). Why 16: the count path costs O(B*K) per dataset against the index
+#: path's O(B*n), so at K <= 16 it is at least 3x cheaper even at the 50-cluster floor
+#: (16 * 3 < 50), and the near-tie bound's K term (K/2 ulps, :func:`near_tie_k`) stays
+#: within 8 ulps of the n term alone. Every realistic shape (tpc 1-3) is far inside it.
+COUNT_K_MAX = 16
+#: The near-tie bound's allowance for the per-operation roundings (derivation in
+#: :func:`near_tie_k`): 19 ulps of first-order terms and 13 of headroom for second order.
+NEAR_TIE_SLACK_ULPS = 32
+#: The size kinds whose near-ties resolve as rejections; the count path runs no other kind.
+NEAR_TIE_REJECTS = frozenset({"size", "size_smoke"})
+#: Reps per worker task: the progress grain and the parallel unit (any grain gives the same
+#: result, every rep having its own seed).
+COUNT_CHUNK = 256
+
+
+def count_k(trades_per_cluster: int) -> int:
+    """The most distinct (gain, contracts) pairs a simulated dataset can hold: one gain per
+    win count 0..tpc (:func:`simulate_cluster_gains`), one contract count."""
+    return int(trades_per_cluster) + 1
+
+
+def size_method(test: str, trades_per_cluster: int) -> str:
+    """The (c) size checks' method: counts for the bootstrap-t when K is small, else index
+    resampling (the exact bound has no bootstrap, so it is always the live test itself)."""
+    if test == BOOTSTRAP_TEST and count_k(trades_per_cluster) <= COUNT_K_MAX:
+        return SIZE_METHOD_MULTINOMIAL
+    return SIZE_METHOD_INDEX
+
+
+def near_tie_k(n: int, k: int) -> int:
+    """k in the near-tie bound ``|LB_count - LB_index| <= k * ulp(scale)``, with
+    ``scale = (M * se + |mean|) / m`` (:func:`count_bound_lb`): ``ceil((n - 1 + K) / 2) +
+    NEAR_TIE_SLACK_ULPS``. Derived from the computation, not from any observed gap.
+
+    Let u = 2^-53 and gamma_j = j u / (1 - j u).
+
+    1. mean*: a replicate's sum S of whole-cent gains is an integer below 2^53 (checked),
+       so every summation order computes it exactly and ``mean* = S / n`` is bit-equal.
+    2. sum of squares: numpy's ``std`` forms ``t_i = (x_i - mean*)^2`` (two rounded ops) for
+       each of the n entries; each x_i is one of the K values, so its terms are EXACTLY the
+       count path's K terms t_k repeated c_k times. Only the summation differs: numpy adds
+       n non-negative terms in some tree of n - 1 rounded additions (relative error <=
+       gamma_{n-1}, whatever the order), the count path forms K rounded products c_k t_k
+       and adds them (<= gamma_K). Both approximate the same exact sum, so they differ by
+       at most eps_S = (gamma_{n-1} + gamma_K) / (1 - gamma_K) relative to the count's.
+    3. se* = sqrt(sum / (n - 1)) / sqrt(n), the same ops on both sides: the division adds a
+       rounding per side (2u), sqrt halves the gap and adds 2u, the last division 2u:
+       eps_se <= eps_S / 2 + 5u.
+    4. T* = (mean* - mean) / se*, the numerator bit-equal: eps_T <= eps_se + 2u. (A
+       replicate whose se* is within eps_T of ZERO_SE_TOL could be scored by sign on one
+       side only: :func:`count_bound_lb` flags it as a near-tie.)
+    5. The quantile: every T*_b moves by at most eps_T |T*_b|, and x -+ eps |x| are both
+       increasing in x, so each order statistic moves by at most eps_T times its own size;
+       q (an order statistic, or the lerp of the bracketing two, T_lo and T_hi) moves by at
+       most eps_T * M, M = max(|T_lo|, |T_hi|), plus each side's lerp rounding (3u M each).
+       crit = max(q, 0) is 1-Lipschitz.
+    6. LB = (mean - crit * se) / m: the product, the difference and the division add 2u
+       each (both sides) relative to ``scale``, which bounds crit * se / m and |LB|.
+
+    So |dLB| <= (eps_S / 2 + 7u + 6u + 6u) scale + O(u^2) = ((n - 1 + K) / 2 + 19) u scale
+    + O(u^2); the slack's 13 spare ulps cover the second-order terms (and M read off the
+    count side) for any n below 10^6, and u * scale <= ulp(scale). The one assumption,
+    numpy's float64 reduction being a tree of correctly rounded additions (no extended
+    precision, no fused ops), is pinned on the live index matrix by test."""
+    return (n - 1 + k + 1) // 2 + NEAR_TIE_SLACK_ULPS
+
+
+def count_sums(values: np.ndarray, counts: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """``(S, Q)``: each replicate's exact integer sum and sum of squares of the gains it
+    drew, from its class ``counts`` (B x K) over the K whole-cent ``values``."""
+    v = values.astype(np.int64)
+    if not np.array_equal(v, values):
+        raise ValueError("the count path needs whole-cent gains")
+    c = counts.astype(np.int64)
+    return c @ v, c @ (v * v)
+
+
+def count_bound_lb(
+    values: np.ndarray, counts: np.ndarray, gains: np.ndarray, contracts: float, alpha: float
+) -> tuple[float, float, bool] | None:
+    """The live bound (:func:`ratio_bootstrap_t_lb` at equal contracts ``m``) from class
+    ``counts`` (B x K) over the sorted distinct ``values`` of the dataset ``gains``:
+    ``(LB, bound, near_tie)``, LB per contract and ``bound = near_tie_k(n, K) *
+    ulp(scale)``; ``near_tie`` when ``|LB| <= bound`` or a replicate's SE* is within the
+    bound's relative gap of ZERO_SE_TOL (the index path could decide either way). None
+    exactly where the live bound is None (fewer than 2 clusters or a zero plug-in SE)."""
+    n = int(gains.shape[0])
+    if n < 2:
+        return None
+    gs = np.sort(gains.astype(np.float64))
+    se = float(gs.std(ddof=1)) / math.sqrt(n)  # the plug-in, exactly as the live test
+    if se <= _wpg.ZERO_SE_TOL:
+        return None
+    mean = float(gs.mean())
+    vals = values.astype(np.float64)
+    if n * float(np.abs(vals).max()) >= 2.0**53:
+        raise ValueError("a replicate sum could exceed 2^53: the count path is not exact")
+    s, _ = count_sums(vals, counts)
+    m_star = s.astype(np.float64) / n
+    d = vals[None, :] - m_star[:, None]
+    ss = (counts.astype(np.float64) * (d * d)).sum(axis=1)
+    se_star = np.sqrt(ss / (n - 1)) / math.sqrt(n)
+    tstar = _wpg._studentized(m_star, se_star, mean)
+    q = _wpg._quantile(tstar, 1.0 - alpha)
+    crit = max(q, 0.0)
+    lb = float(mean - crit * se) / contracts
+    k = near_tie_k(n, int(vals.shape[0]))
+    if not math.isfinite(q):  # +inf: LB = -inf on both sides; -inf: crit 0 on both
+        return lb, 0.0, False
+    h = (tstar.shape[0] - 1) * (1.0 - alpha)
+    lo, hi = int(math.floor(h)), int(math.ceil(h))
+    part = np.partition(tstar, (lo, hi))
+    brackets = [abs(float(x)) for x in (part[lo], part[hi]) if math.isfinite(x)]
+    big = max(brackets, default=0.0)
+    scale = (big * se + abs(mean)) / contracts
+    bound = k * float(np.spacing(scale))
+    return lb, bound, is_near_tie(lb, bound) or se_near_tol(se_star, k * 2.0**-53)
+
+
+def is_near_tie(lb: float, bound: float) -> bool:
+    """The count LB is within ``bound`` of 0 (inclusive): the index path's sign could
+    differ."""
+    return abs(lb) <= bound
+
+
+def se_near_tol(se_star: np.ndarray, gap: float) -> bool:
+    """Some replicate's nonzero SE* is within relative ``gap`` (inclusive) of ZERO_SE_TOL,
+    so the index path could score it by sign where the count path did not, or back."""
+    tol = _wpg.ZERO_SE_TOL
+    return bool(np.any((se_star > 0.0) & (np.abs(se_star - tol) <= gap * se_star)))
+
+
+def counts_rejects(kind: str, *, passed: bool, near_tie: bool) -> bool:
+    """A count-path rep's verdict in check ``kind``'s conservative direction: a size check
+    (the certificate or the smoke, both passing only at a LOW rate) counts a near-tie as a
+    rejection, so its rate can only rise. No other kind runs on the count path."""
+    if kind not in NEAR_TIE_REJECTS:
+        raise ValueError(f"no near-tie direction for {kind!r}: only size checks use counts")
+    return passed or near_tie
+
+
+def _count_rep(rep: int, p: Mapping[str, Any]) -> tuple[bool, bool, bytes]:
+    """One count-path rep: its dataset and its B multinomial count draws, from its OWN
+    stream ``SeedSequence(seed, spawn_key=(rep,))`` (the rep-th child of the check's seed,
+    so the result is the same for any worker count): ``(LB > 0, near_tie, multiset)``."""
+    rng = np.random.default_rng(np.random.SeedSequence(p["seed"], spawn_key=(rep,)))
+    g, _, m = simulate_cluster_gains(
+        rng, n_clusters=p["n"], trades_per_cluster=p["trades_per_cluster"], price=p["price"],
+        size=p["size"], p_win=p["p_win"], rho=p["rho"], buffer=p["buffer"],
+    )  # fmt: skip
+    order = np.lexsort((m, g))
+    seen = hashlib.blake2b(g[order].tobytes() + m[order].tobytes(), digest_size=16).digest()
+    if not np.all(m == m[0]):
+        raise ValueError("the count path needs equal contracts per cluster")
+    values, cnt = np.unique(g, return_counts=True)
+    if values.shape[0] > count_k(p["trades_per_cluster"]):
+        raise ValueError(f"{values.shape[0]} distinct gains exceed K = tpc + 1")
+    n = int(g.shape[0])
+    if n < 2 or values.shape[0] < 2:  # the live bound is None (zero SE): no draws needed
+        return False, False, seen
+    counts = rng.multinomial(n, cnt / n, size=p["b"])
+    out = count_bound_lb(values, counts, g, float(m[0]), p["alpha"])
+    if out is None:
+        return False, False, seen
+    lb, _, near = out
+    return lb > 0.0, near, seen
+
+
+def _count_chunk(task: tuple[int, int, Mapping[str, Any]]) -> list[tuple[bool, bool, bytes]]:
+    start, stop, p = task
+    return [_count_rep(r, p) for r in range(start, stop)]
+
+
+@dataclass
+class CertificateRuntime:
+    """How the count path runs, never what it computes: ``workers`` processes (1 = in
+    process) and a ``progress`` callback receiving event dicts. Set by
+    :func:`certificate_runtime`; every worker count gives bit-identical checks."""
+
+    workers: int = 1
+    progress: Callable[[dict[str, Any]], None] | None = None
+
+
+_RUNTIME = CertificateRuntime()
+
+
+@contextlib.contextmanager
+def certificate_runtime(
+    *, workers: int = 1, progress: Callable[[dict[str, Any]], None] | None = None
+) -> Iterator[CertificateRuntime]:
+    """Run the count path's reps on ``workers`` processes (with ``progress`` events) inside
+    the block, e.g. around :func:`preflight`, whose code path stays the freeze's."""
+    global _RUNTIME
+    if workers < 1:
+        raise ValueError("workers must be >= 1")
+    prev, _RUNTIME = _RUNTIME, CertificateRuntime(workers, progress)
+    try:
+        yield _RUNTIME
+    finally:
+        _RUNTIME = prev
+
+
+def _emit(event: dict[str, Any]) -> None:
+    if _RUNTIME.progress is not None:
+        _RUNTIME.progress(event)
+
+
+def _count_rate(*, kind: str, reps: int, **p: Any) -> tuple[float, int, int]:
+    """``(rate, distinct, near_ties)`` over ``reps`` count-path reps, near-ties resolved by
+    :func:`counts_rejects` for ``kind``; chunks run on the runtime's workers."""
+    import multiprocessing
+    import time
+
+    tasks = [(s, min(s + COUNT_CHUNK, reps), p) for s in range(0, reps, COUNT_CHUNK)]
+    rejects = near_ties = done = 0
+    seen: set[bytes] = set()
+    t0 = time.monotonic()
+
+    def take(rows: list[tuple[bool, bool, bytes]]) -> None:
+        nonlocal rejects, near_ties, done
+        for passed, near, ms in rows:
+            rejects += int(counts_rejects(kind, passed=passed, near_tie=near))
+            near_ties += int(near)
+            seen.add(ms)
+        done += len(rows)
+        _emit({"event": "reps", "kind": kind, "done": done, "total": reps,
+               "near_ties": near_ties, "elapsed_s": time.monotonic() - t0})  # fmt: skip
+
+    workers = _RUNTIME.workers
+    if workers == 1 or len(tasks) <= 1:
+        for task in tasks:
+            take(_count_chunk(task))
+    else:
+        ctx = multiprocessing.get_context("spawn")
+        with ctx.Pool(min(workers, len(tasks))) as pool:
+            for rows in pool.imap(_count_chunk, tasks):  # in task order
+                take(rows)
+    return rejects / reps, len(seen), near_ties
+
+
+def multinomial_size_check(
+    *, test: str, n: int, price: int, size: int, rho: float, trades_per_cluster: int,
+    alpha: float, reps: int | None = None, smoke: bool = False, seed: int = 0,
+    buffer: int = SLIPPAGE_BUFFER_CENTS,
+) -> SimCheck:  # fmt: skip
+    """:func:`size_check` with each rep's live full-B bootstrap drawn as multinomial counts
+    (:func:`count_bound_lb`): the same reps, B, nulls, limit and pass rule; a near-tie
+    counts as a rejection. The datasets come from per-rep streams (:func:`_count_rep`), not
+    :func:`_simulated_rate`'s one stream, and every rep draws its own bootstrap (no memo):
+    the size of the bootstrap test, which the fixed LIVE_SEED matrix's size estimates."""
+    if size_method(test, trades_per_cluster) != SIZE_METHOD_MULTINOMIAL:
+        raise ValueError(f"the count path does not certify {test!r} at tpc={trades_per_cluster}")
+    reps = size_reps(alpha) if reps is None else reps
+    kind = "size_smoke" if smoke else "size"
+    rate, distinct, near = _count_rate(
+        kind=kind, reps=reps, n=n, price=price, size=size, rho=rho,
+        trades_per_cluster=trades_per_cluster, alpha=alpha, b=live_b(alpha),
+        p_win=breakeven_p(price, size, buffer), seed=seed, buffer=buffer,
+    )  # fmt: skip
+    limit = size_limit(alpha)
+    return SimCheck(kind, alpha, live_b(alpha), reps, rate, limit, distinct, rate <= limit,
+                    price, SIZE_METHOD_MULTINOMIAL, near)  # fmt: skip
+
+
+def size_certificate(*, method: str, **kw: Any) -> SimCheck:
+    """A (c) size check by ``method``: :func:`size_check` (index, unchanged) or
+    :func:`multinomial_size_check`."""
+    if method == SIZE_METHOD_INDEX:
+        return size_check(**kw)
+    if method == SIZE_METHOD_MULTINOMIAL:
+        return multinomial_size_check(**kw)
+    raise ValueError(f"unknown size method {method!r}")
+
+
+def count_code_digest() -> str:
+    """The count path's code, in its cache entries' method tag: a change to it misses
+    every multinomial entry and no index entry (whose key text is unchanged)."""
+    parts = [
+        inspect.getsource(f)
+        for f in (count_k, size_method, near_tie_k, count_sums, count_bound_lb, is_near_tie,
+                  se_near_tol, counts_rejects, _count_rep, _count_chunk, _count_rate,
+                  multinomial_size_check)
+    ]  # fmt: skip
+    parts.append(f"COUNT_K_MAX={COUNT_K_MAX!r}|SLACK={NEAR_TIE_SLACK_ULPS!r}")
+    parts.append(f"REJECTS={sorted(NEAR_TIE_REJECTS)!r}")
+    return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
+
+
 @dataclass(frozen=True)
 class CalibrationKey:
     statistic_digest: str
@@ -1366,6 +1685,13 @@ class CalibrationKey:
 
     def text(self) -> str:
         return _canonical(self.__dict__)
+
+    @property
+    def size_method(self) -> str:
+        """The (c) size checks' method (:func:`size_method`): derived from the key's own
+        test and trades per cluster, so it is not a field and the key text is unchanged
+        (an index-method entry's cache key is the one written before the count path)."""
+        return size_method(self.test, self.trades_per_cluster)
 
 
 class CalibrationCache:
@@ -1455,11 +1781,14 @@ def calibration_key(spec: Mapping[str, Any], n: int | None = None) -> Calibratio
 
 
 def _checked_hit(
-    hit: Mapping[str, Any], *, kind: str, alpha: float, price: int, reps_min: int
-) -> SimCheck | None:
+    hit: Mapping[str, Any], *, kind: str, alpha: float, price: int, reps_min: int,
+    method: str = SIZE_METHOD_INDEX,
+) -> SimCheck | None:  # fmt: skip
     """A cached check counts only when it IS the check asked for (ADR-032 A7): its kind,
-    level, live B, price and limit are the requested ones and it ran at least the required
-    reps; its ``ok`` is recomputed from its rate, never read. Anything else is recomputed."""
+    level, live B, price, limit and method are the requested ones, it ran at least the
+    required reps and its near-tie count is a count (0 on the index path); its ``ok`` is
+    recomputed from its rate, never read. Anything else is recomputed (an entry written
+    before the count path reads as index, so it never counts as a multinomial one)."""
     try:
         c = SimCheck(**hit)
     except TypeError:
@@ -1468,6 +1797,8 @@ def _checked_hit(
     if (
         c.kind != kind or c.alpha != alpha or c.b != live_b(alpha) or c.price != price
         or c.limit != limit or not _real(c.rate) or type(c.reps) is not int or c.reps < reps_min
+        or c.method != method or type(c.near_ties) is not int or not 0 <= c.near_ties <= c.reps
+        or (c.method == SIZE_METHOD_INDEX and c.near_ties != 0)
     ):  # fmt: skip
         return None
     ok = c.rate >= limit if kind == "power" else c.rate <= limit
@@ -1476,15 +1807,22 @@ def _checked_hit(
 
 def _cached(
     cache: CalibrationCache | None, key: str, run: Callable[[], SimCheck], *, kind: str,
-    alpha: float, price: int, reps_min: int,
+    alpha: float, price: int, reps_min: int, method: str = SIZE_METHOD_INDEX,
 ) -> SimCheck:  # fmt: skip
+    label = {"kind": kind, "alpha": alpha, "price": price, "method": method}
     if cache is not None and (hit := cache.get(key)) is not None:
-        checked = _checked_hit(hit, kind=kind, alpha=alpha, price=price, reps_min=reps_min)
+        checked = _checked_hit(
+            hit, kind=kind, alpha=alpha, price=price, reps_min=reps_min, method=method
+        )
         if checked is not None:
+            _emit({"event": "check_cached", **label, "rate": checked.rate})
             return checked
+    _emit({"event": "check_start", **label})
     out = run()
     if cache is not None:
         cache.put(key, out.__dict__)
+    _emit({"event": "check_done", **label, "rate": out.rate, "ok": out.ok,
+           "near_ties": out.near_ties})  # fmt: skip
     return out
 
 
@@ -1507,27 +1845,33 @@ def calibrate(
     band's low, mid and high price, and the power check of the spec's target at the mid:
     each computed lazily per level and price and cached by key. ``reps_override`` and
     ``power_reps`` are for this function's own tests: :func:`freeze` takes neither, and a
-    cached short run never counts at the full reps."""
+    cached short run never counts at the full reps. The size checks run by
+    ``key.size_method`` (:func:`size_certificate`): an index-method entry's key is the text
+    written before the count path; a multinomial entry's adds its method and
+    :func:`count_code_digest`. The power check is unchanged (index, full B)."""
     mid = (key.price_band[0] + key.price_band[1]) // 2
     common: dict[str, Any] = {
         "test": key.test, "n": key.n, "size": key.size, "rho": key.rho,
         "trades_per_cluster": key.trades_per_cluster, "buffer": key.buffer,
     }  # fmt: skip
     tag = f"{key.text()}|reps={reps_override}"
+    sm = key.size_method
+    mtag = "" if sm == SIZE_METHOD_INDEX else f"|method={sm}|count={count_code_digest()}"
 
     def need(a: float) -> int:
         return size_reps(a) if reps_override is None else reps_override
 
     out = [
-        _cached(cache, f"{tag}|size@0.05|B={live_b(0.05)}|p={mid}", lambda: size_check(
-            **common, price=mid, alpha=0.05, reps=reps_override, smoke=True),
-            kind="size_smoke", alpha=0.05, price=mid, reps_min=need(0.05)),
+        _cached(cache, f"{tag}|size@0.05|B={live_b(0.05)}{mtag}|p={mid}", lambda: size_certificate(
+            method=sm, **common, price=mid, alpha=0.05, reps=reps_override, smoke=True),
+            kind="size_smoke", alpha=0.05, price=mid, reps_min=need(0.05), method=sm),
     ]  # fmt: skip
     for price in band_prices(key.price_band):
         out.append(_cached(
-            cache, f"{tag}|size@{alpha!r}|B={live_b(alpha)}|p={price}",
-            functools.partial(size_check, **common, price=price, alpha=alpha, reps=reps_override),
-            kind="size", alpha=alpha, price=price, reps_min=need(alpha),
+            cache, f"{tag}|size@{alpha!r}|B={live_b(alpha)}{mtag}|p={price}",
+            functools.partial(size_certificate, method=sm, **common, price=price, alpha=alpha,
+                              reps=reps_override),
+            kind="size", alpha=alpha, price=price, reps_min=need(alpha), method=sm,
         ))  # fmt: skip
     out.append(_cached(
         cache, f"{tag}|power@{alpha!r}|B={live_b(alpha)}|t={target_c!r}|r={power_reps}|p={mid}",
