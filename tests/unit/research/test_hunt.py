@@ -896,8 +896,60 @@ def test_freeze_charges_slot_one_at_alpha_one(calibrated) -> None:
         "season": "wx-2026",
         "calibration": [hunt.SimCheck("power", 0.03, 1, 1, 1.0, 0.8, 1, True).__dict__],
         **_unverified(),  # weather's declared fill mode (PLAN §20)
+        # the design (c)/(d) simulated: TRAIN's cluster sizes (#2670), 50 one-trade clusters
+        "cluster_sizes": [[1, 50]],
+        "cluster_sizes_digest": hunt.cluster_sizes_digest(((1, 50),)),
     }
     assert row["subject_kind"] == "hunt_spec" and f"lock:hunt:{_dom()}" in db.log
+
+
+#: _train_heavy's cluster sizes: heavy-tailed, as a real population's (#2670).
+HEAVY = ((1, 12), (2, 7), (3, 4), (4, 1), (8, 1))
+
+
+def _train_heavy() -> tuple[Book, dict[str, str]]:
+    """The TRAIN slice with its 50 decisions regrouped into clusters of HEAVY's sizes."""
+    import dataclasses
+
+    book, out = _train()
+    sizes = [t for t, k in HEAVY for _ in range(k)]
+    labels = [f"h{i}" for i, t in enumerate(sizes) for _ in range(t)]
+    decisions = [dataclasses.replace(d, cluster=c)
+                 for d, c in zip(book.decisions, labels, strict=True)]  # fmt: skip
+    return Book.build(decisions, [s for v in book.snapshots.values() for s in v]), out
+
+
+def test_freeze_simulates_and_records_trains_own_cluster_sizes(monkeypatch) -> None:
+    """#2670: every key freeze calibrates carries the spec's TRAIN distribution, computed
+    from its rule's TRAIN fills (never its declared trades_per_cluster), and the charge
+    row records it."""
+    keys: list[hunt.CalibrationKey] = []
+    ok = [hunt.SimCheck("power", 0.03, 1, 1, 1.0, 0.8, 1, True)]
+    monkeypatch.setattr(hunt, "calibrate", lambda key, **kw: keys.append(key) or ok)
+    db = _Db()
+    spec = _spec(calibration={"price_band": [30, 72], "rho": 0.0, "trades_per_cluster": 7})
+    _freeze(db, spec=spec, train=_train_heavy())
+    assert [k.cluster_sizes for k in keys] == [HEAVY]
+    assert keys[0].design == hunt.DESIGN_TRAIN_SIZES and keys[0].trades_per_cluster == 7
+    detail = json.loads(db.hunt[-1]["reason_detail"])
+    assert detail["cluster_sizes"] == [list(p) for p in HEAVY]
+    assert detail["cluster_sizes_digest"] == hunt.cluster_sizes_digest(HEAVY)
+
+
+def test_train_cluster_sizes_count_settled_trades_per_cluster(monkeypatch) -> None:
+    book, out = _train_heavy()
+    assert hunt.train_cluster_sizes(_spec(), _buy_yes, book, out) == HEAVY
+    eight = [d.tickers[0] for d in book.decisions if d.cluster == "h24"]
+    assert len(eight) == 8
+    part = {k: v for k, v in out.items() if k not in eight[:3]}  # 3 of its fills unsettled
+    assert hunt.train_cluster_sizes(_spec(), _buy_yes, book, part) == (*HEAVY[:4], (5, 1))
+    assert hunt.train_cluster_sizes(_spec(), _buy_yes, book, {}) == ()
+    monkeypatch.setattr(hunt, "_train_fills", lambda *a: [])
+    monkeypatch.setattr(hunt, "cluster_contracts", lambda fills, outcomes: {"c": 4})
+    assert hunt.train_cluster_sizes(_spec(trade_rule={"size": 2}), _buy_yes, book, out) == ((2, 1),)
+    monkeypatch.setattr(hunt, "cluster_contracts", lambda fills, outcomes: {"c": 3})
+    with pytest.raises(SpecRefused, match="whole trades"):
+        hunt.train_cluster_sizes(_spec(trade_rule={"size": 2}), _buy_yes, book, out)
 
 
 def test_the_ith_freeze_commits_alpha_i(calibrated) -> None:
@@ -2326,7 +2378,30 @@ def test_preflight_runs_freezes_train_checks(calibrated) -> None:
     assert coin.refused and "TRAIN estimate" in coin.refused
     ok = hunt.preflight(_spec(), CARD, _buy_yes, train=tr, train_outcomes=yes, cache=None,
                         rule_ref=RULE_REF)  # fmt: skip
-    assert ok.refused is None
+    assert ok.refused is None and ok.cluster_sizes == ((1, 50),)
+
+
+def test_preflight_simulates_trains_own_cluster_sizes(monkeypatch) -> None:
+    keys: list[hunt.CalibrationKey] = []
+    ok = [hunt.SimCheck("power", 0.03, 1, 1, 1.0, 0.8, 1, True)]
+    monkeypatch.setattr(hunt, "calibrate", lambda key, **kw: keys.append(key) or ok)
+    tr, yes = _train_heavy()
+    pre = hunt.preflight(_spec(), CARD, _buy_yes, train=tr, train_outcomes=yes, cache=None,
+                         rule_ref=RULE_REF)  # fmt: skip
+    assert pre.refused is None and pre.cluster_sizes == HEAVY
+    assert [k.cluster_sizes for k in keys] == [HEAVY]
+    keys.clear()
+    none = hunt.preflight(_spec(), CARD, _buy_yes, train=tr, train_outcomes={}, cache=None,
+                          rule_ref=RULE_REF)  # fmt: skip
+    assert keys == [] and none.calibration == [] and none.cluster_sizes == ()
+    assert none.refused and "no TRAIN cluster sizes" in none.refused
+
+
+def test_size_n_never_runs_the_fixed_design() -> None:
+    with pytest.raises(TypeError):
+        hunt._size_n(_spec(), alpha=0.05, cache=None)  # type: ignore[call-arg]
+    with pytest.raises(ValueError, match="not a cluster-size distribution"):
+        hunt._size_n(_spec(), alpha=0.05, cache=None, cluster_sizes=())
 
 
 def test_the_graveyard_row_carries_every_tried_n(monkeypatch) -> None:
