@@ -35,7 +35,19 @@ N --opened-by WHO`` is the operator's window record (ADR-032 §3): a validate ch
 a recorded window whose holdout is the card's, and n may not exceed its units.
 ``--forward-register`` freezes the spec for a FORWARD look and charges its beta_j slot in the
 card's season (``hunt.freeze(kind="forward")``, every freeze guard applied; the card may
-name no window) and reads nothing; the look itself (``hunt.forward_look``) is PR B2.
+name no window) and reads nothing.
+
+``--forward-look FP --spec S --card C --rule R --ledger {gmk,dev} [--wx-quotes-v4 X]`` is the
+fingerprint's ONE forward look (PR B2): the committed charge (``hunt.receipt_for``; FP must be
+the spec/card/rule's), the look reader's bounds, partition and source checks (a refusal
+writes nothing), then ``hunt.forward_look`` reads the rows (``look_reader.read_look_rows``:
+gmk's read-only ssh path; a v4 charge's quotes from the extract ``X``) INSIDE the look,
+builds the book through TRAIN's view builder and writes the one verdict row to the ledger.
+It prints the identity and the result only (and what was read: the source kind and a v4
+extract's file and sha256). ``--dry-run`` is OUTCOME-BLIND: the same reads, the book
+built with no verdicts, the rule run, and a readiness census (decisions the look would
+count, clusters filled, clusters with a settled fill, vs n); no result, P&L, bound or
+pass bit, and nothing written.
 
 Every write names its ledger, ``--ledger {dev,gmk}``, with no default (a preflight writes
 nothing and takes none). ``dev``: the Mac dev copies only (``current_database()`` in
@@ -58,7 +70,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from sibyl.research import hunt, hunt_ledger, hunt_rules
+from sibyl.research import hunt, hunt_ledger, hunt_rules, hunt_weather
 
 #: The only databases ``--validate`` may write to: the Mac dev copies (gmk's is ``sibyl``).
 DEV_DATABASES = frozenset({"sibyl_gmk", "sibyl_gmk_test"})
@@ -272,7 +284,128 @@ def main(argv: list[str] | None = None, *, db_factory: Callable[[], Any] | None 
         return 1
 
 
+def _look_reader() -> Any:
+    """``scripts/hunt/look_reader.py`` (a script), under the name its tests load it by."""
+    name = "hunt_look_reader"
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(name, Path(__file__).resolve().parent
+                                                      / "look_reader.py")  # fmt: skip
+        if spec is None or spec.loader is None:
+            raise ImportError("scripts/hunt/look_reader.py")
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+        spec.loader.exec_module(mod)
+    return sys.modules[name]
+
+
+def look_runner(args: argparse.Namespace) -> Any:
+    """The look's READ path: gmk over the read-only ssh runner, or the Mac dev container."""
+    bp = _look_reader().bp
+    if args.ledger == "gmk":
+        return bp.ssh_runner(args.ssh_host)
+    return bp.psql_runner([], container="sibyl-mac-db-1", database=args.dev_database)
+
+
+def forward_look_main(
+    argv: list[str], *, db_factory: Callable[[], Any] | None,
+    runner_factory: Callable[[argparse.Namespace], Any] = look_runner,
+) -> int:  # fmt: skip
+    """``--forward-look``: the fingerprint's ONE forward look, or (``--dry-run``) its
+    outcome-blind readiness census."""
+    p = argparse.ArgumentParser(prog="run_spec.py --forward-look")
+    p.add_argument("--forward-look", dest="fingerprint", required=True)
+    p.add_argument("--spec", type=Path, required=True)
+    p.add_argument("--card", type=Path, required=True)
+    p.add_argument("--rule", required=True)
+    p.add_argument(
+        "--wx-quotes-v4",
+        type=Path,
+        default=None,
+        help="a v4 charge's quotes: a wx20_book_extract.py output over the span",
+    )
+    p.add_argument("--dry-run", action="store_true",
+                   help="outcome-blind readiness only: no result, nothing written")  # fmt: skip
+    p.add_argument("--dev-database", default="sibyl_gmk", help="--ledger dev: the copy read")
+    _ledger_args(p)
+    args = p.parse_args(argv)
+    mode = "forward_look_dry_run" if args.dry_run else "forward_look"
+    spec: Mapping[str, Any] = json.loads(args.spec.read_text())
+    card: Mapping[str, Any] = json.loads(args.card.read_text())
+    lr = _look_reader()
+    db = _ledger(args, db_factory)
+    try:
+        try:
+            rule = load_rule(args.rule, spec)
+            receipt = hunt.receipt_for(db, spec, card, rule, "forward")
+            if receipt.fingerprint != args.fingerprint:
+                raise hunt.SpecRefused(
+                    f"--forward-look {args.fingerprint} is not this spec/card/rule's forward"
+                    f" fingerprint {receipt.fingerprint}"
+                )
+            runner = runner_factory(args)
+            # every refusal the reader can make from the ledger alone, before the look
+            bounds = lr.look_bounds(lr.read_ledger(runner), args.fingerprint, "forward")
+            lr.look_partition(bounds)
+            lr.look_source(bounds, args.wx_quotes_v4)
+        except (hunt.SpecRefused, lr.LookRefused) as exc:
+            why = exc.reason if isinstance(exc, hunt.SpecRefused) else str(exc)
+            print(json.dumps({"mode": mode, "refused": why, "result": None}, indent=1))
+            return 2
+        read: dict[str, Any] = {}
+
+        def rows() -> Any:
+            got = lr.read_look_rows(args.fingerprint, "forward", runner=runner,
+                                    wx_quotes_v4=args.wx_quotes_v4)  # fmt: skip
+            read.update({k: got.source[k] for k in
+                         ("kind", "verdicts_sql", "extract_file", "extract_sha256")
+                         if k in got.source})  # fmt: skip
+            return got
+
+        if args.dry_run:
+            try:
+                got = rows()
+                view = hunt_weather.build_view(spec, got.quotes, None)  # outcome-blind
+                readiness = hunt.forward_readiness(
+                    spec, card, rule, receipt, book=view.book,
+                    settled=lr.settled_tickers(got.verdicts), db=db,
+                )  # fmt: skip
+            except (hunt.SpecRefused, lr.LookRefused) as exc:
+                why = exc.reason if isinstance(exc, hunt.SpecRefused) else str(exc)
+                print(json.dumps({"mode": mode, "refused": why, "result": None}, indent=1))
+                return 2
+            print(json.dumps({"mode": mode, "ledger": args.ledger,
+                              "fingerprint": receipt.fingerprint, "readiness": readiness,
+                              "read": read}, indent=1))  # fmt: skip
+            return 0
+        views: list[Any] = []
+
+        def book() -> hunt.Book:
+            # read INSIDE the look (after the lock and the re-checked charge): a failure
+            # here is the one non-PASS bit, never a stranded charge (ADR-032 A12)
+            views.append(lr.look_view(spec, rows()))
+            return views[-1].book  # type: ignore[no-any-return]
+
+        try:
+            verdict = hunt.forward_look(
+                spec, card, rule, receipt, book=book,
+                read_outcomes=lambda: views[-1].outcomes, db=db,
+            )  # fmt: skip
+        except hunt.SpecRefused as exc:
+            print(json.dumps({"mode": mode, "refused": exc.reason, "result": None}, indent=1))
+            return 2
+    finally:
+        _close(db)
+    print(json.dumps({
+        "mode": mode, "ledger": args.ledger, "digest": receipt.digest,
+        "fingerprint": receipt.fingerprint, **_unverified(spec), "result": verdict.public(),
+        "read": read,
+    }, indent=1, default=str))  # fmt: skip
+    return 0
+
+
 def _main(argv: list[str], *, db_factory: Callable[[], Any] | None) -> int:
+    if "--forward-look" in argv:
+        return forward_look_main(argv, db_factory=db_factory)
     if "--open-season" in argv:
         return open_season_main(argv, db_factory=db_factory)
     if "--open-window" in argv:

@@ -3495,23 +3495,12 @@ def _judge_once(
                     " reads the charged window only"
                 )
 
-            def counts(d: Decision) -> bool:
+            def in_window(d: Decision) -> bool:
                 return lo <= hunt_day(d.decision_ts) <= hi
-        else:
-            after = _registration(charge)
-            span = charge_bar.get("span")
-            if not isinstance(span, Mapping):
-                raise SpecRefused("the forward charge records no bar.span: nothing is read")
-            # A forward-only season's charge records BOTH its clock and its span end null.
-            if _open_span(span) and "clock_end" in charge and charge["clock_end"] is None:
-                clock = OPEN_END
-            else:
-                clock = iso_day(charge.get("clock_end"), "the forward charge's clock")
-            first = iso_day(span.get("start"), "the forward charge's bar.span.start")
 
-            def counts(d: Decision) -> bool:
-                day = hunt_day(d.decision_ts)
-                return d.decision_ts > after and first <= day <= clock
+            counts: Callable[[Decision], bool] = in_window
+        else:
+            counts = _forward_counts(charge, charge_bar)
 
         try:
             full = load_book()
@@ -3557,6 +3546,74 @@ def _judge_once(
         if vid is None:
             raise SpecRefused("a concurrent look won: this look's verdict was not recorded")
     return verdict
+
+
+def _forward_counts(
+    charge: Mapping[str, Any], charge_bar: Mapping[str, Any]
+) -> Callable[[Decision], bool]:
+    """The decisions a forward look counts, from its CHARGE (fail-closed): after the
+    registration instant, on or after ``bar.span.start``'s day, on or before the clock.
+    The ONE predicate: the look and its outcome-blind readiness census both use it."""
+    after = _registration(charge)
+    span = charge_bar.get("span")
+    if not isinstance(span, Mapping):
+        raise SpecRefused("the forward charge records no bar.span: nothing is read")
+    # A forward-only season's charge records BOTH its clock and its span end null.
+    if _open_span(span) and "clock_end" in charge and charge["clock_end"] is None:
+        clock = OPEN_END
+    else:
+        clock = iso_day(charge.get("clock_end"), "the forward charge's clock")
+    first = iso_day(span.get("start"), "the forward charge's bar.span.start")
+
+    def counts(d: Decision) -> bool:
+        day = hunt_day(d.decision_ts)
+        return d.decision_ts > after and first <= day <= clock
+
+    return counts
+
+
+def forward_readiness(
+    spec: Mapping[str, Any], card: Mapping[str, Any], rule: Rule, receipt: FreezeReceipt, *,
+    book: Book, settled: frozenset[str], db: Any,
+) -> dict[str, Any]:  # fmt: skip
+    """OUTCOME-BLIND (tau 2026-10-23, B2): is a forward look ready to run? A look run
+    before its n clusters have settled is a spent shortfall FAIL (A10), so the operator
+    asks first. From the committed charge (read, never written) and the rule run on the
+    decisions the look would count: those decisions, the clusters the rule fills (in
+    decision order, as the look takes them) and how many of them have a SETTLED fill, the
+    look's own count, against the charged n. ``settled`` is the set of tickers the venue
+    has settled, without their result; nothing here reads an outcome, a P&L, a bound or a
+    pass bit, and nothing is written. Refuses as the look would: no committed charge, or a
+    look already recorded."""
+    if receipt.kind != "forward":
+        raise SpecRefused("not a forward receipt")
+    fp = spec_fingerprint(spec, card, rule, "forward")
+    if fp != receipt.fingerprint:
+        raise SpecRefused("the spec, card or rule changed since freeze")
+    with db.transaction() as conn, conn.cursor() as cur:
+        rows = _read_ledger(cur, str(spec["domain"]))
+    charge, charge_bar = _committed_charge(rows, fp, STAGE_FWD_CHARGE)
+    if any(r.get("stage") == STAGE_FORWARD and str(r.get("subject_fingerprint")) == fp
+           for r in rows):  # fmt: skip
+        raise SpecRefused(f"this fingerprint already has a {STAGE_FORWARD} verdict: one look")
+    counts = _forward_counts(charge, charge_bar)
+    counted = Book([d for d in book.decisions if counts(d)], book.snapshots)
+    census: dict[str, int] = {}
+    fills = run_rule(
+        rule, counted, quote_max_age_s=quote_max_age(spec), census=census,
+        buffer=spec_buffer(spec), declared_size=declared_size(spec),
+        size_unverified=size_unverified(spec), fill_at_trigger=fills_at_trigger(spec),
+    )  # fmt: skip
+    order = list(dict.fromkeys(d.cluster for d in counted.decisions))
+    filled = {f.cluster for f in fills}
+    ready = {f.cluster for f in fills if f.ticker in settled}
+    n = int(charge["n"])
+    return {
+        "n": n, "decisions": len(counted.decisions),
+        "clusters_filled": sum(c in filled for c in order),
+        "clusters_settled": sum(c in ready for c in order),
+        "ready": sum(c in ready for c in order) >= n,
+    }  # fmt: skip
 
 
 def validate(
