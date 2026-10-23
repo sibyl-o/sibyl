@@ -2016,3 +2016,68 @@ def test_adjudicator_prompt_calls_the_batch_check_informational() -> None:
         "The batch check (at least one REFUTED objection) is informational: it is reported and does not block."
         in flat
     )
+
+
+# ── the generator sees every sandbox column (cycle 1b attempt 2: `v.result`) ──────────
+
+
+def test_sandbox_schema_renders_every_column_in_packet_order() -> None:
+    packet = {
+        "sandbox": {
+            "tables": {
+                "wx_verdicts": {"columns": [["ticker", "TEXT"], ["venue_result", "TEXT"]]},
+                "wx_quotes": {"columns": [["yes_ask", "INTEGER"], ["ttc_h", "REAL"]]},
+            }
+        }
+    }
+    assert hc._sandbox_schema(json.dumps(packet)) == (
+        "- wx_verdicts(ticker TEXT, venue_result TEXT)\n- wx_quotes(yes_ask INTEGER, ttc_h REAL)"
+    )
+
+
+@pytest.mark.parametrize(
+    "packet",
+    [
+        "not json",
+        "[]",
+        json.dumps({}),
+        json.dumps({"sandbox": None}),
+        json.dumps({"sandbox": {"tables": {}}}),
+        json.dumps({"sandbox": {"tables": []}}),
+        json.dumps({"sandbox": {"tables": {"t": {}}}}),
+        json.dumps({"sandbox": {"tables": {"t": {"columns": []}}}}),
+        json.dumps({"sandbox": {"tables": {"t": {"columns": [["a"]]}}}}),
+        json.dumps({"sandbox": {"tables": {"t": {"columns": [["a", ""]]}}}}),
+        json.dumps({"sandbox": {"tables": {"t": {"columns": ["a TEXT"]}}}}),
+        json.dumps({"sandbox": {"tables": {"t": {"columns": [["a", 1]]}}}}),
+        json.dumps({"sandbox": {"tables": {"": {"columns": [["a", "TEXT"]]}}}}),
+    ],
+)
+def test_sandbox_schema_fails_closed_on_no_tables_or_a_malformed_shape(packet: str) -> None:
+    with pytest.raises(hc.CycleError) as exc:
+        hc._sandbox_schema(packet)
+    assert exc.value.code == "SANDBOX_SCHEMA"
+
+
+def test_cycle_generator_prompt_carries_the_fixture_packets_sandbox_columns(
+    tmp_path: Path,
+) -> None:
+    _, llm, _ = run(tmp_path)
+    gen = llm.calls[0]
+    for name, _type in QUOTE_COLUMNS:
+        assert re.search(rf"\b{name}\b", gen.prompt.split("DATA CARD", 1)[0]), name
+    assert "- wx_verdicts(ticker TEXT, verdict TEXT)" in gen.prompt
+
+
+def test_cycle_red_team_context_carries_the_fixture_packets_sandbox_columns(
+    tmp_path: Path,
+) -> None:
+    _, _, rt = run(tmp_path)
+    (consult,) = rt.calls
+    ctx = json.loads(consult.context)
+    cols = ", ".join(f"{n} {t}" for n, t in QUOTE_COLUMNS)
+    assert ctx["sandbox_schema"] == [
+        f"- wx_quotes({cols})",
+        "- wx_verdicts(ticker TEXT, verdict TEXT)",
+    ]
+    assert "sandbox_schema" in hs.load_prompt("redteam").split(hs.ADDENDUM_MARKER, 1)[1]

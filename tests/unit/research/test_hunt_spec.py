@@ -15,6 +15,7 @@ import importlib.util
 import inspect
 import json
 import os
+import re
 import subprocess
 import sys
 from collections.abc import Mapping
@@ -2368,7 +2369,171 @@ def test_r1_a8_trade_field_exemptions_and_non_trade_dates_still_hold() -> None:
     assert set(hs.NON_TRADE_EXEMPT_KEYS) == set(hs.STRUCTURED_FIELDS) - set(hs.TRADE_FIELDS)
 
 
+def test_generator_prompt_forbids_counts_written_as_words() -> None:
+    # cycle 1b attempt 1: both specs refused UNCITED_NUMBER:two for "either of two cases"
+    text = " ".join(hs.load_prompt("generator").split(hs.ADDENDUM_MARKER, 1)[1].split())
+    assert (
+        'In prose fields, do not write counts as words ("two", "three", "either of two '
+        'cases"); rephrase without the number, or cite it.'
+    ) in text
+    assert "SANDBOX SCHEMA block lists every column of each table" in text
+
+
+# ── the generator prompt states what the validator and sandbox enforce (10-22 audit) ──
+
+
+def _addendum_flat() -> str:
+    return " ".join(hs.load_prompt("generator").split(hs.ADDENDUM_MARKER, 1)[1].split())
+
+
+def test_generator_prompt_enums_and_caps_equal_the_code_constants() -> None:
+    from sibyl.research import hunt_cycle as hc
+
+    text = _addendum_flat()
+    (domains,) = re.findall(r"`domain`: one of (.*?) - `venue_series`", text)
+    assert set(re.findall(r'"([a-z]+)"', domains)) == set(hs.HUNT_DOMAINS)
+    assert f"at most {hs.MAX_SPECS_PER_BATCH} specs" in text
+    (inc,) = re.findall(r"any of the keys (.*?) is refused", text)
+    assert set(re.findall(r'"(\w+)"', inc)) == set(hs.INCUMBENT_KEYS)
+    assert f"longer than {hc.DEFAULT_SANDBOX_TIMEOUT_S:g} seconds" in text
+    assert f"n_clusters >= {hs.CLUSTER_FLOOR_N} and n_for_target >= {hs.CLUSTER_FLOOR_N}" in text
+    assert f"start on or after {hs.SEEN_EARLIEST.isoformat()}" in text
+
+
+def test_generator_prompt_exempt_keys_equal_the_validator_sets() -> None:
+    text = _addendum_flat()
+    (trade,) = re.findall(r"`unit` and `bar`: (.*?); inside `detectable_effect`", text)
+    assert {k.strip() for k in trade.split(",")} == set(hs.STRUCTURED_EXEMPT_KEYS)
+    (de,) = re.findall(r"inside `detectable_effect`: (.*?); inside `provenance`", text)
+    assert {k.strip() for k in de.split(",")} == set(hs.NON_TRADE_EXEMPT_KEYS["detectable_effect"])
+    (pv,) = re.findall(r"inside `provenance`: (.*?); nothing inside", text)
+    assert {k.strip() for k in pv.split(",")} == set(hs.NON_TRADE_EXEMPT_KEYS["provenance"])
+    assert "nothing inside `calibration` or `tail_bound`" in text
+    assert not hs.NON_TRADE_EXEMPT_KEYS["calibration"]
+    assert not hs.NON_TRADE_EXEMPT_KEYS["tail_bound"]
+    for field in ("population", "decision_time", "signal", "trade_rule", "unit", "bar"):
+        assert field in hs.TRADE_FIELDS
+
+
+def test_generator_prompt_forbidden_sql_words_are_exactly_the_refused_ones() -> None:
+    text = _addendum_flat()
+    (words,) = re.findall(r"the words (.*?) anywhere \(any case", text)
+    listed = [w.strip() for w in re.split(r",| and ", words) if w.strip()]
+    for w in listed:  # each listed word is refused, even inside a string literal
+        sql = f"SELECT 0 AS killed FROM wx_train WHERE ticker = '{w.lower()}'"
+        assert hs._FORBIDDEN_SQL_RE.search(sql), w
+    alternation = hs._FORBIDDEN_SQL_RE.pattern.split(r")\b|")[0].split("(", 1)[1]
+    assert set(alternation.split("|")) | {"REPLACE INTO"} == set(listed)
+
+
+def test_generator_prompt_pins_the_audited_rules() -> None:
+    text = _addendum_flat()
+    for line in (
+        "a `bar` holding any of the keys",
+        "fee is kalshi_fee_cents(p_max, size)",
+        "integer cents with 1 <= lo <= hi <= 99",
+        '"alpha" (a number strictly between 0 and 1)',
+        '"sd_c" (a number > 0)',
+        'a cite before a ";" does not cover the clause after it',
+        "A cite that does not exist in this domain's cards refuses the spec too",
+        "and to every KEY of a structured object",
+        "A JSON number value (not a string) inside a structured object is exempt",
+        'a `trade_rule` "legs" text',
+        "the character pairs `--` and `/*` anywhere, string literals included",
+        "neither a sandbox table nor a CTE named in the query's LEADING `WITH`",
+        "WITH RECURSIVE (the sandbox denies it)",
+        "start <= end",
+        "`inspired_by_data_seen` lives ONLY inside `provenance`",
+    ):
+        assert line in text, line
+
+
+def test_generator_prompt_claims_hold_against_the_validator() -> None:
+    # each claim the audit added, driven through spec_problems
+    legs = _spec(trade_rule={"size": 1, "slippage_c": 1, "legs": ["buy YES 1 lot"]})
+    assert "UNCITED_NUMBER:1" in _problems(legs)
+    semi = _spec(mechanism="Quotes survive 40 seconds (P001); 30 of them are stale.")
+    assert "UNCITED_NUMBER:30" in _problems(semi)
+    key = _spec(tail_bound={"loses 7 cents": True})
+    assert "UNCITED_NUMBER:7" in _problems(key)
+    top = _spec(inspired_by_data_seen=[{"start": "2026-09-01", "end": "2026-09-30"}])
+    assert "UNKNOWN_FIELD:inspired_by_data_seen" in _problems(top)
+    rev = _spec(
+        provenance={"inspired_by_data_seen": [{"start": "2026-09-30", "end": "2026-09-01"}]}
+    )
+    assert any(p.startswith("SEEN_NOT_A_RANGE") for p in _problems(rev))
+    band = _spec(calibration={"price_band": [60, 40]})
+    assert any(p.startswith("CALIBRATION") for p in _problems(band))
+    for row_over in ({"sd_c": 0}, {"alpha": 1}, {"n_clusters": 60.0}):
+        row = {**_spec()["detectable_effect"][0], **row_over}
+        bad = _spec(detectable_effect=[row])
+        assert any(p.startswith("DETECTABLE_EFFECT") for p in _problems(bad)), row_over
+    inc = _spec(bar={"test": "bootstrap_t", "lb_gt_c": 0.0, "vs_model": "v7"})
+    assert any(p.startswith("BAR_INCUMBENT") for p in _problems(inc))
+    for sql in (
+        "SELECT 0 AS killed FROM wx_train WHERE ticker = 'a--b'",
+        "SELECT 0 AS killed FROM json_each('[1]')",
+        "SELECT 0 AS killed FROM [wx_train]",
+        "SELECT 0 AS killed FROM wx_train WHERE x IN (WITH c AS (SELECT 1) SELECT * FROM c)",
+    ):
+        assert any(p.startswith("KILL_QUERY") for p in _problems(_spec(kill_query=sql))), sql
+
+
 def test_r1_a4_the_generator_prompt_bounds_seen_data_by_train_end_not_as_of() -> None:
     text = hs.load_prompt("generator")
     (line,) = [ln for ln in text.splitlines() if "end no later than" in ln]
     assert "train_end" in line and "as_of" not in line
+
+
+# ── the prompt's V1 trap examples cannot drift from V1 (10-22 peer audit) ─────────────
+
+
+def _trap_lists() -> tuple[list[str], list[str]]:
+    text = _addendum_flat()
+    (unsafe, safe) = re.findall(r"UNSAFE: (.*?) SAFE: (.*?) Dates belong", text)[0]
+    return re.findall(r"`([^`]+)`", unsafe), re.findall(r"`([^`]+)`", safe)
+
+
+def test_generator_prompt_lists_the_v1_traps() -> None:
+    unsafe, safe = _trap_lists()
+    assert len(unsafe) == 18 and len(safe) == 11
+    assert "KXNFLRECYDS-26OCT19CHIWAS-CHICWILLIAMS18-1" in unsafe
+    assert "3c vs. P001" in unsafe and "T-2h" in safe
+    assert '"vs." and "p.m." end a sentence' in _addendum_flat()
+    assert "A### anomaly id is not a cite" in _addendum_flat()
+
+
+def test_every_unsafe_trap_is_refused_and_every_safe_form_passes() -> None:
+    unsafe, safe = _trap_lists()
+    for form in unsafe:
+        problems = _problems(_spec(falsifier=f"Quotes near {form} stay stale."))
+        assert any(p.startswith("UNCITED_NUMBER") for p in problems), form
+    for form in safe:
+        assert _problems(_spec(falsifier=f"Quotes near {form} stay stale.")) == [], form
+    # an A### id is not a cite: the number beside it stays uncited
+    assert "UNCITED_NUMBER:40" in _problems(_spec(falsifier="A001 shows 40 stale quotes."))
+    # "p.m." splits the sentence like "vs." does
+    assert "UNCITED_NUMBER:3" in _problems(_spec(falsifier="At 3 p.m. P001 shows it."))
+
+
+def test_generator_prompt_states_the_freeze_rules_with_the_harness_values() -> None:
+    from sibyl.research import hunt
+    from sibyl.research import hunt_nfl_props as nfl
+
+    text = _addendum_flat()
+    a1, a2 = f"{hunt.alpha_i(1):.5f}", f"{hunt.alpha_i(2):.6f}"
+    assert f"(α_1 ≈ {a1}, α_2 ≈ {a2})" in text and (a1, a2) == ("0.03040", "0.007599")
+    assert "alpha_i = 0.05·6/(π²·i²)" in text
+    assert "must be one of these slot levels (within 0.1% relative)" in text
+    assert f"min({hunt.TARGET_CAP_C:g}, 0.5 × R_train)" in text
+    # the fill model is per domain, prose only (the exact field contract is the
+    # validator PR's): weather fills at the triggering quote's ask, nfl at the next
+    # snapshot after kickoff -2h, both held to settlement
+    assert "weather: the decision is made on one quote and fills at THAT quote's ask" in text
+    assert "displayed size is not verified for weather" in text
+    assert nfl.ANCHOR_HOURS == 2.0
+    assert "nfl: the decision is at kickoff −2h" in text
+    assert "the ask of the next snapshot at or after it" in text
+    assert "Both: positions are held to settlement" in text
+    for exact in ("next_book_snapshot_ask", "offset_s", '"exit": "settlement"'):
+        assert exact not in text, exact
