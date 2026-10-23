@@ -51,27 +51,23 @@ DEFAULT_CACHE = Path("data/hunt/calibration_cache.json")
 DEFAULT_LOG_EVERY = 2_048
 
 
-def _load_rule(ref: str) -> hunt.Rule:
-    """The rule ``--rule`` names, loaded as ``run_spec.py`` loads it."""
-    import importlib
+def _run_spec() -> Any:
+    """``scripts/hunt/run_spec.py`` (a script, not a package), whose ``load_rule`` is the ONE
+    loader: a catalog ref is bound to the spec's params by ``hunt_rules.rule_for``."""
     import importlib.util
 
-    target, _, name = ref.rpartition(":")
-    if not target or not name:
-        raise SystemExit(f"--rule must be <file.py|module>:<function>, got {ref!r}")
-    if target.endswith(".py"):
-        spec = importlib.util.spec_from_file_location(f"_hunt_rule_{Path(target).stem}", target)
-        if spec is None or spec.loader is None:
-            raise SystemExit(f"cannot load {target}")
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules[spec.name] = mod
-        spec.loader.exec_module(mod)
-    else:
-        mod = importlib.import_module(target)
-    rule = getattr(mod, name)
-    if not callable(rule):
-        raise SystemExit(f"{ref} is not callable")
-    return rule  # type: ignore[no-any-return]
+    # Not a "hunt…spec" literal: ADR-032 A16 lets only verdicts.py spell the subject kind
+    # (test_the_hunt_subject_kind_is_one_literal).
+    name = "_certify_run_spec_cli"
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name("run_spec.py"))
+    if spec is None or spec.loader is None:
+        raise ImportError("scripts/hunt/run_spec.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
 
 
 class ProgressLog:
@@ -136,7 +132,14 @@ def main(argv: list[str] | None = None) -> int:
 
     spec = json.loads(args.spec.read_text())
     card = json.loads(args.card.read_text())
-    rule = _load_rule(args.rule)
+    try:
+        rule = _run_spec().load_rule(args.rule, spec)
+    except hunt.SpecRefused as exc:
+        text = json.dumps({"mode": "preflight", "refused": str(exc), "result": None}, indent=1)
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(text + "\n")
+        print(text)
+        return 2
     train, outcomes = hunt_weather.train_book(spec, args.train_sqlite)
     cache = hunt.CalibrationCache(args.cache)
     args.log.parent.mkdir(parents=True, exist_ok=True)

@@ -10,8 +10,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-import pytest
-
 from sibyl.research import hunt, hunt_weather
 
 REPO = Path(__file__).resolve().parents[3]
@@ -104,6 +102,77 @@ def test_a_refused_preflight_exits_2(tmp_path, monkeypatch) -> None:
     assert json.loads((tmp_path / "o.json").read_text())["refused"].startswith("calibration")
 
 
-def test_a_bad_rule_ref_is_refused() -> None:
-    with pytest.raises(SystemExit, match="--rule must be"):
-        cli._load_rule("no_colon")
+def test_a_bad_rule_ref_is_refused_exit_2(tmp_path, capsys) -> None:
+    (tmp_path / "s.json").write_text("{}")
+    argv = ["--spec", str(tmp_path / "s.json"), "--card", str(tmp_path / "s.json"),
+            "--rule", "no_colon", "--train-sqlite", "x", "--log", str(tmp_path / "l"),
+            "--out", str(tmp_path / "o.json")]  # fmt: skip
+    assert cli.main(argv) == 2
+    assert "--rule must be" in json.loads(capsys.readouterr().out)["refused"]
+
+
+# ── a catalog rule_ref, end to end (the one loader: run_spec.load_rule) ──────────
+#
+# The overnight job's first real run (2026-10-23) died on its own copy of the loader:
+# "module 'sibyl.research.hunt_rules' has no attribute 'band_ttc_side'". A catalog rule is
+# bound to the spec's signal.params (hunt_rules.rule_for), which only run_spec.load_rule
+# does; certify_spec now calls it. Driven through main() on the W43 fixture sandbox.
+
+CATALOG_REF = "sibyl.research.hunt_rules:band_ttc_side"
+WX_CARD = {"window_id": "wx-test", "season_id": "wx-2026",
+           "holdout": {"start": "2026-10-22", "end": "2027-03-13"}}  # fmt: skip
+
+
+def _catalog_files(tmp_path: Path, rule_ref: str = CATALOG_REF) -> list[str]:
+    from unit.research.test_hunt import _spec
+    from unit.research.test_hunt_rules import G1_PARAMS, _fixture_sandbox
+
+    spec = _spec(
+        signal={"kind": "rule_ref", "rule_ref": rule_ref,
+                "params": {**G1_PARAMS, "require_two_sided": False}},
+        calibration={"price_band": [41, 60], "rho": 0.0, "trades_per_cluster": 1},
+        target_effect_c=0.5,
+    )  # fmt: skip
+    (tmp_path / "spec.json").write_text(json.dumps(spec))
+    (tmp_path / "card.json").write_text(json.dumps(WX_CARD))
+    return ["--spec", str(tmp_path / "spec.json"), "--card", str(tmp_path / "card.json"),
+            "--train-sqlite", str(_fixture_sandbox(tmp_path)),
+            "--cache", str(tmp_path / "cal.json"), "--log", str(tmp_path / "c.log"),
+            "--out", str(tmp_path / "c.json")]  # fmt: skip
+
+
+def test_a_catalog_rule_spec_runs_the_certificate_end_to_end(tmp_path, monkeypatch, capsys) -> None:
+    """Test-sized (the same two module constants test_hunt_run_spec patches). At 50 reps the
+    checks cannot certify, so this pins that the catalog rule is bound and the preflight runs
+    every check through the live code, not the verdict."""
+    from sibyl.research import hunt_rules
+
+    monkeypatch.setattr(hunt, "SIZE_REPS_FLOOR", 50)  # production 2_000
+    monkeypatch.setattr(hunt, "VALIDATE_B_NUMERATOR", 100)  # production 10_000
+    bound: dict[str, Any] = {}
+    real = hunt.preflight
+
+    def spy(spec, card, rule, **kw):
+        bound["digest"] = hunt.rule_ast_digest(rule)
+        bound["want"] = hunt.rule_ast_digest(hunt_rules.rule_for(spec))
+        return real(spec, card, rule, **kw)
+
+    monkeypatch.setattr(hunt, "preflight", spy)
+    rc = cli.main([*_catalog_files(tmp_path), "--rule", CATALOG_REF])
+    out = json.loads(capsys.readouterr().out)
+    assert bound["digest"] == bound["want"]  # the spec's params, bound by rule_for
+    assert [c["name"] for c in out["controls"]] == ["a_venue_identity", "b_oracle"]
+    assert [c["kind"] for c in out["calibration"]] == [
+        "size_smoke", "size", "size", "size", "power"]  # fmt: skip
+    assert sorted(c["price"] for c in out["calibration"] if c["kind"] == "size") == [41, 50, 60]
+    assert out["refused"] is None or out["refused"].startswith("calibration failed")
+    assert rc == (2 if out["refused"] else 0)
+    assert out["size_unverified"] is True
+
+
+def test_a_rule_that_is_not_the_specs_rule_ref_is_refused_exit_2(tmp_path, capsys) -> None:
+    other = "sibyl.research.hunt_rules:tail_geometry_side"
+    rc = cli.main([*_catalog_files(tmp_path), "--rule", other])
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 2 and "is not the spec's signal.rule_ref" in out["refused"]
+    assert json.loads((tmp_path / "c.json").read_text()) == out
