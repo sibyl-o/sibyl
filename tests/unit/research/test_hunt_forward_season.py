@@ -263,3 +263,17 @@ def test_a_forward_look_on_an_open_span_counts_every_day_after_registration(
     v = hunt.forward_look(spec, _card(), rule, r, book=late,
                           read_outcomes=lambda: truth_l, db=db)  # fmt: skip
     assert v.passed and v.n_clusters == 50
+
+
+def test_a_forward_cards_own_unrecorded_holdout_still_bounds_its_span(calibrated) -> None:
+    """A card naming a window no record holds speaks for its own range: the span (today
+    through the clock) may not read it, whether or not the ledger records it."""
+    db = _Db(window=None)
+    own = {
+        **FWD_CARD,
+        "window_id": "wx-own",
+        "holdout": {"start": "2026-11-01", "end": "2026-11-10"},
+    }
+    with pytest.raises(SpecRefused, match="overlaps a declared holdout"):
+        _freeze(db, kind="forward", card=own)
+    assert db.hunt == []
