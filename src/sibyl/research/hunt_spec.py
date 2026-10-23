@@ -54,8 +54,8 @@ card) plus the PR3 rules below. Each problem is ``"<CODE>:<detail>"``; a code st
   (:func:`max_net_margin_c`), which can round one ulp below the exact cap. Freeze parity
   (audit #12, the predicates ``hunt.freeze_problems`` itself calls): ``CALIBRATION`` also
   refuses ``calibration.rho`` (default 0) that is not a finite number in [0, 1] and
-  ``calibration.trades_per_cluster`` (default 1) that is not an int >= 1;
-  ``QUOTE_MAX_AGE``: ``decision_time.quote_max_age_s`` (default 120) is a finite number > 0.
+  ``calibration.trades_per_cluster`` (default 1) that is not an int >= 1. A bad
+  ``decision_time.quote_max_age_s`` is V7's ``DECISION_TIME`` (``hunt.decision_time_problems``).
 - **V6** ``DETECTABLE_EFFECT``: every row has :data:`EFFECT_COLUMNS` with sane types, and at
   least one row has ``decidable is True``. ``CLUSTER_FLOOR``: every decidable row has
   ``n_for_target >= 50`` and ``n_clusters >= 50`` (ADR-032 §6). ``n_clusters`` is required
@@ -69,8 +69,8 @@ card) plus the PR3 rules below. Each problem is ``"<CODE>:<detail>"``; a code st
   (``signal`` is a mapping), ``VENUE_TERMS_UNVERIFIED`` (``venue_terms_checked`` is
   literal ``True`` or a non-empty list of ``T###`` ids that resolve in the spec's domain,
   AND the domain's terms card is not [UNVERIFIED]). Freeze parity (audit #12):
-  ``RULE_REF`` (``signal.rule_ref`` is a non-empty string; presence and type only) and
-  ``DECISION_TIME_NOT_MAPPING`` (a non-empty ``decision_time`` is a mapping).
+  ``RULE_REF`` (``signal.rule_ref`` is a non-empty string; presence and type only); a
+  non-mapping ``decision_time`` is ``DECISION_TIME``.
 - **V8** ``KILL_QUERY``: one ``SELECT`` (or leading ``WITH ... SELECT``), at most one
   trailing ``;``, no comments, no write/PRAGMA/ATTACH keyword ANYWHERE in the text (string
   literals included: fail closed), and the query tokenised (strings, quoted names,
@@ -106,9 +106,7 @@ from sibyl.learning.alpha_event_ledger import kalshi_fee_cents
 from sibyl.research.hunt import (
     decision_time_problems,
     max_net_margin_c,
-    quote_max_age_ok,
     rho_ok,
-    spec_mapping_ok,
     trades_per_cluster_ok,
 )
 from sibyl.research.hunt import (
@@ -518,15 +516,14 @@ def _trade_rule(spec: Mapping[str, Any]) -> tuple[int | None, int | None, list[s
 
 
 # ── freeze parity (audit #12): predicates hunt.freeze_problems calls too ──────
-# real_number, rho_ok, trades_per_cluster_ok, quote_max_age_ok, spec_mapping_ok and
-# max_net_margin_c are hunt's own (imported above): the direction is hunt_spec -> hunt.
+# real_number, rho_ok, trades_per_cluster_ok and max_net_margin_c are hunt's own (imported
+# above): the direction is hunt_spec -> hunt. decision_time is decision_time_problems' alone.
 
 
 def _simulation_input_problems(spec: Mapping[str, Any]) -> list[str]:
-    """V5 freeze parity: the rho, trades_per_cluster and quote_max_age_s checks of
+    """V5 freeze parity: the rho and trades_per_cluster checks of
     ``hunt._calibration_problems``, same predicates and defaults. A non-mapping
-    ``calibration`` is refused by :func:`_band`, a non-mapping ``decision_time`` by
-    :func:`_freeze_parity_v7_problems`."""
+    ``calibration`` is refused by :func:`_band`."""
     problems: list[str] = []
     cal = spec.get("calibration")
     if isinstance(cal, Mapping):
@@ -537,13 +534,6 @@ def _simulation_input_problems(spec: Mapping[str, Any]) -> list[str]:
         if not trades_per_cluster_ok(tpc):
             problems.append(
                 f"CALIBRATION:calibration.trades_per_cluster {tpc!r} is not an int >= 1"
-            )
-    decision = spec.get("decision_time")
-    if isinstance(decision, Mapping):
-        age = decision.get("quote_max_age_s", QUOTE_MAX_AGE_S_DEFAULT)
-        if not quote_max_age_ok(age):
-            problems.append(
-                f"QUOTE_MAX_AGE:decision_time.quote_max_age_s {age!r} is not a positive number"
             )
     return problems
 
@@ -666,17 +656,14 @@ def _identity_problems(spec: Mapping[str, Any], domain: str, packets: PacketInde
 
 def _freeze_parity_v7_problems(spec: Mapping[str, Any]) -> list[str]:
     """V7 freeze parity (audit #12): ``hunt.freeze_problems`` refuses a missing
-    ``signal.rule_ref`` and a non-mapping ``decision_time``. Presence and type only: which
-    rules exist is the hunt_rules catalog's check, not this one."""
+    ``signal.rule_ref``. Presence and type only: which rules exist is the hunt_rules
+    catalog's check, not this one."""
     problems: list[str] = []
     signal = spec.get("signal")
     if isinstance(signal, Mapping):  # a non-mapping is SIGNAL_NOT_MAPPING
         ref = signal.get("rule_ref")
         if not isinstance(ref, str) or not ref.strip():
             problems.append(f"RULE_REF:signal.rule_ref {ref!r} is not a non-empty string")
-    decision = spec.get("decision_time")
-    if not spec_mapping_ok(decision):
-        problems.append(f"DECISION_TIME_NOT_MAPPING:decision_time {decision!r} is not a mapping")
     return problems
 
 

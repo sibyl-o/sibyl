@@ -1042,12 +1042,11 @@ HARNESS_TO_CODE = [
     # anchor, offset, freshness cap, domain shape, fill_mode and weather's size 1
     ("decision_time", "DECISION_TIME"),
     ("fill_mode", "DECISION_TIME"),
-    # audit #12: freeze checks the validator lacked (ported into V5/V7).
+    # audit #12: freeze checks the validator lacked (ported into V5/V7). freeze's own
+    # quote_max_age_s and non-mapping decision_time messages map to DECISION_TIME above.
     ("signal.rule_ref is required", "RULE_REF"),
     ("calibration.rho", "CALIBRATION"),
     ("calibration.trades_per_cluster", "CALIBRATION"),
-    ("decision_time.quote_max_age_s", "QUOTE_MAX_AGE"),
-    ("spec.decision_time", "DECISION_TIME_NOT_MAPPING"),
     ("maximum net margin", "TARGET_INFEASIBLE"),
 ]
 #: Harness problems that need the rule function itself (its digest, or the --rule the CLI
@@ -1293,10 +1292,15 @@ def test_e2_pin_a_bad_decision_time_is_refused_by_both_under_decision_time(spec)
 # ── audit #12: spec_validate never passes what freeze_problems refuses ─────────
 
 _BAND = [40, 60]
+#: Weather's canonical decision_time (the baseline's); a case perturbs one key of it.
+WX_DT = {"anchor": "quote_observed_at", "offset_s": 0, "quote_max_age_s": 120}
 # hi=94, size=3, slippage 2: the exact cap 100 - 94 - 1/3 - 2 = 10/3 rounds to
 # 3.3333333333333335, freeze's float margin to 3.333333333333333, so a target AT the exact
-# cap is refused by freeze (UNDECIDABLE_AT_FREEZE) and passed by an exact-only V5.
+# cap is refused by freeze (UNDECIDABLE_AT_FREEZE) and passed by an exact-only V5. NFL's
+# canonical shape, since weather is size 1 only (#2663).
 _FLOAT_MARGIN = {
+    "domain": "nfl",
+    "decision_time": dict(NFL_DT),
     "calibration": {"price_band": [40, 94]},
     "trade_rule": {"size": 3, "slippage_c": 2},
     "target_effect_c": 3.3333333333333335,
@@ -1320,14 +1324,18 @@ FREEZE_PARITY_CASES: list[tuple[str, dict[str, Any], str]] = [
     ("tpc 0", {"calibration": {"price_band": _BAND, "trades_per_cluster": 0}}, "CALIBRATION"),
     ("tpc 1.0", {"calibration": {"price_band": _BAND, "trades_per_cluster": 1.0}}, "CALIBRATION"),
     ("tpc True", {"calibration": {"price_band": _BAND, "trades_per_cluster": True}}, "CALIBRATION"),
-    ("age 0", {"decision_time": {"anchor": "a", "quote_max_age_s": 0}}, "QUOTE_MAX_AGE"),
-    ("age -5", {"decision_time": {"anchor": "a", "quote_max_age_s": -5}}, "QUOTE_MAX_AGE"),
-    ("age inf", {"decision_time": {"anchor": "a", "quote_max_age_s": float("inf")}},
-     "QUOTE_MAX_AGE"),
-    ("age None", {"decision_time": {"anchor": "a", "quote_max_age_s": None}}, "QUOTE_MAX_AGE"),
-    ("age '120'", {"decision_time": {"anchor": "a", "quote_max_age_s": "120"}}, "QUOTE_MAX_AGE"),
-    ("decision_time str", {"decision_time": "T-2h"}, "DECISION_TIME_NOT_MAPPING"),
-    ("decision_time list", {"decision_time": ["a"]}, "DECISION_TIME_NOT_MAPPING"),
+    # quote_max_age_s and a non-mapping decision_time are hunt.decision_time_problems'
+    # (V7 DECISION_TIME, #2663); kept here so freeze parity still pins them.
+    ("age 0", {"decision_time": {**WX_DT, "quote_max_age_s": 0}}, "DECISION_TIME"),
+    ("age -5", {"decision_time": {**WX_DT, "quote_max_age_s": -5}}, "DECISION_TIME"),
+    ("age inf", {"decision_time": {**WX_DT, "quote_max_age_s": float("inf")}},
+     "DECISION_TIME"),
+    ("age None", {"decision_time": {**WX_DT, "quote_max_age_s": None}}, "DECISION_TIME"),
+    ("age '120'", {"decision_time": {**WX_DT, "quote_max_age_s": "120"}}, "DECISION_TIME"),
+    ("age absent", {"decision_time": {"anchor": "quote_observed_at", "offset_s": 0}},
+     "DECISION_TIME"),
+    ("decision_time str", {"decision_time": "T-2h"}, "DECISION_TIME"),
+    ("decision_time list", {"decision_time": ["a"]}, "DECISION_TIME"),
     ("float margin", _FLOAT_MARGIN, "TARGET_INFEASIBLE"),
 ]  # fmt: skip
 
@@ -1369,8 +1377,7 @@ def test_audit12_validator_refuses_what_freeze_refuses(over: dict[str, Any], cod
         pytest.param({"calibration": {"price_band": _BAND, "rho": 1.0}}, id="rho 1.0"),
         pytest.param({"calibration": {"price_band": _BAND}}, id="rho, tpc absent"),
         pytest.param({"calibration": {"price_band": _BAND, "trades_per_cluster": 1}}, id="tpc 1"),
-        pytest.param({"decision_time": {"anchor": "a", "quote_max_age_s": 0.001}}, id="age 0.001"),
-        pytest.param({"decision_time": {"anchor": "a"}}, id="age absent"),
+        pytest.param({"decision_time": {**WX_DT, "quote_max_age_s": 1}}, id="age 1"),
         pytest.param({"signal": {"kind": "rule_ref", "rule_ref": "m:f"}}, id="rule_ref m:f"),
     ],
 )
@@ -1391,15 +1398,22 @@ def test_audit12_float_margin_boundary_from_both_sides() -> None:
     # One ulp below the float margin both accept; at the exact cap freeze refuses (above).
     below = {**_FLOAT_MARGIN, "target_effect_c": 3.333333333333333}
     assert _freeze(_spec(**copy.deepcopy(below))) == []
-    assert _problems(_spec(**copy.deepcopy(below))) == []
+    assert _nfl_problems(_spec(**copy.deepcopy(below))) == []
 
 
 def test_audit12_the_shared_predicates_are_freezes_own() -> None:
     # One predicate per check, called by both sides, so the two cannot drift.
     hunt = _harness()
-    for name in ("real_number", "rho_ok", "trades_per_cluster_ok", "quote_max_age_ok",
-                 "spec_mapping_ok", "max_net_margin_c"):  # fmt: skip
+    for name in ("real_number", "rho_ok", "trades_per_cluster_ok", "max_net_margin_c",
+                 "decision_time_problems"):  # fmt: skip
         assert getattr(hunt, name) is getattr(hs, name), name
+
+
+@pytest.mark.parametrize("code", ["QUOTE_MAX_AGE", "DECISION_TIME_NOT_MAPPING"])
+def test_audit12_decision_time_has_one_code(code: str) -> None:
+    # #2663: decision_time is hunt.decision_time_problems' alone; V5/V7 carry no twin code.
+    for _, over, _ in FREEZE_PARITY_CASES:
+        assert code not in _codes(_problems(_spec(**copy.deepcopy(over))))
 
 
 # The import direction is hunt_spec -> hunt, never the reverse: the harness is the
