@@ -4,8 +4,15 @@
 
 Tickers come from the v4 order-book recorder's parquet under ``--root`` (default: the
 recorder's own ``DEFAULT_ROOT``). Writes ONLY through ``fetch_determinations`` +
-``DeterminationStore.record_many`` into ``venue_determination``. Public, unauthenticated GETs of
-Kalshi's market endpoint (and its archive after a live 404), at least 0.15 s apart.
+``DeterminationStore.record_many`` into ``weather_research_determination`` (migration 076,
+#2676 PM ruling B), never ``venue_determination``; the "already final" lookup reads the same
+research table. Public, unauthenticated GETs of Kalshi's market endpoint (and its archive after
+a live 404), at least 0.15 s apart.
+
+SINGLE FLIGHT. Every run, the timer's and a hand run alike, first takes a non-blocking
+``fcntl.flock`` on ``--lock-path`` (default ``DEFAULT_LOCK_PATH``, beside the recorder's data
+under ``data/v4_forward/``). If another run holds it, this one exits 5 and asks nothing, so a
+hand backfill and the daily timer can never pace against the venue as two clients.
 
 Usage::
 
@@ -25,14 +32,17 @@ Exit codes::
     2  REFUSED: more planned requests than --cap; nothing was asked
     3  the breaker stopped the run (--max-consecutive-failures transient failures in a row)
     4  the actual GET count reached --cap before every planned ticker was asked
+    5  LOCKED: another run holds --lock-path; nothing was read or asked
 """
 
 from __future__ import annotations
 
 import argparse
+import fcntl
 import importlib.util
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -53,14 +63,37 @@ def _recorder_default_root() -> Path:
 
 
 DEFAULT_ROOT = _recorder_default_root()
+#: One lock for the unit and every hand run (#2676 known limit 1).
+DEFAULT_LOCK_PATH = Path("/home/sibyl/sibyl/data/v4_forward/v4_weather_determinations.lock")
 
 EXIT_OK = 0
 EXIT_BROKEN = 1
 EXIT_REFUSED = 2
 EXIT_BREAKER = 3
 EXIT_CAP = 4
+EXIT_LOCKED = 5
 
 _TAG = "v4-determinations"
+
+
+class LockHeld(Exception):
+    """Another run holds the single-flight lock."""
+
+
+@contextmanager
+def single_flight(path: Path) -> Iterator[None]:
+    """Hold an exclusive, NON-blocking ``fcntl.flock`` on ``path`` for the block; raise
+    :class:`LockHeld` at once if another open file description holds it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a") as fh:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise LockHeld(str(path)) from None
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -84,6 +117,12 @@ def _parser() -> argparse.ArgumentParser:
         help="also re-ask tickers already FINAL for these series (the X-of-N run)",
     )
     p.add_argument("--dry-run", action="store_true", help="print the plan; make no request")
+    p.add_argument(
+        "--lock-path",
+        type=Path,
+        default=DEFAULT_LOCK_PATH,
+        help="single-flight lock shared by the timer and hand runs",
+    )
     return p
 
 
@@ -95,6 +134,25 @@ def main(
     client_factory: Callable[[float], Any] | None = None,
 ) -> int:
     args = _parser().parse_args(argv)
+    with ExitStack() as held:
+        try:
+            held.enter_context(single_flight(args.lock_path))
+        except LockHeld:
+            print(f"{_TAG} LOCKED: another run holds {args.lock_path}; nothing asked")
+            return EXIT_LOCKED
+        except OSError as exc:
+            print(f"{_TAG} BROKEN: cannot take the lock {args.lock_path}: {exc}")
+            return EXIT_BROKEN
+        return _run(args, now=now, db=db, client_factory=client_factory)
+
+
+def _run(
+    args: argparse.Namespace,
+    *,
+    now: datetime | None,
+    db: Any,
+    client_factory: Callable[[float], Any] | None,
+) -> int:
     now = now or datetime.now(UTC)
     if args.throttle_s < wd.MIN_THROTTLE_S:
         print(f"{_TAG} REFUSED: --throttle-s {args.throttle_s} < {wd.MIN_THROTTLE_S}")
@@ -135,7 +193,7 @@ def main(
 
     res = wd.capture(
         list(plan.to_ask),
-        store=DeterminationStore(db),
+        store=DeterminationStore(db, table=wd.RESEARCH_TABLE),
         cap=args.cap,
         throttle_s=args.throttle_s,
         max_consecutive_failures=args.max_consecutive_failures,

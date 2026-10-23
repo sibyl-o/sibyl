@@ -72,14 +72,26 @@ class _EmptyDb:
 def _root(tmp_path: Path, n: int) -> Path:
     tickers = [f"KXHIGHNY-26OCT{d:02d}-T{t}" for d in range(7, 23) for t in range(70, 76)][:n]
     d = tmp_path / "2026-10-20"
-    d.mkdir(parents=True)
+    d.mkdir(parents=True, exist_ok=True)
     pq.write_table(pa.table({"ticker": pa.array(tickers, pa.string())}), d / "a.parquet")
     return tmp_path
 
 
+def _lock(tmp_path: Path) -> Path:
+    return tmp_path / "v4_weather_determinations.lock"  # a file: read_tickers skips it
+
+
 def _main(tmp_path, n, *args, venue=None, db=None):
     return cap_mod.main(
-        ["--root", str(_root(tmp_path, n)), "--since", "2026-10-07", *args],
+        [
+            "--root",
+            str(_root(tmp_path, n)),
+            "--since",
+            "2026-10-07",
+            "--lock-path",
+            str(_lock(tmp_path)),
+            *args,
+        ],  # fmt: skip
         now=NOW,
         db=db or _EmptyDb(),
         client_factory=venue or _NoVenue(),
@@ -122,6 +134,100 @@ def test_an_unreadable_final_lookup_is_broken_not_ask_everything(tmp_path):
     venue = _NoVenue()
     assert _main(tmp_path, 3, venue=venue, db=Broken()) == cap_mod.EXIT_BROKEN
     assert venue.calls == 0
+
+
+# ------------------------------------------- (r) ruling B: the research table, only (#2676)
+
+
+class _Resp:
+    status_code = 200
+
+    def __init__(self, ticker: str) -> None:
+        self._t = ticker
+
+    def json(self) -> object:
+        return {"market": {"ticker": self._t, "result": "no", "status": "finalized"}}
+
+
+class _OkVenue:
+    def __init__(self) -> None:
+        self.gets: list[str] = []
+
+    def __call__(self, timeout_s: float) -> _OkVenue:
+        return self
+
+    def __enter__(self) -> _OkVenue:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+    def get(self, url: str) -> _Resp:
+        self.gets.append(url)
+        return _Resp(url.rsplit("/", 1)[1])
+
+
+class _SqlDb:
+    def __init__(self) -> None:
+        self.sql: list[str] = []
+
+    def execute(self, query, params=None):
+        self.sql.append(query)
+
+    def fetch_all_dicts(self, query, params=None):
+        self.sql.append(query)
+        return []
+
+
+def test_a_run_reads_and_writes_only_the_research_table(tmp_path, monkeypatch):
+    monkeypatch.setattr("sibyl.reality.kalshi_determination.time.sleep", lambda s: None)
+    venue, db = _OkVenue(), _SqlDb()
+    assert _main(tmp_path, 3, venue=venue, db=db) == cap_mod.EXIT_OK
+    assert len(venue.gets) == 3
+    assert len(db.sql) == 1 + 3  # the final lookup, then one INSERT per answer
+    assert not [q for q in db.sql if "venue_determination" in q]
+    assert sum("INSERT INTO weather_research_determination (" in q for q in db.sql) == 3
+    assert "FROM weather_research_determination d" in db.sql[0]
+
+
+# ------------------------------------------------------------------- (f) single flight
+
+
+def test_the_default_lock_path_is_under_v4_forward():
+    assert cap_mod.DEFAULT_LOCK_PATH == Path(
+        "/home/sibyl/sibyl/data/v4_forward/v4_weather_determinations.lock"
+    )
+    assert cap_mod.EXIT_LOCKED == 5
+    assert len({cap_mod.EXIT_OK, cap_mod.EXIT_BROKEN, cap_mod.EXIT_REFUSED,
+                cap_mod.EXIT_BREAKER, cap_mod.EXIT_CAP, cap_mod.EXIT_LOCKED}) == 6  # fmt: skip
+
+
+def test_a_second_concurrent_acquire_refuses():
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d) / "x.lock"
+        with cap_mod.single_flight(path):
+            with pytest.raises(cap_mod.LockHeld):
+                with cap_mod.single_flight(path):
+                    pass
+        with cap_mod.single_flight(path):  # released: the next run takes it
+            pass
+
+
+def test_a_run_while_another_holds_the_lock_exits_locked_and_asks_nothing(tmp_path, capsys):
+    import fcntl
+
+    venue, db = _NoVenue(), _EmptyDb()
+    with open(_lock(tmp_path), "w") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)  # the timer's run, say
+        rc = _main(tmp_path, 3, venue=venue, db=db)
+    out = capsys.readouterr().out
+    assert rc == cap_mod.EXIT_LOCKED == 5
+    assert venue.calls == 0 and db.inserts == 0
+    assert "LOCKED" in out and str(_lock(tmp_path)) in out
+    # and once it is released, the hand run proceeds
+    assert _main(tmp_path, 3, "--dry-run", venue=venue, db=db) == cap_mod.EXIT_OK
 
 
 def test_since_and_lookback_are_exclusive_and_one_is_required(tmp_path):

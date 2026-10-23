@@ -100,13 +100,17 @@ class FakeDb:
 
     def __init__(self) -> None:
         self.rows: list[tuple] = []
+        self.sql: list[str] = []
 
     def execute(self, query: str, params: tuple | None = None) -> None:
-        assert "INSERT INTO venue_determination" in query
+        self.sql.append(query)
+        assert "INSERT INTO weather_research_determination (" in query
         assert params is not None
         self.rows.append(params)
 
     def fetch_all_dicts(self, query: str, params: tuple | None = None) -> list[dict]:
+        self.sql.append(query)
+        assert "FROM weather_research_determination d" in query
         assert params is not None
         keys, domain = params
         out: dict[str, dict] = {}
@@ -145,7 +149,47 @@ def _capture(tickers, *, venue, db, **kw):
     kw.setdefault("cap", det.DEFAULT_CAP)
     kw.setdefault("throttle_s", det.MIN_THROTTLE_S)
     kw.setdefault("max_consecutive_failures", det.DEFAULT_MAX_CONSECUTIVE_FAILURES)
-    return det.capture(list(tickers), store=DeterminationStore(db), client_factory=venue, **kw)
+    store = DeterminationStore(db, table=det.RESEARCH_TABLE)
+    return det.capture(list(tickers), store=store, client_factory=venue, **kw)
+
+
+# ------------------------------------------- (r) ruling B: the research table, only (#2676)
+
+
+def test_the_research_table_constant():
+    assert det.RESEARCH_TABLE == "weather_research_determination"
+
+
+def test_a_capture_names_only_the_research_table(clock):
+    """The final lookup, then the capture: every statement the run issues reads or writes
+    ``weather_research_determination`` and none names ``venue_determination``."""
+    db = FakeDb()
+    tickers = _tickers(4)
+    final = det.final_tickers(tickers, db=db)
+    assert final == set()
+    res = _capture(tickers, venue=FakeVenue(clock), db=db)
+    assert res.summary.n_recorded == 4
+    assert len(db.sql) == 1 + 4
+    assert not [q for q in db.sql if "venue_determination" in q]
+    assert all("weather_research_determination" in q for q in db.sql)
+    # idempotency is judged against the research table: the second lookup sees the four
+    assert det.final_tickers(tickers, db=db) == set(tickers)
+
+
+def test_a_capture_refuses_a_store_on_the_venue_table(clock):
+    from sibyl.reality.determination_store import DeterminationStore
+
+    class _Untouchable:
+        def execute(self, query, params=None):
+            raise AssertionError("nothing may be written")
+
+        def fetch_all_dicts(self, query, params=None):
+            raise AssertionError("nothing may be read")
+
+    venue = FakeVenue(clock)
+    with pytest.raises(ValueError, match="weather_research_determination"):
+        det.capture(_tickers(1), store=DeterminationStore(_Untouchable()), client_factory=venue)
+    assert venue.gets == []
 
 
 # ------------------------------------------------------- (a) ADR-031 reality contact

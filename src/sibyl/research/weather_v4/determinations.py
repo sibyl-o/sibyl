@@ -4,7 +4,16 @@ ruling B, approved by the operator 2026-10-23).
 WHY. ``venue_determination`` is written only by the live trader's capture and by
 ``scripts/remediate_weather_from_venue.py --capture-missing``, and both pick their tickers
 from the PAPER BOOK, so the 15 series nobody trades never get a row, and so never get a terms
-card (``scripts/hunt/sql/wx_terms.sql`` reads ``venue_rules_primary`` from this table).
+card (``scripts/hunt/sql/wx_terms.sql`` reads ``venue_rules_primary`` from that table).
+
+WHERE (#2676, PM ruling B). Every row this module writes goes to ``RESEARCH_TABLE``
+(``weather_research_determination``, migration 076), a schema clone of ``venue_determination``,
+and NEVER to ``venue_determination`` itself. A domain label does not isolate rows there: the
+v4 falsifier's join (``scripts/weather_v4_capture.py`` ``gmk_venue``), the weather straddle
+probe, ``scripts/check_determination_agreement.py`` and v3's ``weather_fitness._EVENT_LEGS_SQL``
+all read it without regard to who wrote a row, so a separate table keeps every existing reader
+byte-identical. The "already final" lookup reads ``RESEARCH_TABLE`` too, so idempotency is
+judged against this capture's own rows, and :func:`capture` refuses a store on any other table.
 
 WHAT. Tickers come from the v4 order-book recorder's parquet (its ``ticker`` column), never
 from the ledger. The series set is ``stations.py``'s 20, and the ticker is parsed HERE, against
@@ -17,7 +26,7 @@ ELIGIBLE. A leg of event day D (the ticker's ``YYMMMDD``) is asked iff ``since <
 BEFORE the station's local calendar day at ``now`` (``now`` in the station's IANA zone): only a
 day that is over where it is measured can be settled.
 
-IDEMPOTENT. A ticker the store already holds FINAL is not asked: final is the store's own
+IDEMPOTENT. A ticker ``RESEARCH_TABLE`` already holds FINAL is not asked: final is the store's own
 notion, a usable (``fetch_error`` NULL, ``attachment='confirmed'``, a non-empty result)
 ``finalized`` capture, read through ``determination_store.finalized_capture_timing`` (the
 helper the live trader's arm uses for tickers no ledger arm offers). A non-final ticker
@@ -35,7 +44,7 @@ counted GETs reach ``cap``. A breaker stops it after ``max_consecutive_failures`
 row that ended on a transient failure (no status, 429, 5xx: what the fetch retries). A 404 or a
 malformed 200 is a real answer, recorded, and resets the breaker.
 
-Observe-only: it reads the venue's public endpoints and appends to one table.
+Observe-only: it reads the venue's public endpoints and appends to one table, ``RESEARCH_TABLE``.
 """
 
 from __future__ import annotations
@@ -57,6 +66,8 @@ from sibyl.reality.kalshi_determination import VenueDetermination, fetch_determi
 from sibyl.research.weather_v4.stations import BY_SERIES, STATIONS, Station
 
 DOMAIN = "weather"
+#: The ONLY table this capture reads or writes (#2676, PM ruling B; migration 076).
+RESEARCH_TABLE = "weather_research_determination"
 MIN_THROTTLE_S = 0.15
 DEFAULT_CAP = 2500
 DEFAULT_MAX_CONSECUTIVE_FAILURES = 5
@@ -182,8 +193,8 @@ def build_plan(
 
 
 def final_tickers(tickers: Iterable[str], *, db: Any = None) -> set[str] | None:
-    """The tickers the store holds FINAL in ``DOMAIN``; None when the read fails."""
-    timing = finalized_capture_timing(tickers, domain=DOMAIN, db=db)
+    """The tickers ``RESEARCH_TABLE`` holds FINAL in ``DOMAIN``; None when the read fails."""
+    timing = finalized_capture_timing(tickers, domain=DOMAIN, db=db, table=RESEARCH_TABLE)
     return None if timing is None else set(timing)
 
 
@@ -235,7 +246,12 @@ def capture(
     client_factory: Callable[[float], Any] | None = None,
     timeout_s: float = 10.0,
 ) -> RunResult:
-    """Ask the venue about ``tickers`` and record every answer. See the module docstring."""
+    """Ask the venue about ``tickers`` and record every answer. See the module docstring.
+
+    ``store`` must append to ``RESEARCH_TABLE``; any other store is refused (ValueError)
+    before any request."""
+    if store.table != RESEARCH_TABLE:
+        raise ValueError(f"the v4 capture writes only {RESEARCH_TABLE}, not {store.table!r}")
     if throttle_s < MIN_THROTTLE_S:
         raise ValueError(f"throttle_s {throttle_s} is below the {MIN_THROTTLE_S} s floor")
     if max_consecutive_failures < 1:
