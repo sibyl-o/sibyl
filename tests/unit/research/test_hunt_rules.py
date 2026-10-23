@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -33,6 +34,8 @@ def _row(
     )  # fmt: skip
 
 
+#: The refusal when a decision carries no time to close for its ticker.
+NEITHER = "has neither features['ttc_h']['KXHIGHCHI-26OCT21-B75.5'] nor features['close_ts']"
 G1_PARAMS = {
     "side": "YES", "ask_lo_c": 41, "ask_hi_c": 60, "ttc_lo_h": 24, "ttc_hi_h": 48,
     "require_two_sided": True,
@@ -245,8 +248,8 @@ def test_ttc_reads_a_datetime_close_too() -> None:
 @pytest.mark.parametrize(
     ("features", "needle"),
     [
-        ({}, "has no features['close_ts']"),
-        ({"close_ts": None}, "has no features['close_ts']"),
+        ({}, NEITHER),
+        ({"close_ts": None}, NEITHER),
         ({"close_ts": "2026-10-22T00:00:00"}, "has no zone"),
         ({"close_ts": "tomorrow"}, "is not an ISO timestamp"),
         ({"close_ts": 1761000000}, "is not an ISO timestamp"),
@@ -263,6 +266,81 @@ def test_missing_or_bad_close_refuses_the_run(features: dict[str, Any], needle: 
 
 def test_close_is_not_read_when_the_price_is_out_of_band() -> None:
     assert hunt_rules.rule_for(_spec())([_row(ask=90, features={})]) == []
+
+
+# ── ttc_h: the view's own hours win; close_ts is the fallback ──────────────────
+
+TICKER = "KXHIGHCHI-26OCT21-B75.5"
+#: A close_ts that puts the visible quote OUTSIDE [24, 48): only the ttc_h branch buys.
+FAR = (T0 + timedelta(hours=100)).isoformat()
+
+
+@pytest.mark.parametrize(
+    ("hours", "bought"),
+    [(23.999, False), (24, True), (24.0, True), (47.999, True), (48, False), (48.0, False)],
+)  # fmt: skip
+def test_ttc_h_edges_from_both_sides(hours: float, bought: bool) -> None:
+    """features['ttc_h'][ticker] is banded [24, 48) exactly as stamped (lo in, hi out)."""
+    rule = hunt_rules.rule_for(_spec())
+    assert bool(rule([_row(features={"ttc_h": {TICKER: hours}})])) is bought
+
+
+def test_ttc_h_wins_over_close_ts() -> None:
+    rule = hunt_rules.rule_for(_spec())
+    both_in_ttc = {"ttc_h": {TICKER: 30.0}, "close_ts": FAR}
+    assert rule([_row(features=both_in_ttc)]) == [(TICKER, "YES", 10)]
+    both_out_ttc = {"ttc_h": {TICKER: 100.0}, "close_ts": CLOSE.isoformat()}
+    assert rule([_row(features=both_out_ttc)]) == []
+
+
+@pytest.mark.parametrize(
+    ("close", "bought"), [(CLOSE.isoformat(), True), (FAR, False)]
+)  # fmt: skip
+def test_ttc_h_for_another_ticker_only_falls_back_to_close_ts(close: str, bought: bool) -> None:
+    """No cross-ticker leak: another ticker's ttc_h is never this row's."""
+    rule = hunt_rules.rule_for(_spec())
+    feats = {"ttc_h": {"KXHIGHCHI-26OCT21-B73.5": 30.0}, "close_ts": close}
+    assert bool(rule([_row(features=feats)])) is bought
+
+
+@pytest.mark.parametrize(
+    "ttc_h", [{}, {"KXHIGHCHI-26OCT21-B73.5": 30.0}], ids=["empty", "other-ticker"]
+)
+def test_ttc_h_for_another_ticker_and_no_close_refuses(ttc_h: dict[str, float]) -> None:
+    rule = hunt_rules.rule_for(_spec())
+    with pytest.raises(hunt.SpecRefused) as exc:
+        rule([_row(features={"ttc_h": ttc_h})])
+    assert NEITHER in exc.value.reason
+    assert not exc.value.reason.startswith("RULE_REF")
+
+
+@pytest.mark.parametrize(
+    ("ttc_h", "needle"),
+    [({TICKER: float("nan")}, "nan is not a finite number of hours"),
+     ({TICKER: float("inf")}, "inf is not a finite number of hours"),
+     ({TICKER: float("-inf")}, "-inf is not a finite number of hours"),
+     ({TICKER: "30"}, "'30' is not a finite number of hours"),
+     ({TICKER: None}, "None is not a finite number of hours"),
+     ({TICKER: True}, "True is not a finite number of hours"),
+     (30.0, "features['ttc_h'] 30.0 is not a mapping of ticker -> hours"),
+     ([30.0], "is not a mapping of ticker -> hours")],
+)  # fmt: skip
+def test_a_bad_ttc_h_refuses_and_never_falls_back(ttc_h: Any, needle: str) -> None:
+    """A stamped but unreadable ttc_h is a view bug: the run refuses even with a close_ts."""
+    rule = hunt_rules.rule_for(_spec())
+    with pytest.raises(hunt.SpecRefused) as exc:
+        rule([_row(features={"ttc_h": ttc_h, "close_ts": CLOSE.isoformat()})])
+    assert needle in exc.value.reason
+    assert not exc.value.reason.startswith("RULE_REF")
+
+
+def test_ttc_h_accepts_an_int_hour() -> None:
+    assert hunt_rules.rule_for(_spec())([_row(features={"ttc_h": {TICKER: 30}})]) != []
+
+
+def test_ttc_h_is_not_read_when_the_price_is_out_of_band() -> None:
+    bad = {"ttc_h": {TICKER: float("nan")}}
+    assert hunt_rules.rule_for(_spec())([_row(ask=90, features=bad)]) == []
 
 
 @pytest.mark.parametrize(
@@ -386,3 +464,110 @@ def test_attempt_2_survivors_bind() -> None:
     )
     g3 = hunt_rules.rule_for(_spec("tail_geometry_side", G3_PARAMS))
     assert len({hunt.rule_ast_digest(r) for r in (g1, g2, g3)}) == 3
+
+
+# ── the CONSUMER: the catalog rule over hunt_weather's REAL view ───────────────
+#
+# The fixture is a slice of the W43 TRAIN sandbox (every row of 13 events; see
+# fixtures/hunt_weather_w43/extract.py for the command and the source sha). The rule's
+# fills must be the kill query's population: the SAME bands over the sandbox's own ttc_h.
+
+W43_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "hunt_weather_w43"
+W43_SANDBOX = (
+    REPO.parent / "sibyl" / ".claude" / "handoff" / "2026-10-22" / "pr3_cycle1b"
+    / "packets_A" / "2026-W43" / "weather" / "train.sqlite"
+)  # fmt: skip
+W43_SHA256 = "b0f51acd8e70bfa8543f62942d61b5b952a25691f3d9b73118c3575e39600815"
+G2_PARAMS = {**G1_PARAMS, "ask_lo_c": 61, "ask_hi_c": 80, "ttc_lo_h": 12}
+WX_DDL = (
+    "CREATE TABLE wx_quotes (prediction_id TEXT, ticker TEXT, event_ticker TEXT, series TEXT,"
+    " target_date TEXT, predicted_at TEXT, quote_observed_at TEXT, yes_bid INTEGER,"
+    " yes_ask INTEGER, quote_age_s INTEGER, ttc_h REAL) STRICT",
+    "CREATE TABLE wx_verdicts (ticker TEXT, event_ticker TEXT, series TEXT, target_date TEXT,"
+    " venue_result TEXT, venue_expiration_value TEXT, geometry TEXT, rules_primary TEXT)"
+    " STRICT",
+)  # fmt: skip
+#: The kill query's population (the generator's SQL shape): (rows, distinct events).
+KILL_SQL = """
+SELECT count(*), count(DISTINCT event_ticker) FROM wx_quotes
+WHERE yes_ask BETWEEN :lo AND :hi AND ttc_h >= :tlo AND ttc_h < :thi
+  AND (NOT :two OR (yes_bid >= 1 AND yes_ask <= 99 AND yes_ask > yes_bid))
+"""
+
+
+def _wx_spec(params: dict[str, Any]) -> dict[str, Any]:
+    """The canonical weather spec shape (#2663) naming the catalog rule."""
+    return {
+        "domain": "weather",
+        "decision_time": {"anchor": "quote_observed_at", "offset_s": 0, "quote_max_age_s": 120},
+        "trade_rule": {"size": 1, "fill_mode": "size_unverified"},
+        "signal": _spec(params=params)["signal"],
+    }
+
+
+def _fixture_sandbox(tmp_path: Path) -> Path:
+    db = tmp_path / "train.sqlite"
+    con = sqlite3.connect(db)
+    for ddl in WX_DDL:
+        con.execute(ddl)
+    for table in ("quotes", "verdicts"):
+        rows = json.loads((W43_FIXTURE / f"{table}.json").read_text())
+        cols = sorted(rows[0])
+        con.executemany(
+            f"INSERT INTO wx_{table} ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})",
+            [tuple(r[c] for c in cols) for r in rows],
+        )
+    con.commit()
+    con.close()
+    return db
+
+
+def _fills_and_kill(db: Path, params: dict[str, Any]) -> tuple[tuple[int, int], tuple[int, int]]:
+    from sibyl.research import hunt_weather
+
+    spec = _wx_spec(params)
+    book, _outcomes = hunt_weather.train_book(spec, db)
+    fills = hunt._train_fills(spec, hunt_rules.rule_for(spec), book)
+    con = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)
+    try:
+        kill = con.execute(KILL_SQL, {
+            "lo": params["ask_lo_c"], "hi": params["ask_hi_c"], "tlo": params["ttc_lo_h"],
+            "thi": params["ttc_hi_h"], "two": params["require_two_sided"],
+        }).fetchone()  # fmt: skip
+    finally:
+        con.close()
+    return (len(fills), len({f.cluster for f in fills})), (kill[0], kill[1])
+
+
+@pytest.mark.parametrize(
+    ("params", "expected"),
+    [(G1_PARAMS, (30, 11)), ({**G1_PARAMS, "require_two_sided": False}, (48, 13)),
+     (G2_PARAMS, (21, 8))],
+    ids=["G1-like", "G1-like-one-sided-ok", "G2-like"],
+)  # fmt: skip
+def test_the_catalog_rule_fills_the_kill_population_on_the_real_weather_view(
+    tmp_path: Path, params: dict[str, Any], expected: tuple[int, int]
+) -> None:
+    """The rule reads the view's OWN ttc_h, so it and the kill query agree by construction.
+    One decision per wx_quotes row here (no duplicate quote in W43), so fills == rows."""
+    got, kill = _fills_and_kill(_fixture_sandbox(tmp_path), params)
+    assert got == kill == expected
+
+
+@pytest.mark.skipif(not W43_SANDBOX.exists(), reason="the W43 handoff sandbox is not here")
+@pytest.mark.parametrize(
+    ("params", "expected"),
+    [(G1_PARAMS, (579, 176)), ({**G1_PARAMS, "require_two_sided": False}, (597, 178)),
+     (G2_PARAMS, (218, 99))],
+    ids=["G1-like", "G1-like-one-sided-ok", "G2-like"],
+)  # fmt: skip
+def test_the_catalog_rule_on_the_full_w43_sandbox(
+    params: dict[str, Any], expected: tuple[int, int]
+) -> None:
+    """The full TRAIN sandbox, read-only and sha-checked. #2663's smoke (597 / 178, 218 / 99)
+    did not require a two-sided book; 18 locked G1-band quotes (bid = ask) are the gap."""
+    import hashlib
+
+    assert hashlib.sha256(W43_SANDBOX.read_bytes()).hexdigest() == W43_SHA256
+    got, kill = _fills_and_kill(W43_SANDBOX, params)
+    assert got == kill == expected

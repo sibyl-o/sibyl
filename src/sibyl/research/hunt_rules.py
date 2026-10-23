@@ -51,7 +51,7 @@ from sibyl.research.hunt import SIDES, DecisionRow, Rule, Snapshot, SpecRefused
 MODULE = "sibyl.research.hunt_rules"
 #: The spec-problem code every binding refusal starts with (``"RULE_REF:<reason>"``), the
 #: code ``hunt_spec`` V7 uses for ``signal.rule_ref``. A refusal while a bound rule RUNS
-#: (a decision without its ``close_ts``) is a run refusal, not a spec problem: no code.
+#: (a decision with neither ``ttc_h`` nor ``close_ts``) is a run refusal: no code.
 PROBLEM_CODE = "RULE_REF"
 
 
@@ -97,8 +97,9 @@ def _close(row: DecisionRow) -> datetime:
     raw = row.features.get("close_ts")
     if raw is None:
         raise SpecRefused(
-            f"band_ttc_side: decision {row.decision_id} has no features['close_ts']"
-            " (the view must stamp each decision's close instant)"
+            f"band_ttc_side: decision {row.decision_id} has neither features['ttc_h']"
+            f"[{row.ticker!r}] nor features['close_ts'] (the view must stamp each"
+            " decision's time to close)"
         )
     if isinstance(raw, datetime):
         t = raw
@@ -116,6 +117,32 @@ def _close(row: DecisionRow) -> datetime:
     return t
 
 
+def ttc_hours(row: DecisionRow) -> float:
+    """The decision's time to close in hours. The view's OWN ``features["ttc_h"][ticker]``
+    when it stamps one (weather: the sandbox's ``ttc_h``, the quantity the generator's kill
+    query bands; one derivation, so the rule and the query agree by construction), else
+    ``features["close_ts"]`` minus the visible quote's ``observed_at``. A ``ttc_h`` that is
+    not a ticker -> hours mapping, or whose value for this ticker is not a finite number,
+    refuses the run; another ticker's entry is never read. Neither: refuses the run."""
+    by_ticker = row.features.get("ttc_h")
+    if by_ticker is not None:
+        if not isinstance(by_ticker, Mapping):
+            raise SpecRefused(
+                f"band_ttc_side: decision {row.decision_id} features['ttc_h'] {by_ticker!r}"
+                " is not a mapping of ticker -> hours"
+            )
+        if row.ticker in by_ticker:
+            raw = by_ticker[row.ticker]
+            real = isinstance(raw, int | float) and not isinstance(raw, bool)
+            if not (real and math.isfinite(raw)):
+                raise SpecRefused(
+                    f"band_ttc_side: decision {row.decision_id} features['ttc_h']"
+                    f"[{row.ticker!r}] {raw!r} is not a finite number of hours"
+                )
+            return float(raw)
+    return (_close(row) - row.quote.observed_at).total_seconds() / 3600.0
+
+
 def _band_ttc_side(
     side: str, ask_lo_c: int, ask_hi_c: int, ttc_lo_h: float, ttc_hi_h: float,
     require_two_sided: bool, size: int,
@@ -128,8 +155,7 @@ def _band_ttc_side(
                 continue
             if require_two_sided and not two_sided(r.quote):
                 continue
-            ttc_h = (_close(r) - r.quote.observed_at).total_seconds() / 3600.0
-            if ttc_lo_h <= ttc_h < ttc_hi_h:
+            if ttc_lo_h <= ttc_hours(r) < ttc_hi_h:
                 out.append((r.ticker, side, size))
         return out
 
@@ -174,11 +200,13 @@ _Entry = tuple[str, dict[str, dict[str, Any]], Callable[..., list[str]], Callabl
 _ENTRIES: dict[str, _Entry] = {
     "band_ttc_side": (
         "Buy `side` on every visible ticker whose ask for that side is in [ask_lo_c, "
-        "ask_hi_c] (inclusive) and whose time to close, ttc_h = features['close_ts'] - "
-        "the visible quote's observed_at in hours, is in [ttc_lo_h, ttc_hi_h) (half-open). "
-        "close_ts is a zoned ISO timestamp on the decision's features (for weather: the "
-        "local-standard end of the target day, as the sandbox's ttc_h); a decision without "
-        "it refuses the run. Example (G1): YES, 41-60c, 24 <= ttc_h < 48.",
+        "ask_hi_c] (inclusive) and whose time to close in hours, ttc_h, is in [ttc_lo_h, "
+        "ttc_hi_h) (half-open). ttc_h is the decision's own features['ttc_h'][ticker] when "
+        "the view stamps it (weather: the sandbox's ttc_h column, hours from the quote to "
+        "the local-standard end of the target day, the same ttc_h a SQL kill query bands), "
+        "else features['close_ts'] (a zoned ISO timestamp) minus the visible quote's "
+        "observed_at; a decision with neither refuses the run. Example (G1): YES, 41-60c, "
+        "24 <= ttc_h < 48.",
         {
             "side": _SIDE,
             "ask_lo_c": _ASK_LO,
