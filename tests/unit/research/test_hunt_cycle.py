@@ -2755,8 +2755,8 @@ def test_generator_prompt_states_the_n_floor_formula_and_that_it_is_a_floor() ->
         "alpha = the row's slot alpha", "sd_c = the row's `sd_c`",
         "target_effect_c = the spec's `target_effect_c`", "rounded up",
         hc.N_FOR_TARGET_UNDERPOWERED, "This is a FLOOR",
-        "freeze's simulated power_check, which models `rho` and `trades_per_cluster`, is the "
-        "binding test",
+        "freeze's simulated power_check, which models `rho` and your rule's TRAIN cluster "
+        "sizes (not `trades_per_cluster`), is the binding test",
         f"gives n_floor {hc.n_floor(44.7, 4, 0.0304)}",
         f"would give {hc.n_floor(44.7, 4, 0.1)}",
     ):  # fmt: skip
