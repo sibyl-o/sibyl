@@ -241,7 +241,8 @@ def test_only_the_zone_s_series_count() -> None:
     h = _hole(rows)
     assert h["series"] == ["KXHIGHNY"] and h["window_utc"] == [None, None]
     assert (h["missing_outside_window"], h["slots_outside_window"]) == (0, 24)
-    assert hq.hole_note(h).startswith("recorder hole: none measured")
+    assert hq.hole_note(h).startswith("recorder hole: none near-total")
+    assert h["partial_utc"] == [] and "missing: none (" in hq.hole_note(h)
 
 
 def test_slots_at_or_after_as_of_are_not_counted() -> None:
@@ -259,3 +260,58 @@ def test_of_two_equally_long_runs_the_earliest_is_the_hole() -> None:
     ])  # fmt: skip
     assert h["window_utc"] == ["07:00Z", "09:00Z"]
     assert (h["missing_outside_window"], h["slots_outside_window"]) == (2, 22)
+
+
+def _ny(k: int, missing: set[int]) -> list[dict]:
+    """NY's event on 2026-10-(08+k): a quote at every hour of its climate day (05:00Z that
+    day = hour 5 .. hour 28 = 04:00Z next day) except the ``missing`` hours."""
+    day = date(2026, 10, 8 + k)
+    base = datetime(day.year, day.month, day.day, tzinfo=UTC).timestamp()
+    return [{"series": "KXHIGHNY", "target_date": day.isoformat(),
+             "event_ticker": f"KXHIGHNY-26OCT{8 + k:02d}",
+             "predicted_at": datetime.fromtimestamp(base + h * 3600, UTC).strftime(
+                 "%Y-%m-%dT%H:%M:%S.000000Z")}
+            for h in NY_ALL if h not in missing]  # fmt: skip
+
+
+def test_an_evening_hole_across_midnight_is_one_run() -> None:
+    # the 4-bin run across 00:00Z beats a shorter 2-bin daytime run (10:00-12:00Z)
+    h = _hole(_ny(0, {10, 11, 22, 23, 24, 25}) + _ny(1, {10, 11, 22, 23, 24, 25}))
+    assert h["window_utc"] == ["22:00Z", "02:00Z"]
+    assert (h["missing_in_window"], h["slots_in_window"]) == (8, 8)
+    assert (h["missing_outside_window"], h["slots_outside_window"]) == (4, 40)
+    assert h["partial_utc"] == [["10:00Z", "12:00Z"], ["22:00Z", "02:00Z"]]
+    assert "between 22:00Z and 02:00Z daily" in hq.hole_note(h)
+
+
+def test_every_hour_over_half_missing_is_named_even_below_the_hole_threshold() -> None:
+    # hour 9: 2 of 3 missing (partial, not hole); 10: 3 of 3 (hole); 15: 1 of 3 (neither)
+    rows = _ny(0, {9, 10, 15}) + _ny(1, {9, 10}) + _ny(2, {10})
+    h = _hole(rows)
+    assert h["window_utc"] == ["10:00Z", "11:00Z"]
+    assert h["partial_utc"] == [["09:00Z", "11:00Z"]]
+    assert h["partial_fraction_threshold"] == hq.HOLE_PARTIAL_FRACTION == 0.5
+    assert h["by_hour_utc"]["09:00Z"] == [2, 3] and h["by_hour_utc"]["15:00Z"] == [1, 3]
+    assert h["by_hour_utc"]["12:00Z"] == [0, 3] and len(h["by_hour_utc"]) == 24
+    assert "missing: 09:00Z-11:00Z (" in hq.hole_note(h)
+
+
+def test_exactly_half_missing_is_not_named() -> None:
+    h = _hole(_ny(0, {9}) + _ny(1, set()))
+    assert h["by_hour_utc"]["09:00Z"] == [1, 2] and h["partial_utc"] == []
+
+
+def test_a_run_over_most_of_the_day_wraps_past_midnight() -> None:
+    rows = _ny(0, set(NY_ALL) - {5})  # one quote keeps the event; 23 of 24 hours missing
+    h = _hole(rows + _ny(1, set(NY_ALL) - {6}))
+    assert h["window_utc"] == ["07:00Z", "05:00Z"]  # 05:00Z and 06:00Z are each 1 of 2
+    assert h["partial_utc"] == [["07:00Z", "05:00Z"]]
+
+
+def test_every_bin_in_the_hole_is_the_whole_day() -> None:
+    # 10 events, each quoted at ONE hour (05:00Z..14:00Z): every bin misses >= 9 of 10
+    rows = [r for k in range(10) for r in _ny(k, set(NY_ALL) - {5 + k})]
+    h = _hole(rows)
+    assert h["window_utc"] == ["00:00Z", "24:00Z"]
+    assert (h["missing_in_window"], h["slots_in_window"]) == (230, 240)
+    assert h["slots_outside_window"] == 0

@@ -253,6 +253,47 @@ def quote_rows(
 
 HOLE_ZONE = "America/New_York"
 HOLE_MISSING_FRACTION = 0.9
+#: An hour bin missing MORE than this fraction of its slots is named on the card's note.
+HOLE_PARTIAL_FRACTION = 0.5
+DAY_S = 86400
+
+
+def _circular_runs(selected: set[int], step: int) -> list[tuple[int, int]]:
+    """Maximal runs of ``selected`` bins (seconds of the UTC day, on a ``step`` grid) with
+    the day treated as a circle, so 22:00-02:00 is one run. ``(lo, hi)`` with ``hi`` the end
+    of the run's last bin; ``hi <= lo`` for a run across 00:00Z; a run over every bin is
+    ``(0, DAY_S)``. Ordered by ``lo``."""
+    n = DAY_S // step
+    sel = [k * step in selected for k in range(n)]
+    if all(sel):
+        return [(0, DAY_S)]
+    gap = next((k for k in range(n) if not sel[k]), None)
+    if gap is None or not any(sel):
+        return []
+    runs: list[tuple[int, int]] = []
+    first: int | None = None
+    for i in range(1, n + 1):
+        k = (gap + i) % n
+        if sel[k] and first is None:
+            first = k
+        elif not sel[k] and first is not None:
+            runs.append((first * step, k * step))
+            first = None
+    return sorted(runs)
+
+
+def _run_len(run: tuple[int, int]) -> int:
+    lo, hi = run
+    return hi - lo if hi > lo else hi - lo + DAY_S
+
+
+def _in_run(tod: int, run: tuple[int, int]) -> bool:
+    lo, hi = run
+    return lo <= tod < hi if hi > lo else tod >= lo or tod < hi
+
+
+def _hhmm(sec: int) -> str:
+    return f"{sec // 3600:02d}:{sec % 3600 // 60:02d}Z"
 
 
 def same_day_hole(
@@ -267,9 +308,11 @@ def same_day_hole(
 
     A slot is one (event, cadence instant) inside the event's own climate day and before
     ``as_of``; it is covered when ``rows`` hold a quote for that event at that instant. Slots
-    are binned by UTC time of day; the hole is the longest run of bins missing at least
-    ``HOLE_MISSING_FRACTION`` of their slots. Only events with at least one row count, so a
-    whole-day recorder outage is not read as part of the daily hole."""
+    are binned by UTC time of day (``by_hour_utc``: bin -> [missing, slots]), the day read as
+    a circle. The hole (``window_utc``) is the longest run of bins missing at least
+    ``HOLE_MISSING_FRACTION`` of their slots (a tie: the earliest start); ``partial_utc``
+    lists every run of bins missing more than ``HOLE_PARTIAL_FRACTION``. Only events with at
+    least one row count, so a whole-day recorder outage is not read as part of the hole."""
     cut = int(datetime.fromisoformat(as_of.replace("Z", "+00:00")).timestamp())
     covered: dict[tuple[str, str], set[int]] = {}
     for r in rows:
@@ -284,51 +327,54 @@ def same_day_hole(
         start, end = climate_day_utc(clocks[series].tz, date.fromisoformat(td))
         t = -(-int(start.timestamp()) // cadence_s) * cadence_s
         while t < min(int(end.timestamp()), cut):
-            tod = t % 86400
+            tod = t % DAY_S
             miss = t not in seen
             b = bins.setdefault(tod, [0, 0])
             b[0] += 1
             b[1] += miss
             slots.append((tod, miss))
             t += cadence_s
-    hole = [tod for tod in sorted(bins) if bins[tod][1] >= HOLE_MISSING_FRACTION * bins[tod][0]]
-    best: list[int] = []
-    run: list[int] = []
-    for tod in hole:
-        run = run + [tod] if run and tod == run[-1] + cadence_s else [tod]
-        if len(run) > len(best):
-            best = run
-    lo, hi = (best[0], best[-1] + cadence_s) if best else (None, None)
-    inside = [m for tod, m in slots if lo is not None and hi is not None and lo <= tod < hi]
-    outside = [m for tod, m in slots if not (lo is not None and hi is not None and lo <= tod < hi)]
-
-    def hhmm(sec: int | None) -> str | None:
-        return None if sec is None else f"{sec // 3600:02d}:{sec % 3600 // 60:02d}Z"
-
+    full = {tod for tod, (n, m) in bins.items() if m >= HOLE_MISSING_FRACTION * n}
+    partial = {tod for tod, (n, m) in bins.items() if m > HOLE_PARTIAL_FRACTION * n}
+    runs = _circular_runs(full, cadence_s)
+    best = max(runs, key=lambda r: (_run_len(r), -r[0])) if runs else None
+    inside = [m for tod, m in slots if best is not None and _in_run(tod, best)]
+    outside = [m for tod, m in slots if best is None or not _in_run(tod, best)]
     return {
         "zone": zone,
         "series": sorted({s for s, _ in covered}),
         "events": len(covered),
-        "window_utc": [hhmm(lo), hhmm(hi)],
+        "window_utc": [None, None] if best is None else [_hhmm(best[0]), _hhmm(best[1])],
         "missing_fraction_threshold": HOLE_MISSING_FRACTION,
         "slots_in_window": len(inside),
         "missing_in_window": sum(inside),
         "slots_outside_window": len(outside),
         "missing_outside_window": sum(outside),
+        "partial_fraction_threshold": HOLE_PARTIAL_FRACTION,
+        "partial_utc": [[_hhmm(lo), _hhmm(hi)] for lo, hi in _circular_runs(partial, cadence_s)],
+        "by_hour_utc": {_hhmm(tod): [bins[tod][1], bins[tod][0]] for tod in sorted(bins)},
     }
 
 
 def hole_note(hole: Mapping[str, Any]) -> str:
-    """The data-card note declaring :func:`same_day_hole`'s measurement."""
+    """The data-card note declaring :func:`same_day_hole`'s measurement: the near-total
+    window and EVERY bin run missing more than the partial threshold."""
     lo, hi = hole["window_utc"]
-    if lo is None:
-        return f"recorder hole: none measured for {hole['zone']} series' same-day markets"
-    return (
-        f"recorder hole: {hole['zone']} series ({len(hole['series'])}) have no quotes for "
+    pct = round(100 * hole["partial_fraction_threshold"])
+    partial = ", ".join(f"{a}-{b}" for a, b in hole["partial_utc"]) or "none"
+    head = (
+        f"recorder hole: none near-total for {hole['zone']} series' same-day markets"
+        if lo is None
+        else f"recorder hole: {hole['zone']} series ({len(hole['series'])}) have no quotes for "
         f"their same-day market between {lo} and {hi} daily (measured: "
         f"{hole['missing_in_window']} of {hole['slots_in_window']} same-day slots in that "
         f"window missing, vs {hole['missing_outside_window']} of "
-        f"{hole['slots_outside_window']} outside it); a spec deciding there has no TRAIN quotes."
+        f"{hole['slots_outside_window']} outside it)"
+    )
+    return (
+        f"{head}; UTC hours with more than {pct}% of same-day slots missing: {partial} "
+        "(per-hour [missing, slots] in wx_quotes_source.same_day_hole.by_hour_utc); a spec "
+        "deciding there has few or no TRAIN quotes."
     )
 
 
