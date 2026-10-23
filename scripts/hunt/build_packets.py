@@ -637,6 +637,11 @@ def build(
     if wx_v4 is not None and v4_built is not None:
         cards["data_card"]["wx_quotes_source"] = _v4_card(wx_v4, v4_built)
         cards["data_card"]["wx_verdicts_source"] = verdicts_source
+        hole = hq.same_day_hole(
+            v4_built.rows, clocks=hq.load_clocks(), cadence_s=wx_v4.cadence_s, as_of=ao
+        )
+        cards["data_card"]["wx_quotes_source"]["same_day_hole"] = hole
+        cards["data_card"]["notes"].append(hq.hole_note(hole))
         cards["data_card"]["notes"].append(
             "wx_quotes is the v4 recorder's replayed order book (see wx_quotes_source), "
             "not the ledger export; facts, coverage, terms and anomalies are ledger-built."

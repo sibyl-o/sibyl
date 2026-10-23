@@ -251,6 +251,87 @@ def quote_rows(
     return out
 
 
+HOLE_ZONE = "America/New_York"
+HOLE_MISSING_FRACTION = 0.9
+
+
+def same_day_hole(
+    rows: Iterable[Mapping[str, Any]],
+    *,
+    clocks: Mapping[str, VenueClock],
+    cadence_s: int,
+    as_of: str,
+    zone: str = HOLE_ZONE,
+) -> dict[str, Any]:
+    """The recorder's daily same-day hole for ``zone``'s series, MEASURED from ``rows``.
+
+    A slot is one (event, cadence instant) inside the event's own climate day and before
+    ``as_of``; it is covered when ``rows`` hold a quote for that event at that instant. Slots
+    are binned by UTC time of day; the hole is the longest run of bins missing at least
+    ``HOLE_MISSING_FRACTION`` of their slots. Only events with at least one row count, so a
+    whole-day recorder outage is not read as part of the daily hole."""
+    cut = int(datetime.fromisoformat(as_of.replace("Z", "+00:00")).timestamp())
+    covered: dict[tuple[str, str], set[int]] = {}
+    for r in rows:
+        clk = clocks.get(str(r["series"]))
+        if clk is None or clk.tz != zone:
+            continue
+        at = int(datetime.fromisoformat(str(r["predicted_at"]).replace("Z", "+00:00")).timestamp())
+        covered.setdefault((str(r["series"]), str(r["target_date"])), set()).add(at)
+    bins: dict[int, list[int]] = {}  # second of UTC day -> [slots, missing]
+    slots: list[tuple[int, bool]] = []
+    for (series, td), seen in covered.items():
+        start, end = climate_day_utc(clocks[series].tz, date.fromisoformat(td))
+        t = -(-int(start.timestamp()) // cadence_s) * cadence_s
+        while t < min(int(end.timestamp()), cut):
+            tod = t % 86400
+            miss = t not in seen
+            b = bins.setdefault(tod, [0, 0])
+            b[0] += 1
+            b[1] += miss
+            slots.append((tod, miss))
+            t += cadence_s
+    hole = [tod for tod in sorted(bins) if bins[tod][1] >= HOLE_MISSING_FRACTION * bins[tod][0]]
+    best: list[int] = []
+    run: list[int] = []
+    for tod in hole:
+        run = run + [tod] if run and tod == run[-1] + cadence_s else [tod]
+        if len(run) > len(best):
+            best = run
+    lo, hi = (best[0], best[-1] + cadence_s) if best else (None, None)
+    inside = [m for tod, m in slots if lo is not None and hi is not None and lo <= tod < hi]
+    outside = [m for tod, m in slots if not (lo is not None and hi is not None and lo <= tod < hi)]
+
+    def hhmm(sec: int | None) -> str | None:
+        return None if sec is None else f"{sec // 3600:02d}:{sec % 3600 // 60:02d}Z"
+
+    return {
+        "zone": zone,
+        "series": sorted({s for s, _ in covered}),
+        "events": len(covered),
+        "window_utc": [hhmm(lo), hhmm(hi)],
+        "missing_fraction_threshold": HOLE_MISSING_FRACTION,
+        "slots_in_window": len(inside),
+        "missing_in_window": sum(inside),
+        "slots_outside_window": len(outside),
+        "missing_outside_window": sum(outside),
+    }
+
+
+def hole_note(hole: Mapping[str, Any]) -> str:
+    """The data-card note declaring :func:`same_day_hole`'s measurement."""
+    lo, hi = hole["window_utc"]
+    if lo is None:
+        return f"recorder hole: none measured for {hole['zone']} series' same-day markets"
+    return (
+        f"recorder hole: {hole['zone']} series ({len(hole['series'])}) have no quotes for "
+        f"their same-day market between {lo} and {hi} daily (measured: "
+        f"{hole['missing_in_window']} of {hole['slots_in_window']} same-day slots in that "
+        f"window missing, vs {hole['missing_outside_window']} of "
+        f"{hole['slots_outside_window']} outside it); a spec deciding there has no TRAIN quotes."
+    )
+
+
 # ── reality contact: the v4 replay vs the ledger's own quotes ─────────────────────────
 
 

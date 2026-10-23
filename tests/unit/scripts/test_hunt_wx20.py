@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 
 from sibyl.research.hunt_packets import PacketIndex
+from sibyl.research.weather_v4 import hunt_quotes as hq
 
 REPO = Path(__file__).resolve().parents[3]
 
@@ -78,6 +79,9 @@ def test_v4_source_replaces_the_ledger_quote_export(tmp_path: Path) -> None:
     assert src["census"]["outside_train_dates"] == 1 and src["census"]["rows"] == 2
     assert src["census"]["replay_qa_match"] == 2
     assert any("v4 recorder" in n for n in card["notes"])
+    hole = src["same_day_hole"]
+    assert hole["zone"] == "America/New_York" and hole["series"] == ["KXHIGHTBOS"]
+    assert hq.hole_note(hole) in card["notes"]
 
 
 def test_v4_verdicts_fall_back_to_the_legacy_export_until_the_research_table_exists(

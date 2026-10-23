@@ -181,3 +181,81 @@ def test_probe_lines_use_the_quote_instant_in_ns() -> None:
     line = hq.probe_lines([{"prediction_id": "p", "ticker": "T",
                             "quote_observed_at": "2026-10-16T12:00:00.000001Z"}])  # fmt: skip
     assert line == f"p,T,{ns('2026-10-16T12:00:00Z') + 1000}\n"
+
+
+# ── the recorder's daily same-day hole ────────────────────────────────────────────────
+
+
+def _hourly(ticker: str, day: str, hours: range) -> list[dict]:
+    td = ticker.split("-")[1]
+    return [{"series": ticker.split("-")[0], "target_date": day,
+             "event_ticker": f"{ticker.split('-')[0]}-{td}",
+             "predicted_at": f"{d}T{h % 24:02d}:00:00.000000Z"}
+            for h in hours for d in [day if h < 24 else "2026-10-17"]]  # fmt: skip
+
+
+def _hole(rows: list[dict], as_of: str = "2026-10-22T00:00:00Z") -> dict:
+    return hq.same_day_hole(rows, clocks=CLOCKS, cadence_s=3600, as_of=as_of)
+
+
+# NY's 2026-10-16 climate day is 05:00Z 10-16 .. 05:00Z 10-17 (EST, UTC-5).
+NY_ALL = range(5, 29)
+
+
+def test_the_hole_is_measured_from_the_rows_not_declared() -> None:
+    rows = _hourly("KXHIGHNY-26OCT16-T60", "2026-10-16", range(5, 6))
+    rows += _hourly("KXHIGHNY-26OCT16-T60", "2026-10-16", range(14, 29))
+    h = _hole(rows)
+    assert h["window_utc"] == ["06:00Z", "14:00Z"]
+    assert (h["missing_in_window"], h["slots_in_window"]) == (8, 8)
+    assert (h["missing_outside_window"], h["slots_outside_window"]) == (0, 16)
+    assert h["series"] == ["KXHIGHNY"] and h["events"] == 1
+    assert h["missing_fraction_threshold"] == hq.HOLE_MISSING_FRACTION == 0.9
+    assert "between 06:00Z and 14:00Z daily" in hq.hole_note(h)
+    assert "8 of 8 same-day slots" in hq.hole_note(h)
+
+
+def test_a_bin_below_the_missing_threshold_is_not_hole() -> None:
+    # 10 events; 06:00Z is missing on 9 of 10 (0.9 -> hole), 07:00Z on 8 of 10 (not hole)
+    rows: list[dict] = []
+    for k in range(10):
+        day = f"2026-10-{8 + k:02d}"
+        tk = f"KXHIGHNY-26OCT{8 + k:02d}-T60"
+        hours = [h for h in NY_ALL if not (h == 6 and k < 9) and not (h == 7 and k < 8)]
+        rows += [{"series": "KXHIGHNY", "target_date": day, "event_ticker": tk[:-4],
+                  "predicted_at": (datetime.fromisoformat(day + "T00:00:00+00:00")
+                                   .replace(tzinfo=UTC).timestamp() + h * 3600)}
+                 for h in hours]  # fmt: skip
+    for r in rows:
+        r["predicted_at"] = datetime.fromtimestamp(r["predicted_at"], UTC).strftime(
+            "%Y-%m-%dT%H:%M:%S.000000Z"
+        )
+    h = _hole(rows)
+    assert h["window_utc"] == ["06:00Z", "07:00Z"]
+    assert (h["missing_in_window"], h["slots_in_window"]) == (9, 10)
+
+
+def test_only_the_zone_s_series_count() -> None:
+    rows = _hourly("KXHIGHCHI-26OCT16-T60", "2026-10-16", range(6, 7))  # Chicago: Central
+    rows += _hourly("KXHIGHNY-26OCT16-T60", "2026-10-16", NY_ALL)
+    h = _hole(rows)
+    assert h["series"] == ["KXHIGHNY"] and h["window_utc"] == [None, None]
+    assert (h["missing_outside_window"], h["slots_outside_window"]) == (0, 24)
+    assert hq.hole_note(h).startswith("recorder hole: none measured")
+
+
+def test_slots_at_or_after_as_of_are_not_counted() -> None:
+    rows = _hourly("KXHIGHNY-26OCT16-T60", "2026-10-16", range(5, 10))
+    h = _hole(rows, as_of="2026-10-16T10:00:00Z")
+    assert h["slots_outside_window"] + h["slots_in_window"] == 5
+    assert h["window_utc"] == [None, None]
+
+
+def test_of_two_equally_long_runs_the_earliest_is_the_hole() -> None:
+    hours = [h for h in NY_ALL if h not in (7, 8, 20, 21)]
+    h = _hole([
+        r for r in _hourly("KXHIGHNY-26OCT16-T60", "2026-10-16", NY_ALL)
+        if int(r["predicted_at"][11:13]) + (24 if r["predicted_at"][8:10] == "17" else 0) in hours
+    ])  # fmt: skip
+    assert h["window_utc"] == ["07:00Z", "09:00Z"]
+    assert (h["missing_outside_window"], h["slots_outside_window"]) == (2, 22)
