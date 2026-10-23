@@ -24,7 +24,7 @@ import numpy as np
 import pytest
 
 from sibyl.learning.alpha_event_ledger import kalshi_fee_cents
-from sibyl.research import hunt
+from sibyl.research import hunt, hunt_clusters
 from sibyl.research.hunt import Book, Decision, DecisionRow, Snapshot, SpecRefused
 from sibyl.research.verdicts import _INSERT
 
@@ -294,6 +294,13 @@ def _unverified() -> dict[str, Any]:
     return {"size_unverified": True} if _dom() == "weather" else {}
 
 
+def _clusters() -> dict[str, Any]:
+    """What a weather charge records for the card's partition (tau 2026-10-23); nothing for NFL."""
+    if _dom() != "weather":
+        return {}
+    return {"cluster_partition": hunt_clusters.record(hunt_clusters.load("nws"))}
+
+
 def _tr(**kw: Any) -> dict[str, Any]:
     """The current shape's trade rule, varied by ``kw``."""
     return {**(TR if _dom() == "weather" else {"size": 1}), **kw}
@@ -359,6 +366,8 @@ CARD = {
     "season_id": "wx-2026",
     "holdout": {"start": "2026-10-10", "end": "2026-10-20"},
     "numbers": [{"value": 3, "cite": "P001"}],
+    # the packet data card's block: a weather freeze refuses without it (tau 2026-10-23)
+    "cluster_partition": hunt_clusters.load("nws").card(),
 }
 
 
@@ -911,6 +920,7 @@ def test_freeze_charges_slot_one_at_alpha_one(calibrated) -> None:
         "season": "wx-2026",
         "calibration": [hunt.SimCheck("power", 0.03, 1, 1, 1.0, 0.8, 1, True).__dict__],
         **_unverified(),  # weather's declared fill mode (PLAN §20)
+        **_clusters(),  # weather's cluster partition, the look's stamp
         # the design (c)/(d) simulated: TRAIN's cluster sizes (#2670), 50 one-trade clusters
         "cluster_sizes": [[1, 50]],
         "cluster_sizes_digest": hunt.cluster_sizes_digest(((1, 50),)),

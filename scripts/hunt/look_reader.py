@@ -20,6 +20,12 @@ caller:
   day ``start``, and whose ``clock_end`` must equal ``end``); every quote is observed
   STRICTLY after ``registered_at``.
 
+Cluster key: every quote row gets ``cluster_key`` (:mod:`sibyl.research.hunt_clusters`)
+under the partition the CHARGE row records (``reason_detail.cluster_partition``, copied at
+freeze from the packet data card), so a look counts the units TRAIN counted. A charge
+recording none refuses (never a default ``event``), and so does a committed map that is
+not the recorded file and sha256.
+
 A caller may narrow the range (``dates``), never widen it: a requested range not inside
 the charge's refuses. Every row is in the range by its ``target_date`` (the cluster date,
 TRAIN's ``CLUSTER_DATE_COLUMN``); a quote additionally is observed on or after ``lo`` and
@@ -29,8 +35,9 @@ whole read, as the TRAIN builder refuses a row after train_end).
 
 Refuses (:class:`LookRefused`): no committed charge row for the fingerprint (or two), a
 look verdict already recorded, a malformed charge, a requested range outside the charge's,
-a look at or before a forward charge's registration, a row outside the bounds, a late or
-stale quote. Transport errors are ``build_packets.BuildError``.
+a look at or before a forward charge's registration, no / a malformed / a changed cluster
+partition, a quote the partition cannot key, a row outside the bounds, a late or stale
+quote. Transport errors are ``build_packets.BuildError``.
 
 Read-only: every query goes through ``build_packets.psql_runner`` (or another Runner), whose
 stdin is ``BEGIN READ ONLY; SET LOCAL statement_timeout ...; <one SELECT>; ROLLBACK``.
@@ -52,6 +59,7 @@ from types import ModuleType
 from typing import Any
 
 from sibyl.research import hunt
+from sibyl.research import hunt_clusters as hk
 from sibyl.research import hunt_packets as hp
 from sibyl.research.verdicts import HUNT_SUBJECT_KIND
 
@@ -77,7 +85,8 @@ bp = _train_builder()
 
 #: The TRAIN sandbox exports this reader reproduces (the same objects, not a copy).
 WEATHER_EXPORTS: tuple[Any, ...] = bp.EXPORTS["weather"]
-QUOTE_COLUMNS: tuple[str, ...] = tuple(c for c, _ in WEATHER_EXPORTS[0].columns)
+#: TRAIN's wx_quotes: the export's columns, then the stamped cluster key (as the builder).
+QUOTE_COLUMNS: tuple[str, ...] = (*(c for c, _ in WEATHER_EXPORTS[0].columns), hk.COLUMN)
 VERDICT_COLUMNS: tuple[str, ...] = tuple(c for c, _ in WEATHER_EXPORTS[1].columns)
 QUOTES_TABLE, VERDICTS_TABLE = WEATHER_EXPORTS[0].table, WEATHER_EXPORTS[1].table
 
@@ -115,12 +124,14 @@ class LookRefused(Exception):
 @dataclass(frozen=True)
 class LookBounds:
     """The look's range: ``[lo, hi]`` ET days; ``after`` (forward only): quotes observed
-    strictly after this instant (the charge's ``registered_at``)."""
+    strictly after this instant (the charge's ``registered_at``); ``cluster_partition``:
+    the charge's recorded partition, verbatim (None: it records none)."""
 
     kind: str
     lo: str
     hi: str
     after: datetime | None
+    cluster_partition: Any = None
 
 
 @dataclass(frozen=True)
@@ -185,7 +196,22 @@ def look_bounds(
                 f"requested [{s}, {e}] is not inside the charge's [{lo}, {hi}]",
             )
         lo, hi = s, e
-    return LookBounds(kind, lo, hi, after)
+    return LookBounds(kind, lo, hi, after, detail.get("cluster_partition"))
+
+
+def look_partition(bounds: LookBounds) -> hk.Partition:
+    """The partition the charge recorded, re-read from the committed map."""
+    rec = bounds.cluster_partition
+    if rec is None:
+        raise LookRefused(
+            "NO_CLUSTER_PARTITION", "the charge records no cluster_partition (no default)"
+        )
+    try:
+        return hk.from_record(rec)
+    except hk.ClusterMapChanged as exc:
+        raise LookRefused("CLUSTER_MAP_CHANGED", str(exc)) from None
+    except (hk.ClusterKeyError, OSError, ValueError) as exc:
+        raise LookRefused("BAD_CLUSTER_PARTITION", str(exc)) from None
 
 
 def _instant(raw: Any) -> datetime | None:
@@ -276,6 +302,7 @@ def read_look_rows(
         raise LookRefused("BAD_CLOCK", f"{at!r} has no zone")
     if bounds.after is not None and not at > bounds.after:
         raise LookRefused("LOOK_BEFORE_REGISTRATION", f"{at} is not after {bounds.after}")
+    partition = look_partition(bounds)  # before any data query
     as_of = at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     variables = {
         "domain": "weather",
@@ -300,5 +327,10 @@ def read_look_rows(
                 raise bp.BuildError(f"{spec.sql}: row {i} has {len(r)} values, not {len(names)}")
         dicts = [dict(zip(names, r, strict=True)) for r in bp._coerce(spec, raw)]
         check_rows(spec.table, dicts, bounds)
+        if spec.table == QUOTES_TABLE:
+            try:
+                dicts = hk.stamp(dicts, partition)
+            except hk.ClusterKeyError as exc:
+                raise LookRefused("CLUSTER_KEY", f"{spec.table}: {exc}") from None
         out[spec.table] = dicts
     return LookRows(bounds, as_of, out[QUOTES_TABLE], out[VERDICTS_TABLE])

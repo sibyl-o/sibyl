@@ -105,6 +105,7 @@ import numpy as np
 
 from sibyl.civil import Basis, civil_day
 from sibyl.learning.alpha_event_ledger import kalshi_fee_cents
+from sibyl.research import hunt_clusters
 from sibyl.research import hunt_nfl_props as _nfl_props
 from sibyl.research import weather_paired_gate as _wpg
 from sibyl.research.verdicts import HUNT_SUBJECT_KIND, insert_verdict_on, subject_fingerprint
@@ -1109,6 +1110,30 @@ def _unverified_detail(spec: Mapping[str, Any]) -> dict[str, Any]:
     """What a charge or verdict row adds for the mode: ``{"size_unverified": True}``, or
     nothing (a sized spec's rows are byte-for-byte what they were)."""
     return {"size_unverified": True} if size_unverified(spec) else {}
+
+
+def _cluster_detail(domain: str, card: Mapping[str, Any]) -> dict[str, Any]:
+    """What a weather charge row adds for the card's cluster partition (the packet data
+    card's ``cluster_partition`` block): ``{"cluster_partition": {name, file, sha256}}``,
+    re-read from the committed map. A charge is irrevocable, so a weather card naming no
+    partition, a map changed since the packet, or any partition but
+    :data:`hunt_clusters.FREEZE_PARTITION` refuses (a look under it could only refuse, or
+    would count a unit nobody pre-committed). Other domains: nothing, as before."""
+    if domain != "weather":
+        return {}
+    block = card.get("cluster_partition")
+    if block is None:
+        raise SpecRefused("the weather card names no cluster_partition (the packet's)")
+    try:
+        partition = hunt_clusters.from_record(block)
+    except (hunt_clusters.ClusterKeyError, OSError, ValueError) as exc:
+        raise SpecRefused(f"the card's cluster_partition: {exc}") from None
+    if partition.name != hunt_clusters.FREEZE_PARTITION:
+        raise SpecRefused(
+            f"the card's cluster_partition {partition.name!r} is not the freeze partition"
+            f" {hunt_clusters.FREEZE_PARTITION!r} (others are respec sensitivity only)"
+        )
+    return {"cluster_partition": hunt_clusters.record(partition)}
 
 
 def spec_buffer(spec: Mapping[str, Any]) -> int:
@@ -3029,6 +3054,7 @@ def freeze(
     season = str(card.get("season_id") or "")
     if not season:
         raise SpecRefused("the card names no season_id (an operator-recorded season)")
+    clusters = _cluster_detail(domain, card)  # before the ledger read: nothing charged
     with db.transaction() as conn, conn.cursor() as cur:
         recorded = _read_ledger(cur, domain)
     if kind == "validate":
@@ -3115,6 +3141,7 @@ def freeze(
             raise SpecRefused(why)
         admitted = [c.__dict__ for c in checks]  # the pre-read simulation facts (A7)
         extra = {**_unverified_detail(spec), **_sizes_detail(sizes)}  # and the design (#2670)
+        extra.update(clusters)  # and the partition the look stamps cluster_key under
         if guard is not None:  # and the sd ratio it was admitted on
             extra["sd_ratio"] = guard.detail()
         try:

@@ -21,7 +21,8 @@ from typing import Any
 
 import pytest
 
-from sibyl.research import hunt
+from sibyl.research import hunt, hunt_weather
+from sibyl.research import hunt_clusters as hk
 
 REPO = Path(__file__).resolve().parents[3]
 HUNT_SCRIPTS = REPO / "scripts" / "hunt"
@@ -47,13 +48,21 @@ REG = "2026-11-02T15:30:00.250000+00:00"
 LOOK_AT = datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
 QUOTE_COLS = [c for c, _ in bp.EXPORTS["weather"][0].columns]
 VERDICT_COLS = [c for c, _ in bp.EXPORTS["weather"][1].columns]
+NWS = hk.load("nws")
+#: what a weather charge records: the packet data card's cluster_partition name, file, sha
+NWS_REC = {"name": "nws", "file": NWS.file, "sha256": NWS.sha256}
 
 
 # ---- ledger rows ---------------------------------------------------------------------
-def _validate_charge(lo: str = LO, hi: str = HI, fp: str = FP) -> dict[str, Any]:
+def _validate_charge(
+    lo: str = LO, hi: str = HI, fp: str = FP, partition: Any = NWS_REC
+) -> dict[str, Any]:
+    detail: dict[str, Any] = {"alpha": 0.0304, "n": 60, "window": "W1", "i": 1}
+    if partition is not None:
+        detail["cluster_partition"] = partition
     return {
         "subject_fingerprint": fp, "stage": hunt.STAGE_CHARGE, "verdict_id": 41,
-        "reason_detail": {"alpha": 0.0304, "n": 60, "window": "W1", "i": 1},
+        "reason_detail": detail,
         "bar": {"alpha": 0.0304, "slot": 1, "test": "bootstrap_t",
                 "window": {"start": lo, "end": hi}},
     }  # fmt: skip
@@ -61,12 +70,15 @@ def _validate_charge(lo: str = LO, hi: str = HI, fp: str = FP) -> dict[str, Any]
 
 def _forward_charge(
     reg: str = REG, start: str = LO, end: str = HI, start_ts: str | None = None,
-    clock_end: str | None = None,
+    clock_end: str | None = None, partition: Any = NWS_REC,
 ) -> dict[str, Any]:  # fmt: skip
+    detail: dict[str, Any] = {"alpha": 0.0304, "n": 60, "j": 1, "registered": start,
+                              "registered_at": reg, "clock_end": clock_end or end}  # fmt: skip
+    if partition is not None:
+        detail["cluster_partition"] = partition
     return {
         "subject_fingerprint": FP, "stage": hunt.STAGE_FWD_CHARGE, "verdict_id": 42,
-        "reason_detail": {"alpha": 0.0304, "n": 60, "j": 1, "registered": start,
-                          "registered_at": reg, "clock_end": clock_end or end},
+        "reason_detail": detail,
         "bar": {"alpha": 0.0304, "slot": 1, "test": "bootstrap_t",
                 "span": {"start": start, "end": end, "start_ts": start_ts or reg}},
     }  # fmt: skip
@@ -75,15 +87,15 @@ def _forward_charge(
 # ---- export rows ---------------------------------------------------------------------
 def _quote(
     td: str = LO, qo: str = "2026-11-02T16:00:00.000000Z", pa: str = "2026-11-02T16:00:30.000000Z",
-    pid: str = "p1",
+    pid: str = "p1", series: str = "KXHIGHNY",
 ) -> list[Any]:  # fmt: skip
     t = td.replace("-", "")[2:]
     mon = datetime.strptime(td, "%Y-%m-%d").strftime("%b").upper()
-    ticker = f"KXHIGHNY-{t[:2]}{mon}{t[4:]}-B70.5"
+    ticker = f"{series}-{t[:2]}{mon}{t[4:]}-B70.5"
     qo_dt = datetime.fromisoformat(qo.replace("Z", "+00:00"))
     pa_dt = datetime.fromisoformat(pa.replace("Z", "+00:00"))
     age = int((pa_dt - qo_dt).total_seconds())
-    return [pid, ticker, ticker.rsplit("-", 1)[0], "KXHIGHNY", td, pa, qo, 3, 5, age, 20.5]
+    return [pid, ticker, ticker.rsplit("-", 1)[0], series, td, pa, qo, 3, 5, age, 20.5]
 
 
 def _verdict(td: str = LO) -> list[Any]:
@@ -426,9 +438,10 @@ def test_the_ledger_query_reads_only_hunt_weather_charge_and_look_rows() -> None
 # ---- the TRAIN shape ------------------------------------------------------------------
 def test_rows_have_exactly_the_train_columns_in_train_order() -> None:
     rows = _read(FakeRunner([_validate_charge()]))
-    assert list(rows.quotes[0]) == QUOTE_COLS
+    assert list(rows.quotes[0]) == [*QUOTE_COLS, "cluster_key"]  # TRAIN's wx_quotes, stamped
     assert list(rows.verdicts[0]) == VERDICT_COLS
-    assert lr.QUOTE_COLUMNS == tuple(QUOTE_COLS) and lr.VERDICT_COLUMNS == tuple(VERDICT_COLS)
+    assert lr.QUOTE_COLUMNS == (*QUOTE_COLS, "cluster_key") == hunt_weather.QUOTE_COLUMNS
+    assert lr.VERDICT_COLUMNS == tuple(VERDICT_COLS)
     assert QUOTE_COLS == [
         "prediction_id", "ticker", "event_ticker", "series", "target_date", "predicted_at",
         "quote_observed_at", "yes_bid", "yes_ask", "quote_age_s", "ttc_h",
@@ -496,3 +509,86 @@ def test_loading_the_train_builder_does_not_load_the_reader() -> None:
         [sys.executable, "-c", code], capture_output=True, text=True, check=True, timeout=120
     )
     assert out.stdout.strip() == "[]"
+
+
+# ---- the cluster key: the charge's partition, the packet's keys (tau 2026-10-23) ------
+@pytest.mark.parametrize("kind", ["validate", "forward"])
+def test_refuses_a_weather_look_whose_charge_records_no_partition(kind: str) -> None:
+    charge = (_validate_charge if kind == "validate" else _forward_charge)(partition=None)
+    runner = FakeRunner([charge])
+    _refused("NO_CLUSTER_PARTITION", _read, runner, kind)
+    assert [c["name"] for c in runner.calls] == [lr.LEDGER_QUERY]  # never defaults to event
+
+
+@pytest.mark.parametrize("kind", ["validate", "forward"])
+def test_refuses_a_look_when_the_map_file_is_not_the_recorded_one(kind: str) -> None:
+    make = _validate_charge if kind == "validate" else _forward_charge
+    for bad in ({**NWS_REC, "sha256": "0" * 64}, {**NWS_REC, "file": "census_divisions.json"}):
+        runner = FakeRunner([make(partition=bad)])
+        _refused("CLUSTER_MAP_CHANGED", _read, runner, kind)
+        assert [c["name"] for c in runner.calls] == [lr.LEDGER_QUERY]
+
+
+@pytest.mark.parametrize(
+    "bad", ["nws", {"name": "zip3"}, {"file": NWS.file, "sha256": NWS.sha256}, {"name": 7}]
+)
+def test_refuses_a_malformed_recorded_partition(bad: Any) -> None:
+    runner = FakeRunner([_validate_charge(partition=bad)])
+    _refused("BAD_CLUSTER_PARTITION", _read, runner)
+    assert [c["name"] for c in runner.calls] == [lr.LEDGER_QUERY]
+
+
+def test_an_event_charge_reads_with_event_keys() -> None:
+    rows = _read(FakeRunner([_validate_charge(partition={"name": "event"})]))
+    assert rows.quotes[0]["cluster_key"] == rows.quotes[0]["event_ticker"]
+
+
+def test_a_series_the_recorded_map_does_not_name_refuses() -> None:
+    runner = FakeRunner([_validate_charge()], quotes=[_quote(series="KXHIGHNOWHERE")])
+    _refused("CLUSTER_KEY", _read, runner)
+
+
+class _TrainSession:
+    """The TRAIN builder's Session, answering each export with the same rows as the look."""
+
+    def __init__(self, out: Mapping[str, list[list[Any]]]) -> None:
+        self.out = out
+
+    def arrays(self, name: str, columns: Any) -> list[list[Any]]:
+        return [list(r) for r in self.out[name]]
+
+
+def test_look_nws_keys_equal_the_packets_for_the_same_series_and_date() -> None:
+    series = ("KXHIGHNY", "KXHIGHPHIL", "KXHIGHCHI", "KXHIGHMIA", "KXHIGHLAX")
+    quotes = [
+        _quote(td=td, qo=f"{td}T16:00:00.000000Z", pa=f"{td}T16:00:30.000000Z",
+               pid=f"p{i}{j}", series=s)
+        for i, td in enumerate((LO, "2026-11-03")) for j, s in enumerate(series)
+    ]  # fmt: skip
+    verdicts = [_verdict(LO)]
+    look = _read(FakeRunner([_validate_charge()], quotes=quotes, verdicts=verdicts))
+    session = _TrainSession({"wx_export_quotes.sql": quotes, "wx_export_verdicts.sql": verdicts})
+    tables = bp.build_sandbox_tables("weather", session, HI, partition=hk.load("nws"))
+    train = next(t for t in tables if t.name == "wx_quotes")
+    names = [c for c, _ in train.columns]
+    packet = {
+        (r[names.index("series")], r[names.index("target_date")]): r[names.index("cluster_key")]
+        for r in train.rows
+    }
+    got = {(q["series"], q["target_date"]): q["cluster_key"] for q in look.quotes}
+    assert got == packet and len(got) == 10
+    assert len(set(got.values())) == 8  # NY+PHIL share 'eastern' on each date
+    assert got[("KXHIGHNY", LO)] == got[("KXHIGHPHIL", LO)] == f"{LO}|eastern"
+
+
+def test_look_rows_build_the_weather_view_clustered_by_the_charges_partition() -> None:
+    """The consumer, driven: before the stamp build_view refused every look row."""
+    quotes = [_quote(pid="p1"), _quote(pid="p2", series="KXHIGHPHIL")]
+    rows = _read(FakeRunner([_validate_charge()], quotes=quotes))
+    spec = {
+        "domain": "weather", "trade_rule": {"size": 1, "fill_mode": "size_unverified"},
+        "decision_time": {"anchor": "quote_observed_at", "offset_s": 0, "quote_max_age_s": 120},
+    }  # fmt: skip
+    view = hunt_weather.build_view(spec, rows.quotes, None)
+    assert {d.cluster for d in view.book.decisions} == {f"{LO}|eastern"}
+    assert len(view.book.decisions) == 2
