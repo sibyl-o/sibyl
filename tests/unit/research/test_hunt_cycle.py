@@ -23,17 +23,20 @@ import contextlib
 import copy
 import hashlib
 import json
+import math
 import os
 import re
 import signal
 import subprocess
 import sys
 import time
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from sibyl.research import hunt, hunt_rules, hunt_weather
 from sibyl.research import hunt_cycle as hc
 from sibyl.research import hunt_packets as hp
 from sibyl.research import hunt_spec as hs
@@ -69,16 +72,53 @@ def _term_row() -> dict[str, Any]:
     }  # fmt: skip
 
 
+#: The real weather sandbox schema (hunt_weather.QUOTE_COLUMNS), so the TRAIN check builds
+#: the harness's own weather view from the fixture.
 QUOTE_COLUMNS = (
-    ("ticker", "TEXT"), ("series", "TEXT"), ("side", "TEXT"), ("px", "INTEGER"),
-    ("age_s", "INTEGER"), ("target_date", "TEXT"),
+    ("prediction_id", "TEXT"), ("ticker", "TEXT"), ("event_ticker", "TEXT"),
+    ("series", "TEXT"), ("target_date", "TEXT"), ("predicted_at", "TEXT"),
+    ("quote_observed_at", "TEXT"), ("yes_bid", "INTEGER"), ("yes_ask", "INTEGER"),
+    ("quote_age_s", "INTEGER"), ("ttc_h", "REAL"),
 )  # fmt: skip
+VERDICT_COLUMNS = (
+    ("ticker", "TEXT"), ("event_ticker", "TEXT"), ("series", "TEXT"), ("target_date", "TEXT"),
+    ("venue_result", "TEXT"),
+)  # fmt: skip
+SEEN = "2026-10-04T06:00:00+00:00"
+#: Four KXHIGHCHI quotes outside the catalog band (ttc_h 10): the rows Q_ROWS counts.
+CHI = [
+    ("KXHIGHCHI-26OCT05-B70.5", 86, 88, 30), ("KXHIGHCHI-26OCT05-B72.5", 89, 91, 45),
+    ("KXHIGHCHI-26OCT05-B74.5", 12, 14, 60), ("KXHIGHCHI-26OCT05-T76", 87, 89, 90),
+]  # fmt: skip
+#: The catalog band's population: one two-sided YES quote at 48/50c, ttc_h 30, in each of
+#: 60 events (all on one target date), so a kill query counts n_rows = n_units = 60 and the
+#: rule's TRAIN fills are exactly those 60 rows over 60 clusters.
+N_BAND = 60
+BAND_TICKERS = [f"KXHIGHX{i:02d}-26OCT05-B70.5" for i in range(N_BAND)]
 QUOTES = [
-    ("KXHIGHCHI-26OCT05-B70.5", "KXHIGHCHI", "YES", 88, 30, "2026-10-05"),
-    ("KXHIGHCHI-26OCT05-B72.5", "KXHIGHCHI", "YES", 91, 45, "2026-10-05"),
-    ("KXHIGHCHI-26OCT05-B74.5", "KXHIGHCHI", "NO", 86, 60, "2026-10-05"),
-    ("KXHIGHCHI-26OCT05-T76", "KXHIGHCHI", "YES", 89, 90, "2026-10-05"),
-]
+    (f"p{k}", t, t.rsplit("-", 1)[0], "KXHIGHCHI", "2026-10-05", SEEN, SEEN, bid, ask, age, 10.0)
+    for k, (t, bid, ask, age) in enumerate(CHI)
+] + [
+    (f"q{i}", t, t.rsplit("-", 1)[0], t.split("-")[0], "2026-10-05", SEEN, SEEN, 48, 50, 20, 30.0)
+    for i, t in enumerate(BAND_TICKERS)
+]  # fmt: skip
+#: 40 of the 60 band tickers settle YES: R_train = (40 x 47 - 20 x 53) / 60 c (ask 50, fee
+#: 2, slippage 1) > 0.
+VERDICTS = [
+    (t, t.rsplit("-", 1)[0], t.split("-")[0], "2026-10-05", "yes" if i < 40 else "no")
+    for i, t in enumerate(BAND_TICKERS)
+]  # fmt: skip
+#: The catalog rule every fixture spec names, and its parameters (the G1 shape).
+RULE_REF = "sibyl.research.hunt_rules:band_ttc_side"
+BAND_PARAMS = {
+    "side": "YES", "ask_lo_c": 41, "ask_hi_c": 60, "ttc_lo_h": 24, "ttc_hi_h": 48,
+    "require_two_sided": True,
+}  # fmt: skip
+VCOLS = ", ".join(f"{n} {t}" for n, t in VERDICT_COLUMNS)
+BAND_WHERE = (
+    "yes_ask BETWEEN 41 AND 60 AND ttc_h >= 24 AND ttc_h < 48 "
+    "AND yes_bid >= 1 AND yes_ask <= 99 AND yes_ask > yes_bid"
+)
 
 
 def build_packet(root: Path) -> Path:
@@ -97,7 +137,7 @@ def build_packet(root: Path) -> Path:
         sb_file,
         [
             SandboxTable("wx_quotes", QUOTE_COLUMNS, QUOTES),
-            SandboxTable("wx_verdicts", (("ticker", "TEXT"), ("verdict", "TEXT")), []),
+            SandboxTable("wx_verdicts", VERDICT_COLUMNS, VERDICTS),
         ],
     )
     d = root / WEEK / "weather"
@@ -118,13 +158,20 @@ def build_packet(root: Path) -> Path:
 
 # ── the fixture batch ─────────────────────────────────────────────────────────
 
-Q_REFUTE = "SELECT count(*) AS n FROM wx_quotes WHERE age_s > 600"
+Q_REFUTE = "SELECT count(*) AS n FROM wx_quotes WHERE quote_age_s > 600"
 Q_CONFIRM = "SELECT 'dates' AS what, count(DISTINCT target_date) AS n FROM wx_quotes"
-Q_ROWS = "SELECT 'rows' AS what, count(*) AS n FROM wx_quotes"
+Q_ROWS = "SELECT 'rows' AS what, count(*) AS n FROM wx_quotes WHERE series = 'KXHIGHCHI'"
+#: Every kill query reports its population's clusters (audit #10) and rows (the population
+#: gate): over the catalog band, the fixture's 60 and 60.
+N_UNITS = "count(DISTINCT event_ticker) AS n_units, count(*) AS n_rows"
 KQ_SURVIVE = (
-    "SELECT CASE WHEN count(*) = 0 THEN 1 ELSE 0 END AS killed FROM wx_quotes WHERE age_s <= 120"
+    f"SELECT CASE WHEN count(*) = 0 THEN 1 ELSE 0 END AS killed, {N_UNITS} "
+    f"FROM wx_quotes WHERE {BAND_WHERE}"
 )
-KQ_KILL = "SELECT CASE WHEN max(px) < 95 THEN 1 ELSE 0 END AS killed FROM wx_quotes"
+KQ_KILL = (
+    f"SELECT CASE WHEN max(yes_ask) < 95 THEN 1 ELSE 0 END AS killed, {N_UNITS} "
+    f"FROM wx_quotes WHERE {BAND_WHERE}"
+)
 
 MECH = {
     "wx-survivor": "A stale maker quote on the certain side survives our latency (P001).",
@@ -146,9 +193,22 @@ def spec(name: str, *, logic: str, kill_query: str = KQ_SURVIVE) -> dict[str, An
         "venue_series": ["KXHIGHCHI"],
         "venue_terms_checked": ["T001"],
         "population": {"view": "wx_quotes", "filter": "age_s <= 120"},
-        "decision_time": {"anchor": "metar_report_ts", "quote_max_age_s": 120},
-        "signal": {"kind": "rule_ref", "rule_ref": "m:f", "logic": logic},
-        "trade_rule": {"size": 1, "fee": "kalshi_fee_cents(ask,size)", "slippage_c": 1},
+        # weather's canonical decision_time and fill (PLAN §20; hunt.decision_time_problems)
+        "decision_time": {"anchor": "quote_observed_at", "offset_s": 0, "quote_max_age_s": 120},
+        "signal": {
+            "kind": "rule_ref",
+            "rule_ref": RULE_REF,
+            "params": dict(BAND_PARAMS),
+            "logic": logic,
+        },  # fmt: skip
+        "trade_rule": {
+            "size": 1,
+            "fee": "kalshi_fee_cents(ask,size)",
+            "slippage_c": 1,
+            "fill_mode": "size_unverified",
+            "legs": [{"side": "rule", "price": "ask"}],
+            "exit": "settlement",
+        },
         "unit": {"stat": "ratio_per_contract", "cluster": "series×target_date"},
         "bar": {"name": "venue-net-v1", "test": "bootstrap_t", "lb_gt_c": 0.0},
         "target_effect_c": 2.0,
@@ -534,25 +594,149 @@ def test_render_result_is_a_header_rows_and_a_count() -> None:
     assert hc.render_result(("n",), []) == "n\n(0 rows)\n"
 
 
+KU = ("killed", "n_units")
+
+
 @pytest.mark.parametrize(
-    ("cols", "rows", "want"),
+    ("cols", "rows", "want", "code"),
     [
-        (("killed",), [(1,)], True),
-        (("killed",), [(0,)], False),
-        (("n", "killed"), [(5, 1)], True),
-        (("killed",), [(1,), (0,)], None),  # two rows
-        (("killed",), [], None),  # no row
-        (("dead",), [(1,)], None),  # no killed column
-        (("killed",), [(2,)], None),  # not 0/1
-        (("killed",), [(None,)], None),
-        (("killed",), [("1",)], None),
-        (("killed",), [(1.0,)], None),
+        (KU, [(1, 50)], True, "KILLED_BY_KILL_QUERY"),
+        (KU, [(0, 50)], False, None),
+        (("n", "killed", "n_units"), [(5, 1, 60)], True, "KILLED_BY_KILL_QUERY"),
+        (KU, [(1, 50), (0, 50)], None, "KILL_QUERY_SHAPE"),  # two rows
+        (KU, [], None, "KILL_QUERY_SHAPE"),  # no row
+        (("dead", "n_units"), [(1, 50)], None, "KILL_QUERY_SHAPE"),  # no killed column
+        (KU, [(2, 50)], None, "KILL_QUERY_SHAPE"),  # not 0/1
+        (KU, [(None, 50)], None, "KILL_QUERY_SHAPE"),
+        (KU, [("1", 50)], None, "KILL_QUERY_SHAPE"),
+        (KU, [(1.0, 50)], None, "KILL_QUERY_SHAPE"),
     ],
 )
 def test_kill_decision_needs_one_row_with_an_integer_killed(
-    cols: tuple[str, ...], rows: list[tuple[Any, ...]], want: bool | None
+    cols: tuple[str, ...], rows: list[tuple[Any, ...]], want: bool | None, code: str | None
 ) -> None:
-    assert hc.kill_decision(cols, rows)[0] is want
+    got = hc.kill_decision(cols, rows)
+    assert (got.killed, got.code) == (want, code)
+
+
+@pytest.mark.parametrize(
+    ("cols", "rows", "code"),
+    [
+        (("killed",), [(0,)], "KILL_QUERY_NO_N_UNITS"),
+        (("killed",), [(1,)], "KILL_QUERY_NO_N_UNITS"),
+        (("killed", "n_unit"), [(0, 60)], "KILL_QUERY_NO_N_UNITS"),
+        (KU, [(0, None)], "KILL_QUERY_N_UNITS_NULL"),
+        (KU, [(0, "60")], "KILL_QUERY_N_UNITS_NOT_INT"),
+        (KU, [(0, 60.0)], "KILL_QUERY_N_UNITS_NOT_INT"),
+        (KU, [(0, b"60")], "KILL_QUERY_N_UNITS_NOT_INT"),
+        (KU, [(0, 49)], "KILL_QUERY_BELOW_CLUSTER_FLOOR"),
+        (KU, [(1, 49)], "KILL_QUERY_BELOW_CLUSTER_FLOOR"),  # an unpowered kill never buries
+        (KU, [(0, 0)], "KILL_QUERY_BELOW_CLUSTER_FLOOR"),
+        (KU, [(0, -1)], "KILL_QUERY_BELOW_CLUSTER_FLOOR"),
+    ],
+)
+def test_kill_decision_needs_an_integer_n_units_at_the_cluster_floor(
+    cols: tuple[str, ...], rows: list[tuple[Any, ...]], code: str
+) -> None:
+    got = hc.kill_decision(cols, rows)
+    assert (got.killed, got.code) == (None, code)
+    assert not hc.buries_fingerprint("kill_query", code)
+
+
+def test_kill_decision_floor_is_the_validators_cluster_floor_from_both_sides() -> None:
+    floor = hs.CLUSTER_FLOOR_N
+    assert floor == 50  # ADR-032 §6; the cycle reads hs.CLUSTER_FLOOR_N, never a literal
+    assert hc.kill_decision(KU, [(0, floor - 1)]).code == "KILL_QUERY_BELOW_CLUSTER_FLOOR"
+    assert hc.kill_decision(KU, [(0, floor)]) == (False, f"killed=0, n_units={floor}", None)
+    assert hc.kill_decision(KU, [(1, floor)]).code == "KILLED_BY_KILL_QUERY"
+
+
+# ── audit #10: a kill query over an empty population must not survive ───────
+
+#: The prompt's own template (generator.md) over a population that matches no TRAIN row:
+#: ``AVG`` is NULL, so ``CASE ... ELSE 0`` returns ``killed = 0``.
+KQ_EMPTY_TEMPLATE = (
+    "SELECT CASE WHEN avg(yes_ask) <= 0 THEN 1 ELSE 0 END AS killed FROM wx_quotes "
+    "WHERE quote_age_s > 100000"
+)
+#: The same query with the n_units column the contract now requires (it counts 0 units).
+KQ_EMPTY_WITH_UNITS = (
+    "SELECT CASE WHEN avg(yes_ask) <= 0 THEN 1 ELSE 0 END AS killed, "
+    "count(DISTINCT series || target_date) AS n_units FROM wx_quotes WHERE quote_age_s > 100000"
+)
+
+
+def test_kill_query_over_zero_rows_does_not_survive(tmp_path: Path) -> None:
+    # the real TRAIN sandbox file: both queries return killed = 0 over zero rows
+    empty = spec("wx-survivor", logic="empty, counted", kill_query=KQ_EMPTY_WITH_UNITS)
+    bare = spec("wx-confirmed", logic="empty, template", kill_query=KQ_EMPTY_TEMPLATE)
+    res, _llm, rt = run(tmp_path, gen=generator_text([empty, bare]))
+    assert res.summary["survivors"] == []
+    assert rt.calls == []  # nothing reaches the red team
+    gy = _graveyard_rows(res.run_dir)
+    assert set(gy) == {"wx-survivor", "wx-confirmed"}
+    assert {r["stage"] for r in gy.values()} == {"kill_query"}
+    assert (res.run_dir / "kill" / "G1.result.txt").read_text() == (
+        "killed | n_units\n0 | 0\n(1 rows)\n"
+    )
+    assert (res.run_dir / "kill" / "G2.result.txt").read_text() == "killed\n0\n(1 rows)\n"
+    assert gy["wx-survivor"]["reason_code"] == "KILL_QUERY_BELOW_CLUSTER_FLOOR"
+    assert gy["wx-confirmed"]["reason_code"] == "KILL_QUERY_NO_N_UNITS"
+    # neither stop says anything about the trade: no fingerprint is buried
+    assert {r["fingerprint"] for r in gy.values()} == {None}
+    assert res.summary["kill_query_reasons"] == {
+        "KILL_QUERY_BELOW_CLUSTER_FLOOR": 1, "KILL_QUERY_NO_N_UNITS": 1,
+    }  # fmt: skip
+    report = (res.run_dir / "report.md").read_text()
+    assert "Killed by their own kill query: 2 of 2" in report
+    assert "  - KILL_QUERY_BELOW_CLUSTER_FLOOR: 1 of 2" in report
+    assert "  - KILL_QUERY_NO_N_UNITS: 1 of 2" in report
+
+
+@pytest.mark.parametrize(
+    ("n_units", "killed", "survives", "code"),
+    [
+        (49, 0, False, "KILL_QUERY_BELOW_CLUSTER_FLOOR"),
+        (50, 0, True, None),
+        (50, 1, False, "KILLED_BY_KILL_QUERY"),
+        ("NULL", 0, False, "KILL_QUERY_N_UNITS_NULL"),
+        ("'fifty'", 0, False, "KILL_QUERY_N_UNITS_NOT_INT"),
+        ("50.0", 0, False, "KILL_QUERY_N_UNITS_NOT_INT"),
+    ],
+)
+def test_cycle_kill_query_n_units_boundary_through_the_sandbox(
+    tmp_path: Path, n_units: Any, killed: int, survives: bool, code: str | None
+) -> None:
+    kq = (
+        f"SELECT CASE WHEN count(*) > 0 THEN {killed} ELSE 1 END AS killed, "
+        f"{n_units} AS n_units FROM wx_quotes"
+    )
+    silent = hc.FakeRedTeam(lambda req: {k: _fence({"objections": []}) for k in hc.PANEL_LABELS})
+    one = [spec("wx-survivor", logic="b", kill_query=kq)]
+    res, _llm, _rt = run(tmp_path, gen=generator_text(one), redteam=silent)
+    decision = json.loads((res.run_dir / "kill" / "decisions.json").read_text())["G1"]
+    if survives:
+        assert (decision["stage"], decision["reason"]) == ("dry_survivor", None)
+        assert res.summary["kill_query_reasons"] == {}
+    else:
+        assert (decision["stage"], decision["reason"]) == ("kill_query", code)
+        row = _graveyard_rows(res.run_dir)["wx-survivor"]
+        assert (row["stage"], row["reason_code"]) == ("kill_query", code)
+        assert (row["fingerprint"] is not None) is (code == "KILLED_BY_KILL_QUERY")
+        assert res.summary["kill_query_reasons"] == {code: 1}
+
+
+def test_generator_prompt_states_the_n_units_contract_the_cycle_enforces() -> None:
+    addendum = hs.load_prompt("generator").split(hs.ADDENDUM_MARKER, 1)[1]
+    flat = " ".join(addendum.split())
+    assert f"`{hc.UNITS_COLUMN}`" in flat and "integer" in flat
+    assert f"or < {hs.CLUSTER_FLOOR_N} (the cluster floor)" in flat
+    assert f"only at `n_units` >= {hs.CLUSTER_FLOOR_N} does `killed` decide" in flat
+    assert "missing, NULL, not an integer" in flat
+    # the prompt's own example query emits both columns
+    assert (
+        "END AS killed, COUNT(DISTINCT ...) AS n_units, COUNT(*) AS n_rows FROM wx_quotes" in flat
+    )
 
 
 def test_parse_objections_takes_exactly_one_json_fence() -> None:
@@ -649,7 +833,7 @@ def test_cycle_end_to_end_stages_and_report(tmp_path: Path) -> None:
         assert r["mechanism"] == s["mechanism"] and r["domain"] == "weather"
     # the report: the survivor, every stage as X of N, the adjudication line
     assert "Adjudication: 2 confirmed, 1 refuted, 1 other of 4" in report
-    assert "Batch check (>= 1 REFUTED): PASS" in report
+    assert "Batch check (>= 1 REFUTED; informational, does not block): PASS" in report
     assert "Generated: 5 specs" in report
     assert "Refused at validation: 2 of 5" in report
     assert "Killed by their own kill query: 1 of 3" in report
@@ -825,6 +1009,11 @@ def test_cycle_requests_carry_the_committed_prompts_and_packets_only(tmp_path: P
     packet = tmp_path / "packets" / WEEK / "weather"
     for card in ("data_card.json", "terms_card.json", "anomalies.json"):
         assert (packet / card).read_text(encoding="utf-8").strip() in gen.prompt
+    # the decision-time block rendered from the harness ends the generator's user text (it
+    # overrides any other decision_time shape the generator may have seen, PLAN §20 #8)
+    block = hs.decision_time_block()
+    assert gen.prompt.endswith("\n\n" + block)
+    assert hs.DECISION_TIME_OVERRIDE.format(keys="anchor, offset_s, quote_max_age_s") in block
     # the graveyard the generator sees is the seed PLUS earlier runs' rows (pass bit only)
     digest = hp.graveyard_digest(
         GraveyardIndex.load(SEED_PATH, [tmp_path / "prior_graveyard.jsonl"]), "weather"
@@ -875,7 +1064,7 @@ def test_cycle_no_survivor_skips_the_panel(tmp_path: Path) -> None:
     res, llm, rt = run(tmp_path, gen=generator_text(only_bad))
     assert rt.calls == [] and [r.role for r in llm.calls] == ["generator"]
     report = (res.run_dir / "report.md").read_text()
-    assert "Red team: not called (0 specs survived the kill queries)" in report
+    assert "Red team: not called (0 specs survived the kill queries and the TRAIN check)" in report
 
 
 def test_cycle_kill_query_shape_and_sandbox_refusals_void_the_spec(tmp_path: Path) -> None:
@@ -1096,7 +1285,7 @@ def test_cycle_a_mechanism_warning_does_not_refuse_and_no_refuted_fails_the_batc
     report = (res.run_dir / "report.md").read_text()
     assert "Adjudication: not run (PANEL_QUORUM_FAILED: parseable legs 0 of 7)" in report
     assert "panel outage, not a verdict" in report
-    assert "Batch check (>= 1 REFUTED): FAIL" in report
+    assert "Batch check (>= 1 REFUTED; informational, does not block): FAIL" in report
     assert res.summary["batch_check_passed"] is False
 
 
@@ -1871,3 +2060,850 @@ def test_r1_a11_objections_and_queries_are_capped_and_the_overflow_recorded(
     ]  # fmt: skip
     assert len(queries) == 4
     assert all(o["query_id"] is None for o in out if o["status"].startswith("OVER_"))
+
+
+def test_adjudicator_prompt_calls_the_batch_check_informational() -> None:
+    """PLAN §20 #14: the batch check is reported, never a gate, and the prompt says so."""
+    text = (Path(hc.__file__).parent / "hunt_prompts" / "adjudicator.md").read_text()
+    assert "fails the batch check" not in text
+    flat = " ".join(text.split())
+    assert (
+        "The batch check (at least one REFUTED objection) is informational: it is reported and does not block."
+        in flat
+    )
+
+
+# ── the generator sees every sandbox column (cycle 1b attempt 2: `v.result`) ──────────
+
+
+def test_sandbox_schema_renders_every_column_in_packet_order() -> None:
+    packet = {
+        "sandbox": {
+            "tables": {
+                "wx_verdicts": {"columns": [["ticker", "TEXT"], ["venue_result", "TEXT"]]},
+                "wx_quotes": {"columns": [["yes_ask", "INTEGER"], ["ttc_h", "REAL"]]},
+            }
+        }
+    }
+    assert hc._sandbox_schema(json.dumps(packet)) == (
+        "- wx_verdicts(ticker TEXT, venue_result TEXT)\n- wx_quotes(yes_ask INTEGER, ttc_h REAL)"
+    )
+
+
+@pytest.mark.parametrize(
+    "packet",
+    [
+        "not json",
+        "[]",
+        json.dumps({}),
+        json.dumps({"sandbox": None}),
+        json.dumps({"sandbox": {"tables": {}}}),
+        json.dumps({"sandbox": {"tables": []}}),
+        json.dumps({"sandbox": {"tables": {"t": {}}}}),
+        json.dumps({"sandbox": {"tables": {"t": {"columns": []}}}}),
+        json.dumps({"sandbox": {"tables": {"t": {"columns": [["a"]]}}}}),
+        json.dumps({"sandbox": {"tables": {"t": {"columns": [["a", ""]]}}}}),
+        json.dumps({"sandbox": {"tables": {"t": {"columns": ["a TEXT"]}}}}),
+        json.dumps({"sandbox": {"tables": {"t": {"columns": [["a", 1]]}}}}),
+        json.dumps({"sandbox": {"tables": {"": {"columns": [["a", "TEXT"]]}}}}),
+    ],
+)
+def test_sandbox_schema_fails_closed_on_no_tables_or_a_malformed_shape(packet: str) -> None:
+    with pytest.raises(hc.CycleError) as exc:
+        hc._sandbox_schema(packet)
+    assert exc.value.code == "SANDBOX_SCHEMA"
+
+
+def test_cycle_generator_prompt_carries_the_fixture_packets_sandbox_columns(
+    tmp_path: Path,
+) -> None:
+    _, llm, _ = run(tmp_path)
+    gen = llm.calls[0]
+    for name, _type in QUOTE_COLUMNS:
+        assert re.search(rf"\b{name}\b", gen.prompt.split("DATA CARD", 1)[0]), name
+    assert f"- wx_verdicts({VCOLS})" in gen.prompt
+
+
+def test_cycle_red_team_context_carries_the_fixture_packets_sandbox_columns(
+    tmp_path: Path,
+) -> None:
+    _, _, rt = run(tmp_path)
+    (consult,) = rt.calls
+    ctx = json.loads(consult.context)
+    cols = ", ".join(f"{n} {t}" for n, t in QUOTE_COLUMNS)
+    assert ctx["sandbox_schema"] == [
+        f"- wx_quotes({cols})",
+        f"- wx_verdicts({VCOLS})",
+    ]
+    assert "sandbox_schema" in hs.load_prompt("redteam").split(hs.ADDENDUM_MARKER, 1)[1]
+
+
+# ── PLAN §20 #3 + tau's population gate: TRAIN check after the kill query ──────────
+#
+# The gate runs the spec's catalog rule once on TRAIN (the harness's own weather view) and
+# requires its fills to be EXACTLY the kill query's population: n_rows rows AND n_units
+# clusters. Only then is R_train computed. The W43 fixture (13 events, every row) is the
+# real view; the cluster floor is the kill query's business, so the gate is driven directly.
+
+W43_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "hunt_weather_w43"
+W43_SANDBOX = (
+    Path(__file__).resolve().parents[3].parent / "sibyl" / ".claude" / "handoff"
+    / "2026-10-22" / "pr3_cycle1b" / "packets_A" / "2026-W43" / "weather" / "train.sqlite"
+)  # fmt: skip
+W43_SHA256 = "b0f51acd8e70bfa8543f62942d61b5b952a25691f3d9b73118c3575e39600815"
+W43_DDL = (
+    "CREATE TABLE wx_quotes (prediction_id TEXT, ticker TEXT, event_ticker TEXT, series TEXT,"
+    " target_date TEXT, predicted_at TEXT, quote_observed_at TEXT, yes_bid INTEGER,"
+    " yes_ask INTEGER, quote_age_s INTEGER, ttc_h REAL) STRICT",
+    "CREATE TABLE wx_verdicts (ticker TEXT, event_ticker TEXT, series TEXT, target_date TEXT,"
+    " venue_result TEXT, venue_expiration_value TEXT, geometry TEXT) STRICT",
+)  # fmt: skip
+G1_WHERE = (
+    "yes_ask BETWEEN 41 AND 60 AND ttc_h >= 24 AND ttc_h < 48"
+    " AND yes_bid >= 1 AND yes_ask <= 99 AND yes_ask > yes_bid"
+)
+#: The generator's kill-query shape over the G1 band; ``{rows}`` / ``{units}`` let a test
+#: shift either count by one while the other stays exact.
+KQ_G1 = (
+    "SELECT 0 AS killed, count(DISTINCT event_ticker){units} AS n_units,"
+    " count(*){rows} AS n_rows FROM wx_quotes WHERE " + G1_WHERE
+)
+
+
+def _w43_db(tmp_path: Path, *, edit: str | None = None) -> Path:
+    import sqlite3
+
+    db = tmp_path / "w43.sqlite"
+    con = sqlite3.connect(db)
+    for ddl in W43_DDL:
+        con.execute(ddl)
+    for table in ("quotes", "verdicts"):
+        rows = json.loads((W43_FIXTURE / f"{table}.json").read_text())
+        cols = sorted(rows[0])
+        con.executemany(
+            f"INSERT INTO wx_{table} ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})",
+            [tuple(r[c] for c in cols) for r in rows],
+        )
+    if edit:
+        con.execute(edit)
+    con.commit()
+    con.close()
+    return db
+
+
+def _kill_row(db: Path, sql: str) -> tuple[list[str], tuple[Any, ...]]:
+    import sqlite3
+
+    con = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)
+    try:
+        cur = con.execute(sql)
+        cols = [d[0] for d in cur.description]
+        (row,) = cur.fetchall()
+    finally:
+        con.close()
+    return cols, row
+
+
+def _g1_spec(**params: Any) -> dict[str, Any]:
+    s = spec("wx-survivor", logic="G1")
+    s["signal"]["params"].update(params)
+    return s
+
+
+@pytest.fixture
+def no_estimate(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """hunt.train_estimate replaced by a tripwire: a call is recorded and fails the test."""
+    calls: list[Any] = []
+
+    def boom(*a: Any, **k: Any) -> float:
+        calls.append(a)
+        raise AssertionError("train_estimate called on an unmatched population")
+
+    monkeypatch.setattr(hunt, "train_estimate", boom)
+    return calls
+
+
+def test_train_check_matched_population_computes_r_train_and_the_cap(tmp_path: Path) -> None:
+    db = _w43_db(tmp_path)
+    s = _g1_spec()
+    check = hc.train_check("weather", s, db, *_kill_row(db, KQ_G1.format(rows="", units="")))
+    want = hunt_weather.r_train(s, hunt_rules.rule_for(s), db)
+    assert want is not None and want > 0
+    assert check.code is None
+    assert (check.rule_rows, check.rule_clusters) == (30, 11)
+    assert (check.kill_rows, check.kill_units) == (30, 11)
+    assert check.r_train == want
+    assert check.cap_c == min(hs.TARGET_CAP_C, 0.5 * want)
+
+
+@pytest.mark.parametrize("delta", ["+1", "-1"])
+def test_train_check_off_by_one_rows_refuses_without_r_train(
+    tmp_path: Path, delta: str, no_estimate: list[Any]
+) -> None:
+    db = _w43_db(tmp_path)
+    check = hc.train_check(
+        "weather", _g1_spec(), db, *_kill_row(db, KQ_G1.format(rows=f" {delta}", units=""))
+    )
+    assert check.code == hc.POP_MISMATCH
+    assert (check.rule_rows, check.rule_clusters) == (30, 11)
+    assert (check.kill_rows, check.kill_units) == (30 + int(delta), 11)
+    assert check.r_train is None and check.cap_c is None and no_estimate == []
+
+
+@pytest.mark.parametrize("delta", ["+1", "-1"])
+def test_train_check_off_by_one_clusters_with_equal_rows_refuses_without_r_train(
+    tmp_path: Path, delta: str, no_estimate: list[Any]
+) -> None:
+    db = _w43_db(tmp_path)
+    check = hc.train_check(
+        "weather", _g1_spec(), db, *_kill_row(db, KQ_G1.format(rows="", units=f" {delta}"))
+    )
+    assert check.code == hc.POP_MISMATCH
+    assert (check.kill_rows, check.kill_units) == (30, 11 + int(delta))
+    assert check.r_train is None and check.cap_c is None and no_estimate == []
+
+
+def test_train_check_a_different_two_sidedness_is_a_mismatch(
+    tmp_path: Path, no_estimate: list[Any]
+) -> None:
+    """The kill query requires a two-sided book; the rule does not (48 / 13 vs 30 / 11)."""
+    db = _w43_db(tmp_path)
+    check = hc.train_check(
+        "weather", _g1_spec(require_two_sided=False), db,
+        *_kill_row(db, KQ_G1.format(rows="", units="")),
+    )  # fmt: skip
+    assert check.code == hc.POP_MISMATCH
+    assert (check.rule_rows, check.rule_clusters, check.kill_rows) == (48, 13, 30)
+    assert no_estimate == []
+
+
+@pytest.mark.parametrize(
+    ("sql", "why"),
+    [
+        ("SELECT 0 AS killed, 11 AS n_units FROM wx_quotes LIMIT 1", "no 'n_rows' column"),
+        ("SELECT 0 AS killed, 11 AS n_units, NULL AS n_rows", "n_rows=None"),
+        ("SELECT 0 AS killed, 11 AS n_units, 30.0 AS n_rows", "n_rows=30.0"),
+        ("SELECT 0 AS killed, 30 AS n_rows", "no 'n_units' column"),
+    ],
+)
+def test_train_check_needs_integer_row_and_unit_counts(
+    tmp_path: Path, sql: str, why: str, no_estimate: list[Any]
+) -> None:
+    db = _w43_db(tmp_path)
+    check = hc.train_check("weather", _g1_spec(), db, *_kill_row(db, sql))
+    assert check.code == hc.POP_NO_COUNTS and why in check.detail
+    assert check.rule_rows is None and no_estimate == []
+
+
+def test_train_check_nfl_has_no_train_book_here_and_refuses(
+    tmp_path: Path, no_estimate: list[Any]
+) -> None:
+    db = _w43_db(tmp_path)
+    check = hc.train_check("nfl", _g1_spec(), db, *_kill_row(db, KQ_G1.format(rows="", units="")))
+    assert check.code == hc.POP_UNAVAILABLE and "nfl" in check.detail
+    assert check.r_train is None and no_estimate == []
+
+
+def test_train_check_a_rule_ref_refusal_is_recorded_not_raised(
+    tmp_path: Path, no_estimate: list[Any]
+) -> None:
+    db = _w43_db(tmp_path)
+    s = _g1_spec(ask_lo_c=70)  # an inverted band: rule_for refuses
+    check = hc.train_check("weather", s, db, *_kill_row(db, KQ_G1.format(rows="", units="")))
+    assert check.code == "RULE_REF" and "inverted" in check.detail
+    assert no_estimate == []
+
+
+def test_train_check_a_rule_bug_is_recorded_not_raised(
+    tmp_path: Path, no_estimate: list[Any]
+) -> None:
+    """A G1-band quote with no ttc_h: the rule refuses the run (no ttc_h, no close_ts)."""
+    db = _w43_db(
+        tmp_path,
+        edit="UPDATE wx_quotes SET ttc_h = NULL WHERE rowid = (SELECT min(rowid) FROM wx_quotes"
+        " WHERE yes_ask BETWEEN 41 AND 60)",
+    )
+    check = hc.train_check(
+        "weather", _g1_spec(), db, (["killed", "n_units", "n_rows"]), (0, 11, 30)
+    )
+    assert check.code == hc.RULE_RUN_REFUSED and "ttc_h" in check.detail
+    assert no_estimate == []
+
+
+@pytest.mark.parametrize(
+    ("edit", "code"),
+    [
+        ("DELETE FROM wx_verdicts", hc.R_TRAIN_NONE),
+        ("UPDATE wx_verdicts SET venue_result = 'no'", hc.R_TRAIN_NOT_POSITIVE),
+    ],
+)
+def test_train_check_r_train_none_or_not_positive_refuses_never_defaults(
+    tmp_path: Path, edit: str, code: str
+) -> None:
+    db = _w43_db(tmp_path, edit=edit)
+    check = hc.train_check(
+        "weather", _g1_spec(), db, *_kill_row(db, KQ_G1.format(rows="", units=""))
+    )
+    assert check.code == code
+    assert (check.rule_rows, check.rule_clusters) == (30, 11)  # the population matched
+    assert check.cap_c is None
+
+
+@pytest.mark.skipif(not W43_SANDBOX.exists(), reason="the W43 handoff sandbox is not here")
+@pytest.mark.parametrize(
+    ("two", "counts", "r_train"), [(False, (597, 178), 8.31), (True, (579, 176), 7.64)]
+)
+def test_train_check_on_the_full_w43_sandbox_reproduces_e2s_reference(
+    two: bool, counts: tuple[int, int], r_train: float
+) -> None:
+    """e2's #2662 reference on real W43 TRAIN (band_ttc_side, YES 41-60c, ttc [24, 48))."""
+    assert hashlib.sha256(W43_SANDBOX.read_bytes()).hexdigest() == W43_SHA256
+    where = "yes_ask BETWEEN 41 AND 60 AND ttc_h >= 24 AND ttc_h < 48"
+    if two:
+        where += " AND yes_bid >= 1 AND yes_ask <= 99 AND yes_ask > yes_bid"
+    sql = (
+        "SELECT 0 AS killed, count(DISTINCT event_ticker) AS n_units, count(*) AS n_rows"
+        f" FROM wx_quotes WHERE {where}"
+    )
+    check = hc.train_check(
+        "weather", _g1_spec(require_two_sided=two), W43_SANDBOX, *_kill_row(W43_SANDBOX, sql)
+    )
+    assert check.code is None
+    assert (check.rule_rows, check.rule_clusters) == counts
+    assert check.r_train is not None and round(check.r_train, 2) == r_train
+    assert check.cap_c == 0.5 * check.r_train  # below 5c: half the TRAIN edge binds
+
+
+def test_cycle_survivors_carry_r_train_and_the_cap_in_the_report(tmp_path: Path) -> None:
+    res, _llm, rt = run(tmp_path)
+    checks = json.loads((res.run_dir / "train" / "checks.json").read_text())
+    assert sorted(checks) == ["G1", "G2"]  # the two kill-query survivors
+    want = (40 * 47 - 20 * 53) / 60
+    for c in checks.values():
+        assert c["code"] is None
+        assert (c["rule_rows"], c["rule_clusters"]) == (N_BAND, N_BAND)
+        assert (c["kill_rows"], c["kill_units"]) == (N_BAND, N_BAND)
+        assert c["r_train"] == pytest.approx(want) and c["cap_c"] == 5.0
+    report = (res.run_dir / "report.md").read_text()
+    assert "## TRAIN check: population gate, R_train and the cap" in report
+    assert f"R_train={want:.4f}c; cap=5.0000c" in report
+    assert "rule fills rows=60, clusters=60; kill query n_rows=60, n_units=60" in report
+    assert "Stopped at the TRAIN check (population gate, R_train): 0 of 2" in report
+    assert len(rt.calls) == 1  # matched survivors still reach the red team
+
+
+def test_cycle_population_mismatch_stops_before_the_panel_and_never_estimates(
+    tmp_path: Path, no_estimate: list[Any]
+) -> None:
+    kq = KQ_SURVIVE.replace("count(*) AS n_rows", "count(*) + 1 AS n_rows")
+    one = [spec("wx-survivor", logic="off by one", kill_query=kq)]
+    res, llm, rt = run(tmp_path, gen=generator_text(one))
+    assert rt.calls == [] and [r.role for r in llm.calls] == ["generator"]
+    assert no_estimate == []
+    row = _graveyard_rows(res.run_dir)["wx-survivor"]
+    assert (row["stage"], row["reason_code"]) == (hc.TRAIN_STAGE, hc.POP_MISMATCH)
+    assert row["fingerprint"] is None  # the trade was not falsified: never buried
+    assert res.summary["train_check_reasons"] == {hc.POP_MISMATCH: 1}
+    assert res.summary["killed_by_query"] == 0
+    report = (res.run_dir / "report.md").read_text()
+    assert "rule fills rows=60, clusters=60; kill query n_rows=61, n_units=60" in report
+    assert "R_train=NA; cap=NA" in report
+    assert f"  - {hc.POP_MISMATCH}: 1 of 1" in report
+
+
+def test_cycle_refuses_an_out_of_catalog_rule_ref_at_v7_and_unbound_params_at_train(
+    tmp_path: Path,
+) -> None:
+    """The ref is hunt_spec V7's (spec_validate); the params bind in train_check. Each is
+    RULE_REF once, at one stage: never the same check twice under two codes."""
+    outside = spec("wx-survivor", logic="not in the catalog")
+    outside["signal"]["rule_ref"] = "sibyl.research.hunt_rules:no_such_rule"
+    unbound = spec("wx-confirmed", logic="missing a param")
+    del unbound["signal"]["params"]["require_two_sided"]
+    res, _llm, rt = run(tmp_path, gen=generator_text([outside, unbound]))
+    assert rt.calls == []
+    gy = _graveyard_rows(res.run_dir)
+    assert (gy["wx-survivor"]["stage"], gy["wx-survivor"]["reason_code"]) == (
+        "spec_validate", "RULE_REF"
+    )  # fmt: skip
+    assert (gy["wx-confirmed"]["stage"], gy["wx-confirmed"]["reason_code"]) == (
+        hc.TRAIN_STAGE, "RULE_REF"
+    )  # fmt: skip
+    assert gy["wx-confirmed"]["fingerprint"] is None  # never buried
+    validation = json.loads((res.run_dir / "generate" / "validation.json").read_text())
+    problems = {v["name"]: v["problems"] for v in validation["specs"]}
+    assert [p for p in problems["wx-survivor"] if p.startswith("RULE_REF:")] == [
+        p for p in problems["wx-survivor"] if "no_such_rule" in p and "catalog" in p
+    ]
+    assert len([p for p in problems["wx-survivor"] if p.startswith("RULE_REF:")]) == 1
+    assert problems["wx-confirmed"] == []  # V7 checks the name, not the params
+    checks = json.loads((res.run_dir / "train" / "checks.json").read_text())
+    assert list(checks) == ["G2"] and "require_two_sided" in checks["G2"]["detail"]
+
+
+# ── TARGET_ABOVE_CAP: a DRY survivor must be freeze-viable ─────────────────────
+
+
+def _cap_case(tmp_path: Path) -> tuple[Path, dict[str, Any], float, float]:
+    db = _w43_db(tmp_path)
+    s = _g1_spec()
+    want = hunt_weather.r_train(s, hunt_rules.rule_for(s), db)
+    assert want is not None and want > 0
+    return db, s, want, min(hs.TARGET_CAP_C, 0.5 * want)
+
+
+def _freeze_cap_problems(s: dict[str, Any], db: Path) -> list[str]:
+    """hunt.train_problems' own cap refusal for ``s`` (freeze's comparison)."""
+    book, outcomes = hunt_weather.train_book(s, db)
+    problems = hunt.train_problems(s, hunt_rules.rule_for(s), book, outcomes)
+    return [p for p in problems if "exceeds min(5, 0.5 x the" in p]
+
+
+def test_train_check_a_target_equal_to_the_cap_passes_as_freeze_passes_it(
+    tmp_path: Path,
+) -> None:
+    """hunt.train_problems refuses only ``target > cap`` (hunt.py, train_problems)."""
+    db, s, want, cap = _cap_case(tmp_path)
+    s["target_effect_c"] = cap
+    check = hc.train_check("weather", s, db, *_kill_row(db, KQ_G1.format(rows="", units="")))
+    assert check.code is None, check.detail
+    assert (check.r_train, check.cap_c) == (want, cap)
+    assert _freeze_cap_problems(s, db) == []
+
+
+def test_train_check_a_target_just_above_the_cap_is_refused_as_freeze_refuses_it(
+    tmp_path: Path,
+) -> None:
+    db, s, want, cap = _cap_case(tmp_path)
+    s["target_effect_c"] = math.nextafter(cap, math.inf)
+    check = hc.train_check("weather", s, db, *_kill_row(db, KQ_G1.format(rows="", units="")))
+    assert check.code == hc.TARGET_ABOVE_CAP
+    assert (check.r_train, check.cap_c) == (want, cap)  # the report needs both
+    assert repr(s["target_effect_c"]) in check.detail
+    assert len(_freeze_cap_problems(s, db)) == 1
+
+
+def test_cycle_a_target_above_the_cap_stops_before_the_panel_with_all_three_numbers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R_train 3.0c -> cap 1.5c < the spec's 2.0c target: refused, never buried."""
+    monkeypatch.setattr(hunt, "train_estimate", lambda *a, **k: 3.0)
+    one = [spec("wx-survivor", logic="target above the cap")]
+    res, llm, rt = run(tmp_path, gen=generator_text(one))
+    assert rt.calls == [] and [r.role for r in llm.calls] == ["generator"]
+    row = _graveyard_rows(res.run_dir)["wx-survivor"]
+    assert (row["stage"], row["reason_code"]) == (hc.TRAIN_STAGE, hc.TARGET_ABOVE_CAP)
+    assert row["fingerprint"] is None  # the trade was not falsified: never buried
+    assert res.summary["train_check_reasons"] == {hc.TARGET_ABOVE_CAP: 1}
+    checks = json.loads((res.run_dir / "train" / "checks.json").read_text())
+    c = checks["G1"]
+    assert (c["code"], c["r_train"], c["cap_c"], c["target_effect_c"]) == (
+        hc.TARGET_ABOVE_CAP, 3.0, 1.5, 2.0
+    )  # fmt: skip
+    report = (res.run_dir / "report.md").read_text()
+    assert "R_train=3.0000c; cap=1.5000c" in report
+    assert (
+        "target_effect_c=2.0 vs cap=1.5000c (R_train=3.0000c): REFUSED TARGET_ABOVE_CAP" in report
+    )
+    assert f"  - {hc.TARGET_ABOVE_CAP}: 1 of 1" in report
+
+
+def test_generator_prompt_renders_every_catalog_entry_from_code(tmp_path: Path) -> None:
+    _, llm, _ = run(tmp_path)
+    prompt = llm.calls[0].prompt
+    block = prompt.split("RULE CATALOG", 1)[1].split("DATA CARD", 1)[0]
+    for entry in hunt_rules.catalog():
+        assert f'- {entry["name"]}: rule_ref "{entry["rule_ref"]}"' in block
+        assert entry["doc"] in block
+        for name, schema in entry["params"].items():
+            assert f"    - {name} (" in block and schema["doc"] in block
+    flat = " ".join(block.split())
+    assert "(inclusive)" in flat and "100 - yes_bid" in flat  # the bought side's ask band
+    assert "(half-open)" in flat and "ttc_h" in flat
+    assert "require_two_sided (bool, required)" in flat
+    addendum = " ".join(hs.load_prompt("generator").split(hs.ADDENDUM_MARKER, 1)[1].split())
+    assert "RULE CATALOG" in addendum and "(RULE_REF)" in addendum
+    assert f"`{hc.ROWS_COLUMN}`" in addendum and "POPULATION_MISMATCH" in addendum
+
+
+# ── PLAN §20 #7: the red team sees only the cited card rows, plus the schema ─────────
+
+
+def _cards(facts: list[str], terms: list[str], anomalies: list[str]) -> dict[str, str]:
+    def rows(ids: list[str]) -> list[dict[str, Any]]:
+        return [{"id": i, "text": f"fact {i}"} for i in ids]
+
+    packet = {"sandbox": {"tables": {"wx_quotes": {"columns": [["ticker", "TEXT"]]}}}}
+    return {
+        "packet": json.dumps(packet),
+        "data_card": json.dumps({"holdout_rule": "secret", "notes": ["n"], "facts": rows(facts)}),
+        "terms_card": json.dumps({"terms": rows(terms)}),
+        "anomalies": json.dumps({"anomalies": rows(anomalies)}),
+    }
+
+
+def test_redteam_context_carries_only_the_cited_facts_and_the_schema() -> None:
+    s = spec("wx-survivor", logic="x")  # cites P001 (mechanism), P002 (falsifier), T001
+    s["kill_query"] = "SELECT 1 AS killed FROM wx_quotes WHERE ticker LIKE '%-T110'"
+    s["venue_series"] = ["P999"]
+    cards = _cards(["P001", "P002", "P003"], ["T001", "T002", "T110"], ["A001"])
+    ctx = json.loads(hc._redteam_context([{"label": "S1", "spec": s}], cards))
+    assert set(ctx) == {"specs", "sandbox_schema", "cited_facts"}
+    assert [f["id"] for f in ctx["cited_facts"]] == ["P001", "P002", "T001"]
+    assert ctx["sandbox_schema"] == ["- wx_quotes(ticker TEXT)"]
+    text = json.dumps({k: v for k, v in ctx.items() if k != "specs"})
+    for absent in ("P003", "T002", "T110", "A001", "secret", "holdout_rule"):
+        assert absent not in text
+
+
+def test_redteam_context_fails_closed_on_a_cited_id_missing_from_the_packet() -> None:
+    s = spec("wx-survivor", logic="x")
+    with pytest.raises(hc.CycleError) as exc:
+        hc._redteam_context([{"label": "S1", "spec": s}], _cards(["P001"], ["T001"], []))
+    assert exc.value.code == "REDTEAM_CITE_MISSING" and "P002" in exc.value.detail
+
+
+def test_cycle_red_team_context_drops_the_full_cards(tmp_path: Path) -> None:
+    _, _, rt = run(tmp_path)
+    (consult,) = rt.calls
+    ctx = json.loads(consult.context)
+    assert "data_card" not in ctx and "terms_card" not in ctx
+    assert [f["id"] for f in ctx["cited_facts"]] == ["P001", "P002", "T001"]
+    assert "holdout_rule" not in consult.context and "suppression" not in consult.context
+
+
+# ── N_FOR_TARGET_UNDERPOWERED: n_for_target at the row's own alpha ─────────────
+
+ALPHA_1 = 0.0303964  # the slot-1 level 0.05*6/(pi^2) the G1 spec declared
+
+
+def _floor_spec(*rows: dict[str, Any], target: float = 4.0) -> dict[str, Any]:
+    s = spec("wx-survivor", logic="floor")
+    s["target_effect_c"] = target
+    s["detectable_effect"] = [
+        {"n_clusters": 60, "sd_c": 44.7, "alpha": ALPHA_1, "date_reached": "2026-11-30",
+         "decidable": True, **r}
+        for r in rows
+    ]  # fmt: skip
+    return s
+
+
+def test_n_floor_is_922_at_alpha_1_and_563_only_at_alpha_point_one() -> None:
+    assert hc.n_floor(44.7, 4, ALPHA_1) == 922
+    assert hc.n_floor(44.7, 4, 0.1) == 563  # the defect: sized at 0.1, declared alpha_1
+    assert hc.FLOOR_POWER == 0.80
+
+
+def test_power_floor_922_passes_and_921_refuses() -> None:
+    assert hc.power_floor_check(_floor_spec({"n_for_target": 922})).code is None
+    check = hc.power_floor_check(_floor_spec({"n_for_target": 921}))
+    assert check.code == hc.N_FOR_TARGET_UNDERPOWERED
+    assert "n_for_target=921 < floor_n=922" in check.detail
+
+
+def test_power_floor_refuses_the_g1_shape() -> None:
+    """alpha_1 declared, n sized at alpha 0.1 (563), sd 44.7, target 4: refused."""
+    check = hc.power_floor_check(_floor_spec({"n_for_target": 563}))
+    assert check.code == hc.N_FOR_TARGET_UNDERPOWERED
+    assert "row 1: n_for_target=563 < floor_n=922" in check.detail
+    assert check.rows == [
+        {"row": 1, "alpha": ALPHA_1, "sd_c": 44.7, "n_for_target": 563, "floor_n": 922,
+         "refused": True}
+    ]  # fmt: skip
+
+
+def test_power_floor_checks_every_decidable_row_and_skips_undecidable_ones() -> None:
+    """Must-survive control: a comfortable decidable row passes, and an undecidable row
+    with a low n is never refused; a second decidable row below its floor refuses."""
+    ok = _floor_spec({"n_for_target": 2000}, {"n_for_target": 60, "decidable": False})
+    check = hc.power_floor_check(ok)
+    assert check.code is None, check.detail
+    assert [r["row"] for r in check.rows] == [1]
+    bad = _floor_spec({"n_for_target": 2000}, {"n_for_target": 900, "alpha": 0.007599})
+    check = hc.power_floor_check(bad)
+    assert check.code == hc.N_FOR_TARGET_UNDERPOWERED
+    assert check.detail.startswith("row 2: n_for_target=900 < floor_n=")
+
+
+def test_cycle_refuses_an_underpowered_spec_before_the_panel_unburied(tmp_path: Path) -> None:
+    one = [_floor_spec({"n_for_target": 563}, target=2.0)]
+    one[0]["detectable_effect"][0]["sd_c"] = 22.35  # floor 922 at target 2.0, as at 44.7 / 4
+    res, llm, rt = run(tmp_path, gen=generator_text(one))
+    assert rt.calls == [] and [r.role for r in llm.calls] == ["generator"]
+    row = _graveyard_rows(res.run_dir)["wx-survivor"]
+    assert (row["stage"], row["reason_code"]) == (hc.TRAIN_STAGE, hc.N_FOR_TARGET_UNDERPOWERED)
+    assert row["fingerprint"] is None  # the trade was not falsified: never buried
+    assert not hc.buries_fingerprint(hc.TRAIN_STAGE, hc.N_FOR_TARGET_UNDERPOWERED)
+    assert res.summary["train_check_reasons"] == {hc.N_FOR_TARGET_UNDERPOWERED: 1}
+    c = json.loads((res.run_dir / "train" / "checks.json").read_text())["G1"]
+    assert c["code"] is None  # the population gate passed; the floor alone refused
+    assert c["power_floor"]["code"] == hc.N_FOR_TARGET_UNDERPOWERED
+    assert c["power_floor"]["rows"][0]["floor_n"] == 922
+    report = (res.run_dir / "report.md").read_text()
+    assert f"REFUSED {hc.N_FOR_TARGET_UNDERPOWERED}: row 1: n_for_target=563 < floor_n=922" in (
+        report
+    )
+    assert f"  - {hc.N_FOR_TARGET_UNDERPOWERED}: 1 of 1" in report
+
+
+def test_cycle_power_floor_runs_without_a_matched_population(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """POPULATION_UNAVAILABLE (a non-weather domain's state) still meets the floor, and
+    the reach line says the rate is unavailable."""
+
+    def unavailable(domain: str, s: Any, path: Path, cols: Any, row: Any) -> hc.TrainCheck:
+        return hc.TrainCheck(hc.POP_UNAVAILABLE, "no TRAIN book", 60, 60)
+
+    monkeypatch.setattr(hc, "train_check", unavailable)
+    one = [_floor_spec({"n_for_target": 563})]
+    one[0]["target_effect_c"] = 2.0
+    one[0]["detectable_effect"][0]["sd_c"] = 22.35
+    res, _, rt = run(tmp_path, gen=generator_text(one))
+    assert rt.calls == []
+    row = _graveyard_rows(res.run_dir)["wx-survivor"]
+    assert row["reason_code"] == hc.N_FOR_TARGET_UNDERPOWERED
+    report = (res.run_dir / "report.md").read_text()
+    assert "floor_n=922; rate unavailable" in report
+
+
+# ── the report-only reach line (gates nothing) ───────────────────────────────
+
+
+def _floor_rows(*ns: int) -> list[dict[str, Any]]:
+    return [{"row": k, "n_for_target": n, "floor_n": 100} for k, n in enumerate(ns, start=1)]
+
+
+def test_reach_line_after_the_timebox_says_so_literally() -> None:
+    """60 clusters over 30 days = 2/day; n 150 -> +75 days from the RUN date."""
+    line = hc.reach_line(_floor_rows(90, 150), 60, 30, date(2026, 11, 1))
+    assert "row 2 declares the largest n_for_target=150 of 2 decidable rows" in line
+    assert "run_date=2026-11-01; n reached 2027-01-15 (run_date + 75 days)" in line
+    assert line.endswith("date > 2027-01-11")
+
+
+def test_reach_line_on_or_before_the_timebox_has_no_flag() -> None:
+    line = hc.reach_line(_floor_rows(150), 60, 30, date(2026, 10, 28))
+    assert "n reached 2027-01-11" in line  # equal to the decision date: not after it
+    assert "date > 2027-01-11" not in line
+
+
+def test_reach_line_ceils_n_over_rate_exactly() -> None:
+    line = hc.reach_line(_floor_rows(61), 60, 1, date(2026, 10, 1))
+    assert "(run_date + 2 days)" in line  # ceil(61 / 60) = 2, not round
+    assert "rate unavailable" in hc.reach_line(_floor_rows(61), None, None, date(2026, 10, 1))
+
+
+def test_decision_span_days_is_first_to_last_decision_day_inclusive() -> None:
+    def dec(i: str, day: int) -> hunt.Decision:
+        return hunt.Decision(i, datetime(2026, 9, day, 16, tzinfo=UTC), f"c{i}", ("T",))
+
+    book = hunt.Book([dec("a", 3), dec("b", 9), dec("x", 20)], {})
+    fills = [hunt.Fill(i, f"c{i}", "T", "YES", 1, 50, 2) for i in ("a", "b")]
+    assert hc._decision_span_days(book, fills) == 7  # 09-03..09-09; the unfilled 09-20 is out
+
+
+def _pin_clock(monkeypatch: pytest.MonkeyPatch, stamp: str) -> None:
+    monkeypatch.setattr(hc, "_utc_stamp", lambda: stamp)
+
+
+def test_cycle_reach_line_counts_from_the_run_date_not_train_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fixture's population is 60 clusters over 1 day, n 55 -> +1 day. From run.json's
+    manifested day 2027-01-11 that is 2027-01-12 (after the time box); from the packet's
+    train_end 2026-10-11 it would be 2026-10-12 (before it)."""
+    _pin_clock(monkeypatch, "2027-01-11T23:59:59Z")
+    res, _, _ = run(tmp_path)
+    report = (res.run_dir / "report.md").read_text()
+    assert "run_date=2027-01-11; n reached 2027-01-12 (run_date + 1 days); date > 2027-01-11" in (
+        report
+    )
+    assert TE not in [ln for ln in report.splitlines() if "reach" in ln][0]
+
+
+def test_cycle_reach_line_the_day_before_has_no_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _pin_clock(monkeypatch, "2027-01-10T00:00:00Z")
+    res, _, _ = run(tmp_path)
+    report = (res.run_dir / "report.md").read_text()
+    assert "run_date=2027-01-10; n reached 2027-01-11" in report
+    assert "date > 2027-01-11" not in report
+
+
+def test_cycle_resume_on_a_later_day_renders_the_same_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """run_date is read back from run.json's manifest row, never the resume's clock."""
+    _pin_clock(monkeypatch, "2026-10-22T10:00:00Z")
+    res, _, _ = run(tmp_path)
+    before = (res.run_dir / "report.md").read_bytes()
+    _pin_clock(monkeypatch, "2026-12-31T10:00:00Z")
+    res2, _, _ = run(tmp_path)  # resume: ensure() refuses a report that differs
+    assert (res2.run_dir / "report.md").read_bytes() == before
+    assert b"run_date=2026-10-22" in before
+
+
+# ── CALENDAR_INFEASIBLE: the smallest declared n must be reached by the time box ──
+
+
+def test_calendar_reached_exactly_on_the_timebox_passes_and_one_day_later_refuses() -> None:
+    """60 clusters / 30 days = 2/day from 2026-10-28: n 150 -> +75 days = 2027-01-11."""
+    on = hc.calendar_check(_floor_rows(150), 60, 30, date(2026, 10, 28))
+    assert (on.code, on.checked, on.reach, on.days) == (None, True, "2027-01-11", 75)
+    assert on.deadline == hc.TIMEBOX_DECISION_DATE.isoformat() == "2027-01-11"
+    late = hc.calendar_check(_floor_rows(150), 60, 30, date(2026, 10, 29))
+    assert (late.code, late.reach) == ("CALENDAR_INFEASIBLE", "2027-01-12")
+    assert late.code == hc.CALENDAR_INFEASIBLE
+    assert "n reached 2027-01-12 (run_date + 75 days); deadline 2027-01-11: after it" in (
+        late.detail
+    )
+    # the ceil is exact: n 151 at 2/day is 76 days, one day past from the passing run date
+    assert hc.calendar_check(_floor_rows(151), 60, 30, date(2026, 10, 28)).code == (
+        hc.CALENDAR_INFEASIBLE
+    )
+
+
+def test_calendar_rate_unavailable_is_unchecked_never_refused() -> None:
+    for clusters, days in ((None, None), (60, None), (None, 30), (0, 30)):
+        cal = hc.calendar_check(_floor_rows(10**9), clusters, days, date(2026, 12, 31))
+        assert (cal.code, cal.checked) == (None, False)
+        assert cal.detail == "calendar unchecked: rate unavailable (no matched TRAIN population)"
+    assert hc.calendar_check([], 60, 30, date(2026, 10, 1)).checked is False
+
+
+def test_calendar_uses_the_smallest_decidable_n_one_reachable_row_is_enough() -> None:
+    """Row 1 (n 150) lands 2027-01-11, row 2 (n 900) years later: passes on row 1, while
+    the report-only reach line still reports row 2, the largest."""
+    rows = _floor_rows(900, 150)
+    cal = hc.calendar_check(rows, 60, 30, date(2026, 10, 28))
+    assert (cal.code, cal.row, cal.n_for_target, cal.reach) == (None, 2, 150, "2027-01-11")
+    assert "row 2 declares the smallest n_for_target=150 of 2 decidable rows" in cal.detail
+    line = hc.reach_line(rows, 60, 30, date(2026, 10, 28))
+    assert "row 1 declares the largest n_for_target=900" in line
+    assert line.endswith("date > 2027-01-11")
+    # both rows unreachable: refused, on the smallest
+    both = hc.calendar_check(_floor_rows(900, 151), 60, 30, date(2026, 10, 28))
+    assert (both.code, both.n_for_target) == (hc.CALENDAR_INFEASIBLE, 151)
+
+
+def test_calendar_and_reach_line_share_one_date_helper() -> None:
+    assert hc.reach_date(150, 60, 30, date(2026, 10, 28)) == (75, date(2027, 1, 11))
+    assert hc.reach_date(61, 60, 1, date(2026, 10, 1)) == (2, date(2026, 10, 3))
+
+
+def _calendar_spec(n_for_target: int) -> dict[str, Any]:
+    s = spec("wx-survivor", logic="calendar")
+    s["detectable_effect"][0]["n_for_target"] = n_for_target
+    return s
+
+
+def _calendar_pair(n_for_target: int) -> list[dict[str, Any]]:
+    """G1 wx-survivor and G2 wx-confirmed (the fixture panel's legs name both), same n."""
+    two = [_calendar_spec(n_for_target), spec("wx-confirmed", logic="calendar pair")]
+    two[1]["detectable_effect"][0]["n_for_target"] = n_for_target
+    return two
+
+
+@pytest.mark.parametrize(("n", "refused"), [(4800, False), (4801, True)])
+def test_cycle_calendar_infeasible_stops_before_the_panel_unburied(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, n: int, refused: bool
+) -> None:
+    """The fixture's population is 60 clusters over 1 day. From run date 2026-10-23,
+    2027-01-11 is +80 days: n 4800 lands on it (passes, to the panel), 4801 a day later."""
+    _pin_clock(monkeypatch, "2026-10-23T12:00:00Z")
+    res, llm, rt = run(tmp_path, gen=generator_text(_calendar_pair(n)))
+    c = json.loads((res.run_dir / "train" / "checks.json").read_text())["G1"]
+    assert c["code"] is None and c["power_floor"]["code"] is None
+    cal = c["calendar"]
+    assert (cal["checked"], cal["n_for_target"], cal["clusters"], cal["train_days"]) == (
+        True, n, 60, 1,
+    )  # fmt: skip
+    report = (res.run_dir / "report.md").read_text()
+    if not refused:
+        assert cal["code"] is None and cal["reach"] == "2027-01-11"
+        assert len(rt.calls) == 1  # survived the TRAIN check: the panel is called
+        assert "calendar (gates CALENDAR_INFEASIBLE; the SMALLEST decidable" in report
+        assert ": PASS: row 1 declares the smallest n_for_target=4800" in report
+        return
+    assert cal["code"] == "CALENDAR_INFEASIBLE" and cal["reach"] == "2027-01-12"
+    assert rt.calls == [] and [r.role for r in llm.calls] == ["generator"]
+    row = _graveyard_rows(res.run_dir)["wx-survivor"]
+    assert (row["stage"], row["reason_code"]) == (hc.TRAIN_STAGE, "CALENDAR_INFEASIBLE")
+    assert row["fingerprint"] is None  # never buried
+    assert res.summary["train_check_reasons"] == {"CALENDAR_INFEASIBLE": 2}
+    assert "  - CALENDAR_INFEASIBLE: 2 of 2" in report
+    assert ": REFUSED CALENDAR_INFEASIBLE: row 1 declares the smallest n_for_target=4801" in (
+        report
+    )
+    assert "- G1 wx-survivor: train_check CALENDAR_INFEASIBLE" in report
+
+
+def test_cycle_calendar_is_the_last_stop_reason_and_every_code_is_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Underpowered AND unreachable: the floor is the stop reason; checks.json still
+    carries the calendar's refusal."""
+    _pin_clock(monkeypatch, "2026-10-23T12:00:00Z")
+    s = _calendar_spec(5000)
+    s["detectable_effect"][0]["sd_c"] = 500.0  # floor far above 5000
+    res, _, rt = run(tmp_path, gen=generator_text([s]))
+    c = json.loads((res.run_dir / "train" / "checks.json").read_text())["G1"]
+    assert c["power_floor"]["code"] == hc.N_FOR_TARGET_UNDERPOWERED
+    assert c["calendar"]["code"] == hc.CALENDAR_INFEASIBLE
+    assert rt.calls == []
+    row = _graveyard_rows(res.run_dir)["wx-survivor"]
+    assert row["reason_code"] == hc.N_FOR_TARGET_UNDERPOWERED
+
+
+def test_cycle_calendar_rate_unavailable_passes_with_the_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No matched population (POPULATION_UNAVAILABLE stops it on its own code): the
+    calendar is unchecked, never the refusal, and report.md says so."""
+
+    def unavailable(domain: str, s: Any, path: Path, cols: Any, row: Any) -> hc.TrainCheck:
+        return hc.TrainCheck(hc.POP_UNAVAILABLE, "no TRAIN book", 60, 60)
+
+    monkeypatch.setattr(hc, "train_check", unavailable)
+    res, _, _ = run(tmp_path, gen=generator_text([_calendar_spec(10**6)]))
+    c = json.loads((res.run_dir / "train" / "checks.json").read_text())["G1"]
+    assert (c["calendar"]["code"], c["calendar"]["checked"]) == (None, False)
+    row = _graveyard_rows(res.run_dir)["wx-survivor"]
+    assert row["reason_code"] == hc.POP_UNAVAILABLE
+    report = (res.run_dir / "report.md").read_text()
+    assert "  - calendar unchecked: rate unavailable (no matched TRAIN population); " in report
+
+
+def test_cycle_calendar_unchecked_alone_does_not_stop_a_spec(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A matched-shape check with no rate (train_days None) and no other code: the spec
+    goes to the panel; the calendar never refuses without a rate."""
+
+    def no_rate(domain: str, s: Any, path: Path, cols: Any, row: Any) -> hc.TrainCheck:
+        return hc.TrainCheck(None, "matched; no rate", 60, 60, 60, 60, 10.0, 5.0, None)
+
+    monkeypatch.setattr(hc, "train_check", no_rate)
+    res, _, rt = run(tmp_path, gen=generator_text(_calendar_pair(10**6)))
+    assert len(rt.calls) == 1
+    assert "calendar unchecked: rate unavailable" in (res.run_dir / "report.md").read_text()
+
+
+def test_generator_prompt_states_the_n_floor_formula_and_that_it_is_a_floor() -> None:
+    addendum = " ".join(hs.load_prompt("generator").split(hs.ADDENDUM_MARKER, 1)[1].split())
+    formula = "n_floor = ceil(((z(1 - alpha) + z(0.80)) * sd_c / target_effect_c) ** 2)"
+    assert formula in addendum
+    assert f"z({hc.FLOOR_POWER:.2f})" in formula  # the literal tracks the code's constant
+    for part in (
+        "one-sided", "z is the standard normal quantile", f"power {hc.FLOOR_POWER:.2f}",
+        "alpha = the row's slot alpha", "sd_c = the row's `sd_c`",
+        "target_effect_c = the spec's `target_effect_c`", "rounded up",
+        hc.N_FOR_TARGET_UNDERPOWERED, "This is a FLOOR",
+        "freeze's simulated power_check, which models `rho` and your rule's TRAIN cluster "
+        "sizes (not `trades_per_cluster`), is the binding test",
+        f"gives n_floor {hc.n_floor(44.7, 4, 0.0304)}",
+        f"would give {hc.n_floor(44.7, 4, 0.1)}",
+    ):  # fmt: skip
+        assert part in addendum, part
