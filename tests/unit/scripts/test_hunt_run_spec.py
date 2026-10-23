@@ -1046,3 +1046,49 @@ def test_the_readiness_census_counts_what_the_look_counts(calibrated, monkeypatc
     none = hunt.forward_readiness(_spec(), FWD_CARD, rule, r, book=both, settled=frozenset(),
                                   db=db)  # fmt: skip
     assert none["clusters_settled"] == 0 and none["ready"] is False
+
+
+def _census_setup(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any, Any, Any, frozenset[str]]:
+    from datetime import date
+
+    from unit.research.test_hunt import T0, _book, _freeze, _oracle
+
+    _set_clock(monkeypatch, T0 + _td(hours=60))  # 10-18 ET
+    db = _Db(window=None)
+    early, truth_e = _book(50, seed=3)
+    late, truth = _book(50, seed=4, start_h=100)
+    rule = _oracle({**truth_e, **truth})
+    r = _freeze(db, kind="forward", rule=rule, today=date(2026, 10, 18))
+    both = hunt.Book.build(early.decisions + late.decisions,
+                           [s for b in (early, late) for v in b.snapshots.values() for s in v])  # fmt: skip
+    return db, r, rule, both, frozenset(truth)
+
+
+def _set_n(db: Any, n: int) -> None:
+    (charge,) = [r for r in db.rows if r["stage"] == hunt.STAGE_FWD_CHARGE]
+    detail = json.loads(charge["reason_detail"])
+    charge["reason_detail"] = json.dumps({**detail, "n": n})
+
+
+def test_the_census_is_ready_at_exactly_n_settled_clusters(calibrated, monkeypatch) -> None:
+    db, r, rule, both, settled = _census_setup(monkeypatch)
+    k = hunt.forward_readiness(_spec(), FWD_CARD, rule, r, book=both, settled=settled,
+                               db=db)["clusters_settled"]  # fmt: skip
+    assert k > 0
+    for n, ready in ((k, True), (k + 1, False), (k - 1, True)):
+        _set_n(db, n)
+        got = hunt.forward_readiness(_spec(), FWD_CARD, rule, r, book=both, settled=settled, db=db)
+        assert (got["n"], got["ready"]) == (n, ready)
+
+
+def test_the_census_refuses_a_changed_spec_and_a_spent_look(calibrated, monkeypatch) -> None:
+    from unit.research.test_hunt import _tr
+
+    db, r, rule, both, settled = _census_setup(monkeypatch)
+    with pytest.raises(hunt.SpecRefused, match="changed since freeze"):
+        hunt.forward_readiness(_spec(trade_rule=_tr(variant=9)), FWD_CARD, rule, r, book=both,
+                               settled=settled, db=db)  # fmt: skip
+    db.add(stage=hunt.STAGE_FORWARD, outcome="FAIL", reason_code="HUNT_NON_PASS",
+           subject_fingerprint=r.fingerprint, idempotency_key="look")  # fmt: skip
+    with pytest.raises(hunt.SpecRefused, match="one look"):
+        hunt.forward_readiness(_spec(), FWD_CARD, rule, r, book=both, settled=settled, db=db)

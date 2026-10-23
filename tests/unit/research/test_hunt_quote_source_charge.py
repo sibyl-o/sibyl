@@ -103,7 +103,10 @@ def test_a_v4_packet_records_its_build_parameters(calibrated, kind: str) -> None
         ({**V4, "cadence_s": "3600"}, V4_VERDICTS, "cadence_s"),
         ({**V4, "cadence_s": 0}, V4_VERDICTS, "cadence_s"),
         ({**V4, "cadence_s": True}, V4_VERDICTS, "cadence_s"),
+        ({**V4, "cadence_s": 90}, V4_VERDICTS, "cadence_s"),  # not whole minutes
         ({**V4, "max_ttc_h": None}, V4_VERDICTS, "max_ttc_h"),
+        ({**V4, "max_ttc_h": 0}, V4_VERDICTS, "max_ttc_h"),
+        ({**V4, "max_ttc_h": "48"}, V4_VERDICTS, "max_ttc_h"),
         ({**V4, "extract_sha256": "a" * 63}, V4_VERDICTS, "extract_sha256"),
         ({**V4, "clock_source_sha256": "G" * 64}, V4_VERDICTS, "clock_source_sha256"),
         ({**V4, "extract_file": ""}, V4_VERDICTS, "extract_file"),

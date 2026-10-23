@@ -329,3 +329,15 @@ def test_the_look_instant_must_follow_registration(extract: Path) -> None:
     _refused("LOOK_BEFORE_REGISTRATION", lr.read_look_rows, FP, "forward", runner=runner,
              now=lambda: datetime.fromisoformat(REG), wx_quotes_v4=extract)  # fmt: skip
     assert LOOK_AT > datetime.fromisoformat(REG)
+
+
+@pytest.mark.parametrize(
+    ("qo", "kept"),
+    [("2026-11-02T04:59:59Z", False), ("2026-11-02T05:00:00Z", True)],  # 11-01 / 11-02 ET
+)
+def test_in_look_bounds_the_observed_day_with_no_registration(qo: str, kept: bool) -> None:
+    """A validate window has no registration instant: only the observed-day bound holds."""
+    b = lr.look_bounds([_validate_charge()], FP, "validate")
+    assert b.after is None
+    row = {"target_date": LO, "quote_observed_at": qo, "predicted_at": "2026-11-02T16:00:00Z"}
+    assert lr.in_look(row, b) is kept
