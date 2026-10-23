@@ -96,6 +96,7 @@ from typing import Any, Protocol, TypeGuard, runtime_checkable
 
 from sibyl.civil import Basis, civil_day
 from sibyl.learning.alpha_event_ledger import kalshi_fee_cents
+from sibyl.research.hunt import decision_time_problems
 from sibyl.research.verdicts import HUNT_SUBJECT_KIND, subject_fingerprint
 
 # ── constants shared with the PR1 harness (pinned equal by test) ──────────────
@@ -594,6 +595,7 @@ def _identity_problems(spec: Mapping[str, Any], domain: str, packets: PacketInde
         problems.append(f"DOMAIN:{spec.get('domain')!r} is not in the closed domain set")
     if not isinstance(spec.get("signal"), Mapping):
         problems.append(f"SIGNAL_NOT_MAPPING:signal {spec.get('signal')!r} is not a mapping")
+    problems += [f"DECISION_TIME:{p}" for p in decision_time_problems(spec)]
     problems += _bar_problems(spec)
     checked = spec.get("venue_terms_checked")
     cites_ok = (

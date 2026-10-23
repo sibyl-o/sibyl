@@ -146,9 +146,15 @@ def spec(name: str, *, logic: str, kill_query: str = KQ_SURVIVE) -> dict[str, An
         "venue_series": ["KXHIGHCHI"],
         "venue_terms_checked": ["T001"],
         "population": {"view": "wx_quotes", "filter": "age_s <= 120"},
-        "decision_time": {"anchor": "metar_report_ts", "quote_max_age_s": 120},
+        # weather's canonical decision_time and fill (PLAN §20; hunt.decision_time_problems)
+        "decision_time": {"anchor": "quote_observed_at", "offset_s": 0, "quote_max_age_s": 120},
         "signal": {"kind": "rule_ref", "rule_ref": "m:f", "logic": logic},
-        "trade_rule": {"size": 1, "fee": "kalshi_fee_cents(ask,size)", "slippage_c": 1},
+        "trade_rule": {
+            "size": 1,
+            "fee": "kalshi_fee_cents(ask,size)",
+            "slippage_c": 1,
+            "fill_mode": "size_unverified",
+        },
         "unit": {"stat": "ratio_per_contract", "cluster": "series×target_date"},
         "bar": {"name": "venue-net-v1", "test": "bootstrap_t", "lb_gt_c": 0.0},
         "target_effect_c": 2.0,

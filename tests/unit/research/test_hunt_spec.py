@@ -99,9 +99,15 @@ def _spec(**over: Any) -> dict[str, Any]:
         "venue_series": ["KXHIGHCHI"],
         "venue_terms_checked": ["T001"],
         "population": {"view": "wx_train", "filter": "quote_age_s <= 120"},
-        "decision_time": {"anchor": "metar_report_ts", "quote_max_age_s": 120},
+        # weather's canonical decision_time and fill (PLAN §20; hunt.decision_time_problems)
+        "decision_time": {"anchor": "quote_observed_at", "offset_s": 0, "quote_max_age_s": 120},
         "signal": {"kind": "rule_ref", "rule_ref": "m:f", "logic": "running max >= floor + 2"},
-        "trade_rule": {"size": 1, "fee": "kalshi_fee_cents(ask,size)", "slippage_c": 1},
+        "trade_rule": {
+            "size": 1,
+            "fee": "kalshi_fee_cents(ask,size)",
+            "slippage_c": 1,
+            "fill_mode": "size_unverified",
+        },
         "unit": {"stat": "ratio_per_contract", "cluster": "series×target_date"},
         "bar": {"name": "venue-net-v1", "test": "bootstrap_t", "lb_gt_c": 0.0},
         "target_effect_c": 2.0,
@@ -138,6 +144,26 @@ def _codes(problems: list[str]) -> set[str]:
 
 def _problems(spec: Mapping[str, Any], packets: Any = PK, graveyard: Any = GY) -> list[str]:
     return hs.spec_problems(spec, packets, graveyard)
+
+
+#: Weather's declared fill (PLAN §20): a weather trade_rule override carries it.
+WX_TR = {"fill_mode": "size_unverified"}
+#: NFL's canonical decision_time (PLAN §20): sized, next-snapshot, no fill_mode. The V5/e2
+#: checks at a size other than 1 run on NFL, since weather is size 1 only.
+NFL_DT = {"anchor": "kickoff", "offset_s": -7200, "quote_max_age_s": 120}
+NFL_PK = _Packets(facts={"P001": "nfl", "P002": "nfl", "T001": "nfl"},
+                  terms_unverified={"nfl": False})  # fmt: skip
+
+
+def _nfl_spec(**over: Any) -> dict[str, Any]:
+    """The baseline in NFL's canonical shape (its trade_rule without a fill_mode)."""
+    return _spec(**{"domain": "nfl", "decision_time": dict(NFL_DT),
+                    "trade_rule": {"size": 1, "fee": "kalshi_fee_cents(ask,size)",
+                                   "slippage_c": 1}, **over})  # fmt: skip
+
+
+def _nfl_problems(spec: Mapping[str, Any]) -> list[str]:
+    return _problems(spec, packets=NFL_PK)
 
 
 def test_baseline_spec_has_no_problems() -> None:
@@ -310,7 +336,7 @@ def test_v1_numbers_absent_is_accepted() -> None:
 def test_v1_structured_numbers_are_exempt() -> None:
     # trade_rule.size, target_effect_c, dates, quote_max_age_s and signal.logic are not
     # scanned: they are structured fields (or in the fingerprint), never prose claims.
-    assert _problems(_spec(target_effect_c=4.0, trade_rule={"size": 3})) == []
+    assert _nfl_problems(_nfl_spec(target_effect_c=4.0, trade_rule={"size": 3})) == []
 
 
 # ── V2: graveyard fingerprint refuses; a mechanism match only warns ──────────
@@ -500,7 +526,12 @@ def test_v5_missing_target_is_refused() -> None:
 def _band(hi: int, lo: int = 40, size: int = 1) -> dict[str, Any]:
     return {
         "calibration": {"price_band": [lo, hi], "rho": 0.0, "trades_per_cluster": 1},
-        "trade_rule": {"size": size, "fee": "kalshi_fee_cents(ask,size)", "slippage_c": 1},
+        "trade_rule": {
+            "size": size,
+            "fee": "kalshi_fee_cents(ask,size)",
+            "slippage_c": 1,
+            **(WX_TR if size == 1 else {}),
+        },
     }
 
 
@@ -520,9 +551,9 @@ def test_v5_feasibility_fee_is_per_contract_at_the_declared_size() -> None:
     # hi=50, size 1: fee = ceil(7*50*50/10000) = ceil(1.75) = 2 -> cap 47.
     # hi=96, size 10: fee = ceil(7*10*96*4/10000) = ceil(2.688) = 3 -> 0.3/contract,
     # cap = 100 - 96 - 0.3 - 1 = 2.7; at size 1 the fee is 1 and cap is 2.
-    assert _problems(_spec(target_effect_c=2.7, **_band(96, size=10))) == []
+    assert _nfl_problems(_nfl_spec(target_effect_c=2.7, **_band(96, size=10))) == []
     assert "TARGET_INFEASIBLE" in _codes(
-        _problems(_spec(target_effect_c=2.71, **_band(96, size=10)))
+        _nfl_problems(_nfl_spec(target_effect_c=2.71, **_band(96, size=10)))
     )
     assert _problems(_spec(target_effect_c=2.0, **_band(96, size=1))) == []
     assert "TARGET_INFEASIBLE" in _codes(
@@ -661,7 +692,12 @@ def test_v7_every_closed_domain_is_known(domain: str) -> None:
         facts={"P001": domain, "P002": domain, "T001": domain},
         terms_unverified={domain: False},
     )
-    assert _problems(_spec(domain=domain), packets=packets) == []
+    if domain == "weather":
+        assert _problems(_spec(), packets=packets) == []
+    elif domain == "nfl":
+        assert _problems(_nfl_spec(), packets=packets) == []
+    else:  # a closed-set domain with no canonical decision_time shape (PLAN §20)
+        assert _codes(_problems(_spec(domain=domain), packets=packets)) == {"DECISION_TIME"}
 
 
 @pytest.mark.parametrize("domain", ["nfl_props", "meta", "", None, "Weather"])
@@ -749,7 +785,7 @@ def test_v7_nfl_terms_unverified_refuses_an_nfl_spec() -> None:
     packets = _Packets(
         facts={"P001": "nfl", "P002": "nfl", "T001": "nfl"}, terms_unverified={"nfl": True}
     )
-    problems = _problems(_spec(domain="nfl"), packets=packets)
+    problems = _problems(_nfl_spec(), packets=packets)
     assert _codes(problems) == {"VENUE_TERMS_UNVERIFIED"}
 
 
@@ -999,6 +1035,10 @@ HARNESS_TO_CODE = [
     ("inspired_by_data_seen entry", "SEEN_NOT_A_RANGE"),
     ("bar.lb_gt_c", "BAR_LB"),
     ("calibration.price_band", "CALIBRATION"),
+    # hunt.decision_time_problems, which spec_validate's V7 calls (PLAN §20): its key set,
+    # anchor, offset, freshness cap, domain shape, fill_mode and weather's size 1
+    ("decision_time", "DECISION_TIME"),
+    ("fill_mode", "DECISION_TIME"),
 ]
 #: Harness problems that need the rule function itself (its digest, or the --rule the CLI
 #: loaded); the generator stage has no rule, so the pin skips exactly these two.
@@ -1154,6 +1194,24 @@ def _corpus() -> list[dict[str, Any]]:
         _spec(detectable_effect=[_row(n_clusters=49)]),
         # size is refused with NO price band too (the harness checks it unconditionally).
         _spec(trade_rule={"size": 0, "slippage_c": 1}, calibration={"rho": 0.0}),
+        # PLAN §20: every non-canonical decision_time / fill shape must map to DECISION_TIME
+        _spec(decision_time={"anchor": "metar_report_ts", "quote_max_age_s": 120}),
+        _spec(
+            decision_time={"anchor": "quote_observed_at", "offset_s": 0, "quote_max_age_s": 121}
+        ),  # fmt: skip
+        _spec(
+            decision_time={
+                "anchor": "quote_observed_at",
+                "offset_s": 1,
+                "quote_max_age_s": 120,
+                "fill_at": "ask",
+            }
+        ),  # fmt: skip
+        _spec(trade_rule={**WX_TR, "size": 2, "slippage_c": 1}),
+        _spec(trade_rule={"size": 1, "slippage_c": 1}),
+        _nfl_spec(decision_time={**NFL_DT, "offset_s": -7199}),
+        _nfl_spec(trade_rule={**WX_TR, "size": 1, "slippage_c": 1}),
+        _spec(domain="crypto"),
     ]
     return [copy.deepcopy(c) for c in corpus]
 
@@ -1198,6 +1256,27 @@ def test_e2_pin_harness_problems_are_a_subset_of_ours() -> None:
             assert set(codes) & ours, (message, sorted(ours), spec)
 
 
+@pytest.mark.parametrize(
+    "spec",
+    [
+        _spec(decision_time={"anchor": "metar_report_ts", "quote_max_age_s": 120}),
+        _spec(decision_time={"anchor": "quote_observed_at", "offset_s": 0,
+                             "quote_max_age_s": 121}),
+        _spec(trade_rule={**WX_TR, "size": 2, "slippage_c": 1}),
+        _spec(trade_rule={"size": 1, "slippage_c": 1}),
+        _nfl_spec(decision_time={**NFL_DT, "offset_s": -7199}),
+        _spec(domain="crypto"),
+    ],
+    ids=["metar-anchor", "age-121", "wx-size-2", "wx-no-fill-mode", "nfl-offset", "crypto"],
+)  # fmt: skip
+def test_e2_pin_a_bad_decision_time_is_refused_by_both_under_decision_time(spec) -> None:
+    hunt = _harness()
+    harness = hunt.decision_time_problems(spec)
+    assert harness, spec
+    ours = [p for p in _problems(spec) if p.startswith("DECISION_TIME:")]
+    assert ours == [f"DECISION_TIME:{p}" for p in harness]
+
+
 def test_e2_pin_corpus_mapping_covers_our_fixture() -> None:
     # Runs without PR1: every corpus spec except the baseline is refused by us.
     corpus = _corpus()
@@ -1236,9 +1315,9 @@ def test_v5_fractional_band_is_refused() -> None:  # V5-09
 def test_v5_absent_size_defaults_to_one() -> None:  # V5-16
     # hi=96: size 1 -> fee 1 -> cap 2; size 2 would give fee 1/2 -> cap 2.5.
     cal = {"price_band": [40, 96]}
-    problems = _problems(_spec(target_effect_c=2.4, calibration=cal, trade_rule={}))
+    problems = _nfl_problems(_nfl_spec(target_effect_c=2.4, calibration=cal, trade_rule={}))
     assert "TARGET_INFEASIBLE" in _codes(problems)
-    assert _problems(_spec(target_effect_c=2.0, calibration=cal, trade_rule={})) == []
+    assert _nfl_problems(_nfl_spec(target_effect_c=2.0, calibration=cal, trade_rule={})) == []
 
 
 @pytest.mark.parametrize("over", [{"n_clusters": 60.0}, {"alpha": "0.03"}])
@@ -1352,9 +1431,8 @@ def test_v1_structured_expression_keys_and_numeric_leaves_are_exempt() -> None:
         signal={"kind": "rule_ref", "rule_ref": "m:f2", "logic": "max >= floor + 2",
                 "min_edge_c": 3},
         population={"view": "wx_train", "filter": "quote_age_s <= 120"},
-        decision_time={"anchor": "metar_report_ts", "offset": "+0s", "fill_at": "ask",
-                       "quote_max_age_s": 120},
-        trade_rule={"size": 1, "slippage_c": 1, "fee": "kalshi_fee_cents(ask,size)",
+        decision_time={"anchor": "quote_observed_at", "offset_s": 0, "quote_max_age_s": 120},
+        trade_rule={**WX_TR, "size": 1, "slippage_c": 1, "fee": "kalshi_fee_cents(ask,size)",
                     "legs": [{"side": "YES", "price": "ask"}], "exit": "settlement",
                     "min_net_margin_c": 2},
         provenance={"generator": "synthesis 2026-10-19", "parents": ["A:H3"],
@@ -1658,21 +1736,26 @@ def test_different_non_mapping_signals_do_not_collide() -> None:
 
 @pytest.mark.parametrize("slip", [0, -1, 1.5, "1", True, None])
 def test_e2_slippage_must_be_an_int_of_at_least_one(slip: Any) -> None:
-    problems = _problems(_spec(trade_rule={"size": 1, "slippage_c": slip}))
+    problems = _problems(_spec(trade_rule={**WX_TR, "size": 1, "slippage_c": slip}))
     assert "TRADE_RULE" in _codes(problems)
 
 
 @pytest.mark.parametrize("slip", [1, 2, 7])
 def test_e2_slippage_int_at_least_one_is_accepted(slip: int) -> None:
-    assert _problems(_spec(trade_rule={"size": 1, "slippage_c": slip})) == []
+    assert _problems(_spec(trade_rule={**WX_TR, "size": 1, "slippage_c": slip})) == []
 
 
 def test_e2_absent_slippage_defaults_to_the_one_cent_buffer() -> None:
-    assert _problems(_spec(trade_rule={"size": 1})) == []
+    assert _problems(_spec(trade_rule={**WX_TR, "size": 1})) == []
     # hi=94 size 1: fee 1; default buffer 1 -> cap 4.
     cal = {"price_band": [40, 94]}
-    assert _problems(_spec(target_effect_c=4.0, calibration=cal, trade_rule={"size": 1})) == []
-    problems = _problems(_spec(target_effect_c=4.01, calibration=cal, trade_rule={"size": 1}))
+    assert (
+        _problems(_spec(target_effect_c=4.0, calibration=cal, trade_rule={**WX_TR, "size": 1}))
+        == []
+    )
+    problems = _problems(
+        _spec(target_effect_c=4.01, calibration=cal, trade_rule={**WX_TR, "size": 1})
+    )
     assert "TARGET_INFEASIBLE" in _codes(problems)
 
 
@@ -1688,7 +1771,7 @@ def test_e2_feasibility_buffer_is_the_declared_slippage() -> None:
     def s(target: float, slip: int) -> dict[str, Any]:
         b = _band(94)
         return _spec(target_effect_c=target, calibration=b["calibration"],
-                     trade_rule={"size": 1, "slippage_c": slip})  # fmt: skip
+                     trade_rule={**WX_TR, "size": 1, "slippage_c": slip})  # fmt: skip
 
     assert _problems(s(3.0, 2)) == []
     assert "TARGET_INFEASIBLE" in _codes(_problems(s(3.01, 2)))
@@ -1702,10 +1785,11 @@ def test_e2_non_mapping_trade_rule_is_refused(rule: Any) -> None:
 
 
 def test_e2_absent_trade_rule_takes_the_harness_defaults() -> None:
-    # The harness reads trade_rule or {}: size 1, slippage 1.
-    spec = _spec()
+    # The harness reads trade_rule or {}: size 1, slippage 1 (NFL: weather must declare its
+    # fill_mode, PLAN §20).
+    spec = _nfl_spec()
     del spec["trade_rule"]
-    assert _problems(spec) == []
+    assert _nfl_problems(spec) == []
 
 
 # 5. batch duplicates
@@ -1720,7 +1804,7 @@ def test_batch_duplicate_fingerprint_refuses_the_second() -> None:
 
 
 def test_batch_distinct_specs_are_not_duplicates_and_keep_their_own_problems() -> None:
-    a, b = _spec(), _spec(target_effect_c=9.0, trade_rule={"size": 2, "slippage_c": 1})
+    a, b = _spec(), _spec(target_effect_c=9.0, trade_rule={**WX_TR, "size": 1, "slippage_c": 2})
     out = hs.batch_spec_problems([a, b, _spec()], PK, GY)
     assert out[0] == []
     assert _codes(out[1]) == {"TARGET_CAP"}
