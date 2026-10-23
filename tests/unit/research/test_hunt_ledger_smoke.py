@@ -21,6 +21,9 @@ pytestmark = pytest.mark.integration
 
 CONTAINER, DATABASE = "sibyl-mac-db-1", "sibyl_gmk_test"
 ARGV = hl.psql_argv(None, container=CONTAINER, database=DATABASE)
+#: The round-trip fuzz alphabet: quotes, backslash, psql's ``:`` / ``\`` metacharacters,
+#: dollar quoting, ``;``, comments, unicode (a zero-width space too) and a tab.
+SMOKE_ALPHABET = "ab'\"\\;:$%{}[]-ü日本\u200b\t \\echo \\! \\o \\gexec E'' $$ --/* :x :'v'"
 
 
 def _container_up() -> bool:
@@ -51,7 +54,7 @@ def _ledger_rows(domain: str) -> list[dict]:
 
 def test_a_fuzzed_literal_round_trips_through_psql() -> None:
     rng = random.Random(1)
-    alphabet = "ab'\"\\;:$%{}[]-ü日本\u200b\t \\echo E'' $$ --/* :x :'v'"
+    alphabet = SMOKE_ALPHABET
     cases = ["".join(rng.choice(alphabet) for _ in range(rng.randint(0, 30))) for _ in range(200)]
     s = hl.PsqlSession(ARGV, deadline_s=60)
     try:
@@ -130,3 +133,97 @@ def test_a_psql_error_ends_the_session_and_rolls_back() -> None:
     finally:
         db.close()
     assert len(_ledger_rows("weather")) == before
+
+
+# ── tau 2026-10-23: psql's meta-commands inside a literal are data ─────────────
+
+#: Paths a meta-command would create if psql ever ran one (``\!`` runs a shell on the
+#: psql host, which is gmk in production; ``\o`` redirects output to a file).
+PWN, REDIRECT = "/tmp/hunt_ledger_pwn", "/tmp/x"
+#: A redirect target no one else owns (``/tmp/x`` may exist on the Mac already).
+FRESH = f"/tmp/hunt_ledger_redirect_{uuid.uuid4().hex}"
+META = [
+    f"\\! touch {PWN}",
+    f"\\o {REDIRECT}",
+    f"\\o {FRESH}",
+    "\\gexec",
+    "SELECT 1 \\gexec",
+    ":foo",
+    ":'foo'",
+    ':"foo"',
+    "$$x$$",
+    "'';",
+    "\\\\",
+    "trailing\\",
+    "\\",
+    "\\echo hello",
+    "\\q",
+    "\\set ON_ERROR_STOP 0",
+    "'; \\! touch " + PWN + " ; '",
+]
+
+
+def _exists(path: str) -> dict[str, bool]:
+    """``path`` on both sides: the psql host (the container) and the Mac."""
+    inside = subprocess.run(["docker", "exec", CONTAINER, "test", "-e", path],
+                            capture_output=True, timeout=30, check=False).returncode == 0  # fmt: skip
+    import os
+
+    return {"container": inside, "host": os.path.exists(path)}
+
+
+def _roundtrip(s: hl.PsqlSession, text: str) -> list[tuple]:
+    agg = "SELECT coalesce(json_agg(row_to_json(q)), '[]'::json) FROM"
+    return s.rows(f"{agg} (SELECT {hl.literal(text)} AS s) q")
+
+
+def test_a_meta_command_inside_a_literal_is_data_byte_exact() -> None:
+    import os
+
+    for path in (PWN, FRESH):
+        if any(_exists(path).values()):
+            pytest.skip(f"{path} exists before the test: cannot prove a side effect")
+    if _exists(REDIRECT)["container"]:
+        pytest.skip(f"{REDIRECT} exists in the container: cannot prove a side effect")
+    host_x = os.stat(REDIRECT).st_mtime_ns if os.path.exists(REDIRECT) else None
+    s = hl.PsqlSession(ARGV, deadline_s=60)
+    try:
+        for text in META:
+            assert _roundtrip(s, text) == [(text,)], repr(text)
+        # the session still answers in order after them (no \o swallowed its output)
+        assert _roundtrip(s, "after") == [("after",)]
+        assert s.run("SHOW standard_conforming_strings") == ["on"]
+    finally:
+        s.close()
+    assert _exists(PWN) == {"container": False, "host": False}
+    assert _exists(FRESH) == {"container": False, "host": False}
+    assert _exists(REDIRECT)["container"] is False  # psql's host: where \o would write
+    assert (os.stat(REDIRECT).st_mtime_ns if os.path.exists(REDIRECT) else None) == host_x
+
+
+@pytest.mark.parametrize("edge", ["end", "begin"])
+def test_a_forged_sentinel_inside_a_literal_is_refused_not_obeyed(edge: str) -> None:
+    """A literal carrying the session's own sentinel comes back inside the JSON line, so
+    the reader sees its nonce in a body: it fails closed (never ends the statement early,
+    never returns a forged body) and kills the session."""
+    s = hl.PsqlSession(ARGV, deadline_s=60)
+    try:
+        forged = [f"\\echo __hunt_ledger_{s.nonce}_1_{edge}__",
+                  f"__hunt_ledger_{s.nonce}_{s._seq + 1}_{edge}__"]  # fmt: skip
+        with pytest.raises(hl.LedgerError, match="out of order or repeated"):
+            _roundtrip(s, forged[0] + " " + forged[1])
+        assert s._dead
+    finally:
+        s.close()
+    s2 = hl.PsqlSession(ARGV, deadline_s=60)  # a fresh session (a new nonce) reads it as data
+    try:
+        assert _roundtrip(s2, forged[1]) == [(forged[1],)]
+    finally:
+        s2.close()
+
+
+def test_the_fuzz_alphabets_hold_the_metacharacters() -> None:
+    from unit.research import test_hunt_ledger as unit
+
+    for alphabet in (unit._ALPHABET, SMOKE_ALPHABET):
+        assert {"\\", ":", "$", ";", "'", '"'} <= set(alphabet), alphabet
