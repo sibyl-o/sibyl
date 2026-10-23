@@ -105,6 +105,7 @@ import numpy as np
 
 from sibyl.civil import Basis, civil_day
 from sibyl.learning.alpha_event_ledger import kalshi_fee_cents
+from sibyl.research import hunt_clusters
 from sibyl.research import hunt_nfl_props as _nfl_props
 from sibyl.research import weather_paired_gate as _wpg
 from sibyl.research.verdicts import HUNT_SUBJECT_KIND, insert_verdict_on, subject_fingerprint
@@ -1109,6 +1110,21 @@ def _unverified_detail(spec: Mapping[str, Any]) -> dict[str, Any]:
     """What a charge or verdict row adds for the mode: ``{"size_unverified": True}``, or
     nothing (a sized spec's rows are byte-for-byte what they were)."""
     return {"size_unverified": True} if size_unverified(spec) else {}
+
+
+def _cluster_detail(card: Mapping[str, Any]) -> dict[str, Any]:
+    """What a charge row adds for the card's cluster partition (the packet data card's
+    ``cluster_partition`` block): ``{"cluster_partition": {name, file, sha256}}``, re-read
+    from the committed map (a map changed since the packet refuses), or nothing when the
+    card names none. Never a default: a weather look refuses a charge without one."""
+    block = card.get("cluster_partition")
+    if block is None:
+        return {}
+    try:
+        partition = hunt_clusters.from_record(block)
+    except (hunt_clusters.ClusterKeyError, OSError, ValueError) as exc:
+        raise SpecRefused(f"the card's cluster_partition: {exc}") from None
+    return {"cluster_partition": hunt_clusters.record(partition)}
 
 
 def spec_buffer(spec: Mapping[str, Any]) -> int:
@@ -3029,6 +3045,7 @@ def freeze(
     season = str(card.get("season_id") or "")
     if not season:
         raise SpecRefused("the card names no season_id (an operator-recorded season)")
+    clusters = _cluster_detail(card)  # before the ledger read: a changed map charges nothing
     with db.transaction() as conn, conn.cursor() as cur:
         recorded = _read_ledger(cur, domain)
     if kind == "validate":
@@ -3115,6 +3132,7 @@ def freeze(
             raise SpecRefused(why)
         admitted = [c.__dict__ for c in checks]  # the pre-read simulation facts (A7)
         extra = {**_unverified_detail(spec), **_sizes_detail(sizes)}  # and the design (#2670)
+        extra.update(clusters)  # and the partition the look stamps cluster_key under
         if guard is not None:  # and the sd ratio it was admitted on
             extra["sd_ratio"] = guard.detail()
         try:

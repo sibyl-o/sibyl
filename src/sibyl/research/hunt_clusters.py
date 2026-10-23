@@ -14,7 +14,9 @@ Three partitions, one stamp:
 
 The map's sha256 goes on the data card, so a packet names the exact partition it was cut
 with. A series the map does not name, or a row without a ``target_date``, refuses: a
-missing group is never its own cluster.
+missing group is never its own cluster. A weather charge records that partition
+(:func:`record`), and a look re-reads it with :func:`from_record`, which refuses unless the
+committed map is still the recorded file with the recorded sha256.
 """
 
 from __future__ import annotations
@@ -40,6 +42,10 @@ EVENT_RULE = "cluster_key = event_ticker: one cluster per series per climate dat
 
 class ClusterKeyError(ValueError):
     """A row cannot be given a cluster key honestly (unknown series, no date or event)."""
+
+
+class ClusterMapChanged(ClusterKeyError):
+    """The committed map is not the file / sha256 a charge or card recorded."""
 
 
 @dataclass(frozen=True)
@@ -106,3 +112,23 @@ def load(name: str, map_dir: Path = MAP_DIR) -> Partition:
 def stamp(rows: Iterable[Mapping[str, Any]], partition: Partition) -> list[dict[str, Any]]:
     """Copies of ``rows``, each with its :data:`COLUMN` under ``partition``."""
     return [{**r, COLUMN: partition.key(r)} for r in rows]
+
+
+def record(partition: Partition) -> dict[str, Any]:
+    """What a charge row records: the partition's name, map file and map sha256."""
+    return {"name": partition.name, "file": partition.file, "sha256": partition.sha256}
+
+
+def from_record(rec: Any, map_dir: Path = MAP_DIR) -> Partition:
+    """The partition ``rec`` names (a :func:`record`, or a data card's ``cluster_partition``
+    block), loaded from the committed map: :class:`ClusterMapChanged` unless that map is
+    the recorded file with the recorded sha256 (``event``: no file, no sha)."""
+    if not isinstance(rec, Mapping) or not isinstance(rec.get("name"), str):
+        raise ClusterKeyError(f"not a recorded partition: {rec!r}")
+    partition = load(rec["name"], map_dir)
+    got, want = (partition.file, partition.sha256), (rec.get("file"), rec.get("sha256"))
+    if got != want:
+        raise ClusterMapChanged(
+            f"{rec['name']}: the committed map is {got}, the record names {want}"
+        )
+    return partition
