@@ -31,11 +31,16 @@ second.
 - `venue_terms_checked`: list of the T### ids you checked (each must exist in THIS domain's
   terms card; a domain whose terms card is [UNVERIFIED] cannot be specced)
 - `population`: {"view", "filter"}
-- `decision_time`: {"anchor", "offset", "fill_at", "quote_max_age_s"}
+- `decision_time`: {"anchor", "offset_s", "quote_max_age_s"}, the exact per-domain values in
+  the DECISION TIME AND FILL block of the user message (rendered from the harness). That
+  block's shapes REPLACE every other decision_time shape, including any PLAN §3 text or
+  older example with `offset` or `fill_at`: no other keys are allowed.
 - `signal`: an object {"kind": "rule_ref", "rule_ref", "logic"} (never a bare string)
-- `trade_rule`: an object {"legs", "size" (integer >= 1), "fee":
-  "kalshi_fee_cents(ask,size)", "slippage_c" (integer cents >= 1, default 1), "exit",
-  "min_net_margin_c"}
+- `trade_rule`: an object {"legs": [{"side": "rule", "price": "ask"}], "size" (integer >= 1),
+  "fee": "kalshi_fee_cents(ask,size)", "slippage_c" (integer cents >= 1, default 1), "exit":
+  "settlement"}, plus the domain's "fill_mode" when the DECISION TIME AND FILL block
+  requires one; legs and exit are required, legs, exit and fee take exactly these values,
+  and there is no "min_net_margin_c" (the harness never applies it)
 - `unit`: {"stat": "ratio_per_contract", "cluster" (the cluster key, non-empty),
   "zero_trade_cluster": "excluded_and_counted"}
 - `bar`: {"name", "test": exactly ONE of "bootstrap_t" or "exact_binomial_failure_bound",
@@ -88,7 +93,7 @@ second.
   `inspired_by_data_seen` "what") and to every KEY of a structured object. A JSON number
   value (not a string) inside a structured object is exempt: write parameters as numbers.
   Exempt string values, by key: inside `population`, `decision_time`, `signal`,
-  `trade_rule`, `unit` and `bar`: view, filter, anchor, offset, fill_at, kind, rule_ref,
+  `trade_rule`, `unit` and `bar`: view, filter, anchor, kind, rule_ref,
   rule_digest, logic, fee, side, price, exit, stat, cluster, zero_trade_cluster, name, test,
   start, end, date_reached, generator, parents; inside `detectable_effect`: date_reached;
   inside `provenance`: generator, parents, start, end; nothing inside `calibration` or

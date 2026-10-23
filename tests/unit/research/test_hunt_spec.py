@@ -25,6 +25,7 @@ from typing import Any
 
 import pytest
 
+from sibyl.research import hunt
 from sibyl.research import hunt_spec as hs
 
 REPO = Path(__file__).resolve().parents[3]
@@ -111,6 +112,8 @@ def _spec(**over: Any) -> dict[str, Any]:
             "fee": "kalshi_fee_cents(ask,size)",
             "slippage_c": 1,
             "fill_mode": "size_unverified",
+            "legs": [{"side": "rule", "price": "ask"}],
+            "exit": "settlement",
         },
         "unit": {"stat": "ratio_per_contract", "cluster": "series×target_date"},
         "bar": {"name": "venue-net-v1", "test": "bootstrap_t", "lb_gt_c": 0.0},
@@ -150,8 +153,11 @@ def _problems(spec: Mapping[str, Any], packets: Any = PK, graveyard: Any = GY) -
     return hs.spec_problems(spec, packets, graveyard)
 
 
-#: Weather's declared fill (PLAN §20): a weather trade_rule override carries it.
-WX_TR = {"fill_mode": "size_unverified"}
+#: The trade terms V7 requires in every domain (PLAN §20 #8): an override carries them.
+TERMS = {"legs": [{"side": "rule", "price": "ask"}], "exit": "settlement"}
+#: Weather's declared fill (PLAN §20) and the trade terms: a weather trade_rule override
+#: carries them.
+WX_TR = {"fill_mode": "size_unverified", **TERMS}
 #: NFL's canonical decision_time (PLAN §20): sized, next-snapshot, no fill_mode. The V5/e2
 #: checks at a size other than 1 run on NFL, since weather is size 1 only.
 NFL_DT = {"anchor": "kickoff", "offset_s": -7200, "quote_max_age_s": 120}
@@ -163,7 +169,7 @@ def _nfl_spec(**over: Any) -> dict[str, Any]:
     """The baseline in NFL's canonical shape (its trade_rule without a fill_mode)."""
     return _spec(**{"domain": "nfl", "decision_time": dict(NFL_DT),
                     "trade_rule": {"size": 1, "fee": "kalshi_fee_cents(ask,size)",
-                                   "slippage_c": 1}, **over})  # fmt: skip
+                                   "slippage_c": 1, **TERMS}, **over})  # fmt: skip
 
 
 def _nfl_problems(spec: Mapping[str, Any]) -> list[str]:
@@ -340,7 +346,7 @@ def test_v1_numbers_absent_is_accepted() -> None:
 def test_v1_structured_numbers_are_exempt() -> None:
     # trade_rule.size, target_effect_c, dates, quote_max_age_s and signal.logic are not
     # scanned: they are structured fields (or in the fingerprint), never prose claims.
-    assert _nfl_problems(_nfl_spec(target_effect_c=4.0, trade_rule={"size": 3})) == []
+    assert _nfl_problems(_nfl_spec(target_effect_c=4.0, trade_rule={"size": 3, **TERMS})) == []
 
 
 # ── V2: graveyard fingerprint refuses; a mechanism match only warns ──────────
@@ -534,7 +540,7 @@ def _band(hi: int, lo: int = 40, size: int = 1) -> dict[str, Any]:
             "size": size,
             "fee": "kalshi_fee_cents(ask,size)",
             "slippage_c": 1,
-            **(WX_TR if size == 1 else {}),
+            **(WX_TR if size == 1 else TERMS),
         },
     }
 
@@ -682,7 +688,10 @@ def test_v6_bad_column_types_are_refused(over: dict[str, Any]) -> None:
     assert "DETECTABLE_EFFECT" in _codes(_problems(_spec(detectable_effect=[_row(**over)])))
 
 
-@pytest.mark.parametrize("over", [{"sd_c": 1e-9}, {"alpha": 0.999}, {"alpha": 1e-6}, {"sd_c": 3}])
+@pytest.mark.parametrize(
+    "over",
+    [{"sd_c": 1e-9}, {"alpha": hunt.alpha_i(1)}, {"alpha": hs.SLOT_ALPHAS[-1]}, {"sd_c": 3}],
+)
 def test_v6_column_values_inside_bounds_are_accepted(over: dict[str, Any]) -> None:
     assert _problems(_spec(detectable_effect=[_row(**over)])) == []
 
@@ -1303,7 +1312,7 @@ _FLOAT_MARGIN = {
     "domain": "nfl",
     "decision_time": dict(NFL_DT),
     "calibration": {"price_band": [40, 94]},
-    "trade_rule": {"size": 3, "slippage_c": 2},
+    "trade_rule": {"size": 3, "slippage_c": 2, **TERMS},
     "target_effect_c": 3.3333333333333335,
 }
 #: (label, spec override, the hunt_spec code that must refuse it). Each is refused by the
@@ -1512,9 +1521,10 @@ def test_v5_fractional_band_is_refused() -> None:  # V5-09
 def test_v5_absent_size_defaults_to_one() -> None:  # V5-16
     # hi=96: size 1 -> fee 1 -> cap 2; size 2 would give fee 1/2 -> cap 2.5.
     cal = {"price_band": [40, 96]}
-    problems = _nfl_problems(_nfl_spec(target_effect_c=2.4, calibration=cal, trade_rule={}))
+    rule = dict(TERMS)  # no size: the default 1
+    problems = _nfl_problems(_nfl_spec(target_effect_c=2.4, calibration=cal, trade_rule=rule))
     assert "TARGET_INFEASIBLE" in _codes(problems)
-    assert _nfl_problems(_nfl_spec(target_effect_c=2.0, calibration=cal, trade_rule={})) == []
+    assert _nfl_problems(_nfl_spec(target_effect_c=2.0, calibration=cal, trade_rule=rule)) == []
 
 
 @pytest.mark.parametrize("over", [{"n_clusters": 60.0}, {"alpha": "0.03"}])
@@ -1630,8 +1640,7 @@ def test_v1_structured_expression_keys_and_numeric_leaves_are_exempt() -> None:
         population={"view": "wx_train", "filter": "quote_age_s <= 120"},
         decision_time={"anchor": "quote_observed_at", "offset_s": 0, "quote_max_age_s": 120},
         trade_rule={**WX_TR, "size": 1, "slippage_c": 1, "fee": "kalshi_fee_cents(ask,size)",
-                    "legs": [{"side": "YES", "price": "ask"}], "exit": "settlement",
-                    "min_net_margin_c": 2},
+                    "legs": [{"side": "rule", "price": "ask"}], "exit": "settlement"},
         provenance={"generator": "synthesis 2026-10-19", "parents": ["A:H3"],
                     "inspired_by_data_seen": [{"start": "2026-09-01", "end": "2026-09-30"}]},
     )  # fmt: skip
@@ -1641,7 +1650,7 @@ def test_v1_structured_expression_keys_and_numeric_leaves_are_exempt() -> None:
 def test_v1_structured_exempt_keys_are_pinned_by_value() -> None:
     assert hs.STRUCTURED_EXEMPT_KEYS == frozenset(
         {
-            "view", "filter", "anchor", "offset", "fill_at", "kind", "rule_ref",
+            "view", "filter", "anchor", "kind", "rule_ref",
             "rule_digest", "logic", "fee", "side", "price", "exit", "stat", "cluster",
             "zero_trade_cluster", "name", "test", "start", "end", "date_reached",
             "generator", "parents",
@@ -1982,11 +1991,13 @@ def test_e2_non_mapping_trade_rule_is_refused(rule: Any) -> None:
 
 
 def test_e2_absent_trade_rule_takes_the_harness_defaults() -> None:
-    # The harness reads trade_rule or {}: size 1, slippage 1 (NFL: weather must declare its
-    # fill_mode, PLAN §20).
+    # The harness reads trade_rule or {}: size 1, slippage 1, its own fee (NFL: weather must
+    # declare its fill_mode, PLAN §20). legs and exit have no harness default to fall back
+    # on (the harness reads neither), so V7 requires them: only they are refused.
     spec = _nfl_spec()
     del spec["trade_rule"]
-    assert _nfl_problems(spec) == []
+    assert _codes(_nfl_problems(spec)) == {"TRADE_LEGS", "TRADE_EXIT"}
+    assert _nfl_problems(_nfl_spec(trade_rule=dict(TERMS))) == []
 
 
 # 5. batch duplicates
@@ -2526,14 +2537,198 @@ def test_generator_prompt_states_the_freeze_rules_with_the_harness_values() -> N
     assert "alpha_i = 0.05·6/(π²·i²)" in text
     assert "must be one of these slot levels (within 0.1% relative)" in text
     assert f"min({hunt.TARGET_CAP_C:g}, 0.5 × R_train)" in text
-    # the fill model is per domain, prose only (the exact field contract is the
-    # validator PR's): weather fills at the triggering quote's ask, nfl at the next
-    # snapshot after kickoff -2h, both held to settlement
+    # the fill model is per domain in prose (the exact decision_time / trade_rule shapes
+    # are the DECISION TIME AND FILL block's, pinned by the v7harness tests): weather fills
+    # at the triggering quote's ask, nfl at the next snapshot after kickoff -2h, both held
+    # to settlement
     assert "weather: the decision is made on one quote and fills at THAT quote's ask" in text
     assert "displayed size is not verified for weather" in text
     assert nfl.ANCHOR_HOURS == 2.0
     assert "nfl: the decision is at kickoff −2h" in text
     assert "the ask of the next snapshot at or after it" in text
     assert "Both: positions are held to settlement" in text
-    for exact in ("next_book_snapshot_ask", "offset_s", '"exit": "settlement"'):
-        assert exact not in text, exact
+    assert "next_book_snapshot_ask" not in text
+
+
+# ── v7harness (PLAN §20 #8, #13): trade terms, slot alphas, the decision-time block ────
+
+
+@pytest.mark.parametrize("make", [_spec, _nfl_spec])
+@pytest.mark.parametrize(
+    ("over", "code"),
+    [
+        ({"legs": [{"side": "YES", "price": "ask"}]}, "TRADE_LEGS"),
+        ({"legs": [{"side": "rule", "price": "bid"}]}, "TRADE_LEGS"),
+        ({"legs": [{"side": "rule", "price": "ask"}] * 2}, "TRADE_LEGS"),
+        ({"legs": []}, "TRADE_LEGS"),
+        ({"legs": {"side": "rule", "price": "ask"}}, "TRADE_LEGS"),
+        ({"legs": None}, "TRADE_LEGS"),
+        ({"exit": "expiry"}, "TRADE_EXIT"),
+        ({"exit": "Settlement"}, "TRADE_EXIT"),
+        ({"exit": None}, "TRADE_EXIT"),
+        ({"fee": "kalshi_fee_cents(price,size)"}, "TRADE_FEE"),
+        ({"fee": "0"}, "TRADE_FEE"),
+        ({"fee": 0}, "TRADE_FEE"),
+        ({"fee": "kalshi_fee_cents(ask,size)*2"}, "TRADE_FEE"),
+        ({"min_net_margin_c": 2}, "TRADE_MIN_NET_MARGIN"),
+        ({"min_net_margin_c": 0}, "TRADE_MIN_NET_MARGIN"),
+    ],
+)  # fmt: skip
+def test_v7_trade_terms_other_than_the_harness_are_refused(
+    make: Any, over: dict[str, Any], code: str
+) -> None:
+    base = make()
+    packets = NFL_PK if base["domain"] == "nfl" else PK
+    assert _problems(base, packets=packets) == []
+    rule = {**base["trade_rule"], **over}
+    rule = {k: v for k, v in rule.items() if v is not None}  # None: the key is absent
+    problems = _problems(make(trade_rule=rule), packets=packets)
+    assert _codes(problems) == {code}, problems
+
+
+def test_v7_trade_terms_accept_exactly_the_harness_values() -> None:
+    # fee: absent is the harness's own model; whitespace is the fingerprint's canonical form
+    rule = {k: v for k, v in _spec()["trade_rule"].items() if k != "fee"}
+    assert _problems(_spec(trade_rule=rule)) == []
+    assert _problems(_spec(trade_rule={**rule, "fee": " kalshi_fee_cents( ask, size ) "})) == []
+    assert hs.TRADE_FEE == "kalshi_fee_cents(ask,size)"
+    assert hs.TRADE_LEGS == ({"side": "rule", "price": "ask"},) and hs.TRADE_EXIT == "settlement"
+    # the fee model V7 names is the one the harness builds every Fill with
+    assert hunt.kalshi_fee_cents is hs.kalshi_fee_cents
+    # hunt exports no legs/exit/fee constant (else hunt_spec must import it, not declare it)
+    assert not {"TRADE_LEGS", "TRADE_EXIT", "TRADE_FEE"} & set(vars(hunt))
+    # and what hunt does export is imported, never re-declared
+    for name in ("DECISION_TIME_KEYS", "DECISION_TIME_SHAPES", "TRIGGER_MAX_AGE_S",
+                 "MAX_VALIDATES_PER_WINDOW", "MAX_FORWARD_PER_SEASON", "alpha_i",
+                 "decision_time_problems"):  # fmt: skip
+        assert getattr(hs, name) is getattr(hunt, name), name
+
+
+def test_v7_absent_legs_or_exit_are_refused_both_domains() -> None:
+    for make, packets in ((_spec, PK), (_nfl_spec, NFL_PK)):
+        for key, code in (("legs", "TRADE_LEGS"), ("exit", "TRADE_EXIT")):
+            rule = {k: v for k, v in make()["trade_rule"].items() if k != key}
+            assert _codes(_problems(make(trade_rule=rule), packets=packets)) == {code}
+
+
+def test_v6_slot_alphas_are_the_harness_schedule() -> None:
+    top = max(hunt.MAX_VALIDATES_PER_WINDOW, hunt.MAX_FORWARD_PER_SEASON)
+    assert hs.SLOT_ALPHAS == tuple(hunt.alpha_i(i) for i in range(1, top + 1))
+    assert hs.ALPHA_REL_TOL == 1e-3
+
+
+@pytest.mark.parametrize("i", [1, 2, 10])
+@pytest.mark.parametrize(
+    ("rel", "ok"),
+    [(+0.0005, True), (-0.0005, True), (+0.002, False), (-0.002, False), (0.0, True)],
+)
+def test_v6_slot_alpha_tolerance_from_both_sides(i: int, rel: float, ok: bool) -> None:
+    # 0.05% off a slot level is that level (tau: 0.0304 vs 0.0303963 is the "two" trap
+    # class); 0.2% off is not. Each bound is pinned from above and below.
+    alpha = hunt.alpha_i(i) * (1 + rel)
+    problems = _problems(_spec(detectable_effect=[_row(alpha=alpha)]))
+    if ok:
+        assert problems == []
+    else:
+        assert problems == [f"SLOT_ALPHA:row 0 alpha={alpha!r} is not a slot level alpha_i"]
+
+
+def test_v6_slot_alpha_rounded_alpha_1_passes_and_non_slots_refuse() -> None:
+    assert _problems(_spec(detectable_effect=[_row(alpha=0.0304)])) == []  # alpha_1, rounded
+    top = len(hs.SLOT_ALPHAS)
+    assert _problems(_spec(detectable_effect=[_row(alpha=hunt.alpha_i(top))])) == []
+    for bad in (hunt.alpha_i(top + 1), 0.05, 0.02):
+        assert "SLOT_ALPHA" in _codes(_problems(_spec(detectable_effect=[_row(alpha=bad)])))
+    # a non-decidable row's alpha is checked too
+    rows = [_row(), _row(alpha=0.05, decidable=False)]
+    assert _codes(_problems(_spec(detectable_effect=rows))) == {"SLOT_ALPHA"}
+
+
+def _rendered_examples() -> dict[str, dict[str, Any]]:
+    """The examples as the generator reads them: parsed back out of the rendered block."""
+    out: dict[str, dict[str, Any]] = {}
+    for line in hs.decision_time_block().splitlines():
+        for domain in hunt.DECISION_TIME_SHAPES:
+            prefix = hs.EXAMPLE_PREFIX.format(domain=domain)
+            if line.startswith(prefix):
+                out[domain] = json.loads(line[len(prefix) :])
+    return out
+
+
+def test_decision_time_block_examples_pass_the_harness_check() -> None:
+    examples = _rendered_examples()
+    assert sorted(examples) == sorted(hunt.DECISION_TIME_SHAPES) == ["nfl", "weather"]
+    for domain, ex in examples.items():
+        assert hunt.decision_time_problems({"domain": domain, **ex}) == [], domain
+        # and the whole validator, on the baseline spec of that domain
+        make, packets = (_nfl_spec, NFL_PK) if domain == "nfl" else (_spec, PK)
+        assert _problems(make(**ex), packets=packets) == [], domain
+    # tau's canonical values (PLAN §20), literally, so a constant that drifts is seen
+    assert examples["weather"] == {
+        "decision_time": {"anchor": "quote_observed_at", "offset_s": 0, "quote_max_age_s": 120},
+        "trade_rule": {"size": 1, "fill_mode": "size_unverified",
+                       "legs": [{"side": "rule", "price": "ask"}], "exit": "settlement",
+                       "fee": "kalshi_fee_cents(ask,size)"},
+    }  # fmt: skip
+    assert examples["nfl"]["decision_time"] == {
+        "anchor": "kickoff", "offset_s": -7200, "quote_max_age_s": 120
+    }  # fmt: skip
+    assert "fill_mode" not in examples["nfl"]["trade_rule"]
+
+
+@pytest.mark.parametrize(
+    ("domain", "path", "value"),
+    [
+        ("nfl", ("decision_time", "offset_s"), -7199),
+        ("nfl", ("decision_time", "fill_at"), "next_book_snapshot_ask"),
+        ("nfl", ("decision_time", "offset"), "-2h"),
+        ("nfl", ("trade_rule", "fill_mode"), "size_unverified"),
+        ("weather", ("decision_time", "offset_s"), 1),
+        ("weather", ("decision_time", "quote_max_age_s"), 121),
+        ("weather", ("decision_time", "fill_at"), "trigger_quote_ask"),
+        ("weather", ("trade_rule", "fill_mode"), None),
+    ],
+)  # fmt: skip
+def test_a_mutated_example_is_refused_by_the_harness_check(
+    domain: str, path: tuple[str, str], value: Any
+) -> None:
+    ex = copy.deepcopy(_rendered_examples()[domain])
+    if value is None:
+        del ex[path[0]][path[1]]
+    else:
+        ex[path[0]][path[1]] = value
+    assert hunt.decision_time_problems({"domain": domain, **ex}) != []
+
+
+def test_decision_time_block_states_the_override_and_the_harness_shapes() -> None:
+    block = hs.decision_time_block()
+    keys = ", ".join(sorted(hunt.DECISION_TIME_KEYS))
+    override = hs.DECISION_TIME_OVERRIDE.format(keys=keys)
+    assert override in block.splitlines()
+    assert "REPLACE every other decision_time shape" in override
+    assert "no other keys are allowed" in override and "fill_at" in override
+    for domain, (anchor, offset_s, mode) in hunt.DECISION_TIME_SHAPES.items():
+        assert f"- {domain}: anchor {anchor!r}, offset_s {offset_s} (exactly)," in block
+    assert f"an int in 1..{hunt.TRIGGER_MAX_AGE_S}" in block
+    assert 'trade_rule.legs is exactly [{"side": "rule", "price": "ask"}]' in block
+    assert 'trade_rule.exit is exactly "settlement"' in block
+    assert "no min_net_margin_c" in block
+
+
+def test_generator_addendum_points_decision_time_at_the_block_and_overrides() -> None:
+    addendum = hs.load_prompt("generator").split(hs.ADDENDUM_MARKER, 1)[1]
+    flat = " ".join(addendum.split())
+    (line,) = [ln for ln in addendum.split("\n- ") if ln.startswith("`decision_time`")]
+    head = line.split("}", 1)[0]
+    assert set(re.findall(r'"(\w+)"', head)) == set(hunt.DECISION_TIME_KEYS)
+    assert "DECISION TIME AND FILL block" in flat
+    assert "REPLACE every other decision_time shape" in flat
+    assert "no other keys are allowed" in flat
+    # the stale shape and the unapplied margin are gone as fields; the exempt-key list
+    # names no decision_time key the harness refuses
+    assert '"offset", "fill_at"' not in flat
+    assert '"exit", "min_net_margin_c"}' not in flat
+    assert 'there is no "min_net_margin_c"' in flat
+    (exempt,) = re.findall(r"`unit` and `bar`: (.*?); inside `detectable_effect`", flat)
+    assert not {"offset", "fill_at"} & {k.strip() for k in exempt.split(",")}
+    assert '"legs": [{"side": "rule", "price": "ask"}]' in flat and '"settlement"' in flat

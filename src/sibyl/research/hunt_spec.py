@@ -1,11 +1,13 @@
 """``hunt-spec-1`` for PR3's generator stage: constants, fingerprint, parser, validator.
 
-The PR1 harness (``sibyl.research.hunt``) is not on main yet. This module declares the
-SAME constant names and values as its draft (``SPEC_VERSION``, ``HUNT_DOMAINS``, ``TESTS``,
-``TARGET_CAP_C``, ``TRADE_FIELDS``, ...). ``tests/unit/research/test_hunt_spec.py`` pins
-them equal, and pins ``hunt.freeze_problems`` as a subset of :func:`spec_problems`, the
-moment ``sibyl.research.hunt`` exists. After PR1 merges, the constants here are re-exported
-from ``hunt`` instead of re-declared.
+This module imports from the harness (``sibyl.research.hunt``), never the reverse (pinned
+by ``tests/unit/research/test_hunt_fill_modes.py``): the canonical
+``hunt.decision_time_problems``, the slot schedule ``hunt.alpha_i`` and its slot maxima,
+and the decision-time constants the generator's shape block is rendered from. The
+constants declared below under "shared with the PR1 harness" (``SPEC_VERSION``,
+``HUNT_DOMAINS``, ``TESTS``, ``TARGET_CAP_C``, ``TRADE_FIELDS``, ...) predate that import;
+``tests/unit/research/test_hunt_spec.py`` pins them equal to hunt's, and pins
+``hunt.freeze_problems`` as a subset of :func:`spec_problems`.
 
 :func:`spec_problems` is the generator-stage refusal list. It is a superset of the
 harness's ``freeze_problems`` (minus the checks that need the rule function or the window
@@ -61,6 +63,9 @@ card) plus the PR3 rules below. Each problem is ``"<CODE>:<detail>"``; a code st
   ``n_for_target >= 50`` and ``n_clusters >= 50`` (ADR-032 §6). ``n_clusters`` is required
   beyond DESIGN's list because the harness judges at the first decidable row's
   ``n_clusters`` (``hunt.declared_n``), so a floor on ``n_for_target`` alone fails open.
+  ``SLOT_ALPHA``: every row's ``alpha`` (in (0, 1)) is a slot level ``hunt.alpha_i(i)``,
+  i in 1..max(``MAX_VALIDATES_PER_WINDOW``, ``MAX_FORWARD_PER_SEASON``), within
+  :data:`ALPHA_REL_TOL` relative (PLAN §20 #13: a stated ``0.0304`` is alpha_1, rounded).
 - **V7** ``SPEC_VERSION``, ``DOMAIN``, ``BAR_MISSING``, ``BAR_INCUMBENT``, ``BAR_TEST``
   (exactly one value of :data:`TESTS`, never compound), ``BAR_LB`` (``bar.lb_gt_c`` is
   required, a finite number >= 0, and exactly 0 for :data:`EXACT_TEST`, whose bound is per
@@ -71,6 +76,16 @@ card) plus the PR3 rules below. Each problem is ``"<CODE>:<detail>"``; a code st
   AND the domain's terms card is not [UNVERIFIED]). Freeze parity (audit #12):
   ``RULE_REF`` (``signal.rule_ref`` is a non-empty string; presence and type only); a
   non-mapping ``decision_time`` is ``DECISION_TIME``.
+  ``DECISION_TIME``: whatever ``hunt.decision_time_problems`` returns (the ONE check;
+  freeze runs it too).
+  ``TRADE_LEGS`` / ``TRADE_EXIT`` / ``TRADE_FEE``: ``trade_rule.legs`` is exactly
+  :data:`TRADE_LEGS`, ``trade_rule.exit`` exactly :data:`TRADE_EXIT` and ``trade_rule.fee``
+  the harness's own fee model :data:`TRADE_FEE` (PLAN §20 #8: the harness reads none of
+  them, so another value would be fingerprinted but never run). legs and exit are required;
+  an absent fee is the harness's model, which ``hunt.run_rule`` applies regardless.
+  ``TRADE_MIN_NET_MARGIN``: ``trade_rule.min_net_margin_c`` is refused outright: the harness
+  applies no per-trade margin floor (its one margin is freeze's feasibility cap,
+  ``hunt.freeze_problems``, mirrored here as ``TARGET_INFEASIBLE``).
 - **V8** ``KILL_QUERY``: one ``SELECT`` (or leading ``WITH ... SELECT``), at most one
   trailing ``;``, no comments, no write/PRAGMA/ATTACH keyword ANYWHERE in the text (string
   literals included: fail closed), and the query tokenised (strings, quoted names,
@@ -104,11 +119,18 @@ from typing import Any, Protocol, TypeGuard, runtime_checkable
 from sibyl.civil import Basis, civil_day
 from sibyl.learning.alpha_event_ledger import kalshi_fee_cents
 from sibyl.research.hunt import (
+    DECISION_TIME_KEYS,
+    DECISION_TIME_SHAPES,
+    MAX_FORWARD_PER_SEASON,
+    MAX_VALIDATES_PER_WINDOW,
+    TRIGGER_MAX_AGE_S,
+    alpha_i,
     decision_time_problems,
     max_net_margin_c,
     rho_ok,
     trades_per_cluster_ok,
 )
+from sibyl.research.hunt import QUOTE_MAX_AGE_S_DEFAULT as _HUNT_QUOTE_MAX_AGE_S
 from sibyl.research.hunt import (
     real_number as real_number,  # re-exported: the predicates' own primitive
 )
@@ -161,7 +183,7 @@ ALLOWED_FIELDS = frozenset(PROSE_FIELDS + STRUCTURED_FIELDS + UNSCANNED_FIELDS)
 #: :data:`NON_TRADE_EXEMPT_KEYS` instead.
 STRUCTURED_EXEMPT_KEYS = frozenset(
     {
-        "view", "filter", "anchor", "offset", "fill_at", "kind", "rule_ref", "rule_digest",
+        "view", "filter", "anchor", "kind", "rule_ref", "rule_digest",
         "logic", "fee", "side", "price", "exit", "stat", "cluster", "zero_trade_cluster",
         "name", "test", "start", "end", "date_reached", "generator", "parents",
     }
@@ -192,6 +214,34 @@ MAX_SPECS_PER_BATCH = 5
 #: V5: the default and floor of ``trade_rule.slippage_c`` (e2's SLIPPAGE_BUFFER_CENTS); the
 #: feasibility cap's buffer is the spec's declared slippage_c.
 FEASIBILITY_BUFFER_C = 1
+#: V6 ``SLOT_ALPHA`` (PLAN §20 #13): the levels a charge can commit, the harness's own
+#: schedule ``hunt.alpha_i`` over every validate slot i and forward slot j (beta_j has the
+#: same form). Freeze reads the slot from the ledger and re-sizes n at its alpha, so the
+#: generator stage checks membership, not the slot.
+SLOT_ALPHAS: tuple[float, ...] = tuple(
+    alpha_i(i) for i in range(1, max(MAX_VALIDATES_PER_WINDOW, MAX_FORWARD_PER_SEASON) + 1)
+)
+#: V6: a stated alpha matches a slot level within this relative tolerance (tau, PLAN §20:
+#: 0.0304 vs alpha_1 = 0.030396 is the same level; an exact float compare refused it).
+ALPHA_REL_TOL = 1e-3
+#: V7 (PLAN §20 #8): the ONE leg shape the harness runs. The rule picks each trade's side
+#: (``hunt.SIDES``) and it fills at that side's ask (``hunt.run_rule``); no fixed side or
+#: other price exists. ``hunt`` checks neither legs nor exit, so they are declared here.
+TRADE_LEGS: tuple[dict[str, str], ...] = ({"side": "rule", "price": "ask"},)
+#: V7: every fill is held to settlement (``hunt.trade_pnl_cents``).
+TRADE_EXIT = "settlement"
+#: V7: the harness's one fee model, ``kalshi_fee_cents(ask, size)`` per order aggregate
+#: (``hunt.run_rule`` builds every Fill with it); compared in fingerprint canonical form.
+TRADE_FEE = f"{kalshi_fee_cents.__name__}(ask,size)"
+#: V7: a trade_rule key the harness never reads or applies; refused when present.
+UNAPPLIED_TRADE_KEYS = ("min_net_margin_c",)
+#: The sentence that makes the rendered decision-time block override every other shape
+#: the generator may have seen (PLAN §3's prose, an older example).
+DECISION_TIME_OVERRIDE = (
+    "These shapes REPLACE every other decision_time shape (any PLAN §3 text, any older"
+    " example such as offset or fill_at): decision_time has exactly the keys {keys}, and"
+    " no other keys are allowed."
+)
 #: V3: no venue data a generator could have seen predates this.
 SEEN_EARLIEST = date(2020, 1, 1)
 INCUMBENT_KEYS = ("incumbent", "vs_model", "baseline_model")
@@ -581,6 +631,11 @@ def _row_column_problems(i: int, row: Mapping[str, Any]) -> list[str]:
     return [f"DETECTABLE_EFFECT:row {i} bad {bad}"] if bad else []
 
 
+def _is_slot_alpha(alpha: float) -> bool:
+    """``alpha`` is one of :data:`SLOT_ALPHAS` within :data:`ALPHA_REL_TOL` relative."""
+    return any(math.isclose(alpha, a, rel_tol=ALPHA_REL_TOL) for a in SLOT_ALPHAS)
+
+
 def _effect_problems(spec: Mapping[str, Any]) -> list[str]:
     rows = spec.get("detectable_effect")
     if not isinstance(rows, list) or not rows:
@@ -592,6 +647,9 @@ def _effect_problems(spec: Mapping[str, Any]) -> list[str]:
             problems.append(f"DETECTABLE_EFFECT:row {i} is not a mapping")
             continue
         problems.extend(_row_column_problems(i, row))
+        alpha = row.get("alpha")
+        if _is_number(alpha) and 0 < alpha < 1 and not _is_slot_alpha(alpha):
+            problems.append(f"SLOT_ALPHA:row {i} alpha={alpha!r} is not a slot level alpha_i")
         if row.get("decidable") is not True:
             continue
         decidable += 1
@@ -627,6 +685,33 @@ def _bar_problems(spec: Mapping[str, Any]) -> list[str]:
     return problems
 
 
+def _trade_terms_problems(spec: Mapping[str, Any]) -> list[str]:
+    """``trade_rule.{legs, exit, fee}`` against the one value the harness runs, and the keys it
+    never applies (PLAN §20 #8). The harness reads none of them, so another value would be
+    fingerprinted but never run: refused, never ignored. legs and exit are required; an
+    absent fee is the harness's own model (``hunt.run_rule`` applies it regardless)."""
+    rule = spec.get("trade_rule", {})
+    if not isinstance(rule, Mapping):
+        return []  # TRADE_RULE (V5) already refuses it
+    problems: list[str] = []
+    legs = rule.get("legs")
+    if legs != list(TRADE_LEGS):
+        problems.append(f"TRADE_LEGS:trade_rule.legs {legs!r} is not {list(TRADE_LEGS)!r}")
+    exit_ = rule.get("exit")
+    if exit_ != TRADE_EXIT:
+        problems.append(f"TRADE_EXIT:trade_rule.exit {exit_!r} is not {TRADE_EXIT!r}")
+    fee = rule.get("fee", TRADE_FEE)  # absent: the harness applies its own model anyway
+    if not isinstance(fee, str) or _canonical_value(fee) != _canonical_value(TRADE_FEE):
+        problems.append(f"TRADE_FEE:trade_rule.fee {fee!r} is not the harness's {TRADE_FEE!r}")
+    for key in UNAPPLIED_TRADE_KEYS:
+        if key in rule:
+            problems.append(
+                f"TRADE_MIN_NET_MARGIN:trade_rule.{key} {rule[key]!r} is never applied by the"
+                " harness (its one margin is freeze's feasibility cap: TARGET_INFEASIBLE)"
+            )
+    return problems
+
+
 def _identity_problems(spec: Mapping[str, Any], domain: str, packets: PacketIndexLike) -> list[str]:
     problems: list[str] = []
     if spec.get("spec_version") != SPEC_VERSION:
@@ -636,6 +721,7 @@ def _identity_problems(spec: Mapping[str, Any], domain: str, packets: PacketInde
     if not isinstance(spec.get("signal"), Mapping):
         problems.append(f"SIGNAL_NOT_MAPPING:signal {spec.get('signal')!r} is not a mapping")
     problems += [f"DECISION_TIME:{p}" for p in decision_time_problems(spec)]
+    problems += _trade_terms_problems(spec)
     problems += _bar_problems(spec)
     checked = spec.get("venue_terms_checked")
     cites_ok = (
@@ -985,6 +1071,71 @@ def prompt_body(name: str) -> str:
     """The PLAN §3 verbatim part of a prompt (everything before the addendum)."""
     text = load_prompt(name)
     return text[: text.index("\n" + ADDENDUM_MARKER)]
+
+
+def canonical_trade_examples() -> dict[str, dict[str, Any]]:
+    """Per domain with a decision_time shape (``hunt.DECISION_TIME_SHAPES``), one example
+    ``{"decision_time", "trade_rule"}`` built from hunt's constants: the anchor, offset_s and
+    fill mode of the shape, the freshness cap at its bound (``hunt.TRIGGER_MAX_AGE_S`` for a
+    trigger-quote fill, else ``hunt.QUOTE_MAX_AGE_S_DEFAULT``), and the trade terms V7 reads.
+    A fill mode implies size 1 (``hunt.decision_time_problems``)."""
+    out: dict[str, dict[str, Any]] = {}
+    for domain, (anchor, offset_s, mode) in sorted(DECISION_TIME_SHAPES.items()):
+        age = TRIGGER_MAX_AGE_S if mode is not None else _HUNT_QUOTE_MAX_AGE_S
+        trade: dict[str, Any] = {"size": 1}
+        if mode is not None:
+            trade["fill_mode"] = mode
+        trade.update(legs=list(TRADE_LEGS), exit=TRADE_EXIT, fee=TRADE_FEE)
+        out[domain] = {
+            "decision_time": {"anchor": anchor, "offset_s": offset_s, "quote_max_age_s": age},
+            "trade_rule": trade,
+        }
+    return out
+
+
+#: The line prefix of each rendered example (``- <domain> example: <json>``).
+EXAMPLE_PREFIX = "- {domain} example: "
+
+
+def decision_time_block() -> str:
+    """The generator's DECISION TIME AND FILL block (the cycle appends it to the generator's
+    user text), rendered from hunt's constants so it cannot drift from what
+    ``hunt.decision_time_problems`` and V7 accept. It overrides any other shape the prompt
+    shows (:data:`DECISION_TIME_OVERRIDE`)."""
+    keys = ", ".join(sorted(DECISION_TIME_KEYS))
+    lines = [
+        "DECISION TIME AND FILL (rendered from the harness, sibyl.research.hunt; the generator"
+        " prompt's `decision_time` and `trade_rule` lines point here):",
+        DECISION_TIME_OVERRIDE.format(keys=keys),
+    ]
+    for domain, ex in canonical_trade_examples().items():
+        dt, trade = ex["decision_time"], ex["trade_rule"]
+        mode = trade.get("fill_mode")
+        if mode is not None:
+            bound = f"an int in 1..{TRIGGER_MAX_AGE_S}"
+            fill = (
+                f"fills at the TRIGGERING quote's ask; trade_rule.fill_mode {mode!r} and"
+                " trade_rule.size 1 are both required"
+            )
+        else:
+            bound = "an int > 0"
+            fill = "fills at the NEXT snapshot's ask; trade_rule has no fill_mode key"
+        lines.append(
+            f"- {domain}: anchor {dt['anchor']!r}, offset_s {dt['offset_s']} (exactly),"
+            f" quote_max_age_s {bound}; {fill}."
+        )
+        lines.append(EXAMPLE_PREFIX.format(domain=domain) + json.dumps(ex, ensure_ascii=False))
+    lines.append(
+        f"- every domain: trade_rule.legs is exactly {json.dumps(list(TRADE_LEGS))},"
+        f" trade_rule.exit is exactly {json.dumps(TRADE_EXIT)} (both required),"
+        f" trade_rule.fee is exactly {json.dumps(TRADE_FEE)}, and trade_rule has no"
+        f" {', '.join(UNAPPLIED_TRADE_KEYS)} (the harness never applies it)."
+    )
+    lines.append(
+        f"Any other domain has no decision_time shape (only {sorted(DECISION_TIME_SHAPES)})"
+        " and cannot be specced."
+    )
+    return "\n".join(lines) + "\n"
 
 
 def prompt_digest(name: str) -> str:
