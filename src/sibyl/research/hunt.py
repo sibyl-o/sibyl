@@ -68,6 +68,13 @@ A ``hunt-spec-1`` trade spec is judged here, and only here:
   drawn from the spec's OWN TRAIN cluster-size distribution (:func:`train_cluster_sizes`,
   #2670), keyed by its digest and the design's code digest and recorded in the charge; a
   fixed ``trades_per_cluster`` design (every entry written before it) never serves them.
+  Before ANY (c)/(d) check, both run one sd-ratio guard (:func:`sd_guard`, tau
+  2026-10-23) on a bootstrap-t spec: the design's simulated pooled-ratio sd at TRAIN's
+  sizes, rho and matched p and price (one fixed draw) over TRAIN's own, #2672's pin
+  formula on both sides. Below :data:`SD_RATIO_FLOOR` it refuses
+  ``SD_RATIO_UNMODELLED``: the simulator cannot model the population, nothing against
+  the trade, so the row is UNBURIED (``freeze_refused``, ``fingerprint: null``) and the
+  spec may be proposed again. The ratio is in the preflight and the charge row.
 
 Reuse (PLAN §6): the fee is ``alpha_event_ledger.kalshi_fee_cents``; the bootstrap-t is
 ``weather_paired_gate.own_bootstrap_t_lb``; the 1¢ buffer is
@@ -2675,6 +2682,140 @@ def train_estimate(
     return sum(cluster_pnl(fills, train_outcomes, {}).values()) / contracts
 
 
+# ── the sd-ratio guard (tau 2026-10-23): can the simulator model this population? ──
+#
+# (c) and (d) certify the live test on the TRAIN-sizes design (#2670). That is only
+# meaningful if the design's per-cluster spread matches the population's: a simulation
+# whose pooled-ratio sd is below TRAIN's makes power optimistic and a certified n too
+# small. So, before ANY calibration check runs, freeze and preflight compare the two with
+# exactly the quantities #2672's sd pin uses (test_hunt_cluster_sizes.py), and refuse when
+# the simulated sd is below SD_RATIO_FLOOR x TRAIN's. The refusal says the simulator cannot
+# model the population, nothing against the trade: it is UNBURIED (the class of #2665's
+# N_FOR_TARGET_UNDERPOWERED), so the fingerprint stays free. Rho calibration is not done
+# here; this is the tripwire. Only the bootstrap-t (the pooled ratio) is guarded.
+
+#: Refuse when sd_sim / sd_train < this. Strict: a ratio of exactly 0.95 PASSES.
+SD_RATIO_FLOOR = 0.95
+#: The guard's simulation is ONE fixed draw: deterministic, and cheap at this size.
+SD_GUARD_SEED = 0
+SD_GUARD_CLUSTERS = 200_000
+#: The refusal's code (never buries the fingerprint).
+SD_RATIO_UNMODELLED = "SD_RATIO_UNMODELLED"
+#: The stage of an unburied freeze refusal: not in ``verdicts.HUNT_VISIBLE_STAGES``, so
+#: ``recent_failures`` never lists the spec as tried and failed.
+STAGE_FREEZE_REFUSED = STAGE_FREEZE + "_refused"
+
+
+def pooled_ratio_sd(gains: np.ndarray, contracts: np.ndarray) -> float | None:
+    """The pooled ratio's effective per-cluster sd, #2672's pin formula: sd(T_g - R m_g,
+    ddof=1) / mean(m), R = sum T / sum m. None for fewer than 2 clusters."""
+    if gains.shape[0] < 2:
+        return None
+    r = gains.sum() / contracts.sum()
+    return float(np.std(gains - r * contracts, ddof=1) / contracts.mean())
+
+
+def sd_ratio_refused(sd_sim: float, sd_train: float | None) -> bool:
+    """True unless ``sd_sim / sd_train >= SD_RATIO_FLOOR`` (strict ``<`` refuses, so the
+    floor itself passes). An unmeasurable TRAIN sd (None, NaN, <= 0) refuses: fail
+    closed."""
+    if sd_train is None or not sd_train > 0:
+        return True
+    return sd_sim / sd_train < SD_RATIO_FLOOR
+
+
+@dataclass(frozen=True)
+class SdRatio:
+    """The guard's measurement: both sds (cents per contract), their ratio, the inputs
+    the simulation was matched to, and the verdict."""
+
+    sd_sim_c: float
+    sd_train_c: float | None
+    ratio: float | None
+    p_win: float
+    price: int
+    size: int
+    rho: float
+    buffer: int
+    cluster_sizes: ClusterSizes
+    seed: int
+    clusters: int
+    floor: float
+    refused: bool
+
+    def detail(self) -> dict[str, Any]:
+        """The record in the preflight JSON, the refusal row and the charge row."""
+        return {
+            "sd_sim_c": self.sd_sim_c, "sd_train_c": self.sd_train_c, "ratio": self.ratio,
+            "floor": self.floor, "refused": self.refused, "p_win": self.p_win,
+            "price": self.price, "size": self.size, "rho": self.rho, "buffer": self.buffer,
+            "cluster_sizes": [list(p) for p in self.cluster_sizes],
+            "seed": self.seed, "clusters": self.clusters,
+        }  # fmt: skip
+
+
+def sd_ratio(
+    gains: np.ndarray, contracts: np.ndarray, *, cluster_sizes: ClusterSizes, p_win: float,
+    price: int, size: int, rho: float, buffer: int,
+) -> SdRatio:  # fmt: skip
+    """TRAIN's ``[T_g, m_g]`` against :func:`simulate_sized_cluster_gains` at TRAIN's
+    cluster sizes, ``rho`` and the matched ``p_win`` / ``price`` (seed
+    :data:`SD_GUARD_SEED`, :data:`SD_GUARD_CLUSTERS` clusters), each by
+    :func:`pooled_ratio_sd`."""
+    sizes = as_cluster_sizes(cluster_sizes)
+    sd_train = pooled_ratio_sd(gains, contracts)
+    g, _, m = simulate_sized_cluster_gains(
+        np.random.default_rng(SD_GUARD_SEED), n_clusters=SD_GUARD_CLUSTERS,
+        cluster_sizes=sizes, price=price, size=size, p_win=p_win, rho=rho, buffer=buffer,
+    )  # fmt: skip
+    sd_sim = pooled_ratio_sd(g, m)
+    assert sd_sim is not None  # SD_GUARD_CLUSTERS >= 2
+    ratio = sd_sim / sd_train if sd_train is not None and sd_train > 0 else None
+    return SdRatio(sd_sim, sd_train, ratio, p_win, price, size, rho, buffer, sizes,
+                   SD_GUARD_SEED, SD_GUARD_CLUSTERS, SD_RATIO_FLOOR,
+                   sd_ratio_refused(sd_sim, sd_train))  # fmt: skip
+
+
+def sd_guard(
+    spec: Mapping[str, Any], rule: Rule, train: Book, train_outcomes: Mapping[str, str],
+    cluster_sizes: ClusterSizes,
+) -> SdRatio | None:  # fmt: skip
+    """The guard freeze and preflight both run, on the spec's OWN rule's settled TRAIN
+    fills (:func:`_train_fills`): T_g = :func:`cluster_pnl`, m_g = :func:`cluster_contracts`,
+    p = their win rate, price = their mean ask (rounded), at the spec's declared size, rho
+    and buffer. None for a spec it does not apply to (the exact test, which judges no
+    ratio)."""
+    if str(spec["bar"]["test"]) != BOOTSTRAP_TEST:
+        return None
+    fills = _train_fills(spec, rule, train)
+    settled = [f for f in fills if train_outcomes.get(f.ticker) in SIDES]
+    if not settled:
+        raise SpecRefused("the rule settles no TRAIN trade: no sd to guard")
+    pnl = cluster_pnl(fills, train_outcomes, {})
+    contracts = cluster_contracts(fills, train_outcomes)
+    keys = sorted(contracts)
+    return sd_ratio(
+        np.array([pnl[k] for k in keys], dtype=np.float64),
+        np.array([contracts[k] for k in keys], dtype=np.float64),
+        cluster_sizes=cluster_sizes,
+        p_win=sum(1 for f in settled if train_outcomes[f.ticker] == f.side) / len(settled),
+        price=round(sum(f.ask for f in settled) / len(settled)), size=declared_size(spec),
+        rho=float(spec["calibration"]["rho"]), buffer=spec_buffer(spec),
+    )  # fmt: skip
+
+
+def sd_ratio_problem(check: SdRatio | None) -> str | None:
+    """The refusal text (code first), or None when the guard passes or does not apply."""
+    if check is None or not check.refused:
+        return None
+    shown = "unmeasurable" if check.ratio is None else f"{check.ratio:.4f}"
+    return (
+        f"{SD_RATIO_UNMODELLED}: the simulated per-cluster sd {check.sd_sim_c:.4g}c is"
+        f" {shown} x TRAIN's {check.sd_train_c!r}c, below the {check.floor} floor: the"
+        " simulator cannot model this population (nothing against the trade)"
+    )
+
+
 def train_problems(spec: Mapping[str, Any], rule: Rule, train: Book,
                    train_outcomes: Mapping[str, str]) -> list[str]:  # fmt: skip
     """ADR-032 §6 on TRAIN, before any charge. The spec's OWN rule runs once on TRAIN and
@@ -2748,6 +2889,29 @@ def _record_undecidable(
                 "detectable_effect": list(spec.get("detectable_effect") or []),
                 "slot": slot, "checks": checks, "why": list(why),
             },
+        )  # fmt: skip
+
+
+def _record_unburied(
+    db: Any, spec: Mapping[str, Any], card: Mapping[str, Any], rule: Rule, kind: str,
+    written_by: str, *, code: str, why: str, detail: Mapping[str, Any],
+) -> None:  # fmt: skip
+    """A freeze refusal that says nothing against the trade (the class of #2665's
+    ``N_FOR_TARGET_UNDERPOWERED``): recorded ABANDONED at :data:`STAGE_FREEZE_REFUSED`
+    (never a stage ``recent_failures`` reads) with ``fingerprint: null`` and the spec's
+    fingerprint under ``unburied_fingerprint``, so the same spec may be proposed again.
+    Idempotent per (fingerprint, measurement): a repeat writes nothing."""
+    domain = str(spec.get("domain") or "")
+    fp = spec_fingerprint(spec, card, rule, kind)
+    body = {"why": why, "fingerprint": None, "unburied_fingerprint": fp, **detail}
+    key = hashlib.sha256(_canonical(body).encode("utf-8")).hexdigest()[:16]
+    with db.transaction() as conn, conn.cursor() as cur:
+        _insert(
+            cur, subject_id=str(spec.get("name") or fp[:12]), domain=domain,
+            definition=fingerprint_definition(spec, card, rule, kind), outcome="ABANDONED",
+            stage=STAGE_FREEZE_REFUSED, reason_code=code, written_by=written_by,
+            write_trigger="freeze", idempotency_key=f"hunt-unburied:{code}:{fp}:{key}",
+            reason_detail=body,
         )  # fmt: skip
 
 
@@ -2898,6 +3062,14 @@ def freeze(
                                 why=_undecidable(trained))  # fmt: skip
         raise SpecRefused("; ".join(trained))
     sizes = train_cluster_sizes(spec, rule, train, train_outcomes)
+    # The sd-ratio guard, BEFORE any (c)/(d) check: preflight runs the same function.
+    guard = sd_guard(spec, rule, train, train_outcomes, sizes)
+    unmodelled = sd_ratio_problem(guard)
+    if unmodelled:
+        assert guard is not None
+        _record_unburied(db, spec, card, rule, kind, written_by, code=SD_RATIO_UNMODELLED,
+                         why=unmodelled, detail={"sd_ratio": guard.detail()})  # fmt: skip
+        raise SpecRefused(unmodelled)
     fp = spec_fingerprint(spec, card, rule, kind)
     digest = spec_digest(spec, card, rule)
     definition = fingerprint_definition(spec, card, rule, kind)
@@ -2942,6 +3114,8 @@ def freeze(
             raise SpecRefused(why)
         admitted = [c.__dict__ for c in checks]  # the pre-read simulation facts (A7)
         extra = {**_unverified_detail(spec), **_sizes_detail(sizes)}  # and the design (#2670)
+        if guard is not None:  # and the sd ratio it was admitted on
+            extra["sd_ratio"] = guard.detail()
         try:
             with db.transaction() as conn, conn.cursor() as cur:
                 cur.execute(_LOCK, (domain_lock(domain),))
@@ -3306,6 +3480,8 @@ class Preflight:
     n: int | None = None
     #: The TRAIN cluster-size distribution (c)/(d) simulated (#2670); empty if none.
     cluster_sizes: ClusterSizes = ()
+    #: The sd-ratio guard's measurement (None: not run, or not a bootstrap-t spec).
+    sd_ratio: SdRatio | None = None
 
 
 def preflight(
@@ -3334,7 +3510,15 @@ def preflight(
         trained, sizes = [exc.reason], ()
     n: int | None = None
     checks: list[SimCheck] = []
-    if sizes:
+    guard: SdRatio | None = None
+    if sizes:  # non-empty sizes: some TRAIN fill settled, so the guard can measure
+        # freeze's guard, the same function, BEFORE any (c)/(d) check
+        guard = sd_guard(spec, rule, train, train_outcomes, sizes)
+        unmodelled = sd_ratio_problem(guard)
+        if unmodelled:
+            prior = [c.name for c in controls if not c.ok] + trained
+            return Preflight(digest, fp, slot, a, controls, [], "; ".join([unmodelled, *prior]),
+                             None, sizes, guard)  # fmt: skip
         n, checks, _, _ = _size_n(spec, alpha=a, cache=cache, cluster_sizes=sizes)
     bad = (
         [c.name for c in controls if not c.ok]
@@ -3344,4 +3528,4 @@ def preflight(
     )
     return Preflight(digest, fp, slot, a, controls, checks,
                      ("calibration failed: " + ", ".join(bad)) if bad else None, n,
-                     sizes)  # fmt: skip
+                     sizes, guard)  # fmt: skip

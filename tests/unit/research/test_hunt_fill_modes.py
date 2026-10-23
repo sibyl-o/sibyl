@@ -39,7 +39,16 @@ from unit.research.test_hunt import (
     _s,
     _spec,
     _train,
+    no_sd_guard,
 )
+
+
+@pytest.fixture(autouse=True)
+def _sd_guard_not_applied(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Synthetic TRAIN books the one-price simulation cannot model (test_hunt.no_sd_guard);
+    the guard is pinned in test_hunt_sd_guard.py."""
+    no_sd_guard(monkeypatch)
+
 
 WX_DT = {"anchor": "quote_observed_at", "offset_s": 0, "quote_max_age_s": 120}
 

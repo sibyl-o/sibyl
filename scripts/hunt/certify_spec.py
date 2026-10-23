@@ -161,6 +161,8 @@ def main(argv: list[str] | None = None) -> int:
         "controls": [c.__dict__ for c in pre.controls],
         "calibration": [c.__dict__ for c in pre.calibration], "refused": pre.refused,
         "result": None, "workers": args.workers, "wall_s": round(wall, 1),
+        # the sd-ratio guard's measurement, run before any (c)/(d) check
+        "sd_ratio": pre.sd_ratio.detail() if pre.sd_ratio else None,
     }  # fmt: skip
     if hunt.size_unverified(spec):
         out["size_unverified"] = True

@@ -256,6 +256,8 @@ def main(argv: list[str] | None = None, *, db_factory: Callable[[], Any] = dev_d
             "mode": "preflight", "digest": pre.digest, "fingerprint": pre.fingerprint,
             "slot": pre.slot, "alpha": pre.alpha, "n": pre.n, "controls": _plain(pre.controls),
             "calibration": _plain(pre.calibration), "refused": pre.refused, "result": None,
+            # the sd-ratio guard's measurement, run before any (c)/(d) check
+            "sd_ratio": pre.sd_ratio.detail() if pre.sd_ratio else None,
         }  # fmt: skip
         out.update(_unverified(spec))
         print(json.dumps(out, indent=1, default=str))
