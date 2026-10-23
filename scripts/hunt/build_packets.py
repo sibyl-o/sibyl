@@ -27,6 +27,15 @@ and its validate charges, their ``bar.window``). The build
 refuses when ``train_end`` is on or after any opened window's start, or a window's start
 is unreadable; an unreadable ledger is a failure (exit 1), never "no windows".
 
+Weather quotes from the v4 book (weather-20): with ``--wx-quotes-v4 <extract.csv.gz>`` (the
+output of ``scripts/hunt/wx20_book_extract.py``) the ``wx_quotes`` table is built from the v4
+recorder's replayed order book for every recorded series instead of ``wx_export_quotes.sql``
+(:mod:`sibyl.research.weather_v4.hunt_quotes`: same columns; the close from the venue rules
+snapshot; ``--wx-train-start`` and ``--wx-cadence-s`` bound it). The manifest then hashes the
+extract file in place of that query, and the data card declares the source and its row census
+as ``wx_quotes_source``. Every other table and card is unchanged (``wx_verdicts`` still reads
+``venue_determination``).
+
 Weather quotes (F1): a quote is used only when observed at or before the decision and at
 most ``max_quote_age_s`` (120 s) before it, in the data card and in the sandbox export;
 the card declares ``max_quote_age_s`` and the late / stale exclusions as X of N.
@@ -74,6 +83,8 @@ from typing import Any, Protocol
 
 from sibyl.research import hunt_packets as hp
 from sibyl.research.hunt_sandbox import SandboxTable, TrainSandbox
+from sibyl.research.weather_v4 import book_replay, determinations
+from sibyl.research.weather_v4 import hunt_quotes as hq
 
 SQL_DIR = Path(__file__).resolve().parent / "sql"
 #: statement_timeout per domain (the NFL fact query takes 70-74 s on gmk).
@@ -82,6 +93,12 @@ QUERY_TIMEOUT_S = {"weather": 120, "nfl": 300}
 TRANSPORT_SLACK_S = 120
 DEFAULT_NFL_WINDOW_H = 24
 WINDOWS_SQL = "hunt_windows.sql"
+#: The research verdict table #2676 writes for the weather-20 series (a schema clone of
+#: venue_determination; tau 2026-10-23: a separate TABLE, not a domain value, so
+#: domain-blind readers of venue_determination never see the rows).
+WX20_VERDICT_TABLE = determinations.RESEARCH_TABLE
+WX20_VERDICTS_SQL = "wx20_export_verdicts.sql"
+WX20_VERDICT_TABLE_SQL = "wx20_verdict_table.sql"
 
 #: The output column carrying each committed query's cluster date (None: no cluster date;
 #: nfl_export_snapshots is bound to TRAIN games through its game_key, hunt_windows is the
@@ -94,6 +111,8 @@ CLUSTER_DATE_COLUMN: dict[str, str | None] = {
     "nfl_terms.sql": "td",
     "wx_export_quotes.sql": "target_date",
     "wx_export_verdicts.sql": "target_date",
+    WX20_VERDICTS_SQL: "target_date",
+    WX20_VERDICT_TABLE_SQL: None,
     "nfl_facts.sql": "max_cluster_date",
     "nfl_coverage.sql": "max_cluster_date",
     "nfl_inputs.sql": "max_cluster_date",
@@ -336,12 +355,99 @@ def _coerce(spec: ExportSpec, rows: list[list[Any]]) -> list[tuple[Any, ...]]:
     return out
 
 
-def build_sandbox_tables(domain: str, session: Session, train_end: str) -> list[SandboxTable]:
+@dataclass(frozen=True)
+class WxV4Source:
+    """The weather-20 ``wx_quotes`` source: a ``wx20_book_extract.py`` output file."""
+
+    path: Path
+    train_start: str
+    cadence_s: int = 3600
+
+    def sha256(self) -> str:
+        return hashlib.sha256(Path(self.path).read_bytes()).hexdigest()
+
+    def build(self, train_end: str, as_of: str) -> hq.QuoteBuild:
+        if hp.parse_date(self.train_start) is None or self.train_start > train_end:
+            raise hp.PacketRefused("BAD_TRAIN_START", f"{self.train_start!r} vs {train_end}")
+        try:
+            stats = hq.read_stats(self.path)
+            built = hq.quote_rows(
+                hq.read_grid(self.path),
+                clocks=hq.load_clocks(),
+                train_start=self.train_start,
+                train_end=train_end,
+                as_of=as_of,
+                cadence_s=self.cadence_s,
+            )
+        except (OSError, ValueError) as exc:
+            raise BuildError(f"wx_quotes v4 source {self.path}: {exc}") from exc
+        built.census.update({f"replay_{k}": v for k, v in stats.items()})
+        return built
+
+
+def wx20_verdicts_source(session: Session) -> dict[str, Any]:
+    """Which verdict export the weather-20 packet runs: the UNION of venue_determination
+    (domain='weather') and :data:`WX20_VERDICT_TABLE` when that table exists, else the
+    legacy venue_determination export, declared as pending #2676 (never silently)."""
+    rows = session.objects(WX20_VERDICT_TABLE_SQL)
+    if len(rows) != 1 or not isinstance(rows[0].get("present"), bool):
+        raise BuildError(f"{WX20_VERDICT_TABLE_SQL}: expected one row with a bool, got {rows!r}")
+    present = rows[0]["present"]
+    return {
+        "sql": WX20_VERDICTS_SQL if present else "wx_export_verdicts.sql",
+        "tables": ["venue_determination(domain='weather')"]
+        + ([WX20_VERDICT_TABLE] if present else []),
+        "research_table": WX20_VERDICT_TABLE,
+        "research_table_present": present,
+        "pending": None
+        if present
+        else (
+            f"{WX20_VERDICT_TABLE} is absent: verdicts for series outside venue_determination "
+            "are missing until #2676 lands; their quotes are in wx_quotes, unsettled"
+        ),
+    }
+
+
+def _v4_card(src: WxV4Source, built: hq.QuoteBuild) -> dict[str, Any]:
+    rows = built.rows
+    events = {r["event_ticker"] for r in rows}
+    dates = {r["target_date"] for r in rows}
+    return {
+        "kind": "v4_book_replay",
+        "extract_file": Path(src.path).name,
+        "extract_sha256": src.sha256(),
+        "clock_source": "domains/weather/venue_rules_snapshot.json (rules CLI code -> NWS "
+        "station tz; climate day = local standard time)",
+        "clock_source_sha256": hashlib.sha256(hq.SNAPSHOT_PATH.read_bytes()).hexdigest(),
+        "train_start": src.train_start,
+        "cadence_s": src.cadence_s,
+        "max_ttc_h": hq.MAX_TTC_H,
+        "quote_age_s": 0,
+        "series": sorted({r["series"] for r in rows}),
+        "events": len(events),
+        "target_dates": len(dates),
+        "census": dict(sorted(built.census.items())),
+    }
+
+
+def build_sandbox_tables(
+    domain: str,
+    session: Session,
+    train_end: str,
+    wx_v4_rows: list[dict[str, Any]] | None = None,
+    wx_verdicts_sql: str | None = None,
+) -> list[SandboxTable]:
     tables: list[SandboxTable] = []
     by_name: dict[str, list[dict[str, Any]]] = {}
     for spec in EXPORTS[domain]:
         names = [c for c, _ in spec.columns]
-        rows = _coerce(spec, session.arrays(spec.sql, names))
+        if spec.table == "wx_quotes" and wx_v4_rows is not None:
+            raw = [[r[c] for c in names] for r in wx_v4_rows]
+        elif spec.table == "wx_verdicts" and wx_verdicts_sql is not None:
+            raw = session.arrays(wx_verdicts_sql, names)
+        else:
+            raw = session.arrays(spec.sql, names)
+        rows = _coerce(spec, raw)
         dicts = [dict(zip(names, r, strict=True)) for r in rows]
         if spec.date_col is not None:
             hp.assert_train_only(dicts, spec.date_col, train_end, what=spec.table)
@@ -418,6 +524,7 @@ def build(
     runner: Runner,
     graveyard_extra: Sequence[Path] = (),
     nfl_window_h: int = DEFAULT_NFL_WINDOW_H,
+    wx_v4: WxV4Source | None = None,
 ) -> dict[str, Any]:
     """Build one packet; returns a summary. Raises PacketRefused / BuildError."""
     te, ao = hp.check_window(train_end, as_of)
@@ -427,6 +534,8 @@ def build(
         raise hp.PacketRefused("BAD_WEEK", f"{week!r}")
     if not 1 <= nfl_window_h <= 24 * 14:
         raise hp.PacketRefused("BAD_WINDOW", str(nfl_window_h))
+    if wx_v4 is not None and domain != "weather":
+        raise hp.PacketRefused("BAD_DOMAIN", f"--wx-quotes-v4 is weather only, not {domain}")
     target = Path(out) / week / domain
     if target.exists():
         raise FileExistsError(target)
@@ -437,7 +546,15 @@ def build(
         "host": socket.gethostname(),
         "builder_sha256": {
             p.name: hashlib.sha256(p.read_bytes()).hexdigest()
-            for p in (Path(__file__).resolve(), Path(hp.__file__).resolve())
+            for p in (
+                Path(__file__).resolve(),
+                Path(hp.__file__).resolve(),
+                *(
+                    (Path(hq.__file__).resolve(), Path(book_replay.__file__).resolve())
+                    if wx_v4 is not None
+                    else ()
+                ),
+            )
         },
     }
     variables = {
@@ -447,6 +564,8 @@ def build(
         "window_h": str(nfl_window_h),
         "max_quote_age_s": str(hp.MAX_QUOTE_AGE_S),
     }
+    if wx_v4 is not None:
+        variables["wx20_verdict_table"] = WX20_VERDICT_TABLE
     session = Session(runner, variables, QUERY_TIMEOUT_S[domain], meta)
     names = DOMAIN_QUERIES[domain]
 
@@ -477,13 +596,27 @@ def build(
         session.objects("anomalies_adc.sql"),
         train_end=te,
     )
-    tables = build_sandbox_tables(domain, session, te)
-
-    used = sorted(
-        names.files()
-        | {"anomalies_slc.sql", "anomalies_adc.sql", WINDOWS_SQL}
-        | {s.sql for s in EXPORTS[domain]}
+    v4_built = wx_v4.build(te, ao) if wx_v4 is not None else None
+    verdicts_source: dict[str, Any] | None = None
+    if wx_v4 is not None:
+        verdicts_source = wx20_verdicts_source(session)
+    tables = build_sandbox_tables(
+        domain,
+        session,
+        te,
+        v4_built.rows if v4_built is not None else None,
+        verdicts_source["sql"] if verdicts_source is not None else None,
     )
+
+    exports = {s.sql for s in EXPORTS[domain]}
+    if wx_v4 is not None and verdicts_source is not None:
+        exports.discard("wx_export_quotes.sql")
+        exports.discard("wx_export_verdicts.sql")
+        exports |= {verdicts_source["sql"], WX20_VERDICT_TABLE_SQL}
+    used = sorted(names.files() | {"anomalies_slc.sql", "anomalies_adc.sql", WINDOWS_SQL} | exports)
+    sources = {n: sql_sha256(n) for n in used}
+    if wx_v4 is not None:
+        sources[f"wx_quotes_v4:{Path(wx_v4.path).name}"] = wx_v4.sha256()
     inputs = dict(inputs_rows[0])
     cards = {
         "data_card": hp.data_card(
@@ -501,6 +634,18 @@ def build(
         "anomalies": hp.anomalies_card(domain, week, te, ao, anomalies),
         "graveyard": hp.graveyard_digest(graveyard, domain),
     }
+    if wx_v4 is not None and v4_built is not None:
+        cards["data_card"]["wx_quotes_source"] = _v4_card(wx_v4, v4_built)
+        cards["data_card"]["wx_verdicts_source"] = verdicts_source
+        hole = hq.same_day_hole(
+            v4_built.rows, clocks=hq.load_clocks(), cadence_s=wx_v4.cadence_s, as_of=ao
+        )
+        cards["data_card"]["wx_quotes_source"]["same_day_hole"] = hole
+        cards["data_card"]["notes"].append(hq.hole_note(hole))
+        cards["data_card"]["notes"].append(
+            "wx_quotes is the v4 recorder's replayed order book (see wx_quotes_source), "
+            "not the ledger export; facts, coverage, terms and anomalies are ledger-built."
+        )
     hp.assert_cards_train_only(cards, te)  # the last gate before anything is written
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target.parent, prefix=".sandbox-") as tmp:
@@ -514,7 +659,7 @@ def build(
             as_of=ao,
             cards=cards,
             sandbox=manifest,
-            sql_sha256={n: sql_sha256(n) for n in used},
+            sql_sha256=sources,
             build_meta=meta,
             sandbox_file=sb_path,
         )
@@ -545,7 +690,21 @@ def main(argv: Sequence[str] | None = None, *, runner: Runner | None = None) -> 
     )
     ap.add_argument("--nfl-window-hours", type=int, default=DEFAULT_NFL_WINDOW_H)
     ap.add_argument("--ssh-host", default="gmk", help="ssh alias of gmk (gmk-ts off-LAN)")
+    ap.add_argument(
+        "--wx-quotes-v4",
+        type=Path,
+        default=None,
+        help="weather: build wx_quotes from this wx20_book_extract.py output (weather-20)",
+    )
+    ap.add_argument("--wx-train-start", default=None, help="weather-20: first TRAIN date")
+    ap.add_argument("--wx-cadence-s", type=int, default=3600, help="weather-20 grid cadence")
     args = ap.parse_args(argv)
+    wx_v4 = None
+    if args.wx_quotes_v4 is not None:
+        if args.wx_train_start is None:
+            print("REFUSED --wx-quotes-v4 needs --wx-train-start", file=sys.stderr)
+            return 2
+        wx_v4 = WxV4Source(args.wx_quotes_v4, args.wx_train_start, args.wx_cadence_s)
     try:
         summary = build(
             domain=args.domain,
@@ -556,6 +715,7 @@ def main(argv: Sequence[str] | None = None, *, runner: Runner | None = None) -> 
             runner=runner or ssh_runner(args.ssh_host),
             graveyard_extra=args.graveyard_extra,
             nfl_window_h=args.nfl_window_hours,
+            wx_v4=wx_v4,
         )
     except (hp.PacketRefused, FileExistsError) as exc:
         print(f"REFUSED {exc}", file=sys.stderr)
