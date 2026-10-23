@@ -330,3 +330,13 @@ Results, verbatim from the payload:
   n = 50 checkpoint, 2026-10-20 entry above) still runs, as measurement only, and cannot
   change the §2 FAIL. The market-structure amendment (DRAFT amendment 01, H4 only) is not
   withheld by this result, per the operator's 2026-10-19 ruling.
+
+**2026-10-23 (amendment 01 filed: a forward-only, no-model market-structure hunt):** filed as
+`docs/preregistration/2026-10-19-nfl-props-amendment-01-market-structure.md`, drafted
+2026-10-19 before the first Kalshi paired read. It permits H4 (cheap-tail YES, a control on the
+scorer) as frozen, forward-only hunt specs that read only Kalshi quotes, terms and settlements.
+It refuses H3 at freeze this season. Its §3 lists the conditions; its header records which hold
+at filing.
+
+It changes nothing in §1-§4. `empirical_player` stays record-only for 2026, §3 Mode stays
+record-only, and no H4 result enters the shadow book or is routed under it.

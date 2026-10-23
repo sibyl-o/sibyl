@@ -1,16 +1,23 @@
-# DRAFT Amendment 01 to the NFL player-prop observer pre-registration
+# Amendment 01 to the NFL player-prop observer pre-registration
 
-**Date drafted:** 2026-10-19
+**Date drafted:** 2026-10-19. **Filed:** 2026-10-23, by a dated pointer in the observer
+document's §5 and by dropping the `DRAFT-` prefix.
 **Amends:** `docs/preregistration/2026-09-nfl-props-observer.md` (LOCKED 2026-08-30). This is a
 §5 forward-only append that adds one narrow exception beside §4. It does not rewrite §1-§4.
 **Status:** the proposal it implements (PLAN §10.1, quoted in §1) was accepted by the operator
 on 2026-10-19, verbatim: "yes to NFL props ammendment". This text is re-confirmed by the operator
 before it is filed.
-**NOT YET IN EFFECT.** It is drafted before the first Kalshi paired read and takes effect only
-after it, when every condition in §3 holds. It is then filed by appending a dated pointer to the
-observer document's §5 and dropping the `DRAFT-` prefix.
-**Merge order:** PR #2615, then PR #2623, then this document. It cites the two 2026-10-19 §5
-entries those PRs add (§5 below).
+**Drafted before the first Kalshi paired read; filed after it.** The text of §1-§6 is unchanged
+since it was drafted, except for this header. At filing, the §3 conditions stand as follows:
+- Condition 1 has a committed verdict: the observer's 2026-10-20 "first look recorded" §5 entry
+  (PR #2646, `bd93d042e`). §2 FAILS at n = 19; §4's primary STOP does not fire, and per the
+  13:05 ruling quoted in §3 a primary STOP would not withhold this amendment either.
+- That entry also records: "The tertiary STOP is not computed by this read." Per §3.1 a
+  tertiary STOP withholds this amendment outright, so it is not yet known to hold.
+- Condition 2: ADR-032 (PR #2610) merged 2026-10-20T13:11Z (`9cd671fb9`).
+- Conditions 3-7 are per-spec and are checked at each H4 spec's freeze.
+**Merged before this document:** PR #2615 (`c4b044f60`) and PR #2623 (`565c52415`), whose
+2026-10-19 §5 entries it cites (§5 below).
 **Subject:** a forward-only, market-structure hunt on NFL props that uses no forecasting
 model.
 
