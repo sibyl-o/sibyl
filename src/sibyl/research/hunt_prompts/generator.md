@@ -100,6 +100,22 @@ second.
   clusters per day: pool across many series and cities, trade both sides where a catalog
   rule allows it, use wider ask bands, and use a larger `target_effect_c` (a smaller
   n_floor) only where R_train supports it (the cap is min(5, 0.5 × R_train)).
+- Calendar budget (weather): the data card's `calendar_budget` block gives `clusters` (the
+  distinct `cluster_key` values of EVERY TRAIN row), `train_days` (the calendar days those
+  rows' decisions span, the same denominator as above), `clusters_per_day`, `days` (from
+  `from_date` to `deadline`) and `max_n` = floor(clusters × days ÷ train_days). `max_n` is
+  an UPPER BOUND on the n any spec can reach by the deadline: your rule trades a subset of
+  those clusters, so its own budget is about `max_n` × (your rule's matched TRAIN clusters
+  ÷ `clusters`). Size before you write: (a) `target_effect_c` <= min(5, 0.5 × R_train),
+  where R_train is the harness's net cents per contract of YOUR rule on TRAIN; (b) the
+  calendar check above refuses (CALENDAR_INFEASIBLE) unless run date + ceil(n_for_target
+  ÷ your rule's matched clusters per day) lands by the deadline, so choose the target and
+  the population so every decidable row's `n_for_target` sits well under your rule's
+  budget (the run date is on or after `from_date`, which only shrinks it); (c) the
+  arithmetic is n_for_target ≈ ((z(1 - alpha) + z(0.80)) × sd_c ÷ target_effect_c)²,
+  rounded up (the n_floor above). A spec over its budget is refused whatever its edge.
+  The budget's numbers are not facts: they need no cite, and never go in prose or in
+  `numbers`.
 - Fill model (the harness, not the kill query), per domain. weather: the decision is made
   on one quote and fills at THAT quote's ask; the decision may use only that quote row and
   information observed at or before it; the size is one contract, because the venue's
