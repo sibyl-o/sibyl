@@ -2735,6 +2735,36 @@ def test_decision_span_days_is_first_to_last_decision_day_inclusive() -> None:
     assert hc._decision_span_days(book, fills) == 7  # 09-03..09-09; the unfilled 09-20 is out
 
 
+def _q(ck: str, seen: str) -> dict[str, str]:
+    return {"cluster_key": ck, "quote_observed_at": seen}
+
+
+def test_the_calendar_budget_counts_clusters_over_hunt_days_to_the_time_box() -> None:
+    quotes = [
+        _q("2026-10-07|eastern", "2026-10-07T15:00:00Z"),
+        _q("2026-10-07|eastern", "2026-10-07T16:00:00Z"),  # same cluster: one, not two
+        _q("2026-10-08|central", "2026-10-08T15:00:00Z"),
+        # 03:00Z on 10-12 is 10-11 on the hunt day basis (Kalshi ET): the span is 5, not 6
+        _q("2026-10-11|western", "2026-10-12T03:00:00Z"),
+    ]
+    got = hc.calendar_budget(quotes, "nws", "2026-10-24T12:35:00Z")
+    assert {k: v for k, v in got.items() if k != "note"} == {
+        "partition": "nws", "clusters": 3, "train_days": 5, "clusters_per_day": 0.6,
+        "from_date": "2026-10-24", "deadline": "2027-01-11", "days": 79,
+        "max_n": 47,  # floor(3 * 79 / 5) = floor(47.4): a ceil would say 48
+    }  # fmt: skip
+    start = date(2026, 10, 24)
+    assert hc.reach_date(47, 3, 5, start)[1] == hc.TIMEBOX_DECISION_DATE  # lands ON it: passes
+    assert hc.reach_date(48, 3, 5, start)[1] > hc.TIMEBOX_DECISION_DATE
+
+
+def test_the_calendar_budget_after_the_time_box_is_zero_and_no_quote_refuses() -> None:
+    late = hc.calendar_budget([_q("a", "2026-10-07T15:00:00Z")], "event", "2027-02-01T00:00:00Z")
+    assert (late["days"], late["max_n"]) == (-21, 0)
+    with pytest.raises(hc.CycleError, match="CALENDAR_BUDGET"):
+        hc.calendar_budget([], "nws", "2026-10-23T12:35:00Z")
+
+
 def _pin_clock(monkeypatch: pytest.MonkeyPatch, stamp: str) -> None:
     monkeypatch.setattr(hc, "_utc_stamp", lambda: stamp)
 

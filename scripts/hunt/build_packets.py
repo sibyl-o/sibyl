@@ -90,6 +90,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from sibyl.research import hunt_clusters as hk
+from sibyl.research import hunt_cycle as hc
 from sibyl.research import hunt_packets as hp
 from sibyl.research.hunt_sandbox import SandboxTable, TrainSandbox
 from sibyl.research.weather_v4 import book_replay, determinations
@@ -582,6 +583,7 @@ def build(
                 Path(__file__).resolve(),
                 Path(hp.__file__).resolve(),
                 Path(hk.__file__).resolve(),
+                *((Path(hc.__file__).resolve(),) if cluster_partition is not None else ()),
                 *(
                     (Path(hq.__file__).resolve(), Path(book_replay.__file__).resolve())
                     if wx_v4 is not None
@@ -678,6 +680,14 @@ def build(
             "unit.cluster is cluster_key and its kill query counts n_units as "
             "COUNT(DISTINCT cluster_key)."
         )
+        wxq = next(t for t in tables if t.name == "wx_quotes")
+        cols = [c for c, _ in wxq.columns]
+        try:
+            cards["data_card"]["calendar_budget"] = hc.calendar_budget(
+                (dict(zip(cols, r, strict=True)) for r in wxq.rows), partition.name, ao
+            )
+        except hc.CycleError as exc:
+            raise hp.PacketRefused("CALENDAR_BUDGET", exc.detail) from None
     if wx_v4 is not None and v4_built is not None:
         cards["data_card"]["wx_quotes_source"] = _v4_card(wx_v4, v4_built)
         cards["data_card"]["wx_verdicts_source"] = verdicts_source

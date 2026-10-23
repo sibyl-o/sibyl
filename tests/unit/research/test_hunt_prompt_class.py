@@ -402,7 +402,7 @@ SWEEP: list[tuple[str, str, str, Callable[[dict[str, Any]], None], str]] = [
      '`provenance`: {"generator", "parents", "inspired_by_data_seen"',
      _set("provenance", "seen"), "SEEN_NOT_A_RANGE"),
     # the TRAIN-stage calendar gate (the operator's forward-PASS date, hunt_cycle's constant)
-    ("detectable_effect[i].n_for_target", f"{HC}:1171 calendar_check (CALENDAR_INFEASIBLE)",
+    ("detectable_effect[i].n_for_target", f"{HC}:1216 calendar_check (CALENDAR_INFEASIBLE)",
      "n_floor ÷ the population's TRAIN clusters per day, counted from the run date, must "
      "land by 2027-01-11",
      _set("detectable_effect.0.n_for_target", 2500), "CALENDAR_INFEASIBLE"),
@@ -513,3 +513,31 @@ def test_attempt3_fixture_index_holds_exactly_the_ids_the_specs_cite() -> None:
     assert {k: s["calibration"]["trades_per_cluster"] for k, s in fx["specs"].items()} == {
         "G1": 2, "G2": 3,
     }  # fmt: skip
+
+
+def test_the_addendum_points_at_the_calendar_budget_with_arithmetic_only() -> None:
+    flat = _flat()
+    para = flat.split("- Calendar budget (weather):", 1)[1].split(" - Fill model", 1)[0]
+    assert (
+        "- Calendar budget (weather):"
+        not in hs.load_prompt("generator").split(hs.ADDENDUM_MARKER, 1)[0]
+    )  # outside the sha-pinned PLAN body
+    # every card key it names is one calendar_budget emits
+    card = hc.calendar_budget(
+        [{"cluster_key": "k", "quote_observed_at": "2026-10-07T15:00:00Z"}], "nws",
+        "2026-10-23T00:00:00Z",
+    )  # fmt: skip
+    other = {"calendar_budget", "cluster_key", "target_effect_c", "n_for_target", "numbers"}
+    named = set(re.findall(r"`([a-z_]+)`", para)) - other
+    assert named == {"clusters", "train_days", "clusters_per_day", "from_date", "deadline",
+                     "days", "max_n"}  # fmt: skip
+    assert named <= set(card)
+    for phrase in (
+        "`max_n` is an UPPER BOUND",
+        "`target_effect_c` <= min(5, 0.5 × R_train)",
+        "CALENDAR_INFEASIBLE",
+        "n_for_target ≈ ((z(1 - alpha) + z(0.80)) × sd_c ÷ target_effect_c)²",
+    ):
+        assert phrase in para, phrase
+    # arithmetic only: no example value that could point at a thesis or a population
+    assert set(re.findall(r"\d+(?:\.\d+)?", para)) == {"5", "0.5", "1", "0.80"}

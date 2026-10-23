@@ -1019,7 +1019,13 @@ def _decision_span_days(book: hunt.Book, fills: Sequence[hunt.Fill]) -> int | No
     """Calendar days spanned by ``fills``' decisions, first and last hunt day inclusive
     (a Fill carries its ``decision_id``; the Book carries that decision's ``decision_ts``)."""
     ts = {d.decision_id: d.decision_ts for d in book.decisions}
-    days = sorted({date.fromisoformat(hunt.hunt_day(ts[f.decision_id])) for f in fills})
+    return _span_days(ts[f.decision_id] for f in fills)
+
+
+def _span_days(instants: Iterable[datetime]) -> int | None:
+    """Calendar days from the first to the last hunt day of ``instants``, inclusive: the
+    TRAIN-days denominator of every clusters-per-day rate (None for no instant)."""
+    days = sorted({date.fromisoformat(hunt.hunt_day(t)) for t in instants})
     return (days[-1] - days[0]).days + 1 if days else None
 
 
@@ -1113,6 +1119,44 @@ def reach_date(n: int, clusters: int, train_days: int, run_date: date) -> tuple[
     are reached ``ceil(n / rate)`` days later (exact integer ceil). Returns (days, date)."""
     days = -(-n * train_days // clusters)  # ceil(n / (clusters / train_days)), exact
     return days, run_date + timedelta(days=days)
+
+
+def calendar_budget(
+    quotes: Iterable[Mapping[str, Any]], partition: str, as_of: str
+) -> dict[str, Any]:
+    """The weather data card's ``calendar_budget``: the most clusters a spec could reach by
+    :data:`TIMEBOX_DECISION_DATE`, at the rate of EVERY wx_quotes row. Each quote is one
+    decision (:func:`hunt_weather.build_view`), so the rate is the packet's distinct
+    ``cluster_key`` over the calendar days its decisions span (:func:`_span_days`, the
+    denominator :func:`calendar_check` uses), counted from ``as_of``'s UTC date.
+    ``max_n`` is the largest n :func:`reach_date` lands on or before the deadline:
+    ``floor(clusters * days / train_days)``, exact."""
+    quotes = list(quotes)
+    clusters = len({str(q[hs.WEATHER_CLUSTER]) for q in quotes})
+    train_days = _span_days(
+        datetime.fromisoformat(str(q["quote_observed_at"]).replace("Z", "+00:00")) for q in quotes
+    )
+    if not clusters or train_days is None:
+        raise CycleError("CALENDAR_BUDGET", "no wx_quotes row: no clusters-per-day rate")
+    start = date.fromisoformat(as_of[:10])
+    days = (TIMEBOX_DECISION_DATE - start).days
+    return {
+        "partition": partition,
+        "clusters": clusters,
+        "train_days": train_days,
+        "clusters_per_day": round(clusters / train_days, 4),
+        "from_date": start.isoformat(),
+        "deadline": TIMEBOX_DECISION_DATE.isoformat(),
+        "days": days,
+        "max_n": max(0, clusters * days // train_days),
+        "note": (
+            "UPPER BOUND, not a spec's own rate: a rule trades a subset of these clusters, "
+            "so its clusters per day is at most this whenever its TRAIN decisions span all "
+            "train_days (a rule matching fewer days can run faster over them). The run "
+            "date is on or after from_date, so the real budget only shrinks: size "
+            "n_for_target well under max_n."
+        ),
+    }
 
 
 class CalendarCheck(NamedTuple):

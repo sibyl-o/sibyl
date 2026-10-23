@@ -1064,3 +1064,59 @@ def test_the_partition_flag_is_weather_only(tmp_path: Path) -> None:
     fake = FakeRunner(_canned("nfl"))
     assert bp.main(_argv(tmp_path, "nfl", **{"--cluster-partition": "nws"}), runner=fake) == 2
     assert fake.calls == [] and list(tmp_path.iterdir()) == []
+
+
+# ---- the calendar budget (tau 2026-10-23, attempt 5) ----------------------------------
+def _budget(out: Path) -> dict[str, Any]:
+    d = out / "2026-W43" / "weather"
+    return json.loads((d / "data_card.json").read_text(encoding="utf-8"))["calendar_budget"]
+
+
+@pytest.mark.parametrize("partition", ["nws", "census", "event"])
+def test_the_calendar_budget_is_the_packets_own_rate_to_the_time_box(
+    tmp_path: Path, partition: str
+) -> None:
+    from datetime import date, datetime
+
+    argv = _argv(tmp_path, **{"--cluster-partition": partition})
+    assert bp.main(argv, runner=FakeRunner(_canned("weather"))) == 0
+    got = _budget(tmp_path)
+    idx = PacketIndex.load(tmp_path / "2026-W43" / "weather")
+    with TrainSandbox.open(idx.sandbox_paths["weather"]) as sb:
+        _, rows = sb.run("SELECT cluster_key, quote_observed_at FROM wx_quotes")
+    clusters = len({r[0] for r in rows})
+    span = bp.hc._span_days(datetime.fromisoformat(r[1].replace("Z", "+00:00")) for r in rows)
+    start = date.fromisoformat(AS_OF[:10])
+    deadline = bp.hc.TIMEBOX_DECISION_DATE
+    assert span is not None and clusters == len({k for _, k in _cluster_rows(tmp_path)})
+    assert {k: got[k] for k in ("partition", "clusters", "train_days", "from_date", "deadline",
+                                "days")} == {  # fmt: skip
+        "partition": partition, "clusters": clusters, "train_days": span,
+        "from_date": start.isoformat(), "deadline": deadline.isoformat(),
+        "days": (deadline - start).days,
+    }  # fmt: skip
+    assert got["clusters_per_day"] == round(clusters / span, 4)
+    assert "UPPER BOUND" in got["note"]
+    # max_n is the largest n calendar_check's own arithmetic lands on or before the deadline
+    n = got["max_n"]
+    assert n >= 1 and bp.hc.reach_date(n, clusters, span, start)[1] <= deadline
+    assert bp.hc.reach_date(n + 1, clusters, span, start)[1] > deadline
+
+
+def test_the_calendar_budget_reads_the_time_box_constant(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import date
+
+    assert bp.main(_argv(tmp_path / "a"), runner=FakeRunner(_canned("weather"))) == 0
+    monkeypatch.setattr(bp.hc, "TIMEBOX_DECISION_DATE", date(2027, 2, 11))
+    assert bp.main(_argv(tmp_path / "b"), runner=FakeRunner(_canned("weather"))) == 0
+    a, b = _budget(tmp_path / "a"), _budget(tmp_path / "b")
+    assert (a["deadline"], b["deadline"]) == ("2027-01-11", "2027-02-11")
+    assert b["days"] == a["days"] + 31 and b["max_n"] > a["max_n"]
+
+
+def test_an_nfl_card_has_no_calendar_budget(tmp_path: Path) -> None:
+    assert bp.main(_argv(tmp_path, "nfl"), runner=FakeRunner(_canned("nfl"))) == 0
+    card = json.loads((tmp_path / "2026-W43" / "nfl" / "data_card.json").read_text())
+    assert "calendar_budget" not in card
