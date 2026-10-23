@@ -204,7 +204,10 @@ def export_sql(spec: Any, bounds: LookBounds) -> str:
     """The TRAIN export ``spec``'s committed body, as JSON arrays of its columns, inside
     the look's bounds (bound as psql variables, never formatted into the text)."""
     cols = ", ".join(f"z.{c}" for c, _ in spec.columns)
-    where = ["z.target_date::date >= DATE :'look_lo'", "z.target_date::date <= DATE :'look_hi'"]
+    # target_date is the venue's own day, 'YYYY-MM-DD' text the TRAIN body parses from the
+    # ticker: parsed as text, no instant and no session zone involved.
+    td = "to_date(z.target_date, 'YYYY-MM-DD')"
+    where = [f"{td} >= DATE :'look_lo'", f"{td} <= DATE :'look_hi'"]
     if spec.table == QUOTES_TABLE:
         where += [
             f"{_et_day('z.quote_observed_at')} >= DATE :'look_lo'",

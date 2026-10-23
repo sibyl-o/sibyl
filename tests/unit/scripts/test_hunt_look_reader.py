@@ -368,8 +368,11 @@ def test_export_sql_wraps_the_train_body_verbatim_with_the_look_bounds() -> None
         for b in (validate, forward):
             sql = lr.export_sql(spec, b)
             assert bp.load_sql(spec.sql) in sql
-            assert "z.target_date::date >= DATE :'look_lo'" in sql
-            assert "z.target_date::date <= DATE :'look_hi'" in sql
+            # target_date is the venue's own day as 'YYYY-MM-DD' text (parsed from the
+            # ticker by the TRAIN body): a parse, never a session-zone coercion of an instant.
+            assert "to_date(z.target_date, 'YYYY-MM-DD') >= DATE :'look_lo'" in sql
+            assert "to_date(z.target_date, 'YYYY-MM-DD') <= DATE :'look_hi'" in sql
+            assert "target_date::date" not in sql
     q, v = bp.EXPORTS["weather"]
     fq = lr.export_sql(q, forward)
     assert "z.quote_observed_at::timestamptz > :'look_after'::timestamptz" in fq
