@@ -16,7 +16,29 @@ import numpy as np
 import pytest
 
 from sibyl.research import hunt
-from unit.research.test_hunt import CARD, FWD_CARD, _book, _Db, _spec
+from unit.research.test_hunt import (
+    _SHAPE,
+    CARD,
+    FWD_CARD,
+    SHAPES,
+    _book,
+    _Db,
+    _dom,
+    _spec,
+    no_sd_guard,
+)
+
+#: The real guard, before any fixture stubs it.
+REAL_SD_GUARD = hunt.sd_guard
+
+
+@pytest.fixture(autouse=True)
+def _sd_guard_not_applied(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These CLI tests run on synthetic TRAIN slices the one-price simulation cannot model
+    (test_hunt.no_sd_guard); the guard's own CLI output is pinned in
+    test_a_preflight_prints_the_sd_ratio_and_refuses_before_any_calibration."""
+    no_sd_guard(monkeypatch)
+
 
 REPO = Path(__file__).resolve().parents[3]
 SCRIPT = REPO / "scripts" / "hunt" / "run_spec.py"
@@ -91,8 +113,7 @@ def _write_slice(
     return out  # fmt: skip
 
 
-@pytest.fixture()
-def files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def _make_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     from unit.research.test_hunt import CARD, _spec
 
     (tmp_path / "rules.py").write_text(RULES)
@@ -109,6 +130,24 @@ def files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (tmp_path / "truth.json").write_text(json.dumps({**train_truth, **truth}))
     monkeypatch.setenv("HUNT_TEST_TRUTH", str(tmp_path / "truth.json"))
     return tmp_path
+
+
+@pytest.fixture(params=SHAPES)
+def files(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """The CLI's files in each canonical shape (PLAN §20): weather's trigger-quote,
+    size-unverified fill and NFL's sized next-snapshot fill. The spec, the ledger seeds
+    (``_Db``) and the keys follow the shape."""
+    _SHAPE["domain"] = request.param
+    try:
+        yield _make_files(tmp_path, monkeypatch)
+    finally:
+        _SHAPE["domain"] = "weather"
+
+
+@pytest.fixture()
+def wx_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The CLI's files in weather's shape only."""
+    return _make_files(tmp_path, monkeypatch)
 
 
 def _args(d: Path, rule: str, *extra: str) -> list[str]:
@@ -134,11 +173,13 @@ def test_a_preflight_runs_every_check_and_writes_nothing(files, capsys, monkeypa
     Test-sized simulation: at the production constants this ran ~9.5s at -n 0 on an M4
     (138 bootstraps at B ~ 329k plus ~238k simulated reps) and hit the 60s pytest-timeout
     under CI load (PR #2622, non-domains-1). The two module constants that size (c) are
-    patched to a tenth HERE, so preflight still runs every check through the live code at
-    whatever the module says (no caller knob: ADR-032 A7); their production values are
-    pinned by ``test_resample_counts`` in tests/unit/research/test_hunt.py."""
-    monkeypatch.setattr(hunt, "SIZE_REPS_FLOOR", 200)  # production 2_000
-    monkeypatch.setattr(hunt, "VALIDATE_B_NUMERATOR", 1_000)  # production 10_000
+    patched HERE, so preflight still runs every check through the live code at whatever
+    the module says (no caller knob: ADR-032 A7); their production values are pinned by
+    ``test_resample_counts`` in tests/unit/research/test_hunt.py. The bootstrap-t's size
+    checks run on counts (PLAN §20), which draw every rep's B afresh (no multiset memo), so
+    the constants are a fortieth and a hundredth (at a tenth: ~80s)."""
+    monkeypatch.setattr(hunt, "SIZE_REPS_FLOOR", 50)  # production 2_000
+    monkeypatch.setattr(hunt, "VALIDATE_B_NUMERATOR", 100)  # production 10_000
     rc = cli.main(
         _args(files, "buy_yes"), db_factory=lambda: pytest.fail("no db without --validate")
     )
@@ -155,12 +196,31 @@ def test_a_preflight_runs_every_check_and_writes_nothing(files, capsys, monkeypa
     for size in sizes:
         # the module's reps and B, read at call time: a caller-side shrink would differ
         assert (size["reps"], size["b"]) == (
-            math.ceil(200 / out["alpha"]),
-            math.ceil(1_000 / out["alpha"]),
+            math.ceil(50 / out["alpha"]),
+            math.ceil(100 / out["alpha"]),
         )
+        assert size["method"] == "full_b_multinomial"
         assert size["ok"] is True  # the live test holds its size at alpha_1, at each price
     assert rc == 2 and "power" in out["refused"] and out["result"] is None
     assert len(out["digest"]) == 64 and len(out["fingerprint"]) == 64
+
+
+def test_a_preflight_prints_the_sd_ratio_and_refuses_before_any_calibration(
+    files, capsys, monkeypatch
+) -> None:
+    """The REAL guard: this TRAIN slice (every ticker settled YES, asks spread) is not a
+    population the one-price simulation models, so preflight refuses
+    SD_RATIO_UNMODELLED, runs no (c)/(d) check, and prints both sds and the ratio."""
+    monkeypatch.setattr(hunt, "sd_guard", REAL_SD_GUARD)
+    monkeypatch.setattr(hunt, "calibrate", lambda *a, **k: pytest.fail("no calibration"))
+    rc = cli.main(_args(files, "buy_yes"), db_factory=lambda: pytest.fail("no db"))
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 2 and out["refused"].startswith(hunt.SD_RATIO_UNMODELLED)
+    assert out["calibration"] == [] and out["n"] is None
+    sd = out["sd_ratio"]
+    assert sd["refused"] is True and sd["floor"] == hunt.SD_RATIO_FLOOR
+    assert sd["ratio"] == sd["sd_sim_c"] / sd["sd_train_c"] < hunt.SD_RATIO_FLOOR
+    assert (sd["seed"], sd["clusters"]) == (hunt.SD_GUARD_SEED, hunt.SD_GUARD_CLUSTERS)
 
 
 @pytest.fixture()
@@ -268,7 +328,10 @@ def test_a_validate_prints_the_pass_bit_and_identity_only(files, capsys, calibra
     n, controls or calibration beside a non-PASS."""
     rc = cli.main(_args(files, "buy_yes", "--validate"), db_factory=_Db)
     out = json.loads(capsys.readouterr().out)
-    assert rc == 0 and set(out) == {"mode", "digest", "fingerprint", "result"}
+    # weather's spec also names its declared fill mode, a spec property (PLAN §20); the
+    # sized NFL shape prints exactly the four
+    extra = {"size_unverified"} if _dom() == "weather" else set()
+    assert rc == 0 and set(out) == {"mode", "digest", "fingerprint", "result", *extra}
     assert out["result"] == {"pass": False}
 
 
@@ -390,3 +453,153 @@ def test_F6_a_string_holdout_is_a_refusal_never_a_traceback(files, capsys) -> No
     rc = cli.main(_args(files, "buy_yes"), db_factory=lambda: pytest.fail("no db"))
     out = json.loads(capsys.readouterr().out)
     assert rc == 2 and "holdout" in out["refused"] and "not a mapping" in out["refused"]
+
+
+# ── a catalog rule_ref (sibyl.research.hunt_rules, PLAN §20 #1) ─────────────────
+
+G1_SIGNAL = {
+    "kind": "rule_ref",
+    "rule_ref": "sibyl.research.hunt_rules:band_ttc_side",
+    "params": {"side": "YES", "ask_lo_c": 41, "ask_hi_c": 60, "ttc_lo_h": 24, "ttc_hi_h": 48,
+               "require_two_sided": True},
+}  # fmt: skip
+
+
+def _catalog_spec(**params: Any) -> dict[str, Any]:
+    from unit.research.test_hunt import _spec
+
+    signal = {**G1_SIGNAL, "params": {**G1_SIGNAL["params"], **params}}
+    return _spec(signal=signal)
+
+
+def test_the_loader_binds_a_catalog_rule_exactly_as_rule_for() -> None:
+    """The cycle (``rule_for``) and the freeze (``--rule``) bind one spec to one identity."""
+    from sibyl.research import hunt_rules
+
+    ref = G1_SIGNAL["rule_ref"]
+    loaded = cli.load_rule(ref, _catalog_spec())
+    assert hunt.rule_ast_digest(loaded) == hunt.rule_ast_digest(
+        hunt_rules.rule_for(_catalog_spec())
+    )
+    other = cli.load_rule(ref, _catalog_spec(ask_lo_c=61, ask_hi_c=80))
+    assert hunt.rule_ast_digest(other) != hunt.rule_ast_digest(loaded)
+    # freeze's byte-for-byte rule_ref check holds for the loaded catalog rule
+    problems = hunt.freeze_problems(_catalog_spec(), CARD, loaded, ref)
+    assert not [p for p in problems if "rule_ref" in p], problems
+
+
+def test_a_catalog_rule_ref_needs_the_spec_and_must_be_the_specs() -> None:
+    ref = G1_SIGNAL["rule_ref"]
+    with pytest.raises(hunt.SpecRefused, match="needs the spec"):
+        cli.load_rule(ref)
+    with pytest.raises(hunt.SpecRefused, match="is not the spec's signal.rule_ref"):
+        cli.load_rule("sibyl.research.hunt_rules:tail_geometry_side", _catalog_spec())
+
+
+def test_a_bad_catalog_param_is_a_refusal_exit_2(files, capsys) -> None:
+    spec_ = _catalog_spec(ask_lo_c=70)
+    (files / "spec.json").write_text(json.dumps(spec_))
+    argv = [
+        "--spec", str(files / "spec.json"), "--card", str(files / "card.json"),
+        "--rule", G1_SIGNAL["rule_ref"], "--cache", str(files / "cache.json"),
+    ]  # fmt: skip
+    for what in ("decisions", "snapshots", "outcomes"):
+        argv += [f"--train-{what}", str(files / f"train_{what}.jsonl")]
+    assert cli.main(argv, db_factory=lambda: pytest.fail("no database")) == 2
+    out = json.loads(capsys.readouterr().out)
+    assert out["mode"] == "preflight"
+    assert "ask band [70, 60] is inverted" in out["refused"]
+
+
+@pytest.mark.parametrize(
+    ("rule", "needle"),
+    [
+        ("no_colon_here", "--rule must be <file.py|module>:<function>"),
+        ("missing_file.py:rule", "cannot load"),
+        ("sibyl.research.no_such_module:rule", "cannot load"),
+        ("sibyl.research.hunt:no_such_function", "has no"),
+        ("sibyl.research.hunt:SLIPPAGE_BUFFER_CENTS", "is not callable"),
+        ("sibyl.research.hunt_rules:band_ttc_rule", "not in the hunt_rules catalog"),
+    ],
+)
+def test_a_bad_rule_ref_is_a_refusal_exit_2(files, capsys, rule: str, needle: str) -> None:
+    """Every --rule the CLI cannot bind is a refusal (exit 2, a JSON reason), never exit 1."""
+    spec_ = json.loads((files / "spec.json").read_text())
+    if "hunt_rules" in rule:
+        spec_ = _catalog_spec()
+    spec_["signal"] = {**spec_["signal"], "rule_ref": rule}
+    (files / "spec.json").write_text(json.dumps(spec_))
+    argv = [
+        "--spec", str(files / "spec.json"), "--card", str(files / "card.json"),
+        "--rule", rule, "--cache", str(files / "cache.json"),
+    ]  # fmt: skip
+    for what in ("decisions", "snapshots", "outcomes"):
+        argv += [f"--train-{what}", str(files / f"train_{what}.jsonl")]
+    assert cli.main(argv, db_factory=lambda: pytest.fail("no database")) == 2
+    out = json.loads(capsys.readouterr().out)
+    assert needle in out["refused"], out
+
+
+# ── PLAN §20: weather's size-unverified fill reaches the report ─────────────────
+
+
+def _sizeless_files(d: Path) -> None:
+    """Strip every displayed size, as a weather view writes it (load_book reads 0)."""
+    for part in ("train", "holdout"):
+        p = d / f"{part}_snapshots.jsonl"
+        rows = [json.loads(line) for line in p.read_text().splitlines()]
+        p.write_text("\n".join(json.dumps({k: v for k, v in r.items() if "size" not in k})
+                               for r in rows))  # fmt: skip
+
+
+def _as_nfl(d: Path) -> None:
+    """The fixture spec in NFL's canonical (sized, next-snapshot) shape."""
+    from unit.research.test_hunt import _nfl_spec
+
+    (d / "spec.json").write_text(json.dumps(_nfl_spec()))
+
+
+def test_a_weather_validate_reports_size_unverified_beside_the_identity(
+    wx_files, capsys, calibrated
+) -> None:
+    _sizeless_files(wx_files)
+    db = _Db()
+    rc = cli.main(_args(wx_files, "oracle_from_file", "--validate"), db_factory=lambda: db)
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 0 and out["result"]["pass"] is True and out["size_unverified"] is True
+    assert set(out) == {"mode", "digest", "fingerprint", "size_unverified", "result"}
+    assert all(json.loads(r["reason_detail"])["size_unverified"] is True for r in db.hunt)
+
+
+def test_a_weather_fail_reports_it_and_only_the_bit(wx_files, capsys, calibrated) -> None:
+    _sizeless_files(wx_files)
+    rc = cli.main(_args(wx_files, "buy_yes", "--validate"), db_factory=_Db)
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 0 and out["result"] == {"pass": False} and out["size_unverified"] is True
+
+
+def test_a_sizeless_view_without_the_mode_is_refused_at_the_oracle(
+    wx_files, capsys, calibrated
+) -> None:
+    """Never inferred: sizeless files under a sized spec fill nothing (control b fails)."""
+    from unit.research.test_hunt import _nfl_db
+
+    _sizeless_files(wx_files)
+    _as_nfl(wx_files)
+    db = _nfl_db()
+    rc = cli.main(_args(wx_files, "oracle_from_file", "--validate"), db_factory=lambda: db)
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 2 and "b_oracle" in out["refused"] and "size_unverified" not in out
+    assert db.hunt == []
+
+
+def test_a_weather_preflight_reports_it_and_an_nfl_one_does_not(
+    wx_files, capsys, calibrated
+) -> None:
+    _sizeless_files(wx_files)
+    rc = cli.main(_args(wx_files, "buy_yes"))
+    out = json.loads(capsys.readouterr().out)
+    assert out["size_unverified"] is True and out["refused"] is None and rc == 0
+    _as_nfl(wx_files)
+    cli.main(_args(wx_files, "buy_yes"))
+    assert "size_unverified" not in json.loads(capsys.readouterr().out)

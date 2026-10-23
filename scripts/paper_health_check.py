@@ -2,7 +2,8 @@
 """Paper trading health check — cron/timer or manual execution.
 
 Checks:
-1. Expected paper traders are running (PID files + process alive)
+1. Expected paper traders are running (PID file + process alive, or a systemd
+   user unit's MainPID)
 2. No stale checkpoints (state files updated recently)
 3. Kill switches not tripped
 4. Upcoming settlement events (contract expiry dates)
@@ -21,6 +22,7 @@ Usage:
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 import time
 from datetime import UTC, datetime
@@ -30,22 +32,24 @@ from typing import Any
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = PROJECT_ROOT / "data"
 
-# Expected paper traders: (name, domain_key, state_file, stale_threshold_s)
-EXPECTED_TRADERS = [
-    ("Crypto v11", "crypto", "paper_state_v11.json", 120),
-    ("Economics", "economics", "paper_economics_state.json", 600),
-    ("VRP", "vrp", "paper_vrp_state.json", 600),
-    ("Edge Harvester", "harvester", "paper_harvester_state.json", 120),
-    ("DX-Edge", "dx", "dx_edge_harvest_checkpoint.json", 600),
+# Expected paper traders: (name, domain_key, state_path, stale_threshold_s, user_unit).
+# state_path is relative to PROJECT_ROOT. user_unit names the systemd USER unit whose
+# MainPID is the liveness read; None falls back to the data/paper_<domain>_pid file.
+# Retired 2026-10-21 (measured on gmk): "Crypto v11" (unit sibyl-paper-crypto-v11 not
+# found, no paper_state_v11.json) and "Edge Harvester" (no unit, paper_harvester_state.json
+# last written 2026-06-04). DX is the user unit sibyl-dx-paper (main.exe paper-alpaca
+# -config configs/paper_alpaca_delta_hedge.toml, WorkingDirectory the repo root), which
+# writes data/dx_paper_alpaca_checkpoint.json and no PID file.
+EXPECTED_TRADERS: list[tuple[str, str, str, int, str | None]] = [
+    ("Economics", "economics", "data/paper_economics_state.json", 600, None),
+    ("VRP", "vrp", "data/paper_vrp_state.json", 600, None),
+    ("DX (paper-alpaca)", "dx", "data/dx_paper_alpaca_checkpoint.json", 600, "sibyl-dx-paper"),
 ]
 
-# Map domain_key → PID file
+# Map domain_key → PID file (traders without a user_unit)
 PID_FILES = {
-    "crypto": "paper_crypto_pid",
     "economics": "paper_economics_pid",
     "vrp": "paper_vrp_pid",
-    "harvester": "paper_harvester_pid",
-    "dx": "paper_dx_pid",
 }
 
 
@@ -62,16 +66,36 @@ def check_process_alive(domain: str) -> tuple[bool, int | None]:
         return False, None
 
 
-def check_state_file(filename: str, stale_threshold_s: int) -> dict[str, Any]:
-    """Check a state file for staleness, kill switch, and settlement dates."""
-    # DX checkpoint is in ocaml/data/
-    if filename.startswith("dx_"):
-        path = PROJECT_ROOT / "ocaml" / "data" / filename
-    else:
-        path = DATA_DIR / filename
+def check_unit_alive(unit: str) -> tuple[bool, int | None]:
+    """Check a systemd user unit via its MainPID (0 means no running process)."""
+    try:
+        result = subprocess.run(
+            ["systemctl", "--user", "show", "-p", "MainPID", "--value", unit],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=5,
+        )
+        pid = int(result.stdout.strip() or 0)
+    except (
+        subprocess.CalledProcessError,
+        FileNotFoundError,
+        subprocess.TimeoutExpired,
+        ValueError,
+    ):
+        return False, None
+    if pid <= 0:
+        return False, None
+    return True, pid
+
+
+def check_state_file(state_path: str, stale_threshold_s: int) -> dict[str, Any]:
+    """Check a state file (path relative to PROJECT_ROOT) for staleness, kill switch,
+    and settlement dates."""
+    path = PROJECT_ROOT / state_path
 
     result: dict[str, Any] = {
-        "file": filename,
+        "file": state_path,
         "exists": False,
         "stale": True,
         "age_s": None,
@@ -154,9 +178,9 @@ def run_health_check(*, json_output: bool = False, quiet: bool = False) -> int:
 
     all_settlements: list[dict[str, Any]] = []
 
-    for name, domain, state_file, stale_s in EXPECTED_TRADERS:
-        alive, pid = check_process_alive(domain)
-        state = check_state_file(state_file, stale_s)
+    for name, domain, state_path, stale_s, unit in EXPECTED_TRADERS:
+        alive, pid = check_unit_alive(unit) if unit else check_process_alive(domain)
+        state = check_state_file(state_path, stale_s)
 
         # Process status
         if alive:
