@@ -36,9 +36,19 @@ once in ``k`` as the loss leg: that is the payoff, not a double count.
 (integer cents) within the Kelly budget at n. Both sides move with n and the fee rounds
 unevenly, so affordability is not monotone in n: the scan runs DOWN from the cap.
 
-**One budget per cluster.** The legs of one ``cluster_key`` share ONE budget: in the
-given order, leg i takes the largest n with ``spent + n * k_i(n) <= f_i(n) * B``, where
-``spent`` is the integer cost of the legs before it. A binary event (``kind="binary"``)
+**One budget per cluster.** The legs of one ``cluster_key`` share ONE budget::
+
+    B_c = B * min_i f_i(cap_i),    cap_i = min(ask_size_i, validated_size)
+
+the most conservative fraction any leg reaches at its tested/allocable size (a leg with
+``cap_i = 0`` cannot be allocated and does not enter the min; no allocable leg means
+``B_c = 0``). The legs are allocated in SORTED ``contract_id`` order, so the result does
+not depend on the caller's order; leg i takes the largest n satisfying BOTH (a) its own
+Kelly, ``n * k_i(n) <= f_i(n) * B``, and (b) ``spent + n * k_i(n) <= B_c``, where
+``spent`` is the integer cost of the legs before it. The fraction is taken at the cap,
+not the min over n: the 1-lot fee (fee(ask, 1) is the highest per contract) can make
+``LB_net(1) <= 0 < LB_net(v)``, which a min over n would turn into a zero budget; small-n
+fees are already charged by (a) through the downward re-price. A binary event (``kind="binary"``)
 is held in a :class:`~sibyl.exchanges.kalshi.dedup.BinaryPortfolio` under
 ``on_conflict="reject"``, so a second leg on one event (``NO on A`` == ``YES on B``)
 raises :class:`~sibyl.exchanges.kalshi.dedup.CorrelatedBetError`. A scalar-bracket
@@ -71,6 +81,10 @@ from sibyl.exchanges.kalshi.dedup import (
 )
 from sibyl.learning.alpha_event_ledger import kalshi_fee_cents
 from sibyl.research.hunt import BOOTSTRAP_TEST
+
+#: A real number as the API takes it. A float is read as its shortest round-trip decimal
+#: (``Fraction(str(x))``), so ``0.3`` is 3/10 and not 0.29999999999999998889...
+Real = int | float | Fraction
 
 #: The default Kelly multiplier (quarter Kelly).
 DEFAULT_LAMBDA = 0.25
@@ -109,13 +123,29 @@ class LegSizing:
 class ClusterSizing:
     cluster_key: str
     legs: tuple[LegSizing, ...]
-    #: The cluster's whole outlay, integer cents.
+    #: The cluster's whole outlay, integer cents (<= ``budget``).
     cost_c: int
     bankroll_c: int
+    #: ``B_c = B * min_i f_i(cap_i)``: the cluster's one Kelly budget, exact cents.
+    budget: Fraction
 
 
 def _is_int(x: object) -> bool:
     return isinstance(x, int) and not isinstance(x, bool)
+
+
+def _exact(x: Real) -> Fraction:
+    """``x`` as an exact rational. A float is read as the decimal it prints as
+    (``Fraction(str(x))``): the value a caller wrote (``max_fraction=0.3``) or a bound
+    computed in floats is taken at its shortest round-trip decimal, not at the binary
+    expansion, so ``0.3 * 10`` is exactly 3 at a money boundary."""
+    if isinstance(x, bool):
+        raise TypeError(f"{x!r} is a bool, not a number")
+    if isinstance(x, float):
+        return Fraction(str(x))
+    if isinstance(x, (int, Fraction)):
+        return Fraction(x)
+    raise TypeError(f"{x!r} is not an int, float or Fraction")
 
 
 def effective_price(ask_c: int, n: int, buffer_c: int) -> Fraction:
@@ -124,20 +154,20 @@ def effective_price(ask_c: int, n: int, buffer_c: int) -> Fraction:
     return ask_c + Fraction(kalshi_fee_cents(ask_c, n), n) + buffer_c
 
 
-def lb_net_at(lb_net_c: float | Fraction, *, ask_c: int, validated_size: int, n: int) -> Fraction:
+def lb_net_at(lb_net_c: Real, *, ask_c: int, validated_size: int, n: int) -> Fraction:
     """The bound at ``validated_size`` re-priced to the fee at ``n`` (buffer cancels),
     never above the validated bound: ``min(LB, LB + fee(v)/v - fee(n)/n)``. A smaller
     per-contract fee at n (the ceiling can land that way: at ask 1, fee(9)/9 = 1/9 <
     fee(15)/15 = 2/15) is not credited, so a bound <= 0 stays <= 0 at every n."""
     v = validated_size
-    lb = Fraction(lb_net_c)
+    lb = _exact(lb_net_c)
     reprice = Fraction(kalshi_fee_cents(ask_c, v), v) - Fraction(kalshi_fee_cents(ask_c, n), n)
     return lb + min(Fraction(0), reprice)
 
 
 def kelly_fraction(
-    lb_net_c: float | Fraction, *, ask_c: int, validated_size: int, n: int, buffer_c: int,
-    lam: float, max_fraction: float,
+    lb_net_c: Real, *, ask_c: int, validated_size: int, n: int, buffer_c: int,
+    lam: Real, max_fraction: Real,
 ) -> Fraction:  # fmt: skip
     """``f(n) = min(max_fraction, lam * max(0, LB_net(n)) / (100 - k(n)))``; 0 when the
     all-in price leaves nothing to win."""
@@ -145,12 +175,12 @@ def kelly_fraction(
     if k >= 100:
         return Fraction(0)
     edge = max(Fraction(0), lb_net_at(lb_net_c, ask_c=ask_c, validated_size=validated_size, n=n))
-    return min(Fraction(max_fraction), Fraction(lam) * edge / (100 - k))
+    return min(_exact(max_fraction), _exact(lam) * edge / (100 - k))
 
 
 def _check(
-    lb_net_c: float, lb_test: str, validated_size: int, bankroll_c: int, buffer_c: int,
-    lam: float, max_fraction: float, kind: str,
+    lb_net_c: Real, lb_test: str, validated_size: int, bankroll_c: int, buffer_c: int,
+    lam: Real, max_fraction: Real, kind: str,
 ) -> None:  # fmt: skip
     if lb_test != BOOTSTRAP_TEST:
         raise ValueError(
@@ -165,9 +195,9 @@ def _check(
         raise ValueError(f"bankroll_c {bankroll_c!r} is not a non-negative int (cents)")
     if not _is_int(buffer_c) or buffer_c < 0:
         raise ValueError(f"buffer_c {buffer_c!r} is not a non-negative int (cents)")
-    if not 0 < lam <= 1:
+    if not 0 < _exact(lam) <= 1:
         raise ValueError(f"lam {lam!r} is not in (0, 1]")
-    if not 0 < max_fraction <= 1:
+    if not 0 < _exact(max_fraction) <= 1:
         raise ValueError(f"max_fraction {max_fraction!r} is not in (0, 1]")
     if kind not in KINDS:
         raise ValueError(f"kind {kind!r} is not one of {KINDS}")
@@ -207,13 +237,13 @@ def size_cluster(
     cluster_key: str,
     legs: Sequence[Leg],
     *,
-    lb_net_c: float,
+    lb_net_c: Real,
     lb_test: str,
     validated_size: int,
     bankroll_c: int,
     buffer_c: int,
-    max_fraction: float,
-    lam: float = DEFAULT_LAMBDA,
+    max_fraction: Real,
+    lam: Real = DEFAULT_LAMBDA,
     kind: str = "binary",
 ) -> ClusterSizing:
     """Size every leg of one cluster against ONE fractional-Kelly budget.
@@ -223,26 +253,39 @@ def size_cluster(
     ``hunt.BOOTSTRAP_TEST``), ``buffer_c`` the spec's slippage buffer it was computed
     with, ``bankroll_c`` the bankroll B in integer cents.
 
-    For each leg in order, n is the LARGEST integer in ``[0, min(ask_size,
-    validated_size)]`` with ``spent + n * k(n) <= f(n) * B``, where ``k(n)`` and ``f(n)``
-    are :func:`effective_price` and :func:`kelly_fraction` at n (the fee recomputed on
-    the order total of n) and ``spent`` the integer cost of the cluster's earlier legs.
-    A single leg is the plain ``n * k(n) <= f(n) * B``. n never exceeds
-    ``validated_size``. Raises CorrelatedBetError for two legs on one binary event.
+    ``B_c = B * min_i f_i(cap_i)`` with ``cap_i = min(ask_size_i, validated_size)``
+    (legs with ``cap_i = 0`` excluded; none allocable means ``B_c = 0``). In SORTED
+    ``contract_id`` order, each leg's n is the LARGEST integer in ``[0, cap_i]`` with
+    BOTH ``n * k(n) <= f(n) * B`` (its own Kelly; :func:`effective_price` and
+    :func:`kelly_fraction` at n, the fee recomputed on the order total of n) and
+    ``spent + n * k(n) <= B_c`` (``spent`` the integer cost of the earlier legs). The
+    result does not depend on the order of ``legs``; ``legs`` comes back sorted. Floats
+    are read as ``Fraction(str(x))``. Raises CorrelatedBetError for two legs on one
+    binary event.
     """
     _check(lb_net_c, lb_test, validated_size, bankroll_c, buffer_c, lam, max_fraction, kind)
+    held = sorted(_held(legs, kind), key=lambda b: b.contract_id)
+
+    def f_at(leg: Leg, n: int) -> Fraction:
+        return kelly_fraction(lb_net_c, ask_c=leg.ask_c, validated_size=validated_size, n=n,
+                              buffer_c=buffer_c, lam=lam, max_fraction=max_fraction)  # fmt: skip
+
+    caps = [(bet, min(bet.signal.ask_size, validated_size)) for bet in held]
+    at_cap = [f_at(bet.signal, cap) for bet, cap in caps if cap > 0]
+    budget = bankroll_c * min(at_cap) if at_cap else Fraction(0)
     out: list[LegSizing] = []
     spent = 0
-    for bet in _held(legs, kind):
+    for bet, cap in caps:
         leg: Leg = bet.signal
         chosen = LegSizing(leg.contract_id, bet.event, 0, leg.ask_c, 0, 0, None, None,
                            Fraction(0))  # fmt: skip
-        for n in range(min(leg.ask_size, validated_size), 0, -1):
+        for n in range(cap, 0, -1):
             fee = kalshi_fee_cents(leg.ask_c, n)
             cost = n * leg.ask_c + fee + n * buffer_c
-            f = kelly_fraction(lb_net_c, ask_c=leg.ask_c, validated_size=validated_size, n=n,
-                               buffer_c=buffer_c, lam=lam, max_fraction=max_fraction)  # fmt: skip
-            if spent + cost <= f * bankroll_c:
+            f = f_at(leg, n)
+            own_kelly = cost <= f * bankroll_c
+            within_cluster = spent + cost <= budget
+            if own_kelly and within_cluster:
                 chosen = LegSizing(
                     leg.contract_id, bet.event, n, leg.ask_c, fee, cost,
                     effective_price(leg.ask_c, n, buffer_c),
@@ -252,4 +295,4 @@ def size_cluster(
                 break
         spent += chosen.cost_c
         out.append(chosen)
-    return ClusterSizing(cluster_key, tuple(out), spent, bankroll_c)
+    return ClusterSizing(cluster_key, tuple(out), spent, bankroll_c, budget)

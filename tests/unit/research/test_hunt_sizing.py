@@ -41,18 +41,28 @@ def _one(ask: int, *, lb: float, v: int, bankroll: int, ask_size: int = 1000,
     return out.legs[0].n
 
 
-def _oracle_feasible(ask: int, lb: float, v: int, n: int, bankroll: int, buffer: int,
-                     lam: float, max_fraction: float) -> bool:  # fmt: skip
-    """An independent statement of the constraint: whole cost in integer cents against
-    the Kelly budget, the fee recomputed at n and the LB re-priced from v to n."""
+def _oracle_f(ask: int, lb: float, v: int, n: int, buffer: int, lam: float,
+              max_fraction: float) -> Fraction:  # fmt: skip
+    """An independent statement of f(n): the fee recomputed at n, the LB re-priced from v
+    to n (downward only), floats read as their decimal."""
     cost = n * ask + kalshi_fee_cents(ask, n) + n * buffer
     saving = Fraction(kalshi_fee_cents(ask, v), v) - Fraction(kalshi_fee_cents(ask, n), n)
-    lb_n = Fraction(lb) + (saving if saving < 0 else 0)
+    lb_n = Fraction(str(lb)) + (saving if saving < 0 else 0)
     k = Fraction(cost, n)
     if k >= 100:
-        return False
-    f = min(Fraction(max_fraction), Fraction(lam) * max(Fraction(0), lb_n) / (100 - k))
-    return cost <= f * bankroll
+        return Fraction(0)
+    return min(Fraction(str(max_fraction)),
+               Fraction(str(lam)) * max(Fraction(0), lb_n) / (100 - k))  # fmt: skip
+
+
+def _oracle_feasible(ask: int, lb: float, v: int, n: int, bankroll: int, buffer: int,
+                     lam: float, max_fraction: float, cap: int | None = None) -> bool:  # fmt: skip
+    """A single leg's constraint: whole cost in integer cents within its own Kelly at n
+    AND within the one-leg cluster budget B * f(cap), cap = v unless given."""
+    cost = n * ask + kalshi_fee_cents(ask, n) + n * buffer
+    f_cap = _oracle_f(ask, lb, v, v if cap is None else cap, buffer, lam, max_fraction)
+    f_n = _oracle_f(ask, lb, v, n, buffer, lam, max_fraction)
+    return cost <= f_n * bankroll and cost <= f_cap * bankroll
 
 
 # ── the pieces ─────────────────────────────────────────────────────────────────
@@ -100,7 +110,7 @@ def test_f_scales_with_lambda_and_clips_at_max_fraction() -> None:
     # f = lam * 5 / (100 - 52.75)
     assert kf(0.25, 1.0) == Fraction(1, 4) * 5 / Fraction(189, 4)
     assert kf(0.5, 1.0) == 2 * kf(0.25, 1.0)
-    assert kf(1.0, 0.05) == Fraction(0.05)
+    assert kf(1.0, 0.05) == Fraction(1, 20)
     assert kf(0.25, 0.05) == kf(0.25, 1.0)  # under the clip: unchanged
 
 
@@ -306,9 +316,9 @@ def test_property_n_is_the_largest_feasible_within_caps(
     cap = min(v, size)
     assert 0 <= n <= cap
     if n:
-        assert _oracle_feasible(ask, lb, v, n, b, buf, lam, mx)
+        assert _oracle_feasible(ask, lb, v, n, b, buf, lam, mx, cap=cap)
     for m in range(n + 1, cap + 1):
-        assert not _oracle_feasible(ask, lb, v, m, b, buf, lam, mx)
+        assert not _oracle_feasible(ask, lb, v, m, b, buf, lam, mx, cap=cap)
     if lb <= 0:
         assert n == 0
 
@@ -324,19 +334,144 @@ def test_property_n_is_monotone_in_lb(
     )
 
 
+# ── rulings 2-4 (tau, 2026-10-23) ──────────────────────────────────────────────
+#
+# Ruling 2 (as amended 19:05): ONE budget per cluster, B_c = B * min_i f_i(cap_i),
+# cap_i = min(ask_size_i, validated_size). Legs are allocated in SORTED contract_id
+# order; each takes its largest n with BOTH (a) n * k_i(n) <= f_i(n) * B (its own
+# Kelly) and (b) the cluster's cumulative integer cost <= B_c.
+
+WX_A = "KXHIGHCHI-26OCT23-B75.5"
+WX_B = "KXHIGHCHI-26OCT23-B77.5"
+WX_C = "KXHIGHNY-26OCT23-B60.5"
+WX_D = "KXHIGHNY-26OCT23-B62.5"
+
+
+def _sized(out: object) -> dict[str, int]:
+    return {x.contract_id: x.n for x in out.legs}  # type: ignore[attr-defined]
+
+
+def test_cluster_allocates_in_sorted_contract_id_order_not_input_order() -> None:
+    # NHL_LA sorts before NHL_STL; one budget (B_c = 7976 * 5/189 = 211.0) affords ONE
+    # leg of 4, and it goes to the sorted-first leg whatever order the caller used.
+    kw = dict(lb_net_c=5.0, lb_test=BOOT, validated_size=4, bankroll_c=7976, buffer_c=1,
+              lam=0.25, max_fraction=1.0)  # fmt: skip
+    assert NHL_LA < NHL_STL
+    for order in ([Leg(NHL_STL, 50, 100), Leg(NHL_LA, 50, 100)],
+                  [Leg(NHL_LA, 50, 100), Leg(NHL_STL, 50, 100)]):  # fmt: skip
+        out = size_cluster("g", order, **kw)  # type: ignore[arg-type]
+        assert _sized(out) == {NHL_LA: 4, NHL_STL: 0}
+        assert [x.contract_id for x in out.legs] == [NHL_LA, NHL_STL]
+
+
+def test_cluster_budget_is_bankroll_times_the_min_fraction_at_each_cap() -> None:
+    # ask 50, cap 4: f = (1/4) * 5 / 47.25 = 5/189. ask 30, cap 4: fee(30, 4) =
+    # ceil(5.88) = 6, k = 32.5, f = (1/4) * 5 / 67.5 = 1/54 < 5/189. B_c = B / 54.
+    assert kalshi_fee_cents(30, 4) == 6
+    b = 10**6
+    out = size_cluster("day", [Leg(WX_A, 50, 100), Leg(WX_B, 30, 100)], lb_net_c=5.0,
+                       lb_test=BOOT, validated_size=4, bankroll_c=b, buffer_c=1, lam=0.25,
+                       max_fraction=1.0, kind="bracket")  # fmt: skip
+    assert out.budget == Fraction(b, 54)
+    assert out.cost_c <= out.budget
+
+
+def test_cluster_budget_is_at_the_cap_not_the_min_over_n() -> None:
+    # The 1-lot fee: at ask 50, fee(1)/1 = 2 > fee(4)/4 = 1.75, so LB_net(1) = 0.25 - 0.25
+    # = 0 <= 0 < LB_net(4) = 0.25. A min over n in [1, cap] would make B_c = 0; at the cap
+    # f(4) = 0.25 / 47.25 = 1/189 and cost(4) = 211 = B_c at B = 211 * 189 = 39879.
+    assert lb_net_at(0.25, ask_c=50, validated_size=4, n=1) == 0
+    assert lb_net_at(0.25, ask_c=50, validated_size=4, n=4) == Fraction(1, 4)
+    out = size_cluster("g", [Leg(NHL_STL, 50, 100)], lb_net_c=0.25, lb_test=BOOT,
+                       validated_size=4, bankroll_c=39879, buffer_c=1, lam=1.0,
+                       max_fraction=1.0)  # fmt: skip
+    assert out.budget == Fraction(39879, 189) == 211
+    assert out.legs[0].n == 4 and out.cost_c == 211
+
+
+def test_each_leg_stays_within_its_own_kelly_at_n() -> None:
+    # ask 10, v 3, LB 1 (the circular case) at B = 12000: B_c = 12000 * 3/1060 = 33.96.
+    #   n=3: cost 35 > 33.96                          fails both
+    #   n=2: cost 24 <= B_c, but f(2) * B = 22.73 < 24  fails its own Kelly
+    #   n=1: cost 12 <= 22.73 and <= B_c               n = 1
+    out = size_cluster("g", [Leg(NHL_STL, 10, 100)], lb_net_c=1.0, lb_test=BOOT,
+                       validated_size=3, bankroll_c=12000, buffer_c=1, lam=0.25,
+                       max_fraction=1.0)  # fmt: skip
+    assert out.budget == Fraction(12000 * 3, 1060)
+    assert out.legs[0].n == 1
+
+
+def test_cumulative_cluster_cost_is_bounded_by_the_one_budget() -> None:
+    # Each leg alone fits B_c (4 contracts, 211 cents); both together (422) do not.
+    out = size_cluster("g", [Leg(NHL_STL, 50, 100), Leg(NHL_LA, 50, 100)], lb_net_c=5.0,
+                       lb_test=BOOT, validated_size=4, bankroll_c=7976, buffer_c=1,
+                       lam=0.25, max_fraction=1.0)  # fmt: skip
+    assert out.cost_c == 211 <= out.budget < 2 * 211
+
+
+@settings(max_examples=200, deadline=None)
+@given(st.lists(st.tuples(_ASK, _SIZE), min_size=1, max_size=4), _V, _B, _LB, st.data())
+def test_property_cluster_sizing_is_permutation_invariant(
+    legs: list[tuple[int, int]], v: int, b: int, lb: float, data: st.DataObject
+) -> None:
+    ids = [WX_A, WX_B, WX_C, WX_D][: len(legs)]
+    given_legs = [Leg(c, a, s) for c, (a, s) in zip(ids, legs, strict=True)]
+    shuffled = data.draw(st.permutations(given_legs))
+    kw = dict(lb_net_c=lb, lb_test=BOOT, validated_size=v, bankroll_c=b, buffer_c=1,
+              lam=0.25, max_fraction=1.0, kind="bracket")  # fmt: skip
+    one = size_cluster("day", given_legs, **kw)  # type: ignore[arg-type]
+    two = size_cluster("day", shuffled, **kw)  # type: ignore[arg-type]
+    assert _sized(one) == _sized(two)
+    assert one.cost_c == two.cost_c
+
+
 @settings(max_examples=200, deadline=None)
 @given(st.lists(st.tuples(_ASK, _SIZE), min_size=1, max_size=4), _V, _B, _LB)
-def test_property_cluster_outlay_within_every_legs_budget_at_its_turn(
+def test_property_cluster_total_within_budget_and_each_leg_within_its_f(
     legs: list[tuple[int, int]], v: int, b: int, lb: float
 ) -> None:
-    ids = [f"KXNHLGAME-26APR{i:02d}AAABBB-AAA" for i in range(len(legs))]
-    out = size_cluster("g", [Leg(c, a, s) for c, (a, s) in zip(ids, legs, strict=True)],
+    ids = [WX_A, WX_B, WX_C, WX_D][: len(legs)]
+    out = size_cluster("day", [Leg(c, a, s) for c, (a, s) in zip(ids, legs, strict=True)],
                        lb_net_c=lb, lb_test=BOOT, validated_size=v, bankroll_c=b,
-                       buffer_c=1, lam=0.25, max_fraction=1.0)  # fmt: skip
-    spent = 0
+                       buffer_c=1, lam=0.25, max_fraction=1.0, kind="bracket")  # fmt: skip
+    caps = [(a, min(s, v)) for a, s in legs]
+    fs = [kelly_fraction(lb, ask_c=a, validated_size=v, n=c, buffer_c=1, lam=0.25,
+                         max_fraction=1.0) for a, c in caps if c > 0]  # fmt: skip
+    assert out.budget == (b * min(fs) if fs else 0)
+    assert out.cost_c == sum(x.cost_c for x in out.legs) <= out.budget
     for x in out.legs:
-        assert x.n <= v
-        spent += x.cost_c
-        if x.n:
-            assert spent <= x.f * b
-    assert spent == out.cost_c
+        assert x.cost_c <= x.f * b
+
+
+# ── ruling 3: the float boundary ───────────────────────────────────────────────
+
+
+def test_float_max_fraction_boundary_is_exact() -> None:
+    # cost(1) at ask 1 = 1 + fee(1, 1) = 1 + 1 + buffer 1 = 3 <= 0.3 * 10 = 3. The float
+    # 0.3 is 0.29999999999999998889..., which would make the budget 2.999... < 3.
+    assert kalshi_fee_cents(1, 1) == 1
+    out = size_cluster("c", [Leg("KX-E-A", 1, 1)], lb_net_c=1000.0, lb_test=BOOT,
+                       validated_size=1, bankroll_c=10, buffer_c=1, max_fraction=0.3,
+                       lam=1.0)  # fmt: skip
+    assert out.legs[0].n == 1 and out.cost_c == 3
+    assert out.legs[0].f == Fraction(3, 10)
+
+
+def test_float_lambda_and_lb_are_read_as_their_decimal() -> None:
+    # lam 0.1 and lb 0.1 enter as 1/10 exactly, not as the binary float.
+    f = kelly_fraction(0.1, ask_c=50, validated_size=4, n=4, buffer_c=1, lam=0.1,
+                       max_fraction=1.0)  # fmt: skip
+    assert f == Fraction(1, 10) * Fraction(1, 10) / Fraction(189, 4)
+    assert lb_net_at(0.1, ask_c=50, validated_size=4, n=4) == Fraction(1, 10)
+
+
+# ── ruling 4: a two-event bracket cluster ──────────────────────────────────────
+
+
+def test_two_event_bracket_cluster_keys_each_leg_on_its_own_event() -> None:
+    out = size_cluster("day", [Leg(WX_C, 50, 100), Leg(WX_A, 50, 100)], lb_net_c=5.0,
+                       lb_test=BOOT, validated_size=2, bankroll_c=7976, buffer_c=1,
+                       lam=0.25, max_fraction=1.0, kind="bracket")  # fmt: skip
+    assert {x.contract_id: str(x.event) for x in out.legs} == {
+        WX_A: "KXHIGHCHI-26OCT23", WX_C: "KXHIGHNY-26OCT23"}  # fmt: skip
+    assert _sized(out) == {WX_A: 2, WX_C: 2} and out.cost_c == 212
