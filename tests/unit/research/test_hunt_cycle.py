@@ -78,7 +78,7 @@ QUOTE_COLUMNS = (
     ("prediction_id", "TEXT"), ("ticker", "TEXT"), ("event_ticker", "TEXT"),
     ("series", "TEXT"), ("target_date", "TEXT"), ("predicted_at", "TEXT"),
     ("quote_observed_at", "TEXT"), ("yes_bid", "INTEGER"), ("yes_ask", "INTEGER"),
-    ("quote_age_s", "INTEGER"), ("ttc_h", "REAL"),
+    ("quote_age_s", "INTEGER"), ("ttc_h", "REAL"), ("cluster_key", "TEXT"),
 )  # fmt: skip
 VERDICT_COLUMNS = (
     ("ticker", "TEXT"), ("event_ticker", "TEXT"), ("series", "TEXT"), ("target_date", "TEXT"),
@@ -96,10 +96,12 @@ CHI = [
 N_BAND = 60
 BAND_TICKERS = [f"KXHIGHX{i:02d}-26OCT05-B70.5" for i in range(N_BAND)]
 QUOTES = [
-    (f"p{k}", t, t.rsplit("-", 1)[0], "KXHIGHCHI", "2026-10-05", SEEN, SEEN, bid, ask, age, 10.0)
+    (f"p{k}", t, t.rsplit("-", 1)[0], "KXHIGHCHI", "2026-10-05", SEEN, SEEN, bid, ask, age, 10.0,
+     t.rsplit("-", 1)[0])
     for k, (t, bid, ask, age) in enumerate(CHI)
 ] + [
-    (f"q{i}", t, t.rsplit("-", 1)[0], t.split("-")[0], "2026-10-05", SEEN, SEEN, 48, 50, 20, 30.0)
+    (f"q{i}", t, t.rsplit("-", 1)[0], t.split("-")[0], "2026-10-05", SEEN, SEEN, 48, 50, 20, 30.0,
+     t.rsplit("-", 1)[0])
     for i, t in enumerate(BAND_TICKERS)
 ]  # fmt: skip
 #: 40 of the 60 band tickers settle YES: R_train = (40 x 47 - 20 x 53) / 60 c (ask 50, fee
@@ -121,14 +123,25 @@ BAND_WHERE = (
 )
 
 
-def build_packet(root: Path) -> Path:
-    """A one-domain weather packet with a real TRAIN sandbox file; returns its dir."""
-    facts = hp.build_facts("weather", WEEK, [_fact_row(), _fact_row(side="NO")], train_end=TE)
-    terms = hp.build_terms("weather", WEEK, [_term_row()], train_end=TE)
+def build_packet(
+    root: Path,
+    *,
+    week: str = WEEK,
+    train_end: str = TE,
+    quotes: list[tuple[Any, ...]] | None = None,
+    partition: dict[str, Any] | None = None,
+) -> Path:
+    """A one-domain weather packet with a real TRAIN sandbox file; returns its dir.
+    ``quotes`` replace :data:`QUOTES` (another cluster key); ``partition`` is the data card's
+    ``cluster_partition``."""
+    facts = hp.build_facts(
+        "weather", week, [_fact_row(), _fact_row(side="NO")], train_end=train_end
+    )
+    terms = hp.build_terms("weather", week, [_term_row()], train_end=train_end)
     cards = {
-        "data_card": hp.data_card("weather", WEEK, TE, AS_OF, facts, coverage=[], inputs={}),
-        "terms_card": hp.terms_card("weather", WEEK, TE, AS_OF, terms),
-        "anomalies": hp.anomalies_card("weather", WEEK, TE, AS_OF, []),
+        "data_card": hp.data_card("weather", week, train_end, AS_OF, facts, coverage=[], inputs={}),
+        "terms_card": hp.terms_card("weather", week, train_end, AS_OF, terms),
+        "anomalies": hp.anomalies_card("weather", week, train_end, AS_OF, []),
         "graveyard": hp.graveyard_digest(GraveyardIndex.load(SEED_PATH), "weather"),
     }
     root.mkdir(parents=True, exist_ok=True)
@@ -136,16 +149,18 @@ def build_packet(root: Path) -> Path:
     manifest = TrainSandbox.build(
         sb_file,
         [
-            SandboxTable("wx_quotes", QUOTE_COLUMNS, QUOTES),
+            SandboxTable("wx_quotes", QUOTE_COLUMNS, QUOTES if quotes is None else quotes),
             SandboxTable("wx_verdicts", VERDICT_COLUMNS, VERDICTS),
         ],
     )
-    d = root / WEEK / "weather"
+    if partition is not None:
+        cards["data_card"]["cluster_partition"] = partition
+    d = root / week / "weather"
     hp.write_packet(
         d,
         domain="weather",
-        week=WEEK,
-        train_end=TE,
+        week=week,
+        train_end=train_end,
         as_of=AS_OF,
         cards=cards,
         sandbox=manifest,
@@ -163,7 +178,7 @@ Q_CONFIRM = "SELECT 'dates' AS what, count(DISTINCT target_date) AS n FROM wx_qu
 Q_ROWS = "SELECT 'rows' AS what, count(*) AS n FROM wx_quotes WHERE series = 'KXHIGHCHI'"
 #: Every kill query reports its population's clusters (audit #10) and rows (the population
 #: gate): over the catalog band, the fixture's 60 and 60.
-N_UNITS = "count(DISTINCT event_ticker) AS n_units, count(*) AS n_rows"
+N_UNITS = "count(DISTINCT cluster_key) AS n_units, count(*) AS n_rows"
 KQ_SURVIVE = (
     f"SELECT CASE WHEN count(*) = 0 THEN 1 ELSE 0 END AS killed, {N_UNITS} "
     f"FROM wx_quotes WHERE {BAND_WHERE}"
@@ -209,7 +224,7 @@ def spec(name: str, *, logic: str, kill_query: str = KQ_SURVIVE) -> dict[str, An
             "legs": [{"side": "rule", "price": "ask"}],
             "exit": "settlement",
         },
-        "unit": {"stat": "ratio_per_contract", "cluster": "series×target_date"},
+        "unit": {"stat": "ratio_per_contract", "cluster": "cluster_key"},
         "bar": {"name": "venue-net-v1", "test": "bootstrap_t", "lb_gt_c": 0.0},
         "target_effect_c": 2.0,
         "calibration": {"price_band": [40, 60], "rho": 0.0, "trades_per_cluster": 1},
@@ -2154,7 +2169,7 @@ W43_SHA256 = "b0f51acd8e70bfa8543f62942d61b5b952a25691f3d9b73118c3575e39600815"
 W43_DDL = (
     "CREATE TABLE wx_quotes (prediction_id TEXT, ticker TEXT, event_ticker TEXT, series TEXT,"
     " target_date TEXT, predicted_at TEXT, quote_observed_at TEXT, yes_bid INTEGER,"
-    " yes_ask INTEGER, quote_age_s INTEGER, ttc_h REAL) STRICT",
+    " yes_ask INTEGER, quote_age_s INTEGER, ttc_h REAL, cluster_key TEXT) STRICT",
     "CREATE TABLE wx_verdicts (ticker TEXT, event_ticker TEXT, series TEXT, target_date TEXT,"
     " venue_result TEXT, venue_expiration_value TEXT, geometry TEXT) STRICT",
 )  # fmt: skip
@@ -2165,7 +2180,7 @@ G1_WHERE = (
 #: The generator's kill-query shape over the G1 band; ``{rows}`` / ``{units}`` let a test
 #: shift either count by one while the other stays exact.
 KQ_G1 = (
-    "SELECT 0 AS killed, count(DISTINCT event_ticker){units} AS n_units,"
+    "SELECT 0 AS killed, count(DISTINCT cluster_key){units} AS n_units,"
     " count(*){rows} AS n_rows FROM wx_quotes WHERE " + G1_WHERE
 )
 
@@ -2184,8 +2199,26 @@ def _w43_db(tmp_path: Path, *, edit: str | None = None) -> Path:
             f"INSERT INTO wx_{table} ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})",
             [tuple(r[c] for c in cols) for r in rows],
         )
+    # the fixture predates the cluster key: e2's reference is per event (partition "event")
+    con.execute("UPDATE wx_quotes SET cluster_key = event_ticker")
     if edit:
         con.execute(edit)
+    con.commit()
+    con.close()
+    return db
+
+
+def _event_keyed_copy(src: Path, tmp_path: Path) -> Path:
+    """A copy of a pre-cluster-key sandbox with ``cluster_key = event_ticker`` (the
+    ``event`` partition), so a reference measured per event still reproduces."""
+    import shutil
+    import sqlite3
+
+    db = tmp_path / "keyed.sqlite"
+    shutil.copyfile(src, db)
+    con = sqlite3.connect(db)
+    con.execute("ALTER TABLE wx_quotes ADD COLUMN cluster_key TEXT")
+    con.execute("UPDATE wx_quotes SET cluster_key = event_ticker")
     con.commit()
     con.close()
     return db
@@ -2354,20 +2387,19 @@ def test_train_check_r_train_none_or_not_positive_refuses_never_defaults(
     ("two", "counts", "r_train"), [(False, (597, 178), 8.31), (True, (579, 176), 7.64)]
 )
 def test_train_check_on_the_full_w43_sandbox_reproduces_e2s_reference(
-    two: bool, counts: tuple[int, int], r_train: float
+    two: bool, counts: tuple[int, int], r_train: float, tmp_path: Path
 ) -> None:
     """e2's #2662 reference on real W43 TRAIN (band_ttc_side, YES 41-60c, ttc [24, 48))."""
     assert hashlib.sha256(W43_SANDBOX.read_bytes()).hexdigest() == W43_SHA256
+    db = _event_keyed_copy(W43_SANDBOX, tmp_path)
     where = "yes_ask BETWEEN 41 AND 60 AND ttc_h >= 24 AND ttc_h < 48"
     if two:
         where += " AND yes_bid >= 1 AND yes_ask <= 99 AND yes_ask > yes_bid"
     sql = (
-        "SELECT 0 AS killed, count(DISTINCT event_ticker) AS n_units, count(*) AS n_rows"
+        "SELECT 0 AS killed, count(DISTINCT cluster_key) AS n_units, count(*) AS n_rows"
         f" FROM wx_quotes WHERE {where}"
     )
-    check = hc.train_check(
-        "weather", _g1_spec(require_two_sided=two), W43_SANDBOX, *_kill_row(W43_SANDBOX, sql)
-    )
+    check = hc.train_check("weather", _g1_spec(require_two_sided=two), db, *_kill_row(db, sql))
     assert check.code is None
     assert (check.rule_rows, check.rule_clusters) == counts
     assert check.r_train is not None and round(check.r_train, 2) == r_train
@@ -2907,3 +2939,127 @@ def test_generator_prompt_states_the_n_floor_formula_and_that_it_is_a_floor() ->
         f"would give {hc.n_floor(44.7, 4, 0.1)}",
     ):  # fmt: skip
         assert part in addendum, part
+
+
+# ── respec: one generator run, every spec read under another partition (tau 10-23) ──
+
+
+def _two_region_quotes() -> list[tuple[Any, ...]]:
+    """:data:`QUOTES` with the 60 band events keyed into TWO region-day clusters."""
+    return [(*q[:-1], f"2026-10-05|r{i % 2}") for i, q in enumerate(QUOTES)]
+
+
+def test_respec_on_the_cycles_own_packet_reproduces_its_kill_and_train_stages(
+    tmp_path: Path,
+) -> None:
+    res, _llm, _rt = run(tmp_path)
+    out = hc.respec(res.run_dir, tmp_path / "packets" / WEEK / "weather")
+    validation = json.loads((res.run_dir / "generate" / "validation.json").read_text())
+    kill = json.loads((res.run_dir / "kill" / "decisions.json").read_text())
+    checks = json.loads((res.run_dir / "train" / "checks.json").read_text())
+    assert [r["id"] for r in out["specs"]] == [v["id"] for v in validation["specs"]
+                                               if not v["refused"]]  # fmt: skip
+    for row in out["specs"]:
+        assert row["kill_result"] == (res.run_dir / "kill" / f"{row['id']}.result.txt").read_text()
+        if row["stage"] == "kill_query":
+            assert (kill[row["id"]]["stage"], kill[row["id"]]["reason"]) == ("kill_query",
+                                                                          row["reason"])  # fmt: skip
+        else:
+            assert kill[row["id"]]["stage"] == hc.SURVIVOR_STAGE
+            assert row["train"] == checks[row["id"]]
+    assert sorted(r["id"] for r in out["specs"] if "train" in r) == sorted(checks)
+    info = json.loads((res.run_dir / "run.json").read_text())
+    assert out["cycle_packet_content_sha256"] == out["packet_content_sha256"]
+    assert out["cycle_run_id"] == info["run_id"] and out["cluster_partition"] is None
+    assert out["run_date"] == hc._run_date(hc.RunDir(res.run_dir)).isoformat()
+
+
+def test_respec_counts_the_other_packets_cluster_key(tmp_path: Path) -> None:
+    res, _llm, _rt = run(tmp_path)
+    region = build_packet(tmp_path / "region", quotes=_two_region_quotes(),
+                          partition={"name": "two-regions"})  # fmt: skip
+    out = hc.respec(res.run_dir, region)
+    checks = json.loads((res.run_dir / "train" / "checks.json").read_text())
+    rows = {r["id"]: r for r in out["specs"]}
+    # the cycle's two TRAIN survivors cover 60 event clusters but only 2 region-days: the
+    # same SQL now counts n_units = 2, under the cluster floor
+    for sid in checks:
+        assert (rows[sid]["stage"], rows[sid]["reason"]) == ("kill_query", hc.KQ_BELOW_FLOOR)
+        assert "n_units=2 < 50" in rows[sid]["detail"] and "train" not in rows[sid]
+    assert out["cluster_partition"] == {"name": "two-regions"}
+    assert out["packet_content_sha256"] != out["cycle_packet_content_sha256"]
+
+
+def test_respec_population_gate_reads_the_other_key(tmp_path: Path) -> None:
+    # a kill query that still counts event_ticker under a region key is a different
+    # population from the rule's fills (clusters by cluster_key): POPULATION_MISMATCH
+    res, _llm, _rt = run(tmp_path)
+    region = build_packet(tmp_path / "region", quotes=_two_region_quotes())
+    with TrainSandbox.open(region / "train.sqlite") as sb:
+        cols, rows = sb.run(KQ_SURVIVE.replace("cluster_key", "event_ticker"))
+    check = hc.train_check("weather", spec("wx-survivor", logic="y"), region / "train.sqlite",
+                           cols, rows[0])  # fmt: skip
+    assert check.code == hc.POP_MISMATCH and check.rule_clusters == 2
+    assert check.kill_units == N_BAND and res.run_dir.exists()
+
+
+@pytest.mark.parametrize("what", ["week", "train_end", "run_dir"])
+def test_respec_refuses_another_cut_or_a_non_run_dir(tmp_path: Path, what: str) -> None:
+    res, _llm, _rt = run(tmp_path)
+    if what != "run_dir":
+        over = {"week": "2026-W41"} if what == "week" else {"train_end": "2026-10-10"}
+        other = build_packet(tmp_path / "other", **over)
+        with pytest.raises(hc.CycleError) as exc:
+            hc.respec(res.run_dir, other)
+        assert exc.value.code == "RESPEC_PACKET" and what in str(exc.value)
+    else:
+        with pytest.raises(hc.CycleError) as exc:
+            hc.respec(tmp_path / "nowhere", tmp_path / "packets" / WEEK / "weather")
+        assert exc.value.code == "NOT_A_RUN_DIR"
+        assert not (tmp_path / "nowhere").exists()
+
+
+def test_respec_refuses_a_tampered_spec_file(tmp_path: Path) -> None:
+    res, _llm, _rt = run(tmp_path)
+    f = res.run_dir / "generate" / "specs" / "G1.spec.json"
+    f.chmod(0o644)
+    f.write_text(f.read_text().replace("cluster_key", "event_ticker"))
+    with pytest.raises(hc.RunDirIntegrityError):
+        hc.respec(res.run_dir, tmp_path / "packets" / WEEK / "weather")
+
+
+def _forge(run_dir: Path, rel: str, text: str | None = None, **row: Any) -> None:
+    """Rewrite ``rel`` (and its manifest row) as a consistent forger would."""
+    f = run_dir / rel
+    if text is not None:
+        f.chmod(0o644)
+        f.write_text(text)
+    rows = _manifest(run_dir)
+    for r in rows:
+        if r["path"] == rel:
+            r.update(row)
+            if text is not None:
+                r["sha256"] = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    (run_dir / "manifest.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+
+def test_respec_reads_the_cycles_run_date_never_today(tmp_path: Path) -> None:
+    res, _llm, _rt = run(tmp_path)
+    _forge(res.run_dir, "run.json", written_at_utc="2026-10-12T06:30:00Z")
+    out = hc.respec(res.run_dir, tmp_path / "packets" / WEEK / "weather")
+    assert out["run_date"] == "2026-10-12"
+    for row in out["specs"]:
+        cal = row.get("train", {}).get("calendar", {})
+        if cal.get("checked"):
+            assert f"run_date={out['run_date']}" in cal["detail"]
+
+
+def test_respec_refuses_a_spec_that_is_not_validation_jsons(tmp_path: Path) -> None:
+    res, _llm, _rt = run(tmp_path)
+    rel = "generate/specs/G1.spec.json"
+    spec_ = json.loads((res.run_dir / rel).read_text())
+    spec_["signal"]["params"]["ask_lo_c"] = 42  # another trade: another fingerprint
+    _forge(res.run_dir, rel, hc._canon(spec_))
+    with pytest.raises(hc.CycleError) as exc:
+        hc.respec(res.run_dir, tmp_path / "packets" / WEEK / "weather")
+    assert exc.value.code == "RESPEC_FINGERPRINT"

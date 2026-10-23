@@ -91,7 +91,7 @@ def test_rows_have_exactly_the_ledger_export_columns() -> None:
     b = _rows([_top("KXHIGHTPHX-26OCT16-B90.5", "2026-10-16T12:00:00Z", 320_000, 350_000)])
     assert len(b.rows) == 1
     row = b.rows[0]
-    assert tuple(row) == hunt_weather.QUOTE_COLUMNS
+    assert tuple(row) == hunt_weather.SOURCE_QUOTE_COLUMNS
     assert row == {
         "prediction_id": "v4:KXHIGHTPHX-26OCT16-B90.5@2026-10-16T12:00:00.000000Z",
         "ticker": "KXHIGHTPHX-26OCT16-B90.5", "event_ticker": "KXHIGHTPHX-26OCT16",

@@ -53,8 +53,8 @@ second.
   "settlement"}, plus the domain's "fill_mode" when the DECISION TIME AND FILL block
   requires one; legs and exit are required, legs, exit and fee take exactly these values,
   and there is no "min_net_margin_c" (the harness never applies it)
-- `unit`: {"stat": "ratio_per_contract", "cluster" (the cluster key, non-empty),
-  "zero_trade_cluster": "excluded_and_counted"}
+- `unit`: {"stat": "ratio_per_contract", "cluster" (the cluster key, non-empty; weather:
+  exactly "cluster_key"), "zero_trade_cluster": "excluded_and_counted"}
 - `bar` (required): {"name", "test": exactly ONE of "bootstrap_t" or "exact_binomial_failure_bound",
   "lb_gt_c" (required: a finite number >= 0, and exactly 0 when the test is
   "exact_binomial_failure_bound")}; never compare against an incumbent model: a `bar`
@@ -173,7 +173,11 @@ second.
   trades must be EXACTLY `n_rows` rows over EXACTLY `n_units` distinct clusters, or the
   spec is refused (POPULATION_MISMATCH). Only then does it compute R_train, and the cap
   min(5, 0.5 × R_train) on `target_effect_c`; an R_train that is missing or <= 0 refuses
-  the spec. For weather, the cluster is `event_ticker`.
+  the spec. For weather, the cluster is the sandbox column `cluster_key` (`unit.cluster`
+  must be "cluster_key", and `n_units` is `COUNT(DISTINCT cluster_key)`): the data card's
+  `cluster_partition` says how it was stamped (one series-day, or one region-day: cities in
+  one region on one date are ONE cluster), so pooling cities in one region adds rows, not
+  clusters.
 
 Worked example: ONE complete weather spec, inside the output wrapper, that passes every rule
 above as written (a test runs it through the validator and the n floor). It is a format
@@ -198,7 +202,7 @@ your own rule and population, and copy the shape, never the values.
   "logic": "format only: buy NO on each two-sided threshold-strike quote whose NO ask is exactly 13c"},
  "trade_rule": {"legs": [{"side": "rule", "price": "ask"}], "size": 1, "fee": "kalshi_fee_cents(ask,size)",
   "slippage_c": 1, "exit": "settlement", "fill_mode": "size_unverified"},
- "unit": {"stat": "ratio_per_contract", "cluster": "event_ticker", "zero_trade_cluster": "excluded_and_counted"},
+ "unit": {"stat": "ratio_per_contract", "cluster": "cluster_key", "zero_trade_cluster": "excluded_and_counted"},
  "bar": {"name": "venue-net-v1", "test": "bootstrap_t", "lb_gt_c": 0},
  "target_effect_c": 3.0,
  "calibration": {"price_band": [13, 13], "rho": 0.3, "trades_per_cluster": 3},
@@ -210,7 +214,7 @@ your own rule and population, and copy the shape, never the values.
  "second_cell_prediction": "A format illustration: name an unselected cell where the same sign must appear (P002).",
  "falsifier": "A format illustration: dead if the kill query population has no row.",
  "numbers": [{"value": 0.91, "cite": "P001"}, {"value": 45.0, "cite": "P002"}],
- "kill_query": "WITH p AS (SELECT q.event_ticker AS ev FROM wx_quotes q WHERE q.ticker GLOB '*-T[0-9]*' AND 100 - q.yes_bid BETWEEN 13 AND 13 AND q.yes_bid >= 1 AND q.yes_ask <= 99 AND q.yes_ask > q.yes_bid) SELECT CASE WHEN COUNT(*) = 0 THEN 1 ELSE 0 END AS killed, COUNT(DISTINCT ev) AS n_units, COUNT(*) AS n_rows FROM p",
+ "kill_query": "WITH p AS (SELECT q.cluster_key AS ev FROM wx_quotes q WHERE q.ticker GLOB '*-T[0-9]*' AND 100 - q.yes_bid BETWEEN 13 AND 13 AND q.yes_bid >= 1 AND q.yes_ask <= 99 AND q.yes_ask > q.yes_bid) SELECT CASE WHEN COUNT(*) = 0 THEN 1 ELSE 0 END AS killed, COUNT(DISTINCT ev) AS n_units, COUNT(*) AS n_rows FROM p",
  "provenance": {"generator": "example", "parents": [],
   "inspired_by_data_seen": [{"start": "2026-09-07", "end": "2026-10-11", "what": "the threshold-strike NO cells (P001, P002)"}]}
 }]}

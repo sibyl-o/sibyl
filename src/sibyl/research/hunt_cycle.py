@@ -43,6 +43,11 @@ Stages, in order:
    after :data:`TIMEBOX_DECISION_DATE` (``CALENDAR_INFEASIBLE``, the last stop reason
    after the floor and the population/R_train/cap codes); with no rate it is unchecked and
    flagged. No alpha is spent; no stop here buries.
+4c. **respec** (:func:`respec`, ``scripts/hunt/respec.py``; tau 2026-10-23): a finished
+   cycle's spec_validate-passed specs re-read against ANOTHER packet's sandbox (the same
+   TRAIN cut under another cluster partition): the kill query and the TRAIN stage above,
+   at the cycle's run date, through the same :func:`_kill_stage` / :func:`_train_stage`.
+   No generator, no panel, nothing written to the run dir: sensitivity only.
 5. **red_team**: the survivors are anonymised (``name``/``rank``/``provenance`` dropped)
    and shuffled to ``S1..Sk`` (the map stays in ``redteam/anon_map.json``, never in the
    payload). One ``panel_consult`` call, preceded by its intent record
@@ -1712,26 +1717,20 @@ def _run_cycle_locked(
         kill_rows: dict[str, tuple[list[str], Sequence[Any]]] = {}
 
         def run_sql(sql: str) -> tuple[str, KillDecision | None, Any]:
-            try:
-                cols, rows = sandbox.run(sql)
-            except SandboxRefused as exc:
-                return f"REFUSED {exc.code}: {exc.detail}\n", None, None
-            return render_result(cols, rows), kill_decision(cols, rows), (list(cols), rows)
+            return _run_kill_sql(sandbox, sql)
 
         # ── kill_query ────────────────────────────────────────────────────────
         decisions: dict[str, Any] = {}
         for s in validated:
             sql = str(s.spec["kill_query"])
             rd.ensure("kill_query", f"kill/{s.sid}.sql", sql + "\n")
-            text, decision, result = run_sql(sql)
+            text, stop, kill_row = _kill_stage(sandbox, sql)
             rd.ensure("kill_query", f"kill/{s.sid}.result.txt", text)
-            if decision is None:
-                code = text.split(":", 1)[0].removeprefix("REFUSED ")
-                s.stop("kill_query", f"KILL_QUERY_{code}", text.strip())
-            elif decision.code is not None:
-                s.stop("kill_query", decision.code, decision.detail)
-            else:  # a survivor: kill_decision checked it is exactly one row
-                kill_rows[s.sid] = (result[0], result[1][0])
+            if stop is not None:
+                s.stop("kill_query", *stop)
+            else:
+                assert kill_row is not None  # _kill_stage: no stop means a survivor's row
+                kill_rows[s.sid] = kill_row
             decisions[s.sid] = {"stage": s.stage, "reason": s.reason, "detail": s.detail}
         if validated:
             rd.ensure("kill_query", "kill/decisions.json", _canon(decisions))
@@ -1742,28 +1741,11 @@ def _run_cycle_locked(
         for s in validated:
             if s.stage != SURVIVOR_STAGE:
                 continue
-            check = train_check(domain, s.spec, sandbox_path, *kill_rows[s.sid])
-            # The power floor is spec-only: it runs for every survivor, whatever the
-            # population gate said, and its refusal is reported first.
-            floor = power_floor_check(s.spec)
-            # The calendar needs the matched population's rate (train_days is set only on
-            # a match), so it is computed after the population gate; every code is
-            # recorded, and the stop reason is the first of floor, population/R_train/cap,
-            # calendar.
-            cal = calendar_check(floor.rows, check.rule_clusters, check.train_days, run_date)
-            train_checks[s.sid] = {
-                "name": s.name,
-                "target_effect_c": s.spec.get("target_effect_c"),
-                **check._asdict(),
-                "power_floor": floor._asdict(),
-                "calendar": cal._asdict(),
-            }
-            if floor.code is not None:
-                s.stop(TRAIN_STAGE, floor.code, floor.detail)
-            elif check.code is not None:
-                s.stop(TRAIN_STAGE, check.code, check.detail)
-            elif cal.code is not None:
-                s.stop(TRAIN_STAGE, cal.code, cal.detail)
+            train_checks[s.sid], stop = _train_stage(
+                s.name, domain, s.spec, sandbox_path, kill_rows[s.sid], run_date
+            )
+            if stop is not None:
+                s.stop(TRAIN_STAGE, *stop)
         if train_checks:
             rd.ensure(TRAIN_STAGE, "train/checks.json", _canon(train_checks))
         to_panel = [s for s in validated if s.stage == SURVIVOR_STAGE]
@@ -1813,6 +1795,140 @@ def _run_cycle_locked(
         graveyard_path=run_dir / "graveyard.jsonl",
         summary=summary,
     )
+
+
+def _run_kill_sql(sandbox: TrainSandbox, sql: str) -> tuple[str, KillDecision | None, Any]:
+    """``(rendered result, its kill decision, (columns, rows))``; a sandbox refusal is
+    ``("REFUSED <code>: <detail>", None, None)``."""
+    try:
+        cols, rows = sandbox.run(sql)
+    except SandboxRefused as exc:
+        return f"REFUSED {exc.code}: {exc.detail}\n", None, None
+    return render_result(cols, rows), kill_decision(cols, rows), (list(cols), rows)
+
+
+def _kill_stage(
+    sandbox: TrainSandbox, sql: str
+) -> tuple[str, tuple[str, str] | None, tuple[list[str], Sequence[Any]] | None]:
+    """One spec's kill query: ``(rendered result, (reason, detail) of its stop or None,
+    (columns, the one row) of a survivor or None)``."""
+    text, decision, result = _run_kill_sql(sandbox, sql)
+    if decision is None:
+        code = text.split(":", 1)[0].removeprefix("REFUSED ")
+        return text, (f"KILL_QUERY_{code}", text.strip()), None
+    if decision.code is not None:
+        return text, (decision.code, decision.detail), None
+    return text, None, (result[0], result[1][0])  # kill_decision checked: exactly one row
+
+
+def _train_stage(
+    name: str,
+    domain: str,
+    spec: Mapping[str, Any],
+    sandbox_path: Path,
+    kill_row: tuple[Sequence[str], Sequence[Any]],
+    run_date: date,
+) -> tuple[dict[str, Any], tuple[str, str] | None]:
+    """One kill-query survivor's TRAIN stage: ``(its checks.json entry, (reason, detail) of
+    its stop or None)``."""
+    check = train_check(domain, spec, sandbox_path, *kill_row)
+    # The power floor is spec-only: it runs for every survivor, whatever the population
+    # gate said, and its refusal is reported first.
+    floor = power_floor_check(spec)
+    # The calendar needs the matched population's rate (train_days is set only on a
+    # match), so it is computed after the population gate; every code is recorded, and
+    # the stop reason is the first of floor, population/R_train/cap, calendar.
+    cal = calendar_check(floor.rows, check.rule_clusters, check.train_days, run_date)
+    entry = {
+        "name": name,
+        "target_effect_c": spec.get("target_effect_c"),
+        **check._asdict(),
+        "power_floor": floor._asdict(),
+        "calendar": cal._asdict(),
+    }
+    for code, detail in (
+        (floor.code, floor.detail),
+        (check.code, check.detail),
+        (cal.code, cal.detail),
+    ):
+        if code is not None:
+            return entry, (code, detail)
+    return entry, None
+
+
+RESPEC_SCHEMA = "hunt-respec-1"
+
+
+def respec(
+    cycle_dir: Path,
+    packet_dir: Path,
+    *,
+    sandbox_timeout_s: float = DEFAULT_SANDBOX_TIMEOUT_S,
+    sandbox_max_rows: int = DEFAULT_SANDBOX_MAX_ROWS,
+) -> dict[str, Any]:
+    """Re-check a finished cycle's specs against ANOTHER packet's TRAIN sandbox (tau
+    2026-10-23: one generator run, every spec read under each cluster partition).
+
+    Every spec the cycle's spec_validate passed (``generate/validation.json``, each file
+    read back against the cycle's manifest) runs its kill query in ``packet_dir``'s
+    sandbox and, on a survivor, the TRAIN stage (population gate, R_train + cap, power
+    floor, calendar) exactly as :func:`run_cycle` runs them, at the cycle's own run date.
+    No generator, no spec_validate re-run, no panel, nothing written: the result is a
+    sensitivity read, never a survivor list (a spec freezes only under the cycle's own
+    packet). Refuses (:class:`CycleError`) a packet of another domain, week or train_end."""
+    cycle_dir, packet_dir = Path(cycle_dir), Path(packet_dir)
+    if not (cycle_dir / "run.json").is_file():
+        raise CycleError("NOT_A_RUN_DIR", f"{cycle_dir} has no run.json")
+    src = RunDir(cycle_dir)
+    info = json.loads(src.read("run.json"))
+    cycle_packet = json.loads(src.read("packets/packet.json"))
+    validation = json.loads(src.read("generate/validation.json"))
+    packets, domain, sandbox_path = _open_packet(packet_dir)
+    for what, cycle_value, value in (
+        ("domain", info["domain"], domain),
+        ("week", info["week"], packets.weeks[domain]),
+        ("train_end", cycle_packet.get("train_end"), packets.train_ends[domain]),
+    ):
+        if cycle_value != value:
+            raise CycleError(
+                "RESPEC_PACKET", f"{what} {value!r} is not the cycle's {cycle_value!r}"
+            )
+    run_date = _run_date(src)
+    card = json.loads((packet_dir / "data_card.json").read_text(encoding="utf-8"))
+    results: list[dict[str, Any]] = []
+    with TrainSandbox.open(
+        sandbox_path, timeout_s=sandbox_timeout_s, max_rows=sandbox_max_rows
+    ) as sandbox:
+        for v in validation["specs"]:
+            if v["refused"]:
+                continue
+            spec = json.loads(src.read(f"generate/specs/{v['id']}.spec.json"))
+            if hs.spec_fingerprint(spec) != v["fingerprint"]:
+                raise CycleError("RESPEC_FINGERPRINT", f"{v['id']}: not validation.json's spec")
+            text, stop, kill_row = _kill_stage(sandbox, str(spec["kill_query"]))
+            row: dict[str, Any] = {
+                "id": v["id"], "name": v["name"], "fingerprint": v["fingerprint"],
+                "kill_result": text, "stage": SURVIVOR_STAGE, "reason": None, "detail": "",
+            }  # fmt: skip
+            if stop is not None:
+                row.update(stage="kill_query", reason=stop[0], detail=stop[1])
+            else:
+                assert kill_row is not None
+                row["train"], stop = _train_stage(
+                    v["name"], domain, spec, sandbox_path, kill_row, run_date
+                )
+                if stop is not None:
+                    row.update(stage=TRAIN_STAGE, reason=stop[0], detail=stop[1])
+            results.append(row)
+    return {
+        "schema": RESPEC_SCHEMA,
+        "cycle_run_id": info["run_id"],
+        "cycle_packet_content_sha256": info["packet_content_sha256"],
+        "packet_content_sha256": packets.content_sha256[domain],
+        "cluster_partition": card.get("cluster_partition"),
+        "run_date": run_date.isoformat(),
+        "specs": results,
+    }
 
 
 def buries_fingerprint(stage: str, reason: str | None) -> bool:

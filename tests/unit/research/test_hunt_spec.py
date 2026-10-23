@@ -117,7 +117,7 @@ def _spec(**over: Any) -> dict[str, Any]:
             "legs": [{"side": "rule", "price": "ask"}],
             "exit": "settlement",
         },
-        "unit": {"stat": "ratio_per_contract", "cluster": "series×target_date"},
+        "unit": {"stat": "ratio_per_contract", "cluster": "cluster_key"},
         "bar": {"name": "venue-net-v1", "test": "bootstrap_t", "lb_gt_c": 0.0},
         "target_effect_c": 2.0,
         "calibration": {"price_band": [40, 60], "rho": 0.0, "trades_per_cluster": 1},
@@ -511,7 +511,21 @@ def test_v4_missing_or_non_mapping_unit_is_refused() -> None:
 
 
 def test_v4_right_stat_with_cluster_is_accepted() -> None:
-    assert _problems(_spec(unit={"stat": "ratio_per_contract", "cluster": "game"})) == []
+    assert _problems(_spec(unit={"stat": "ratio_per_contract", "cluster": "cluster_key"})) == []
+
+
+@pytest.mark.parametrize("cluster", ["event_ticker", "game", "cluster_key ", "CLUSTER_KEY"])
+def test_v4_a_weather_cluster_other_than_the_stamped_key_is_refused(cluster: str) -> None:
+    # the harness counts wx_quotes.cluster_key (hunt_weather.build_view): any other
+    # declared unit names a count nothing checks
+    unit = {"stat": "ratio_per_contract", "cluster": cluster}
+    assert _codes(_problems(_spec(unit=unit))) == {"UNIT_CLUSTER"}
+
+
+def test_v4_the_weather_pin_is_weather_only() -> None:
+    unit = {"stat": "ratio_per_contract", "cluster": "game"}
+    assert "UNIT_CLUSTER" not in _codes(_problems(_spec(domain="nfl", unit=unit)))
+    assert hs.WEATHER_CLUSTER == "cluster_key"
 
 
 # ── V5: target_effect_c in (0, 5.0] and under the feasibility cap ─────────────

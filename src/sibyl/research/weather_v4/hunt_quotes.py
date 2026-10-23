@@ -3,7 +3,7 @@
 ``scripts/hunt/wx20_book_extract.py`` replays the recorder's parquet on gmk
 (:mod:`sibyl.research.weather_v4.book_replay`) into a 5-minute grid of top-of-book quotes.
 This module turns that grid into rows with EXACTLY the ``wx_quotes`` columns
-``scripts/hunt/sql/wx_export_quotes.sql`` produces (``hunt_weather.QUOTE_COLUMNS``), so the
+``scripts/hunt/sql/wx_export_quotes.sql`` produces (``hunt_weather.SOURCE_QUOTE_COLUMNS``), so the
 hunt sandbox reads the 20-series population through the same view.
 
 THE CLOCK COMES FROM THE VENUE (ADR-031; tau's ruling 2026-10-23). Each series' settlement
@@ -188,7 +188,7 @@ def quote_rows(
     as_of: str,
     cadence_s: int,
 ) -> QuoteBuild:
-    """``wx_quotes`` rows (``hunt_weather.QUOTE_COLUMNS``) from replayed grid tops; see the
+    """``wx_quotes`` rows (``hunt_weather.SOURCE_QUOTE_COLUMNS``) from replayed grid tops; see the
     module docstring for every rule. Raises :class:`QuoteSourceError` for a series with no
     venue clock: a row is never given a guessed close."""
     if cadence_s <= 0 or cadence_s % 60:

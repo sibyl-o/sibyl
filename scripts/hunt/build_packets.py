@@ -4,7 +4,8 @@
 Usage::
 
     scripts/hunt/build_packets.py --domain weather --week 2026-W43 \\
-        --train-end 2026-10-18 --as-of 2026-10-19T17:00Z --out data/hunt/packets
+        --train-end 2026-10-18 --as-of 2026-10-19T17:00Z --cluster-partition nws \\
+        --out data/hunt/packets
 
 Inputs: the committed queries in ``scripts/hunt/sql/`` (each one SELECT), run on gmk's
 PostgreSQL READ-ONLY: the SQL goes to ``docker exec -i sibyl-db-1 psql`` over ssh
@@ -36,6 +37,13 @@ extract file in place of that query, and the data card declares the source and i
 as ``wx_quotes_source``. Every other table and card is unchanged (``wx_verdicts`` still reads
 ``venue_determination``).
 
+Weather cluster key (tau 2026-10-23): ``--cluster-partition {nws,census,event}`` is
+required for weather. Every ``wx_quotes`` row gets a ``cluster_key`` column stamped by
+:mod:`sibyl.research.hunt_clusters` (``event``: the event_ticker; ``nws`` / ``census``:
+``<target_date>|<group>`` from the committed map), whatever the quote source. The map's
+sha256 is in the manifest (``cluster_map:<file>``) and the data card's
+``cluster_partition``; a series the map does not name refuses (CLUSTER_KEY).
+
 Weather quotes (F1): a quote is used only when observed at or before the decision and at
 most ``max_quote_age_s`` (120 s) before it, in the data card and in the sandbox export;
 the card declares ``max_quote_age_s`` and the late / stale exclusions as X of N.
@@ -47,7 +55,7 @@ directory): ``data_card.json``, ``terms_card.json``, ``anomalies.json``,
 ``sibyl.research.hunt_sandbox``). Shapes: ``sibyl.research.hunt_packets``.
 
 Sandbox tables (TRAIN only; no table carries a row past train_end or past the cut):
-  weather: wx_quotes (cohort YES touch, quote observed <= decision), wx_verdicts
+  weather: wx_quotes (cohort YES touch, quote observed <= decision, + cluster_key), wx_verdicts
            (latest venue verdict + rules text per ticker).
   nfl:     nfl_games (no scores/odds), nfl_snapshots (live ladder rows observed in the
            last ``--nfl-window-hours`` (default 24) before kickoff: the full pre-kickoff
@@ -81,6 +89,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
+from sibyl.research import hunt_clusters as hk
 from sibyl.research import hunt_packets as hp
 from sibyl.research.hunt_sandbox import SandboxTable, TrainSandbox
 from sibyl.research.weather_v4 import book_replay, determinations
@@ -436,9 +445,12 @@ def build_sandbox_tables(
     train_end: str,
     wx_v4_rows: list[dict[str, Any]] | None = None,
     wx_verdicts_sql: str | None = None,
+    partition: hk.Partition | None = None,
 ) -> list[SandboxTable]:
     tables: list[SandboxTable] = []
     by_name: dict[str, list[dict[str, Any]]] = {}
+    if domain == "weather" and partition is None:
+        raise hp.PacketRefused("NO_CLUSTER_PARTITION", "weather needs --cluster-partition")
     for spec in EXPORTS[domain]:
         names = [c for c, _ in spec.columns]
         if spec.table == "wx_quotes" and wx_v4_rows is not None:
@@ -451,8 +463,16 @@ def build_sandbox_tables(
         dicts = [dict(zip(names, r, strict=True)) for r in rows]
         if spec.date_col is not None:
             hp.assert_train_only(dicts, spec.date_col, train_end, what=spec.table)
+        columns = spec.columns
+        if spec.table == "wx_quotes" and partition is not None:
+            try:
+                dicts = hk.stamp(dicts, partition)
+            except hk.ClusterKeyError as exc:
+                raise hp.PacketRefused("CLUSTER_KEY", f"wx_quotes: {exc}") from None
+            columns = (*spec.columns, (hk.COLUMN, _T))
+            rows = [(*r, d[hk.COLUMN]) for r, d in zip(rows, dicts, strict=True)]
         by_name[spec.table] = dicts
-        tables.append(SandboxTable(spec.table, spec.columns, rows))
+        tables.append(SandboxTable(spec.table, columns, rows))
     if domain == "nfl":
         games = {g["game_key"] for g in by_name["nfl_games"]}
         for i, s in enumerate(by_name["nfl_snapshots"]):
@@ -525,6 +545,7 @@ def build(
     graveyard_extra: Sequence[Path] = (),
     nfl_window_h: int = DEFAULT_NFL_WINDOW_H,
     wx_v4: WxV4Source | None = None,
+    cluster_partition: str | None = None,
 ) -> dict[str, Any]:
     """Build one packet; returns a summary. Raises PacketRefused / BuildError."""
     te, ao = hp.check_window(train_end, as_of)
@@ -536,6 +557,17 @@ def build(
         raise hp.PacketRefused("BAD_WINDOW", str(nfl_window_h))
     if wx_v4 is not None and domain != "weather":
         raise hp.PacketRefused("BAD_DOMAIN", f"--wx-quotes-v4 is weather only, not {domain}")
+    partition: hk.Partition | None = None
+    if (domain == "weather") != (cluster_partition is not None):
+        raise hp.PacketRefused(
+            "BAD_CLUSTER_PARTITION",
+            f"--cluster-partition is required for weather and weather only ({domain})",
+        )
+    if cluster_partition is not None:
+        try:
+            partition = hk.load(cluster_partition)
+        except (hk.ClusterKeyError, OSError, ValueError, KeyError) as exc:
+            raise hp.PacketRefused("BAD_CLUSTER_PARTITION", str(exc)) from None
     target = Path(out) / week / domain
     if target.exists():
         raise FileExistsError(target)
@@ -549,6 +581,7 @@ def build(
             for p in (
                 Path(__file__).resolve(),
                 Path(hp.__file__).resolve(),
+                Path(hk.__file__).resolve(),
                 *(
                     (Path(hq.__file__).resolve(), Path(book_replay.__file__).resolve())
                     if wx_v4 is not None
@@ -607,6 +640,7 @@ def build(
         te,
         v4_built.rows if v4_built is not None else None,
         verdicts_source["sql"] if verdicts_source is not None else None,
+        partition,
     )
 
     exports = {s.sql for s in EXPORTS[domain]}
@@ -618,6 +652,8 @@ def build(
     sources = {n: sql_sha256(n) for n in used}
     if wx_v4 is not None:
         sources[f"wx_quotes_v4:{Path(wx_v4.path).name}"] = wx_v4.sha256()
+    if partition is not None and partition.sha256 is not None:
+        sources[f"cluster_map:{partition.file}"] = partition.sha256
     inputs = dict(inputs_rows[0])
     cards = {
         "data_card": hp.data_card(
@@ -635,6 +671,13 @@ def build(
         "anomalies": hp.anomalies_card(domain, week, te, ao, anomalies),
         "graveyard": hp.graveyard_digest(graveyard, domain),
     }
+    if partition is not None:
+        cards["data_card"]["cluster_partition"] = partition.card()
+        cards["data_card"]["notes"].append(
+            f"wx_quotes.cluster_key is the statistical unit ({partition.rule}); a spec's "
+            "unit.cluster is cluster_key and its kill query counts n_units as "
+            "COUNT(DISTINCT cluster_key)."
+        )
     if wx_v4 is not None and v4_built is not None:
         cards["data_card"]["wx_quotes_source"] = _v4_card(wx_v4, v4_built)
         cards["data_card"]["wx_verdicts_source"] = verdicts_source
@@ -699,6 +742,12 @@ def main(argv: Sequence[str] | None = None, *, runner: Runner | None = None) -> 
     )
     ap.add_argument("--wx-train-start", default=None, help="weather-20: first TRAIN date")
     ap.add_argument("--wx-cadence-s", type=int, default=3600, help="weather-20 grid cadence")
+    ap.add_argument(
+        "--cluster-partition",
+        choices=hk.PARTITIONS,
+        default=None,
+        help="weather (required): how wx_quotes.cluster_key is stamped (nws, census, event)",
+    )
     args = ap.parse_args(argv)
     wx_v4 = None
     if args.wx_quotes_v4 is not None:
@@ -717,6 +766,7 @@ def main(argv: Sequence[str] | None = None, *, runner: Runner | None = None) -> 
             graveyard_extra=args.graveyard_extra,
             nfl_window_h=args.nfl_window_hours,
             wx_v4=wx_v4,
+            cluster_partition=args.cluster_partition,
         )
     except (hp.PacketRefused, FileExistsError) as exc:
         print(f"REFUSED {exc}", file=sys.stderr)

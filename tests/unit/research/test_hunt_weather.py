@@ -45,6 +45,7 @@ def _q(ticker: str, hours: float, bid: int, ask: int, *, age_s: int = 10, ttc: f
         "target_date": "2026-09-27", "predicted_at": _iso(at),
         "quote_observed_at": _iso(at - timedelta(seconds=age_s)), "yes_bid": bid,
         "yes_ask": ask, "quote_age_s": age_s, "ttc_h": ttc,
+        "cluster_key": ticker.rsplit("-", 1)[0],
     }  # fmt: skip
 
 
@@ -124,6 +125,35 @@ def test_conflicting_records_refuse_and_a_repeated_quote_is_one_decision() -> No
         hunt_weather.build_view(_spec(), [*QUOTES, moved], VERDICTS)
 
 
+def test_the_cluster_is_the_stamped_cluster_key_not_the_event() -> None:
+    # two events in one region-day are ONE cluster: the view counts cluster_key, never
+    # event_ticker, and every decision of a ticker carries that ticker's one key
+    other = "KXHIGHTMIN-26SEP27-B70.5"
+    region = [{**q, "cluster_key": "2026-09-27|central"} for q in QUOTES]
+    region.append({**_q(other, 0, 30, 33), "cluster_key": "2026-09-27|central"})
+    v = hunt_weather.build_view(_spec(), region, VERDICTS)
+    assert {d.cluster for d in v.book.decisions} == {"2026-09-27|central"}
+    assert {d.tickers[0] for d in v.book.decisions} == {A, B, other}
+    per_event = hunt_weather.build_view(_spec(), [*QUOTES, _q(other, 0, 30, 33)], VERDICTS)
+    assert {d.cluster for d in per_event.book.decisions} == {EV, "KXHIGHTMIN-26SEP27"}
+
+
+@pytest.mark.parametrize("bad", [None, "", 7])
+def test_a_quote_without_a_cluster_key_refuses(bad: Any) -> None:
+    rows = [*QUOTES[1:], {**QUOTES[0], "cluster_key": bad}]
+    with pytest.raises(SpecRefused, match="no cluster_key"):
+        hunt_weather.build_view(_spec(), rows, VERDICTS)
+    unkeyed = {k: v for k, v in QUOTES[0].items() if k != "cluster_key"}
+    with pytest.raises(SpecRefused, match="no cluster_key"):
+        hunt_weather.build_view(_spec(), [*QUOTES[1:], unkeyed], VERDICTS)
+
+
+def test_a_ticker_in_two_clusters_refuses() -> None:
+    moved = {**QUOTES[2], "cluster_key": "2026-09-27|central"}
+    with pytest.raises(SpecRefused, match="two clusters"):
+        hunt_weather.build_view(_spec(), [*QUOTES[:2], moved, QUOTES[3]], VERDICTS)
+
+
 def test_the_view_does_not_depend_on_row_order() -> None:
     a = hunt_weather.build_view(_spec(), QUOTES, VERDICTS)
     b = hunt_weather.build_view(_spec(), list(reversed(QUOTES)), list(reversed(VERDICTS)))
@@ -166,7 +196,7 @@ def _sandbox(path: Path, quotes=QUOTES, verdicts=VERDICTS) -> Path:
     con.execute(
         "CREATE TABLE wx_quotes (prediction_id TEXT, ticker TEXT, event_ticker TEXT, series TEXT,"
         " target_date TEXT, predicted_at TEXT, quote_observed_at TEXT, yes_bid INTEGER,"
-        " yes_ask INTEGER, quote_age_s INTEGER, ttc_h REAL) STRICT"
+        " yes_ask INTEGER, quote_age_s INTEGER, ttc_h REAL, cluster_key TEXT) STRICT"
     )
     con.execute(
         "CREATE TABLE wx_verdicts (ticker TEXT, event_ticker TEXT, series TEXT, target_date TEXT,"

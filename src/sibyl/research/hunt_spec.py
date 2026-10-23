@@ -537,6 +537,10 @@ def _seen_problems(spec: Mapping[str, Any], as_of: date) -> list[str]:
 # ── V4: unit ──────────────────────────────────────────────────────────────────
 
 
+#: weather's ONE unit: the sandbox column the packet builder stamps (hunt_clusters)
+WEATHER_CLUSTER = "cluster_key"
+
+
 def _unit_problems(spec: Mapping[str, Any]) -> list[str]:
     unit = spec.get("unit")
     unit = unit if isinstance(unit, Mapping) else {}
@@ -546,6 +550,10 @@ def _unit_problems(spec: Mapping[str, Any]) -> list[str]:
     cluster = unit.get("cluster")
     if not isinstance(cluster, str) or not cluster.strip():
         problems.append(f"UNIT_CLUSTER:{cluster!r} is not a non-empty cluster key")
+    elif spec.get("domain") == "weather" and cluster != WEATHER_CLUSTER:
+        # the harness counts the sandbox's cluster_key (hunt_weather.build_view), so a
+        # weather spec declaring any other unit would name a count nothing checks
+        problems.append(f"UNIT_CLUSTER:weather's cluster is {WEATHER_CLUSTER!r}, not {cluster!r}")
     return problems
 
 
