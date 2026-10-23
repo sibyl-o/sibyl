@@ -94,6 +94,7 @@ import hashlib
 import inspect
 import json
 import math
+import re
 import textwrap
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -1138,6 +1139,63 @@ def _cluster_detail(domain: str, card: Mapping[str, Any]) -> dict[str, Any]:
             f" {hunt_clusters.FREEZE_PARTITION!r} (others are respec sensitivity only)"
         )
     return {"cluster_partition": hunt_clusters.record(partition)}
+
+
+#: The weather quote source kinds a packet declares (``data_card.wx_quotes_source.kind``;
+#: a card declaring none was built from the ledger export).
+QUOTE_SOURCE_LEDGER, QUOTE_SOURCE_V4 = "ledger_export", "v4_book_replay"
+#: The weather verdict exports a packet may run (``build_packets``' committed SQL names).
+VERDICT_SQL_LEDGER, VERDICT_SQL_WX20 = "wx_export_verdicts.sql", "wx20_export_verdicts.sql"
+_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _source_detail(domain: str, card: Mapping[str, Any]) -> dict[str, Any]:
+    """What a weather charge records of the packet's quote and verdict sources (tau
+    2026-10-23, B2): the look reads its rows from the same KIND of source, built with the
+    same parameters. A ledger-export packet declares neither block: ``{"kind":
+    "ledger_export"}`` and the ledger verdict export. A v4 packet declares both: its build
+    parameters (``cadence_s``, ``max_ttc_h``, the venue clock snapshot's sha256) and its
+    extract file and sha256 (provenance only: a look reads new data), and the verdict
+    export it ran. Anything else refuses. Other domains: nothing."""
+    if domain != "weather":
+        return {}
+    quotes, verdicts = card.get("wx_quotes_source"), card.get("wx_verdicts_source")
+    if quotes is None:
+        if verdicts is not None:
+            raise SpecRefused("the card declares a wx_verdicts_source with no wx_quotes_source")
+        return {"wx_quotes_source": {"kind": QUOTE_SOURCE_LEDGER},
+                "wx_verdicts_source": {"sql": VERDICT_SQL_LEDGER}}  # fmt: skip
+    if not isinstance(quotes, Mapping):
+        raise SpecRefused(f"the card's wx_quotes_source {quotes!r} is not a mapping")
+    if quotes.get("kind") != QUOTE_SOURCE_V4:
+        raise SpecRefused(f"the card's wx_quotes_source kind {quotes.get('kind')!r} is not"
+                          f" {QUOTE_SOURCE_V4!r}")  # fmt: skip
+    cadence, ttc = quotes.get("cadence_s"), quotes.get("max_ttc_h")
+    if not (type(cadence) is int and cadence > 0 and cadence % 60 == 0):
+        raise SpecRefused(f"the card's wx_quotes_source cadence_s {cadence!r} is not whole minutes")
+    if not (_real(ttc) and ttc > 0):
+        raise SpecRefused(f"the card's wx_quotes_source max_ttc_h {ttc!r} is not a number > 0")
+    for key in ("extract_sha256", "clock_source_sha256"):
+        if not (isinstance(quotes.get(key), str) and _SHA256.match(quotes[key])):
+            raise SpecRefused(f"the card's wx_quotes_source {key} {quotes.get(key)!r} is not a"
+                              " sha256")  # fmt: skip
+    if not (isinstance(quotes.get("extract_file"), str) and quotes["extract_file"]):
+        raise SpecRefused("the card's wx_quotes_source names no extract_file")
+    if not isinstance(verdicts, Mapping) or verdicts.get("sql") not in (
+        VERDICT_SQL_LEDGER, VERDICT_SQL_WX20
+    ):  # fmt: skip
+        raise SpecRefused(f"the card's wx_verdicts_source {verdicts!r} names no verdict export")
+    table = verdicts.get("research_table")
+    if not (isinstance(table, str) and table):
+        raise SpecRefused("the card's wx_verdicts_source names no research_table")
+    return {
+        "wx_quotes_source": {
+            "kind": QUOTE_SOURCE_V4, "extract_file": quotes["extract_file"],
+            "extract_sha256": quotes["extract_sha256"], "cadence_s": cadence,
+            "max_ttc_h": float(ttc), "clock_source_sha256": quotes["clock_source_sha256"],
+        },
+        "wx_verdicts_source": {"sql": verdicts["sql"], "research_table": table},
+    }  # fmt: skip
 
 
 def spec_buffer(spec: Mapping[str, Any]) -> int:
@@ -3087,6 +3145,7 @@ def freeze(
     if not season:
         raise SpecRefused("the card names no season_id (an operator-recorded season)")
     clusters = _cluster_detail(domain, card)  # before the ledger read: nothing charged
+    clusters.update(_source_detail(domain, card))  # and the sources the look reads from
     with db.transaction() as conn, conn.cursor() as cur:
         recorded = _read_ledger(cur, domain)
     if hold is None:
