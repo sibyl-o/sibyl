@@ -603,7 +603,7 @@ def _nfl_ttc_covered(ttc: str, export_window_h: int) -> bool:
     ANCHOR_MAX_AGE_HOURS)]`` hours to kickoff, and a ``(lo, hi]`` bucket is inside it iff
     ``lo >= 0 and hi <= max(...)``. A bucket the window cuts through is not covered: part
     of its quotes are invisible to both. ``*ALL`` (a rolled-up dim) is kept: nfl_facts.sql
-    rolls it up over the export window's quotes only (``in_window``)."""
+    rolls it up over exactly the kept buckets' quotes (:func:`nfl_rollup_hours`)."""
     if ttc == "*ALL":
         return True
     if ttc not in NFL_TTC_BUCKETS_H:
@@ -614,6 +614,20 @@ def _nfl_ttc_covered(ttc: str, export_window_h: int) -> bool:
 
 def _nfl_dropped_buckets(export_window_h: int) -> list[str]:
     return sorted(b for b in NFL_TTC_BUCKETS_H if not _nfl_ttc_covered(b, export_window_h))
+
+
+def nfl_rollup_hours(export_window_h: int) -> int:
+    """The ttc hours nfl_facts.sql rolls ``*ALL`` up over: ``(0, rollup_h]``, the union of
+    the kept buckets (contiguous from 0, since a bucket is kept iff its ``hi`` fits). A
+    window that cuts through a bucket stops the roll-up at that bucket's ``lo``, so ``*ALL``
+    never counts a quote whose own bucket was dropped. Refused if it would pass the export
+    window: a kept quote outside ``in_window`` would then be missing from the roll-up."""
+    _check_export_window("nfl", export_window_h)
+    dropped = set(_nfl_dropped_buckets(export_window_h))
+    rollup_h = max(hi for b, (_, hi) in NFL_TTC_BUCKETS_H.items() if b not in dropped)
+    if rollup_h > export_window_h:
+        raise PacketRefused("BAD_WINDOW", f"rollup {rollup_h} h > export {export_window_h} h")
+    return int(rollup_h)
 
 
 def _check_export_window(domain: str, export_window_h: int | None) -> None:
@@ -655,9 +669,10 @@ def _nfl_exclusion_note(export_window_h: int) -> str:
         f"The sandbox's nfl_snapshots holds only the last export_window_h={export_window_h} h "
         f"before kickoff, and the harness decides at T-{ANCHOR_HOURS:g}h and fills before "
         "kickoff, so no kill query or harness run can see those quotes. fact_exclusions "
-        "counts each dropped bucket as X of N fact rows. ttc=*ALL rows roll up only the "
-        f"quotes the sandbox exports (observed_at in [kickoff - {export_window_h} h, kickoff), "
-        "nfl_facts.sql's in_window), never a quote outside that window. Measured on the "
+        "counts each dropped bucket as X of N fact rows. ttc=*ALL rows roll up exactly the "
+        f"kept buckets' quotes (0 < ttc <= {nfl_rollup_hours(export_window_h)} h, inside the "
+        f"sandbox's [kickoff - {export_window_h} h, kickoff)), never a quote whose bucket was "
+        "dropped. Measured on the "
         "audit packet (train_end 2026-10-25, as_of 2026-10-26T00:00Z, 24 h window): this "
         "cut the *ALL facts from 123 to 116 rows (7 series cells have no in-window quote) and the "
         "series=*ALL roll-up from 5304288 quotes to 1221283, exactly buckets b+c+d."

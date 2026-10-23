@@ -562,6 +562,7 @@ def build(
         "as_of": ao,
         "domain": domain,
         "window_h": str(nfl_window_h),
+        "rollup_h": str(hp.nfl_rollup_hours(nfl_window_h)),
         "max_quote_age_s": str(hp.MAX_QUOTE_AGE_S),
     }
     if wx_v4 is not None:

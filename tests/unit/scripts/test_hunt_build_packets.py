@@ -340,7 +340,7 @@ def test_every_query_is_bound_by_variables_and_wrapped_read_only(tmp_path: Path)
     assert {c["name"] for c in fake.calls} == set(_canned("nfl"))
     for c in fake.calls:
         assert c["variables"] == {"train_end": TE, "as_of": "2026-10-19T17:00:00Z",
-                                  "domain": "nfl", "window_h": "24",
+                                  "domain": "nfl", "window_h": "24", "rollup_h": "24",
                                   "max_quote_age_s": "120"}  # fmt: skip
         assert c["timeout_s"] == 300
         assert TE not in c["sql"] and "2026-10-19" not in c["sql"]
@@ -810,6 +810,17 @@ def test_a_bucket_the_export_window_cuts_through_is_dropped(
     card, n = _nfl_card_from_buckets(tmp_path, "--nfl-window-hours", hours)
     assert bucket not in {f["values"]["ttc"] for f in card["facts"]}
     assert card["fact_exclusions"][bucket] == f"{_NFL_BUCKET_SIZES[bucket]} of {n}"
+
+
+# the roll-up stops where the kept buckets stop: nfl_facts.sql gets the hour bound bound
+@pytest.mark.parametrize(("hours", "rollup"), [("12", "6"), ("5", "1"), ("48", "24")])
+def test_nfl_rollup_hours_are_bound_from_the_export_window(
+    tmp_path: Path, hours: str, rollup: str
+) -> None:
+    fake = FakeRunner(_canned("nfl"))
+    assert bp.main(_argv(tmp_path, "nfl") + ["--nfl-window-hours", hours], runner=fake) == 0
+    facts = [c for c in fake.calls if c["name"] == "nfl_facts.sql"]
+    assert [c["variables"]["rollup_h"] for c in facts] == [rollup]
 
 
 # 4: the manifest hashes a logical dump of the sandbox, not its file bytes
