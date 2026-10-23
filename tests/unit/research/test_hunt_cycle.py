@@ -161,6 +161,8 @@ def spec(name: str, *, logic: str, kill_query: str = KQ_SURVIVE) -> dict[str, An
             "fee": "kalshi_fee_cents(ask,size)",
             "slippage_c": 1,
             "fill_mode": "size_unverified",
+            "legs": [{"side": "rule", "price": "ask"}],
+            "exit": "settlement",
         },
         "unit": {"stat": "ratio_per_contract", "cluster": "series×target_date"},
         "bar": {"name": "venue-net-v1", "test": "bootstrap_t", "lb_gt_c": 0.0},
@@ -959,6 +961,11 @@ def test_cycle_requests_carry_the_committed_prompts_and_packets_only(tmp_path: P
     packet = tmp_path / "packets" / WEEK / "weather"
     for card in ("data_card.json", "terms_card.json", "anomalies.json"):
         assert (packet / card).read_text(encoding="utf-8").strip() in gen.prompt
+    # the decision-time block rendered from the harness ends the generator's user text (it
+    # overrides any other decision_time shape the generator may have seen, PLAN §20 #8)
+    block = hs.decision_time_block()
+    assert gen.prompt.endswith("\n\n" + block)
+    assert hs.DECISION_TIME_OVERRIDE.format(keys="anchor, offset_s, quote_max_age_s") in block
     # the graveyard the generator sees is the seed PLUS earlier runs' rows (pass bit only)
     digest = hp.graveyard_digest(
         GraveyardIndex.load(SEED_PATH, [tmp_path / "prior_graveyard.jsonl"]), "weather"

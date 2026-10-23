@@ -9,8 +9,9 @@ Stages, in order:
 1. **packets**: one packet directory (``packets/<week>/<domain>/``, ``hunt_packets``) is
    loaded and integrity-checked; its cards are copied into the run dir.
 2. **generate**: the committed generator prompt (``hunt_spec.load_prompt``) is the system
-   text; the data card, terms card, graveyard digest (seed + earlier runs' rows) and
-   anomaly prompts are the user text. The LLM's reply is saved verbatim.
+   text; the data card, terms card, graveyard digest (seed + earlier runs' rows), anomaly
+   prompts and the decision-time block rendered from the harness
+   (``hunt_spec.decision_time_block``) are the user text. The LLM's reply is saved verbatim.
 3. **spec_validate**: ``hunt_spec.parse_generator_output`` + ``batch_problems`` (V9) +
    ``spec_problems`` (V1-V8). A spec with any refusal is VOID.
 4. **kill_query**: each valid spec's own ``kill_query`` runs in the TRAIN sandbox
@@ -1022,7 +1023,8 @@ def _generator_prompt(cards: Mapping[str, str], graveyard_text: str) -> str:
         "GRAVEYARD (the <digest> named in the instructions; pass bit only):\n"
         f"{graveyard_text.strip()}\n\n"
         "ANOMALY PROMPTS (anomalies.json; prompts to explain, NOT citable facts):\n"
-        f"{cards['anomalies'].strip()}\n"
+        f"{cards['anomalies'].strip()}\n\n"
+        f"{hs.decision_time_block()}"
     )
 
 
