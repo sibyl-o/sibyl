@@ -21,9 +21,8 @@ from typing import Any
 
 import pytest
 
-from sibyl.research import hunt
+from sibyl.research import hunt, hunt_weather
 from sibyl.research import hunt_clusters as hk
-from sibyl.research import hunt_weather
 
 REPO = Path(__file__).resolve().parents[3]
 HUNT_SCRIPTS = REPO / "scripts" / "hunt"
