@@ -66,10 +66,12 @@ def test_v4_source_replaces_the_ledger_quote_export(tmp_path: Path) -> None:
     d = tmp_path / "out" / "2026-W43" / "weather"
     idx = PacketIndex.load(d)
     con = sqlite3.connect(f"file:{idx.sandbox_paths['weather']}?mode=ro", uri=True)
-    rows = con.execute("SELECT ticker, yes_bid, yes_ask, quote_age_s FROM wx_quotes "
+    rows = con.execute("SELECT ticker, yes_bid, yes_ask, quote_age_s, cluster_key FROM wx_quotes "
                        "ORDER BY ticker").fetchall()  # fmt: skip
     con.close()
-    assert rows == [("KXHIGHTBOS-26OCT17-T60", 1, 3, 0), ("KXHIGHTPHX-26OCT16-B90.5", 32, 35, 0)]
+    # the v4 rows are stamped by the same partition as the ledger export's (nws here)
+    assert rows == [("KXHIGHTBOS-26OCT17-T60", 1, 3, 0, "2026-10-17|eastern"),
+                    ("KXHIGHTPHX-26OCT16-B90.5", 32, 35, 0, "2026-10-16|western")]  # fmt: skip
     manifest = json.loads((d / "packet.json").read_text())
     assert "wx_export_quotes.sql" not in manifest["sql_sha256"]
     assert manifest["sql_sha256"]["wx_quotes_v4:tops.csv.gz"] == ex_sha(extract)

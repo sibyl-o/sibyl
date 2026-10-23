@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import shutil
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -482,14 +483,15 @@ G2_PARAMS = {**G1_PARAMS, "ask_lo_c": 61, "ask_hi_c": 80, "ttc_lo_h": 12}
 WX_DDL = (
     "CREATE TABLE wx_quotes (prediction_id TEXT, ticker TEXT, event_ticker TEXT, series TEXT,"
     " target_date TEXT, predicted_at TEXT, quote_observed_at TEXT, yes_bid INTEGER,"
-    " yes_ask INTEGER, quote_age_s INTEGER, ttc_h REAL) STRICT",
+    " yes_ask INTEGER, quote_age_s INTEGER, ttc_h REAL, cluster_key TEXT) STRICT",
     "CREATE TABLE wx_verdicts (ticker TEXT, event_ticker TEXT, series TEXT, target_date TEXT,"
     " venue_result TEXT, venue_expiration_value TEXT, geometry TEXT, rules_primary TEXT)"
     " STRICT",
 )  # fmt: skip
-#: The kill query's population (the generator's SQL shape): (rows, distinct events).
+#: The kill query's population (the generator's SQL shape): (rows, distinct clusters; the
+#: fixtures are keyed per event, the ``event`` partition).
 KILL_SQL = """
-SELECT count(*), count(DISTINCT event_ticker) FROM wx_quotes
+SELECT count(*), count(DISTINCT cluster_key) FROM wx_quotes
 WHERE yes_ask BETWEEN :lo AND :hi AND ttc_h >= :tlo AND ttc_h < :thi
   AND (NOT :two OR (yes_bid >= 1 AND yes_ask <= 99 AND yes_ask > yes_bid))
 """
@@ -517,6 +519,19 @@ def _fixture_sandbox(tmp_path: Path) -> Path:
             f"INSERT INTO wx_{table} ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})",
             [tuple(r[c] for c in cols) for r in rows],
         )
+    con.execute("UPDATE wx_quotes SET cluster_key = event_ticker")  # the event partition
+    con.commit()
+    con.close()
+    return db
+
+
+def _event_keyed_copy(src: Path, tmp_path: Path) -> Path:
+    """A copy of a pre-cluster-key sandbox keyed per event (``cluster_key = event_ticker``)."""
+    db = tmp_path / "keyed.sqlite"
+    shutil.copyfile(src, db)
+    con = sqlite3.connect(db)
+    con.execute("ALTER TABLE wx_quotes ADD COLUMN cluster_key TEXT")
+    con.execute("UPDATE wx_quotes SET cluster_key = event_ticker")
     con.commit()
     con.close()
     return db
@@ -562,12 +577,12 @@ def test_the_catalog_rule_fills_the_kill_population_on_the_real_weather_view(
     ids=["G1-like", "G1-like-one-sided-ok", "G2-like"],
 )  # fmt: skip
 def test_the_catalog_rule_on_the_full_w43_sandbox(
-    params: dict[str, Any], expected: tuple[int, int]
+    params: dict[str, Any], expected: tuple[int, int], tmp_path: Path
 ) -> None:
     """The full TRAIN sandbox, read-only and sha-checked. #2663's smoke (597 / 178, 218 / 99)
     did not require a two-sided book; 18 locked G1-band quotes (bid = ask) are the gap."""
     import hashlib
 
     assert hashlib.sha256(W43_SANDBOX.read_bytes()).hexdigest() == W43_SHA256
-    got, kill = _fills_and_kill(W43_SANDBOX, params)
+    got, kill = _fills_and_kill(_event_keyed_copy(W43_SANDBOX, tmp_path), params)
     assert got == kill == expected

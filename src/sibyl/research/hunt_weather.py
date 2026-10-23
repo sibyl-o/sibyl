@@ -8,10 +8,12 @@ It turns the cycle's weather sandbox (``wx_quotes`` and ``wx_verdicts``, the tab
 * **Snapshots.** One per distinct ``(ticker, quote_observed_at)``: ``yes_bid`` /
   ``yes_ask`` in cents and NO displayed size (the source records none), so sizes are 0.
 * **Decisions.** One per quote (a ``wx_quotes`` row, deduplicated by ticker and instant),
-  at ``decision_ts = quote_observed_at`` (weather's canonical anchor, offset 0), its event
-  as the cluster and its ONE ticker. ``features = {"ttc_h": {ticker: hours}, "series": ...,
-  "target_date": ...}`` are that row's own fields (``ttc_h`` is the sandbox's hours from
-  the quote to the local-standard day end), stamped ``features_as_of = quote_observed_at``.
+  at ``decision_ts = quote_observed_at`` (weather's canonical anchor, offset 0), its
+  ``cluster_key`` as the cluster (stamped by the builder under the packet's partition,
+  :mod:`sibyl.research.hunt_clusters`; a row without one refuses) and its ONE ticker.
+  ``features = {"ttc_h": {ticker: hours}, "series": ..., "target_date": ...}`` are that
+  row's own fields (``ttc_h`` is the sandbox's hours from the quote to the local-standard
+  day end), stamped ``features_as_of = quote_observed_at``.
   One ticker per decision: no other ticker's quote, earlier or later, is in the rule's view.
 * **The fill is the harness's**: the spec's anchor implies the TRIGGER-quote fill
   (:func:`hunt.fills_at_trigger`), so the rule sees quotes observed at or before the
@@ -42,10 +44,13 @@ from sibyl.research import hunt
 
 Row = dict[str, Any]
 
-QUOTE_COLUMNS = (
+#: The columns a quote SOURCE emits (the ledger export, the v4 replay); the packet builder
+#: then stamps ``cluster_key`` (:mod:`sibyl.research.hunt_clusters`).
+SOURCE_QUOTE_COLUMNS = (
     "prediction_id", "ticker", "event_ticker", "series", "target_date", "predicted_at",
     "quote_observed_at", "yes_bid", "yes_ask", "quote_age_s", "ttc_h",
 )  # fmt: skip
+QUOTE_COLUMNS = (*SOURCE_QUOTE_COLUMNS, "cluster_key")
 VERDICT_COLUMNS = ("ticker", "event_ticker", "series", "target_date", "venue_result")
 QUOTES_SQL = f"SELECT {', '.join(QUOTE_COLUMNS)} FROM wx_quotes ORDER BY prediction_id"
 VERDICTS_SQL = f"SELECT {', '.join(VERDICT_COLUMNS)} FROM wx_verdicts ORDER BY ticker"
@@ -94,6 +99,7 @@ def build_view(
     snaps: dict[tuple[str, datetime], hunt.Snapshot] = {}
     decisions: list[hunt.Decision] = []
     event_of: dict[str, str] = {}
+    cluster_of: dict[str, str] = {}
     for q in sorted(quotes, key=lambda r: (str(r["ticker"]), str(r["quote_observed_at"]),
                                             str(r.get("prediction_id")))):  # fmt: skip
         _count(census, "quote_rows")
@@ -101,6 +107,13 @@ def build_view(
         if event_of.setdefault(ticker, event) != event:
             raise hunt.SpecRefused(
                 f"ticker {ticker} is in two events ({event_of[ticker]}, {event})"
+            )
+        cluster = q.get("cluster_key")
+        if not isinstance(cluster, str) or not cluster:
+            raise hunt.SpecRefused(f"quote of {ticker} has no cluster_key: {cluster!r}")
+        if cluster_of.setdefault(ticker, cluster) != cluster:
+            raise hunt.SpecRefused(
+                f"ticker {ticker} is in two clusters ({cluster_of[ticker]}, {cluster})"
             )
         seen = _ts(q["quote_observed_at"], "quote_observed_at")
         snap = hunt.Snapshot(ticker, seen, q["yes_bid"], q["yes_ask"])
@@ -116,7 +129,7 @@ def build_view(
             _count(census, "no_ttc_h")
         decisions.append(
             hunt.Decision(
-                f"{ticker}@{seen.isoformat()}", seen, event, (ticker,),
+                f"{ticker}@{seen.isoformat()}", seen, cluster, (ticker,),
                 {"ttc_h": ttc, "series": str(q["series"]), "target_date": str(q["target_date"])},
                 seen,
             )

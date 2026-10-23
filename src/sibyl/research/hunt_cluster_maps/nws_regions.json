@@ -1,0 +1,31 @@
+{
+ "groups": {
+  "KXHIGHAUS": "southern",
+  "KXHIGHCHI": "central",
+  "KXHIGHDEN": "central",
+  "KXHIGHLAX": "western",
+  "KXHIGHMIA": "southern",
+  "KXHIGHNY": "eastern",
+  "KXHIGHPHIL": "eastern",
+  "KXHIGHTATL": "southern",
+  "KXHIGHTBOS": "eastern",
+  "KXHIGHTDAL": "southern",
+  "KXHIGHTDC": "eastern",
+  "KXHIGHTEWR": "eastern",
+  "KXHIGHTHOU": "southern",
+  "KXHIGHTLV": "western",
+  "KXHIGHTMIN": "central",
+  "KXHIGHTNOLA": "southern",
+  "KXHIGHTOKC": "southern",
+  "KXHIGHTPHX": "western",
+  "KXHIGHTSAN": "western",
+  "KXHIGHTSATX": "southern",
+  "KXHIGHTSDF": "central",
+  "KXHIGHTSEA": "western",
+  "KXHIGHTSFO": "western",
+  "KXHIGHTTTN": "eastern"
+ },
+ "partition": "nws",
+ "rule": "cluster_key = '<target_date>|<group>': one cluster per climate date per NWS region",
+ "source": "the NWS region (weather.gov regional headquarters) of the Weather Forecast Office responsible for each series' settlement station; the station is the CLI report the venue rules name (src/sibyl/domains/weather/venue_rules_snapshot.json)"
+}

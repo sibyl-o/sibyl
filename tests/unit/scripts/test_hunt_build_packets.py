@@ -6,6 +6,7 @@ output (one JSON value per line), the shape the real runner returns.
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import random
@@ -295,6 +296,8 @@ def _argv(out: Path, domain: str = "weather", **over: str | None) -> list[str]:
         "--domain": domain, "--week": "2026-W43", "--train-end": TE, "--as-of": AS_OF,
         "--out": str(out),
     }  # fmt: skip
+    if domain == "weather":
+        args["--cluster-partition"] = "nws"
     args.update(over)
     argv: list[str] = []
     for k, v in args.items():
@@ -410,6 +413,7 @@ def test_nfl_terms_after_train_end_refuse_the_packet(tmp_path: Path) -> None:
         {"--as-of": "2026-10-18T23:00Z"},
         {"--train-end": "2026-10-32"},
         {"--week": "../escape"},
+        {"--cluster-partition": None},
     ],
 )
 def test_refusals_exit_2_without_calling_gmk_or_writing(
@@ -997,3 +1001,55 @@ def test_r1_a2_every_exported_table_fits_the_sandbox_column_cap() -> None:
     for specs in bp.EXPORTS.values():
         for spec in specs:
             assert len(spec.columns) <= MAX_RESULT_COLUMNS, spec.table
+
+
+# ---- the cluster key (tau 2026-10-23: one stamp, three partitions) --------------------
+def _cluster_rows(out: Path) -> list[tuple[str, str]]:
+    idx = PacketIndex.load(out / "2026-W43" / "weather")
+    with TrainSandbox.open(idx.sandbox_paths["weather"]) as sb:
+        _, rows = sb.run("SELECT prediction_id, cluster_key FROM wx_quotes ORDER BY 1")
+    return [tuple(r) for r in rows]
+
+
+@pytest.mark.parametrize(
+    ("partition", "keys"),
+    [
+        ("nws", [("p1", "2026-10-18|eastern"), ("p2", "2026-10-17|eastern")]),
+        ("census", [("p1", "2026-10-18|middle_atlantic"), ("p2", "2026-10-17|middle_atlantic")]),
+        ("event", [("p1", "KXHIGHNY-26OCT18"), ("p2", "KXHIGHNY-26OCT17")]),
+    ],
+)
+def test_every_quote_carries_the_partition_cluster_key_and_the_card_names_the_map(
+    tmp_path: Path, partition: str, keys: list[tuple[str, str]]
+) -> None:
+    argv = _argv(tmp_path, **{"--cluster-partition": partition})
+    assert bp.main(argv, runner=FakeRunner(_canned("weather"))) == 0
+    assert _cluster_rows(tmp_path) == keys
+    d = tmp_path / "2026-W43" / "weather"
+    card = json.loads((d / "data_card.json").read_text(encoding="utf-8"))["cluster_partition"]
+    sources = json.loads((d / "packet.json").read_text(encoding="utf-8"))["sql_sha256"]
+    maps = {k: v for k, v in sources.items() if k.startswith("cluster_map:")}
+    assert card["name"] == partition and card["column"] == "cluster_key"
+    if partition == "event":
+        assert "sha256" not in card and maps == {}
+    else:
+        path = bp.hk.MAP_DIR / bp.hk.MAP_FILES[partition]
+        sha = hashlib.sha256(path.read_bytes()).hexdigest()
+        assert card["sha256"] == sha and maps == {f"cluster_map:{path.name}": sha}
+        assert card["groups"]["KXHIGHNY"] == keys[0][1].split("|")[1]
+
+
+def test_a_series_the_map_does_not_name_refuses_and_writes_nothing(tmp_path: Path) -> None:
+    data = _canned("weather")
+    data["wx_export_quotes.sql"][0][3] = "KXHIGHNOWHERE"
+    assert bp.main(_argv(tmp_path), runner=FakeRunner(data)) == 2
+    assert not (tmp_path / "2026-W43" / "weather").exists()
+    # the same row under the event partition needs no map: it builds
+    argv = _argv(tmp_path / "e", **{"--cluster-partition": "event"})
+    assert bp.main(argv, runner=FakeRunner(data)) == 0
+
+
+def test_the_partition_flag_is_weather_only(tmp_path: Path) -> None:
+    fake = FakeRunner(_canned("nfl"))
+    assert bp.main(_argv(tmp_path, "nfl", **{"--cluster-partition": "nws"}), runner=fake) == 2
+    assert fake.calls == [] and list(tmp_path.iterdir()) == []

@@ -1,0 +1,31 @@
+{
+ "groups": {
+  "KXHIGHAUS": "west_south_central",
+  "KXHIGHCHI": "east_north_central",
+  "KXHIGHDEN": "mountain",
+  "KXHIGHLAX": "pacific",
+  "KXHIGHMIA": "south_atlantic",
+  "KXHIGHNY": "middle_atlantic",
+  "KXHIGHPHIL": "middle_atlantic",
+  "KXHIGHTATL": "south_atlantic",
+  "KXHIGHTBOS": "new_england",
+  "KXHIGHTDAL": "west_south_central",
+  "KXHIGHTDC": "south_atlantic",
+  "KXHIGHTEWR": "middle_atlantic",
+  "KXHIGHTHOU": "west_south_central",
+  "KXHIGHTLV": "mountain",
+  "KXHIGHTMIN": "west_north_central",
+  "KXHIGHTNOLA": "west_south_central",
+  "KXHIGHTOKC": "west_south_central",
+  "KXHIGHTPHX": "mountain",
+  "KXHIGHTSAN": "pacific",
+  "KXHIGHTSATX": "west_south_central",
+  "KXHIGHTSDF": "east_south_central",
+  "KXHIGHTSEA": "pacific",
+  "KXHIGHTSFO": "pacific",
+  "KXHIGHTTTN": "middle_atlantic"
+ },
+ "partition": "census",
+ "rule": "cluster_key = '<target_date>|<group>': one cluster per climate date per US Census division",
+ "source": "the US Census Bureau division of the state holding each series' settlement station (the CLI report the venue rules name, src/sibyl/domains/weather/venue_rules_snapshot.json); DC is in South Atlantic"
+}
