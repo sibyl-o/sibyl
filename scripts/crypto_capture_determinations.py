@@ -1,0 +1,293 @@
+#!/usr/bin/env python3
+"""Capture the venue's determination for every settled Kalshi crypto hourly event (KXBTC and
+KXETH; KXSOL only with ``--include-sol``) into ``venue_determination``, domain ``crypto``
+(RECORDER_SCOPE G10). Logic and the full contract: ``sibyl.research.crypto_determinations``.
+
+One event-filtered ``GET /markets?event_ticker=…`` per event (1-3 pages, bounded), public and
+unauthenticated, at least 0.15 s apart. GET only, on an allowlist of exactly that endpoint.
+Never an order.
+
+REFUSES TO RUN (exit 8, asking nothing):
+- while ``--trip-file`` exists. A 429 on any run writes it (the run stops at once, exit 7); it
+  stays until the operator reads the journal and removes it.
+- while any ``--tripwire-unit`` (default: the weather order-book recorder) is STOPPED BY ITS
+  TRIPWIRE: ``systemctl --user show`` reports it loaded, not active, with ``ExecMainStatus=3``
+  (the recorder's "stopped for good" exit, kept down by its ``RestartPreventExitStatus``). One
+  account and one IP: a recorder that tripped on a 429 must not have this capture keep
+  asking. An unreadable state fails closed.
+
+SINGLE FLIGHT. A non-blocking ``fcntl.flock`` on ``--lock-path``: another run holding it makes
+this one exit 5 and ask nothing.
+
+CATCH-UP. Each run asks every event in the last ``--lookback-hours`` (default 48) that the
+table does not hold final, so a run after downtime fills the gap by itself; a longer gap takes
+``--since``. No scheduler is installed by this change.
+
+Usage::
+
+    crypto_capture_determinations.py --lookback-hours 48            # the hourly timer
+    crypto_capture_determinations.py --since 2026-10-20T00:00:00+00:00 --dry-run
+
+Exit codes::
+
+    0  ran (or a dry run): every planned event asked, every answer recorded, no anomaly
+    1  BROKEN: the store lookup or a store write failed
+    2  REFUSED: more planned events than --cap, or a throttle below the floor; nothing asked
+    3  the breaker stopped the run (consecutive transient event failures)
+    4  the GET cap was reached before every planned event was asked
+    5  LOCKED: another run holds --lock-path; nothing asked
+    6  ANOMALY: an event's finalized partition did not have exactly one YES, or was truncated;
+       its rows are recorded as the venue sent them and the event is in --anomaly-log
+    7  RATE LIMITED: the venue answered 429; the run stopped and wrote --trip-file
+    8  TRIPWIRE: --trip-file exists, or a recorder is tripped (or unreadable); nothing asked
+"""
+
+from __future__ import annotations
+
+import argparse
+import fcntl
+import json
+import subprocess
+import sys
+import time
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
+from dataclasses import asdict
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from sibyl.reality.determination_store import DeterminationStore
+from sibyl.research import crypto_determinations as cd
+
+_DATA = Path("/home/sibyl/sibyl/data/crypto_forward")
+DEFAULT_LOCK_PATH = _DATA / "crypto_determinations.lock"
+DEFAULT_TRIP_FILE = _DATA / "crypto_determinations.429-TRIPPED"
+DEFAULT_ANOMALY_LOG = _DATA / "crypto_determination_anomalies.jsonl"
+#: The recorders whose tripwire stop blocks this capture. The crypto recorder (G1-G9) is not
+#: on main yet: name it with a second ``--tripwire-unit`` once it is.
+DEFAULT_TRIPWIRE_UNITS: tuple[str, ...] = ("sibyl-v4-kalshi-book-recorder.service",)
+#: The recorder's "stopped for good" exit status (scripts/weather_v4_book_recorder.py).
+RECORDER_TRIPPED_STATUS = "3"
+DEFAULT_LOOKBACK_HOURS = 48
+DEFAULT_MARGIN_MIN = int(cd.DEFAULT_MARGIN.total_seconds() // 60)
+
+EXIT_OK = 0
+EXIT_BROKEN = 1
+EXIT_REFUSED = 2
+EXIT_BREAKER = 3
+EXIT_CAP = 4
+EXIT_LOCKED = 5
+EXIT_ANOMALY = 6
+EXIT_RATE_LIMITED = 7
+EXIT_TRIPWIRE = 8
+
+_TAG = "crypto-determinations"
+
+
+class LockHeld(Exception):
+    """Another run holds the single-flight lock."""
+
+
+@contextmanager
+def single_flight(path: Path) -> Iterator[None]:
+    """Exclusive, NON-blocking ``fcntl.flock`` on ``path`` (as the weather capture's)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a") as fh:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise LockHeld(str(path)) from None
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+def parse_show(text: str) -> dict[str, str]:
+    """``systemctl show -p …`` output → ``{key: value}``."""
+    out: dict[str, str] = {}
+    for line in text.splitlines():
+        key, sep, value = line.partition("=")
+        if sep:
+            out[key.strip()] = value.strip()
+    return out
+
+
+def systemctl_show(unit: str) -> dict[str, str] | None:
+    """The unit's LoadState/ActiveState/ExecMainStatus, or None when it cannot be read."""
+    try:
+        res = subprocess.run(
+            ["systemctl", "--user", "show", "-p", "LoadState,ActiveState,ExecMainStatus", unit],
+            capture_output=True, text=True, timeout=10, check=False,
+        )  # fmt: skip
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return parse_show(res.stdout) if res.returncode == 0 else None
+
+
+def recorder_tripped(props: dict[str, str] | None) -> bool | None:
+    """True iff the recorder is loaded, not active, and last exited with the tripwire status;
+    None when the state is unreadable (the caller fails closed)."""
+    if props is None or not {"LoadState", "ActiveState", "ExecMainStatus"} <= set(props):
+        return None
+    return (
+        props["LoadState"] == "loaded"
+        and props["ActiveState"] != "active"
+        and props["ExecMainStatus"] == RECORDER_TRIPPED_STATUS
+    )
+
+
+def _since(text: str) -> datetime:
+    t = datetime.fromisoformat(text)
+    if t.tzinfo is None:
+        raise argparse.ArgumentTypeError("--since needs a UTC offset")
+    return t
+
+
+def _parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
+    window = p.add_mutually_exclusive_group(required=True)
+    window.add_argument("--since", type=_since, help="first event close, ISO with offset")
+    window.add_argument("--lookback-hours", type=int, help="first event close = now - N hours")
+    p.add_argument("--include-sol", action="store_true", help="also KXSOL (off by default)")
+    p.add_argument("--margin-min", type=int, default=DEFAULT_MARGIN_MIN)
+    p.add_argument("--cap", type=int, default=cd.DEFAULT_CAP, help="hard per-run GET cap")
+    p.add_argument("--throttle-s", type=float, default=cd.MIN_THROTTLE_S)
+    p.add_argument(
+        "--max-consecutive-failures", type=int, default=cd.DEFAULT_MAX_CONSECUTIVE_FAILURES
+    )
+    p.add_argument("--dry-run", action="store_true", help="print the plan; make no request")
+    p.add_argument("--lock-path", type=Path, default=DEFAULT_LOCK_PATH)
+    p.add_argument("--trip-file", type=Path, default=DEFAULT_TRIP_FILE)
+    p.add_argument("--anomaly-log", type=Path, default=DEFAULT_ANOMALY_LOG)
+    p.add_argument(
+        "--tripwire-unit",
+        action="append",
+        default=None,
+        metavar="UNIT",
+        help="a recorder unit whose tripwire stop blocks this run (repeatable)",
+    )
+    return p
+
+
+def main(
+    argv: list[str] | None = None,
+    *,
+    now: datetime | None = None,
+    db: Any = None,
+    client_factory: Callable[[float], Any] | None = None,
+    systemctl_show: Callable[[str], dict[str, str] | None] = systemctl_show,
+    sleep: Callable[[float], None] = time.sleep,
+) -> int:
+    args = _parser().parse_args(argv)
+    with ExitStack() as held:
+        try:
+            held.enter_context(single_flight(args.lock_path))
+        except LockHeld:
+            print(f"{_TAG} LOCKED: another run holds {args.lock_path}; nothing asked")
+            return EXIT_LOCKED
+        except OSError as exc:
+            print(f"{_TAG} BROKEN: cannot take the lock {args.lock_path}: {exc}")
+            return EXIT_BROKEN
+        return _run(args, now=now, db=db, client_factory=client_factory,
+                    show=systemctl_show, sleep=sleep)  # fmt: skip
+
+
+def _tripwire(args: argparse.Namespace, show: Callable[[str], dict[str, str] | None]) -> str | None:
+    """Why this run must not ask the venue, or None."""
+    if args.trip_file.exists():
+        return f"{args.trip_file} exists (a 429 stopped an earlier run)"
+    for unit in args.tripwire_unit or DEFAULT_TRIPWIRE_UNITS:
+        tripped = recorder_tripped(show(unit))
+        if tripped is None:
+            return f"cannot read {unit}'s state (fail closed)"
+        if tripped:
+            return f"{unit} is stopped by its tripwire (ExecMainStatus={RECORDER_TRIPPED_STATUS})"
+    return None
+
+
+def _run(
+    args: argparse.Namespace,
+    *,
+    now: datetime | None,
+    db: Any,
+    client_factory: Callable[[float], Any] | None,
+    show: Callable[[str], dict[str, str] | None],
+    sleep: Callable[[float], None],
+) -> int:
+    now = now or datetime.now(UTC)
+    if args.throttle_s < cd.MIN_THROTTLE_S:
+        print(f"{_TAG} REFUSED: --throttle-s {args.throttle_s} < {cd.MIN_THROTTLE_S}")
+        return EXIT_REFUSED
+    why = _tripwire(args, show)
+    if why is not None:
+        print(f"{_TAG} TRIPWIRE: {why}; nothing asked")
+        return EXIT_TRIPWIRE
+    since = args.since or (now - timedelta(hours=args.lookback_hours))
+    series = cd.series_for(include_sol=args.include_sol)
+    events = cd.planned_events(
+        series, since=since, now=now, margin=timedelta(minutes=args.margin_min)
+    )
+    state = cd.store_state(events, domain=cd.DOMAIN, db=db)
+    if state is None:
+        print(f"{_TAG} BROKEN: the store lookup failed; asking nothing")
+        return EXIT_BROKEN
+    ask = cd.to_ask(events, state)
+    print(
+        f"{_TAG} PLAN since={since.isoformat()} series={','.join(series)} "
+        f"events={len(events)} done={len(state.done)} planned_events={len(ask)} "
+        f"max_requests={len(ask) * cd.MAX_PAGES} cap={args.cap} dry_run={args.dry_run}"
+    )
+    if len(ask) > args.cap:
+        print(f"{_TAG} REFUSED: planned_events={len(ask)} > cap={args.cap}; nothing asked")
+        return EXIT_REFUSED
+    if args.dry_run:
+        return EXIT_OK
+
+    res = cd.capture(
+        ask,
+        store=DeterminationStore(db),
+        final=state.final,
+        cap=args.cap,
+        throttle_s=args.throttle_s,
+        max_consecutive_failures=args.max_consecutive_failures,
+        client_factory=client_factory,
+        sleep=sleep,
+    )
+    if res.rate_limited:
+        args.trip_file.parent.mkdir(parents=True, exist_ok=True)
+        args.trip_file.write_text(f"{datetime.now(UTC).isoformat()} HTTP 429 from the venue\n")
+    for a in res.anomalies:
+        print(f"{_TAG} ANOMALY event={a.event} reason={a.reason}")
+    if res.anomalies:
+        args.anomaly_log.parent.mkdir(parents=True, exist_ok=True)
+        with open(args.anomaly_log, "a") as fh:
+            for a in res.anomalies:
+                rec = {"observed_at": datetime.now(UTC).isoformat(), **asdict(a)}
+                fh.write(json.dumps(rec, sort_keys=True, default=str) + "\n")
+    s = res.summary
+    print(
+        f"{_TAG} SUMMARY planned_events={len(ask)} asked={res.events_asked} "
+        f"requests={res.requests} event_errors={res.event_errors} "
+        f"recorded={s.n_recorded} usable={s.n_usable} final={len(s.terminal_tickers)} "
+        f"fetch_error={s.n_fetch_error} unverifiable={s.n_unverifiable} "
+        f"store_failed={s.n_failed} anomalies={len(res.anomalies)} "
+        f"rate_limited={res.rate_limited} breaker={'TRIPPED' if res.breaker_tripped else 'ok'} "
+        f"cap_reached={res.cap_reached}"
+    )
+    if s.n_failed:
+        return EXIT_BROKEN
+    if res.rate_limited:
+        return EXIT_RATE_LIMITED
+    if res.breaker_tripped:
+        return EXIT_BREAKER
+    if res.cap_reached:
+        return EXIT_CAP
+    if res.anomalies:
+        return EXIT_ANOMALY
+    return EXIT_OK
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,473 @@
+"""The venue's determination for every settled Kalshi crypto hourly event (RECORDER_SCOPE G10).
+
+WHY. ``venue_determination`` held 0 crypto rows on 2026-10-24 (the scope's query), and a crypto
+score needs the venue's own verdict and settlement scalar (ADR-031). The old public sweep asked
+about 188 markets one GET at a time per event; this asks for the whole EVENT in one
+event-filtered listing, ``GET /markets?event_ticker=<event>``, paginated on ``cursor`` and
+bounded at ``MAX_PAGES`` pages.
+
+WHAT IT REUSES (no fork). The decode is ``kalshi_determination.determination_from_listing``,
+the same ``_transcribe`` as the single-market fetch: the venue's bytes, untransformed, the
+same fatal/non-fatal field split. The write is the existing ``DeterminationStore.record_many``
+into ``venue_determination`` with domain ``crypto``: ``venue_result``, ``venue_status``,
+``venue_expiration_value``, ``venue_settlement_value`` and ``venue_rules_primary``, every
+failure recorded as a row too. "Already final" is the store's own
+``finalized_capture_timing``. The weather paths are not touched.
+
+THE CALENDAR. One event per series per Eastern wall-clock hour: the ticker is
+``<SERIES>-<YY><MON><DD><HH>`` and ``HH`` is the ET hour of the venue's ``close_time``
+(``KXBTC-26AUG2909`` closes 2026-08-29T13:00:00Z, 09:00 EDT, from the captured venue object in
+``tests/unit/reality/fixtures/kxbtc_26aug2909.json``; ``domains/crypto/expiry.py`` quotes the
+same rule). An event is asked once ``close + margin <= now``; the venue's
+``expected_expiration_time`` is 5 minutes after ``close_time`` on the quoted object, and the
+default margin is 30 minutes. Whether the venue has settled is read off each market's
+``status``, never assumed: an event not yet ``finalized`` is asked again on the next run.
+
+IDEMPOTENT. ``venue_determination`` is append-only and has no natural unique key (migration
+069, the store's docstring). The key here is "every market of the event that the table holds
+in domain ``crypto`` is FINAL" (usable and ``finalized``, the store's predicate): such an event
+is not asked again (:func:`store_state`). A re-asked event writes rows only for its markets
+not yet final, so a re-run over a finished window asks nothing and writes nothing. An event
+whose only rows are failures (keyed by the EVENT ticker, which no ``<event>-%`` pattern
+matches) stays open.
+
+THE PARTITION (scope §1b). Each event is a mutually exclusive ladder: exactly one market
+settles YES. Once every listed market is ``finalized`` the count is checked
+(:func:`partition_verdict`); any other count, or a result that is neither ``yes`` nor ``no``,
+is an ANOMALY: the rows are still the venue's bytes, recorded as they came, and the event is
+SURFACED with the venue's strike fields (``strike_type``, ``floor_strike``, ``cap_strike``) as
+evidence. Nothing is fixed up. ``venue_determination`` has no strike columns (and this change
+adds none), so the strike fields live only in the anomaly record.
+
+TRAFFIC. GET only, public and unauthenticated (no key, no signer), through
+:class:`GetOnlyClient`, which refuses every URL but ``https://api.elections.kalshi.com
+/trade-api/v2/markets`` with only ``event_ticker``/``limit``/``cursor`` parameters, and
+exposes nothing but ``get``. A 429 stops the run at once (no retry). A 5xx or a network error
+is recorded and the run moves on, until ``max_consecutive_failures`` events in a row failed
+that way. A run refuses before any request when it plans more events than ``cap`` GETs, and
+never starts an event it could not finish inside ``cap``.
+"""
+
+from __future__ import annotations
+
+import re
+import time
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlsplit
+
+from sibyl.civil import Basis
+from sibyl.reality.determination_store import (
+    VENUE_TABLE,
+    CaptureSummary,
+    DeterminationStore,
+    finalized_capture_timing,
+)
+from sibyl.reality.kalshi_determination import VenueDetermination, determination_from_listing
+
+DOMAIN = "crypto"
+DEFAULT_SERIES: tuple[str, ...] = ("KXBTC", "KXETH")
+#: Behind a flag, off by default (the operator's brief): its index name is unverified.
+OPTIONAL_SERIES: tuple[str, ...] = ("KXSOL",)
+
+#: The ONE endpoint this module may reach.
+MARKETS_URL = "https://api.elections.kalshi.com/trade-api/v2/markets"
+_ALLOWED_SCHEME = "https"
+_ALLOWED_HOST = "api.elections.kalshi.com"
+_ALLOWED_PATH = "/trade-api/v2/markets"
+_ALLOWED_PARAMS: frozenset[str] = frozenset({"event_ticker", "limit", "cursor"})
+
+#: ``exchanges/kalshi/client.py`` documents 200 as the listing maximum. KXBTC lists 188 markets
+#: per event and KXETH 300 (the scope's ledger count), so 1-2 full pages plus, when the venue
+#: returns a cursor on the last page (it does: the captured KXHIGHNY listing), one empty page.
+PAGE_LIMIT = 200
+#: 4 x 200 = 800 markets. A cursor still open after this many non-empty pages is TRUNCATED: no
+#: market row is written for the event (never a partial ladder), only its failure.
+MAX_PAGES = 4
+MIN_THROTTLE_S = 0.15
+DEFAULT_CAP = 600
+DEFAULT_MAX_CONSECUTIVE_FAILURES = 3
+DEFAULT_MARGIN = timedelta(minutes=30)
+
+_ET = Basis.KALSHI_ET.value.zone
+_MONTHS = ("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
+_EVENT = re.compile(r"^[A-Z0-9]+-\d{2}[A-Z]{3}\d{4}$")
+
+#: The market fields copied into an anomaly record, verbatim (ADR-031's evidence).
+EVIDENCE_KEYS: tuple[str, ...] = (
+    "ticker", "event_ticker", "strike_type", "floor_strike", "cap_strike", "result", "status",
+    "expiration_value", "close_time", "expected_expiration_time",
+)  # fmt: skip
+
+PARTITION_OK = "ok"
+PARTITION_PENDING = "pending"
+PARTITION_ANOMALOUS = "anomalous"
+
+
+class ForbiddenRequest(Exception):
+    """A URL outside the allowlist. Raised before the inner client sees it."""
+
+
+# ── the calendar ───────────────────────────────────────────────────────────────────────────
+
+
+def series_for(*, include_sol: bool) -> tuple[str, ...]:
+    return DEFAULT_SERIES + (OPTIONAL_SERIES if include_sol else ())
+
+
+def event_ticker(series: str, close_utc: datetime) -> str:
+    """``<SERIES>-<YY><MON><DD><HH>``, the ET wall-clock hour of the close."""
+    et = close_utc.astimezone(_ET)
+    return f"{series}-{et:%y}{_MONTHS[et.month - 1]}{et.day:02d}{et.hour:02d}"
+
+
+def planned_events(
+    series: Iterable[str], *, since: datetime, now: datetime, margin: timedelta = DEFAULT_MARGIN
+) -> list[str]:
+    """Every event of ``series`` whose close is at or after ``since`` and at or before
+    ``now - margin``, series by series, oldest first. The repeated fall-back hour is ONE ET
+    wall-clock ticker and is listed once."""
+    for t in (since, now):
+        if t.tzinfo is None or t.utcoffset() is None:
+            raise ValueError("since and now must be timezone-aware")
+    start = since.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
+    if start < since:
+        start += timedelta(hours=1)
+    out: list[str] = []
+    seen: set[str] = set()
+    for s in series:
+        t = start
+        while t + margin <= now:
+            tick = event_ticker(s, t)
+            if tick not in seen:
+                seen.add(tick)
+                out.append(tick)
+            t += timedelta(hours=1)
+    return out
+
+
+# ── the allowlist ──────────────────────────────────────────────────────────────────────────
+
+
+def guard_url(url: str) -> str:
+    """``url`` iff it is the listing endpoint with only allowlisted parameters."""
+    parts = urlsplit(url)
+    keys = {k for k, _ in parse_qsl(parts.query, keep_blank_values=True)}
+    if (
+        parts.scheme != _ALLOWED_SCHEME
+        or parts.netloc != _ALLOWED_HOST
+        or parts.path != _ALLOWED_PATH
+        or parts.fragment
+        or "event_ticker" not in keys
+        or not keys <= _ALLOWED_PARAMS
+    ):
+        raise ForbiddenRequest(url)
+    return url
+
+
+class GetOnlyClient:
+    """Wraps an HTTP client so the ONLY thing reachable is ``get`` on an allowlisted URL.
+    No attribute delegation: a write verb on the inner client is not reachable through it."""
+
+    __slots__ = ("__inner",)
+
+    def __init__(self, inner: Any) -> None:
+        self.__inner = inner
+
+    def __enter__(self) -> GetOnlyClient:
+        self.__inner = self.__inner.__enter__()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.__inner.__exit__(*exc)
+
+    def get(self, url: str) -> Any:
+        return self.__inner.get(guard_url(url))
+
+
+def list_url(event: str, cursor: str | None = None) -> str:
+    params: dict[str, str] = {"event_ticker": event, "limit": str(PAGE_LIMIT)}
+    if cursor:
+        params["cursor"] = cursor
+    return f"{MARKETS_URL}?{urlencode(params)}"
+
+
+# ── one event ──────────────────────────────────────────────────────────────────────────────
+
+
+@dataclass
+class EventFetch:
+    event: str
+    pages: int = 0
+    markets: list[Any] = field(default_factory=list)
+    http_status: int | None = None
+    error: str | None = None
+    source_url: str = ""
+    truncated: bool = False
+    rate_limited: bool = False
+    transient: bool = False
+
+
+def fetch_event(
+    client: GetOnlyClient,
+    event: str,
+    *,
+    max_pages: int = MAX_PAGES,
+    throttle_s: float = MIN_THROTTLE_S,
+    sleep: Callable[[float], None] = time.sleep,
+) -> EventFetch:
+    """Every market the venue lists for ``event``, following ``cursor`` until it is empty or
+    a page is empty, at most ``max_pages`` GETs. Never raises (but a ForbiddenRequest)."""
+    f = EventFetch(event=event)
+    cursor: str | None = None
+    while True:
+        if f.pages:
+            sleep(throttle_s)
+        f.source_url = list_url(event, cursor)
+        f.pages += 1
+        try:
+            resp = client.get(f.source_url)
+        except ForbiddenRequest:
+            raise
+        except Exception as exc:  # noqa: BLE001 — a network error is a recorded outcome
+            f.error, f.transient = f"network error: {type(exc).__name__}", True
+            return f
+        f.http_status = getattr(resp, "status_code", None)
+        if f.http_status == 429:
+            f.error, f.rate_limited = "HTTP 429", True
+            return f
+        if f.http_status != 200:
+            f.error = f"HTTP {f.http_status}"
+            f.transient = f.http_status is None or f.http_status >= 500
+            return f
+        try:
+            body = resp.json()
+        except Exception as exc:  # noqa: BLE001 — a malformed body is a real answer
+            f.error = f"undecodable body: {type(exc).__name__}"
+            return f
+        page = body.get("markets") if isinstance(body, dict) else None
+        nxt = body.get("cursor") if isinstance(body, dict) else None
+        if not isinstance(page, list) or not (nxt is None or isinstance(nxt, str)):
+            f.error = "response carried no `markets` list or a non-string `cursor`"
+            return f
+        f.markets.extend(page)
+        if not page or not nxt:
+            return f
+        if f.pages >= max_pages:
+            f.truncated = True
+            f.error = f"truncated: cursor still open after {f.pages} pages"
+            return f
+        cursor = nxt
+
+
+def partition_verdict(markets: list[Any]) -> tuple[str, str | None]:
+    """``(PARTITION_PENDING, None)`` until every market is ``finalized``; then
+    ``(PARTITION_OK, None)`` iff exactly one settled ``yes`` and every other ``no``, else
+    ``(PARTITION_ANOMALOUS, reason)``."""
+    for m in markets:
+        status = m.get("status") if isinstance(m, dict) else None
+        if not isinstance(status, str) or status.lower() != "finalized":
+            return PARTITION_PENDING, None
+    results = [m.get("result") for m in markets]
+    n = len(results)
+    unreadable = sorted({repr(r) for r in results if r not in ("yes", "no")})
+    if unreadable:
+        return PARTITION_ANOMALOUS, f"unreadable result {', '.join(unreadable)} among {n}"
+    n_yes = results.count("yes")
+    if n_yes != 1:
+        return PARTITION_ANOMALOUS, f"{n_yes} of {n} finalized markets settled yes, not 1"
+    return PARTITION_OK, None
+
+
+@dataclass(frozen=True)
+class Anomaly:
+    event: str
+    reason: str
+    evidence: tuple[dict[str, Any], ...] = ()
+
+
+def _evidence(markets: list[Any]) -> tuple[dict[str, Any], ...]:
+    return tuple(
+        {k: m.get(k) for k in EVIDENCE_KEYS if k in m} for m in markets if isinstance(m, dict)
+    )
+
+
+def _determinations(f: EventFetch, final: frozenset[str] | set[str]) -> list[VenueDetermination]:
+    now = datetime.now(UTC)
+    if f.error is not None or not f.markets:
+        return [
+            VenueDetermination(
+                requested_ticker=f.event,
+                venue_ticker=None,
+                venue_result=None,
+                venue_status=None,
+                venue_expiration_value=None,
+                fetched_at=now,
+                source_url=f.source_url,
+                http_status=f.http_status,
+                fetch_error=f.error or "the event listed no markets",
+            )
+        ]
+    out = []
+    for m in f.markets:
+        d = determination_from_listing(
+            m, requested_event=f.event, source_url=f.source_url,
+            http_status=f.http_status, fetched_at=now,
+        )  # fmt: skip
+        if d.requested_ticker in final:
+            continue
+        out.append(d)
+    return out
+
+
+# ── the store's state ──────────────────────────────────────────────────────────────────────
+
+#: Every ticker the table holds for these events in one domain. A FETCH bound: rows are
+#: regrouped by exact ``<event>-`` prefix in Python.
+_EVENT_TICKERS_SQL = f"""
+SELECT DISTINCT d.requested_ticker AS ticker
+  FROM {VENUE_TABLE} d
+ WHERE d.domain = %s
+   AND d.requested_ticker LIKE ANY(%s)
+"""
+
+
+def event_like_patterns(events: Iterable[str]) -> list[str]:
+    """``<event>-%`` per event; an event ticker that is not ``SERIES-YYMONDDHH`` (and so
+    could carry a LIKE wildcard) is refused."""
+    out = []
+    for e in events:
+        if not _EVENT.match(e):
+            raise ValueError(f"not an hourly event ticker: {e!r}")
+        out.append(f"{e}-%")
+    return out
+
+
+@dataclass(frozen=True)
+class StoreState:
+    done: set[str]  # events whose every captured market is final
+    final: set[str]  # market tickers the store holds final
+
+
+def store_state(
+    events: Iterable[str], *, domain: str = DOMAIN, db: Any = None
+) -> StoreState | None:
+    """Which events are finished, and which markets are final. None when a read FAILS:
+    unknown, never "nothing done"."""
+    events = list(events)
+    patterns = event_like_patterns(events)
+    if not patterns:
+        return StoreState(set(), set())
+    try:
+        handle = db if db is not None else DeterminationStore()._db
+        if handle is None:
+            return None
+        rows = handle.fetch_all_dicts(_EVENT_TICKERS_SQL, (domain, patterns))
+    except Exception:  # noqa: BLE001 — a failed lookup is unknown, reported by the caller
+        return None
+    captured = {str(r["ticker"]) for r in rows if r.get("ticker")}
+    timing = finalized_capture_timing(captured, domain=domain, db=handle)
+    if timing is None:
+        return None
+    final = set(timing)
+    done = set()
+    for e in events:
+        mine = {t for t in captured if t.startswith(e + "-")}
+        if mine and mine <= final:
+            done.add(e)
+    return StoreState(done=done, final=final)
+
+
+def to_ask(events: Iterable[str], state: StoreState) -> list[str]:
+    return [e for e in events if e not in state.done]
+
+
+# ── a run ──────────────────────────────────────────────────────────────────────────────────
+
+
+@dataclass
+class RunResult:
+    planned: int
+    requests: int = 0
+    events_asked: int = 0
+    event_errors: int = 0
+    refused: bool = False
+    rate_limited: bool = False
+    breaker_tripped: bool = False
+    cap_reached: bool = False
+    anomalies: list[Anomaly] = field(default_factory=list)
+    summary: CaptureSummary = field(default_factory=lambda: CaptureSummary(domain=DOMAIN))
+
+
+def _add(total: CaptureSummary, s: CaptureSummary) -> None:
+    total.n_attempted += s.n_attempted
+    total.n_recorded += s.n_recorded
+    total.n_failed += s.n_failed
+    total.n_usable += s.n_usable
+    total.n_unverifiable += s.n_unverifiable
+    total.n_fetch_error += s.n_fetch_error
+    total.terminal_tickers |= s.terminal_tickers
+
+
+def capture(
+    events: list[str],
+    *,
+    store: DeterminationStore,
+    final: frozenset[str] | set[str] = frozenset(),
+    cap: int = DEFAULT_CAP,
+    throttle_s: float = MIN_THROTTLE_S,
+    max_consecutive_failures: int = DEFAULT_MAX_CONSECUTIVE_FAILURES,
+    max_pages: int = MAX_PAGES,
+    client_factory: Callable[[float], Any] | None = None,
+    timeout_s: float = 10.0,
+    sleep: Callable[[float], None] = time.sleep,
+) -> RunResult:
+    """Ask the venue about each event and record every answer. See the module docstring."""
+    if store.table != VENUE_TABLE:
+        raise ValueError(f"the crypto capture writes only {VENUE_TABLE}, not {store.table!r}")
+    if throttle_s < MIN_THROTTLE_S:
+        raise ValueError(f"throttle_s {throttle_s} is below the {MIN_THROTTLE_S} s floor")
+    if max_consecutive_failures < 1:
+        raise ValueError("max_consecutive_failures must be >= 1")
+    result = RunResult(planned=len(events))
+    if len(events) > cap:
+        result.refused = True
+        return result
+    if not events:
+        return result
+    if client_factory is not None:
+        inner = client_factory(timeout_s)
+    else:
+        import httpx
+
+        inner = httpx.Client(timeout=timeout_s)
+    consecutive = 0
+    with GetOnlyClient(inner) as client:
+        for i, event in enumerate(events):
+            if result.requests + max_pages > cap:
+                result.cap_reached = True
+                break
+            if i:
+                sleep(throttle_s)
+            f = fetch_event(client, event, max_pages=max_pages, throttle_s=throttle_s, sleep=sleep)
+            result.requests += f.pages
+            result.events_asked += 1
+            if f.error is not None or not f.markets:
+                result.event_errors += 1
+            _add(result.summary, store.record_many(_determinations(f, final), domain=DOMAIN))
+            if f.truncated:
+                result.anomalies.append(Anomaly(event, f.error or "truncated"))
+            elif f.error is None and f.markets:
+                verdict, reason = partition_verdict(f.markets)
+                if verdict == PARTITION_ANOMALOUS:
+                    result.anomalies.append(Anomaly(event, reason or "", _evidence(f.markets)))
+            if f.rate_limited:
+                result.rate_limited = True
+                break
+            consecutive = consecutive + 1 if f.transient else 0
+            if consecutive >= max_consecutive_failures:
+                result.breaker_tripped = True
+                break
+    return result

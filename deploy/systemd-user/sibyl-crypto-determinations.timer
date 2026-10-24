@@ -1,0 +1,19 @@
+[Unit]
+Description=Hourly crypto venue-determination capture, 35 minutes past every UTC hour
+
+# CADENCE. Kalshi's crypto hourly events close on the hour (close_time, e.g.
+# KXBTC-26AUG2909 at 13:00:00Z) and expected_expiration_time is 5 minutes later on the
+# quoted venue object. The capture asks an event once 30 minutes have passed since its close,
+# so the event that closed at the top of the hour is asked at :35. UTC, not a local zone: a
+# cadence keyed to the zone would skip the repeated hour at fall-back
+# (scripts/check_timer_timezones.py). Persistent=true runs a missed fire at boot, and an event
+# not yet final is asked again on the next fire (the 48-hour lookback).
+
+[Timer]
+OnCalendar=*-*-* *:35:00 UTC
+Persistent=true
+RandomizedDelaySec=60
+Unit=sibyl-crypto-determinations.service
+
+[Install]
+WantedBy=timers.target
