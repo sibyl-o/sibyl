@@ -5,7 +5,7 @@ Usage::
 
     scripts/hunt/build_packets.py --domain weather --week 2026-W43 \\
         --train-end 2026-10-18 --as-of 2026-10-19T17:00Z --cluster-partition nws \\
-        --out data/hunt/packets
+        --ledger gmk --out data/hunt/packets
 
 Inputs: the committed queries in ``scripts/hunt/sql/`` (each one SELECT), run on gmk's
 PostgreSQL READ-ONLY: the SQL goes to ``docker exec -i sibyl-db-1 psql`` over ssh
@@ -14,6 +14,17 @@ STDIN, wrapped in ``BEGIN READ ONLY; SET LOCAL statement_timeout ...; ...; ROLLB
 psql ``-v`` variables (``:'name'`` in the SQL) after a strict format check; the builder
 never formats them into SQL text. Nothing is ever copied to gmk and nothing is written
 there. No venue (Kalshi) call and no LLM call is made.
+
+Ledger and data (two targets): the LEDGER reads (``hunt_windows.sql``, ``hunt_charges.sql``;
+the names in :data:`LEDGER_SQL_NAMES`, the one list) run on ``--ledger`` (required, no
+default): ``gmk``, gmk's ``sibyl-db-1`` at ``--ssh-host``, or ``dev``, the Mac dev
+container's ``--dev-database`` (default ``sibyl_gmk``), so a dev charge reaches
+``charged_fingerprints``. Every other committed query is DATA (:data:`DATA_SQL_NAMES`) and
+runs on ``--data-ssh-host``'s ``sibyl-db-1`` when given, else on the ledger's target (one
+copy serves both: ``--ledger gmk`` alone is the build before the routing; ``--ledger dev``
+alone reads a dev copy's data, as before). A query name on neither list runs nowhere
+(UNROUTED, exit 1). The data card's ``routing`` records the two targets (host, container,
+database).
 
 TRAIN only, checked three ways: every committed query restricts its rows to TRAIN
 clusters (weather: contract target date <= train_end; NFL: game ET kickoff date <=
@@ -145,6 +156,22 @@ CLUSTER_DATE_COLUMN: dict[str, str | None] = {
     CHARGES_SQL: None,
 }
 
+#: The look reader's ledger read (``look_reader.LEDGER_QUERY``: a SELECT it composes, no file).
+LOOK_LEDGER_QUERY = "look_ledger"
+#: The LEDGER reads, by the name a Runner is called with: the one place the hunt ledger's
+#: queries are listed (build_packets, look_reader, run_spec and forward_look_daily route by
+#: it). They run on the ``--ledger`` target; every other committed query is DATA. A ledger
+#: read added without a name here would run on the data host (a test pins every committed
+#: query that reads ``research_verdicts`` to this list).
+LEDGER_SQL_NAMES = frozenset({WINDOWS_SQL, CHARGES_SQL, LOOK_LEDGER_QUERY})
+#: The DATA queries: every other committed query (CLUSTER_DATE_COLUMN names each file).
+DATA_SQL_NAMES = frozenset(CLUSTER_DATE_COLUMN) - LEDGER_SQL_NAMES
+#: ``--ledger dev``: the Mac dev container and the copy read by default.
+DEV_CONTAINER = "sibyl-mac-db-1"
+DEV_DATABASE = "sibyl_gmk"
+#: an ssh host that is this machine: ``docker exec`` with no ssh (run_spec's ``local``)
+LOCAL_HOST = "local"
+
 _WEEK = re.compile(r"^[0-9A-Za-z][0-9A-Za-z_.-]{0,31}$")
 _VAR_NAME = re.compile(r"^[a-z_][a-z0-9_]*$")
 _VAR_VALUE = re.compile(r"^[0-9A-Za-z:_.+-]{1,40}$")
@@ -214,6 +241,92 @@ def psql_runner(
 
 def ssh_runner(host: str) -> Runner:
     return psql_runner(["ssh", "-o", "BatchMode=yes", host])
+
+
+# ---- ledger / data routing ------------------------------------------------------------
+class UnroutedQuery(BuildError):
+    """A query name on neither :data:`LEDGER_SQL_NAMES` nor :data:`DATA_SQL_NAMES`: run on
+    no target (fail closed), never on a guessed one."""
+
+
+@dataclass(frozen=True)
+class DbTarget:
+    """Where one class of query runs: ``host`` (an ssh alias, or :data:`LOCAL_HOST`: this
+    machine, no ssh), the container and the database psql opens."""
+
+    host: str
+    container: str = "sibyl-db-1"
+    database: str = "sibyl"
+
+    def runner(self) -> Runner:
+        if self.host == LOCAL_HOST:
+            if (self.container, self.database) == ("sibyl-db-1", "sibyl"):
+                return psql_runner([])  # psql_runner's own defaults, as the callers made it
+            return psql_runner([], container=self.container, database=self.database)
+        if (self.container, self.database) != ("sibyl-db-1", "sibyl"):
+            raise ValueError(f"{self}: an ssh target is gmk's sibyl-db-1 / sibyl")
+        return ssh_runner(self.host)
+
+    def record(self) -> dict[str, str]:
+        return {"host": self.host, "container": self.container, "database": self.database}
+
+
+def route_targets(
+    ledger: str, *, ssh_host: str, dev_database: str = DEV_DATABASE,
+    data_ssh_host: str | None = None,
+) -> tuple[DbTarget, DbTarget]:  # fmt: skip
+    """(the ledger's target, the data's target) for ``--ledger`` and the host flags.
+    ``gmk``: gmk's ``sibyl-db-1`` at ``ssh_host``; ``dev``: the Mac dev container's
+    ``dev_database``. The data's target is ``data_ssh_host``'s ``sibyl-db-1`` when given,
+    else the ledger's own (one copy serves both: the behaviour before the routing)."""
+    if ledger == "gmk":
+        led = DbTarget(ssh_host)
+    elif ledger == "dev":
+        led = DbTarget(LOCAL_HOST, container=DEV_CONTAINER, database=dev_database)
+    else:
+        raise ValueError(f"--ledger {ledger!r}")
+    return led, (led if data_ssh_host is None else DbTarget(data_ssh_host))
+
+
+def routing_record(ledger: DbTarget, data: DbTarget) -> dict[str, dict[str, str]]:
+    """What served the ledger and what served the data (the packet card's and the forward
+    look's ``routing``)."""
+    return {"ledger": ledger.record(), "data": data.record()}
+
+
+def route_class(name: str) -> str:
+    """``"ledger"`` or ``"data"`` for a query name; any other name is
+    :class:`UnroutedQuery` (no default target)."""
+    if name in LEDGER_SQL_NAMES:
+        return "ledger"
+    if name in DATA_SQL_NAMES:
+        return "data"
+    raise UnroutedQuery(
+        f"UNROUTED {name}: neither a ledger read nor a committed data query (no default)"
+    )
+
+
+@dataclass(frozen=True)
+class RoutedRunner:
+    """A Runner that sends each query by its NAME: a :data:`LEDGER_SQL_NAMES` read to
+    ``ledger``, a :data:`DATA_SQL_NAMES` query to ``data``, any other name nowhere
+    (:class:`UnroutedQuery`)."""
+
+    ledger: Runner
+    data: Runner
+
+    def route(self, name: str) -> Runner:
+        return self.ledger if route_class(name) == "ledger" else self.data
+
+    def __call__(self, *, name: str, sql: str, variables: Mapping[str, str], timeout_s: int) -> str:
+        return self.route(name)(name=name, sql=sql, variables=variables, timeout_s=timeout_s)
+
+
+def routed_runner(ledger: DbTarget, data: DbTarget) -> RoutedRunner:
+    """The two targets' runners behind one router; one runner, made once, when the two
+    targets are the same (so ``--ledger gmk`` alone opens exactly what it did before)."""
+    led = ledger.runner()
+    return RoutedRunner(led, led if data == ledger else data.runner())
 
 
 # ---- query plumbing ----------------------------------------------------------------
@@ -585,12 +698,15 @@ def build(
     as_of: str | None,
     out: Path,
     runner: Runner,
+    routing: Mapping[str, Mapping[str, str]],
     graveyard_extra: Sequence[Path] = (),
     nfl_window_h: int = DEFAULT_NFL_WINDOW_H,
     wx_v4: WxV4Source | None = None,
     cluster_partition: str | None = None,
 ) -> dict[str, Any]:
-    """Build one packet; returns a summary. Raises PacketRefused / BuildError."""
+    """Build one packet; returns a summary. Raises PacketRefused / BuildError. ``routing``
+    (:func:`routing_record`) is what ``runner`` sends the ledger and the data reads to,
+    recorded on the data card."""
     te, ao = hp.check_window(train_end, as_of)
     if domain not in hp.PACKET_DOMAINS:
         raise hp.PacketRefused("BAD_DOMAIN", domain)
@@ -718,6 +834,8 @@ def build(
         "anomalies": hp.anomalies_card(domain, week, te, ao, anomalies),
         "graveyard": hp.graveyard_digest(graveyard, domain),
     }
+    # which database served the ledger reads and which host served the data
+    cards["data_card"]["routing"] = {k: dict(v) for k, v in routing.items()}
     if partition is not None:
         cards["data_card"]["cluster_partition"] = partition.card()
         cards["data_card"]["notes"].append(
@@ -775,6 +893,8 @@ def build(
 
 
 def main(argv: Sequence[str] | None = None, *, runner: Runner | None = None) -> int:
+    """The CLI. ``runner`` (tests) stands in for BOTH targets' transport; it is still
+    routed, so a query name on neither list is refused there too."""
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
     ap.add_argument("--domain", required=True, choices=hp.PACKET_DOMAINS)
     ap.add_argument("--week", required=True, help="packet week id, e.g. 2026-W43")
@@ -789,7 +909,15 @@ def main(argv: Sequence[str] | None = None, *, runner: Runner | None = None) -> 
         help="a graveyard.jsonl from an earlier run (repeatable)",
     )
     ap.add_argument("--nfl-window-hours", type=int, default=DEFAULT_NFL_WINDOW_H)
-    ap.add_argument("--ssh-host", default="gmk", help="ssh alias of gmk (gmk-ts off-LAN)")
+    ap.add_argument("--ledger", choices=("dev", "gmk"), required=True,
+                    help="where the ledger reads (windows, charges) run: gmk (of record) or dev"
+                    " (the Mac copy --dev-database)")  # fmt: skip
+    ap.add_argument("--dev-database", default=DEV_DATABASE, help="--ledger dev: the copy read")
+    ap.add_argument("--ssh-host", default="gmk",
+                    help="--ledger gmk: ssh alias of gmk (gmk-ts off-LAN)")  # fmt: skip
+    ap.add_argument("--data-ssh-host", default=None,
+                    help="where the DATA queries run: gmk's ssh alias (default: the ledger's"
+                    " target, one copy for both)")  # fmt: skip
     ap.add_argument(
         "--wx-quotes-v4",
         type=Path,
@@ -805,6 +933,10 @@ def main(argv: Sequence[str] | None = None, *, runner: Runner | None = None) -> 
         help="weather (required): how wx_quotes.cluster_key is stamped (nws, census, event)",
     )
     args = ap.parse_args(argv)
+    led, data = route_targets(
+        args.ledger, ssh_host=args.ssh_host, dev_database=args.dev_database,
+        data_ssh_host=args.data_ssh_host,
+    )  # fmt: skip
     wx_v4 = None
     if args.wx_quotes_v4 is not None:
         if args.wx_train_start is None:
@@ -818,7 +950,8 @@ def main(argv: Sequence[str] | None = None, *, runner: Runner | None = None) -> 
             train_end=args.train_end,
             as_of=args.as_of,
             out=args.out,
-            runner=runner or ssh_runner(args.ssh_host),
+            runner=routed_runner(led, data) if runner is None else RoutedRunner(runner, runner),
+            routing=routing_record(led, data),
             graveyard_extra=args.graveyard_extra,
             nfl_window_h=args.nfl_window_hours,
             wx_v4=wx_v4,
