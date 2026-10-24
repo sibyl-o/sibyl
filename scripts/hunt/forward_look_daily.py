@@ -8,6 +8,10 @@ determinations capture; NOT enabled by the change that adds it), or by hand.
 The ledger is named, never defaulted: ``--ledger gmk`` (of record; the unit passes it, with
 ``--ssh-host local`` on gmk) or ``--ledger dev`` (a Mac copy, ``--dev-database``, read from
 the dev container and handed to run_spec, whose writes must then be to that same copy).
+``--data-ssh-host H`` is handed to run_spec, which then reads the look's DATA (the exports)
+from H's ``sibyl-db-1`` (and a v4 extract reads H's book); without it the data comes from
+the ledger's target, as before. This script's own read is the ledger, routed by name
+(``build_packets.LEDGER_SQL_NAMES``), so it stays on the ``--ledger`` target.
 
 For each weather ``forward_charge`` in the ledger with no ``forward`` verdict yet (read
 through the look reader's read-only path, run_spec's own for the same flags):
@@ -58,8 +62,8 @@ RUN_SPEC = HERE / "run_spec.py"
 EXTRACT = HERE / "wx20_book_extract.py"
 LOCK = REPO / "data" / "hunt" / "forward_look_daily.lock"
 STEP_TIMEOUT_S = 3600
-#: ``--ledger dev``: the Mac container and the copy read by default (run_spec's own)
-DEV_CONTAINER = "sibyl-mac-db-1"
+#: ``--ledger dev``: the copy read by default (run_spec's own; the container is
+#: ``build_packets.DEV_CONTAINER``)
 DEV_DATABASE = "sibyl_gmk"
 
 Run = Callable[[Sequence[str]], "subprocess.CompletedProcess[str]"]
@@ -148,7 +152,8 @@ def _private_dir() -> Iterator[Path]:
 
 def look_one(
     charge: Mapping[str, Any], *, bundles: Path, ledger: str, ssh_host: str, today_utc: str,
-    dev_database: str = DEV_DATABASE, run: Run = _run, python: str = sys.executable,
+    dev_database: str = DEV_DATABASE, data_ssh_host: str | None = None, run: Run = _run,
+    python: str = sys.executable,
 ) -> dict[str, Any]:  # fmt: skip
     """One charge: its log record (``status`` LOOKED, NOT_READY, UNRUNNABLE or ERROR)."""
     fp = str(charge.get("subject_fingerprint"))
@@ -169,6 +174,8 @@ def look_one(
                 "--ledger", ledger, "--ssh-host", ssh_host]  # fmt: skip
         if ledger == "dev":
             base += ["--dev-database", dev_database]  # the copy this run read the ledger from
+        if data_ssh_host is not None:
+            base += ["--data-ssh-host", data_ssh_host]  # run_spec reads the rows there
         if isinstance(source, Mapping) and source.get("kind") == hunt.QUOTE_SOURCE_V4:
             cadence = source.get("cadence_s")
             start = (bar.get("span") or {}).get("start")
@@ -178,7 +185,8 @@ def look_one(
             out = d / "extract.csv.gz"
             ex = [python, str(EXTRACT), "--start", str(start), "--end", today_utc,
                   "--grid-s", str(cadence), "--out", str(out)]  # fmt: skip
-            ex += ["--local"] if ssh_host == "local" else ["--ssh-host", ssh_host]
+            host = ssh_host if data_ssh_host is None else data_ssh_host  # the v4 book is DATA
+            ex += ["--local"] if host == "local" else ["--ssh-host", host]
             proc = run(ex)
             if proc.returncode != 0 or not out.exists():
                 return {**rec, "status": "ERROR", "why": f"extract exited {proc.returncode}:"
@@ -212,6 +220,9 @@ def main(argv: list[str] | None = None, *, run: Run = _run, runner: Any = None) 
         "--ssh-host", default="local",
         help="'local' on gmk; an ssh alias by hand (a v4 extract always reads gmk)",
     )  # fmt: skip
+    ap.add_argument("--data-ssh-host", default=None,
+                    help="where run_spec reads the look's DATA (and the v4 extract): gmk's ssh"
+                    " alias (default: the ledger's target)")  # fmt: skip
     ap.add_argument("--bundle-dir", type=Path, default=hf.BUNDLE_DIR)
     ap.add_argument("--lock", type=Path, default=LOCK)
     args = ap.parse_args(argv)
@@ -223,14 +234,16 @@ def main(argv: list[str] | None = None, *, run: Run = _run, runner: Any = None) 
         except BlockingIOError:
             print(json.dumps({"status": "LOCKED", "lock": str(args.lock)}))
             return 5
-        if runner is None:  # run_spec.look_runner's read path, for the same flags
-            if args.ledger == "dev":
-                runner = lr.bp.psql_runner([], container=DEV_CONTAINER,
-                                           database=args.dev_database)  # fmt: skip
-            elif args.ssh_host == "local":
-                runner = lr.bp.psql_runner([])
-            else:
-                runner = lr.bp.ssh_runner(args.ssh_host)
+        # run_spec.look_runner's read path for the same flags, routed by query name: this
+        # run's one read is the LEDGER, so it stays on the --ledger target whatever the data
+        # host (an injected ``runner``, tests, stands in for both targets, still routed)
+        if runner is None:
+            runner = lr.bp.routed_runner(*lr.bp.route_targets(
+                args.ledger, ssh_host=args.ssh_host, dev_database=args.dev_database,
+                data_ssh_host=args.data_ssh_host,
+            ))  # fmt: skip
+        else:
+            runner = lr.bp.RoutedRunner(runner, runner)
         try:
             charges = open_charges(lr.read_ledger(runner))
         except Exception as exc:  # noqa: BLE001 — an unreadable ledger is a failed run
@@ -243,7 +256,8 @@ def main(argv: list[str] | None = None, *, run: Run = _run, runner: Any = None) 
         for charge in charges:
             rec = look_one(charge, bundles=args.bundle_dir, ledger=args.ledger,
                            ssh_host=args.ssh_host, today_utc=today,
-                           dev_database=args.dev_database, run=run)  # fmt: skip
+                           dev_database=args.dev_database, data_ssh_host=args.data_ssh_host,
+                           run=run)  # fmt: skip
             bad += rec["status"] in ("UNRUNNABLE", "ERROR")
             print(json.dumps(rec, default=str), flush=True)
         print(json.dumps({"status": "DONE", "charges": len(charges), "failed": bad}))

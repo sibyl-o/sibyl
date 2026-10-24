@@ -56,6 +56,8 @@ quote. Transport errors are ``build_packets.BuildError``.
 
 Read-only: every query goes through ``build_packets.psql_runner`` (or another Runner), whose
 stdin is ``BEGIN READ ONLY; SET LOCAL statement_timeout ...; <one SELECT>; ROLLBACK``.
+Callers pass a ``build_packets.RoutedRunner``: the ledger read (:data:`LEDGER_QUERY`) goes to
+the ``--ledger`` target, the exports to the data host, by name (an unknown name refuses).
 
 Firewall: this module imports the TRAIN builder; the TRAIN builder (``build_packets``,
 ``hunt_packets``, ``hunt_sandbox``) never references this module (pinned by a test), so a
@@ -113,7 +115,9 @@ KIND_STAGES = {
     "validate": (hunt.STAGE_CHARGE, hunt.STAGE_VALIDATE),
     "forward": (hunt.STAGE_FWD_CHARGE, hunt.STAGE_FORWARD),
 }
-LEDGER_QUERY = "look_ledger"
+#: the ledger read's name: on build_packets.LEDGER_SQL_NAMES, so a routed runner sends it to
+#: the ledger's target and the exports to the data's
+LEDGER_QUERY: str = bp.LOOK_LEDGER_QUERY
 _STAGES_SQL = ", ".join(f"'{s}'" for pair in KIND_STAGES.values() for s in pair)
 #: The ledger read: every weather hunt charge and look row (the fingerprint is matched in
 #: Python by the harness's own ``_committed_charge``).
