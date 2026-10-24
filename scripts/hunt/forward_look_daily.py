@@ -5,8 +5,12 @@ gets an outcome-blind dry run, and its ONE real look only when the dry run says 
 Run on gmk by ``sibyl-hunt-forward-look.service`` (a oneshot after the 18:30 ET
 determinations capture; NOT enabled by the change that adds it), or by hand.
 
+The ledger is named, never defaulted: ``--ledger gmk`` (of record; the unit passes it, with
+``--ssh-host local`` on gmk) or ``--ledger dev`` (a Mac copy, ``--dev-database``, read from
+the dev container and handed to run_spec, whose writes must then be to that same copy).
+
 For each weather ``forward_charge`` in the ledger with no ``forward`` verdict yet (read
-through the look reader's read-only path; ``--ssh-host local`` on gmk):
+through the look reader's read-only path, run_spec's own for the same flags):
 
 1. its REGISTRATION BUNDLE (:mod:`sibyl.research.hunt_forward`,
    ``data/hunt/forward/<fingerprint>.json``, committed by the operator) must exist, hash to
@@ -54,6 +58,9 @@ RUN_SPEC = HERE / "run_spec.py"
 EXTRACT = HERE / "wx20_book_extract.py"
 LOCK = REPO / "data" / "hunt" / "forward_look_daily.lock"
 STEP_TIMEOUT_S = 3600
+#: ``--ledger dev``: the Mac container and the copy read by default (run_spec's own)
+DEV_CONTAINER = "sibyl-mac-db-1"
+DEV_DATABASE = "sibyl_gmk"
 
 Run = Callable[[Sequence[str]], "subprocess.CompletedProcess[str]"]
 
@@ -140,8 +147,8 @@ def _private_dir() -> Iterator[Path]:
 
 
 def look_one(
-    charge: Mapping[str, Any], *, bundles: Path, ssh_host: str, today_utc: str, run: Run = _run,
-    python: str = sys.executable,
+    charge: Mapping[str, Any], *, bundles: Path, ledger: str, ssh_host: str, today_utc: str,
+    dev_database: str = DEV_DATABASE, run: Run = _run, python: str = sys.executable,
 ) -> dict[str, Any]:  # fmt: skip
     """One charge: its log record (``status`` LOOKED, NOT_READY, UNRUNNABLE or ERROR)."""
     fp = str(charge.get("subject_fingerprint"))
@@ -159,7 +166,9 @@ def look_one(
         (d / "card.json").write_text(json.dumps(bundle["card"]))
         base = [python, str(RUN_SPEC), "--forward-look", fp, "--spec", str(d / "spec.json"),
                 "--card", str(d / "card.json"), "--rule", bundle["rule_ref"],
-                "--ledger", "gmk", "--ssh-host", ssh_host]  # fmt: skip
+                "--ledger", ledger, "--ssh-host", ssh_host]  # fmt: skip
+        if ledger == "dev":
+            base += ["--dev-database", dev_database]  # the copy this run read the ledger from
         if isinstance(source, Mapping) and source.get("kind") == hunt.QUOTE_SOURCE_V4:
             cadence = source.get("cadence_s")
             start = (bar.get("span") or {}).get("start")
@@ -195,7 +204,14 @@ def look_one(
 
 def main(argv: list[str] | None = None, *, run: Run = _run, runner: Any = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
-    ap.add_argument("--ssh-host", default="local", help="'local' on gmk; an ssh alias by hand")
+    ap.add_argument("--ledger", choices=("dev", "gmk"), required=True,
+                    help="gmk (the ledger of record) or dev (a Mac copy)")  # fmt: skip
+    ap.add_argument("--dev-database", default=DEV_DATABASE,
+                    help="--ledger dev: the copy read (and handed to run_spec)")  # fmt: skip
+    ap.add_argument(
+        "--ssh-host", default="local",
+        help="'local' on gmk; an ssh alias by hand (a v4 extract always reads gmk)",
+    )  # fmt: skip
     ap.add_argument("--bundle-dir", type=Path, default=hf.BUNDLE_DIR)
     ap.add_argument("--lock", type=Path, default=LOCK)
     args = ap.parse_args(argv)
@@ -207,9 +223,14 @@ def main(argv: list[str] | None = None, *, run: Run = _run, runner: Any = None) 
         except BlockingIOError:
             print(json.dumps({"status": "LOCKED", "lock": str(args.lock)}))
             return 5
-        if runner is None:
-            runner = (lr.bp.psql_runner([]) if args.ssh_host == "local"
-                      else lr.bp.ssh_runner(args.ssh_host))  # fmt: skip
+        if runner is None:  # run_spec.look_runner's read path, for the same flags
+            if args.ledger == "dev":
+                runner = lr.bp.psql_runner([], container=DEV_CONTAINER,
+                                           database=args.dev_database)  # fmt: skip
+            elif args.ssh_host == "local":
+                runner = lr.bp.psql_runner([])
+            else:
+                runner = lr.bp.ssh_runner(args.ssh_host)
         try:
             charges = open_charges(lr.read_ledger(runner))
         except Exception as exc:  # noqa: BLE001 — an unreadable ledger is a failed run
@@ -220,8 +241,9 @@ def main(argv: list[str] | None = None, *, run: Run = _run, runner: Any = None) 
         today = civil_day(hunt._utcnow(), Basis.INTERNAL_UTC).isoformat()
         bad = 0
         for charge in charges:
-            rec = look_one(charge, bundles=args.bundle_dir, ssh_host=args.ssh_host,
-                           today_utc=today, run=run)  # fmt: skip
+            rec = look_one(charge, bundles=args.bundle_dir, ledger=args.ledger,
+                           ssh_host=args.ssh_host, today_utc=today,
+                           dev_database=args.dev_database, run=run)  # fmt: skip
             bad += rec["status"] in ("UNRUNNABLE", "ERROR")
             print(json.dumps(rec, default=str), flush=True)
         print(json.dumps({"status": "DONE", "charges": len(charges), "failed": bad}))

@@ -125,8 +125,9 @@ def _today(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _main(tmp: Path, rows: list[dict[str, Any]], steps: Steps, capsys: Any,
-          fail: bool = False) -> tuple[int, list[dict[str, Any]]]:  # fmt: skip
-    rc = daily.main(["--bundle-dir", str(tmp / "b"), "--lock", str(tmp / "lock")],
+          fail: bool = False, ledger: Sequence[str] = ("--ledger", "gmk"),
+          ) -> tuple[int, list[dict[str, Any]]]:  # fmt: skip
+    rc = daily.main(["--bundle-dir", str(tmp / "b"), "--lock", str(tmp / "lock"), *ledger],
                     run=steps, runner=Ledger(rows, fail))  # fmt: skip
     lines = [json.loads(x) for x in capsys.readouterr().out.splitlines()]
     return rc, lines
@@ -329,6 +330,70 @@ def test_every_flag_the_daily_look_passes_is_run_specs() -> None:
     )
     assert used <= declared | extract, used - declared - extract
     assert {"--start", "--end", "--grid-s", "--out", "--local"} <= extract
+
+
+# ── the ledger is named, never defaulted (tau 2026-10-24, the canary) ──────────
+
+
+def test_the_daily_look_names_its_ledger(tmp_path) -> None:
+    with pytest.raises(SystemExit) as exc:
+        daily.main(["--bundle-dir", str(tmp_path / "b"), "--lock", str(tmp_path / "lock")],
+                   run=lambda a: pytest.fail("no step"),
+                   runner=lambda **k: pytest.fail("no read"))  # fmt: skip
+    assert exc.value.code == 2
+
+
+@pytest.mark.parametrize(
+    ("ledger", "want"),
+    [(("--ledger", "gmk"), ["--ledger", "gmk", "--ssh-host", "local"]),
+     (("--ledger", "dev", "--dev-database", "sibyl_gmk_test", "--ssh-host", "gmk-ts"),
+      ["--ledger", "dev", "--ssh-host", "gmk-ts", "--dev-database", "sibyl_gmk_test"])],
+)  # fmt: skip
+def test_run_spec_gets_the_named_ledger(tmp_path, capsys, ledger, want) -> None:
+    sha = _bundle(tmp_path / "b")
+    steps = Steps(dry=_census(50))
+    rc, _ = _main(tmp_path, [_charge(sha)], steps, capsys, ledger=ledger)
+    assert rc == 0 and steps.kinds() == ["dry", "look"]
+    for argv in steps.calls:
+        tail = argv[argv.index("--ledger") :]
+        assert [a for a in tail if a != "--dry-run"] == want
+
+
+@pytest.mark.parametrize(
+    ("argv", "want"),
+    [(["--ledger", "gmk"], ("psql", (), {})),
+     (["--ledger", "gmk", "--ssh-host", "gmk-ts"], ("ssh", "gmk-ts")),
+     (["--ledger", "dev"], ("psql", (), {"container": "sibyl-mac-db-1", "database": "sibyl_gmk"})),
+     (["--ledger", "dev", "--dev-database", "sibyl_gmk_test"],
+      ("psql", (), {"container": "sibyl-mac-db-1", "database": "sibyl_gmk_test"}))],
+)  # fmt: skip
+def test_the_ledger_is_read_from_the_copy_run_spec_reads(tmp_path, monkeypatch, capsys,
+                                                         argv, want) -> None:  # fmt: skip
+    seen: list[Any] = []
+    monkeypatch.setattr(lr.bp, "psql_runner",
+                        lambda prefix, **kw: seen.append(("psql", tuple(prefix), kw)) or Ledger([]))  # fmt: skip
+    monkeypatch.setattr(lr.bp, "ssh_runner", lambda host: seen.append(("ssh", host)) or Ledger([]))
+    rc = daily.main(["--bundle-dir", str(tmp_path / "b"), "--lock", str(tmp_path / "lock"),
+                     *argv], run=lambda a: pytest.fail("no charge"))  # fmt: skip
+    assert rc == 0 and seen == [want]
+    # and it is run_spec's own read path for the same flags
+    import argparse
+
+    rs = _load("hunt_run_spec", "scripts/hunt/run_spec.py")
+    seen.clear()
+    flags = dict(zip(argv[::2], argv[1::2], strict=True))
+    rs.look_runner(argparse.Namespace(ledger=flags["--ledger"],
+                                      dev_database=flags.get("--dev-database", "sibyl_gmk"),
+                                      ssh_host=flags.get("--ssh-host", "local")))  # fmt: skip
+    assert seen == [want]
+
+
+def test_the_unit_runs_the_daily_look_against_gmk() -> None:
+    unit = (REPO / "deploy/systemd-user/sibyl-hunt-forward-look.service").read_text()
+    (line,) = [x for x in unit.splitlines() if x.startswith("ExecStart=")]
+    args = line.split()[2:]
+    assert line.split()[1].endswith("scripts/hunt/forward_look_daily.py")
+    assert args == ["--ledger", "gmk", "--ssh-host", "local"]
 
 
 def test_extract_local_is_the_ssh_programs_command_without_ssh() -> None:
