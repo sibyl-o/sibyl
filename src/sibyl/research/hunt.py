@@ -3398,6 +3398,7 @@ def freeze(
     today: date | None = None,
     rule_ref: str | None = None,
     written_by: str = "hunt_harness",
+    bundle_sha256: str | None = None,
 ) -> FreezeReceipt:
     """Freeze ``spec`` and CHARGE its slot (ADR-032 §2, §6, A8, A9, B1, B2, B7, B8). In order:
 
@@ -3429,9 +3430,17 @@ def freeze(
     to its forward look (ADR-032 §5), is refused GENERATOR_FINGERPRINT_CHARGED; an unkeyed
     charge row refuses LEDGER_CHARGE_UNKEYED. Either is recorded unburied, no charge.
 
+    ``bundle_sha256`` (a forward charge only; tau 2026-10-23, the daily look): the sha256 of
+    the registration bundle the operator commits (``hunt_forward``), recorded on the charge
+    as ``registration_bundle_sha256`` so the timer runs only that bundle's bytes.
+
     Every refusal raises SpecRefused before any charge."""
     if kind not in ("validate", "forward"):
         raise ValueError(kind)
+    if bundle_sha256 is not None and (kind != "forward" or not (
+        isinstance(bundle_sha256, str) and _SHA256.match(bundle_sha256)
+    )):  # fmt: skip
+        raise SpecRefused(f"bundle_sha256 {bundle_sha256!r}: a forward charge's sha256 only")
     today = today or hunt_today()
     problems = freeze_problems(spec, card, rule, rule_ref, today=today, kind=kind)
     if problems:
@@ -3558,6 +3567,8 @@ def freeze(
         admitted = [c.__dict__ for c in checks]  # the pre-read simulation facts (A7)
         extra = {**_unverified_detail(spec), **_sizes_detail(sizes)}  # and the design (#2670)
         extra.update(clusters)  # and the partition the look stamps cluster_key under
+        if bundle_sha256 is not None:  # and the registration bundle the timer runs
+            extra["registration_bundle_sha256"] = bundle_sha256
         if guard is not None:  # and the sd ratio it was admitted on
             extra["sd_ratio"] = guard.detail()
         try:

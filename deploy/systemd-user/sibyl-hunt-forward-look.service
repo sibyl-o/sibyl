@@ -1,0 +1,42 @@
+[Unit]
+Description=Sibyl hunt daily forward look: every open weather forward charge gets an outcome-blind dry run, and its ONE look only when the dry run reports the charged n settled clusters
+# The determinations capture writes the verdicts the look settles on: when both are due at
+# once (a Persistent catch-up at boot), this one waits for it. The timer's own later hour
+# orders the ordinary day.
+After=sibyl-v4-weather-determinations.service network-online.target
+Wants=network-online.target
+
+# WHAT. scripts/hunt/forward_look_daily.py (tau 2026-10-23, audit gap 10; timers approved by
+# the operator after review). For each weather forward_charge with no forward verdict: its
+# committed registration bundle (data/hunt/forward/<fp>.json, sha256 == the charge's
+# registration_bundle_sha256, fingerprint == the charge's) or the charge is UNRUNNABLE; a v4
+# charge gets a fresh `wx20_book_extract.py --local` extract in a private temp dir (deleted
+# after); `run_spec.py --forward-look --dry-run` (outcome-blind); and the real
+# `--forward-look` ONLY when hunt_forward.ready_to_look holds (dry run exit 0, settled
+# clusters >= the charged n). The ledger is gmk's own sibyl-db-1 by `docker exec` (no ssh,
+# `--ssh-host local`): reads through the look reader's READ ONLY path, the one verdict row
+# per look through hunt_ledger.GmkLedger (hunt rows only, append-only).
+#
+# ALERT. One JSON line per charge in the journal; exit 1 (a failed unit) when any charge is
+# UNRUNNABLE or ERRORED. No Slack or paging (the operator: delivery is ancillary).
+# A non-blocking flock on data/hunt/forward_look_daily.lock makes an overlapping run exit 5.
+#
+# Timer-activated only, and NOT ENABLED by this change: no [Install] here; the timer is
+# enabled by hand (systemctl --user enable --now sibyl-hunt-forward-look.timer) after a
+# hand dry run.
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/sibyl/sibyl
+# Zombie guard (postmortem 2026-05-13 #14): refuse to run from a stale cwd.
+ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD: cwd=$$PWD != /home/sibyl/sibyl"; exit 1; }'
+EnvironmentFile=/etc/sibyl/env
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/hunt/forward_look_daily.py --ledger gmk --ssh-host local
+# At most 10 forward charges per season (MAX_FORWARD_PER_SEASON), each an extract (minutes)
+# plus two looks; bounded at 2 h.
+TimeoutStartSec=7200
+MemoryMax=2G
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-hunt-forward-look

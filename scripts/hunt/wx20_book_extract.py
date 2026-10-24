@@ -6,7 +6,9 @@ Usage::
     scripts/hunt/wx20_book_extract.py --start 2026-10-07 --end 2026-10-22 \\
         --out wx20_tops.csv.gz [--probes ledger_probes.csv] [--grid-s 300] [--ssh-host gmk]
 
-READ-ONLY ON gmk. It runs ONE ssh command: gmk's own interpreter executes the SOURCE of
+READ-ONLY ON gmk. ``--local`` (on gmk itself: the daily forward look) runs the same
+program as a local subprocess instead of over ssh. Otherwise it runs ONE ssh command:
+gmk's own interpreter executes the SOURCE of
 ``sibyl/research/weather_v4/book_replay.py`` (plus the small driver below), shipped
 zlib+base64 on the command line, so no file is ever copied to gmk and nothing is written
 there. The program reads ``<root>/<UTC date>/*.parquet`` for every date folder in
@@ -100,13 +102,19 @@ def remote_program() -> str:
     return src + "\n" + DRIVER
 
 
-def remote_argv(start: str, end: str, grid_s: int, host: str, root: str = REMOTE_ROOT) -> list[str]:
+def remote_argv(
+    start: str, end: str, grid_s: int, host: str | None, root: str = REMOTE_ROOT
+) -> list[str]:
+    """The ssh command that runs the program on ``host``; with ``host`` None (``--local``:
+    already ON gmk, the daily forward look's timer) the same command with no ssh."""
     blob = base64.b64encode(zlib.compress(remote_program().encode("utf-8"), 9)).decode("ascii")
     boot = (
         "import base64,zlib,sys;sys.argv[0]='book_replay';"
         f"exec(compile(zlib.decompress(base64.b64decode('{blob}')),'book_replay','exec'))"
     )
     cmd = ["nice", "-n", "19", REMOTE_PYTHON, "-c", boot, root, start, end, str(grid_s)]
+    if host is None:
+        return cmd
     return ["ssh", "-o", "BatchMode=yes", host, shlex.join(cmd)]
 
 
@@ -118,6 +126,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--probes", type=Path, default=None)
     ap.add_argument("--grid-s", type=int, default=300)
     ap.add_argument("--ssh-host", default="gmk")
+    ap.add_argument("--local", action="store_true",
+                    help="on gmk itself: no ssh, the same program and root")  # fmt: skip
     args = ap.parse_args(argv)
     if args.end < args.start or not 60 <= args.grid_s <= 3600:
         print("REFUSED bad --start/--end/--grid-s", file=sys.stderr)
@@ -126,7 +136,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"REFUSED {args.out} exists", file=sys.stderr)
         return 2
     probes = args.probes.read_bytes() if args.probes else b""
-    argv_ = remote_argv(args.start.isoformat(), args.end.isoformat(), args.grid_s, args.ssh_host)
+    host = None if args.local else args.ssh_host
+    argv_ = remote_argv(args.start.isoformat(), args.end.isoformat(), args.grid_s, host)
     tmp = args.out.with_name(args.out.name + ".partial")
     with (
         gzip.open(tmp, "wb") as fh,
