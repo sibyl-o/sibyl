@@ -89,10 +89,11 @@ class Steps:
     """The fake subprocess runner: records every argv; answers by step."""
 
     def __init__(self, *, dry: Any = None, dry_rc: int = 0, look_rc: int = 0,
-                 extract_rc: int = 0) -> None:  # fmt: skip
+                 extract_rc: int = 0, partial: bool = False) -> None:  # fmt: skip
         self.calls: list[list[str]] = []
         self.dry = _census(50) if dry is None else dry
         self.dry_rc, self.look_rc, self.extract_rc = dry_rc, look_rc, extract_rc
+        self.partial = partial  # a failed extract that still left its --out file
         self.dirs: list[Path] = []
 
     def __call__(self, argv: Sequence[str]) -> subprocess.CompletedProcess[str]:
@@ -101,7 +102,7 @@ class Steps:
         if argv[1].endswith("wx20_book_extract.py"):
             out = Path(argv[argv.index("--out") + 1])
             self.dirs.append(out.parent)
-            if self.extract_rc == 0:
+            if self.extract_rc == 0 or self.partial:
                 out.write_bytes(b"\x1f\x8b fake extract")
             return subprocess.CompletedProcess(argv, self.extract_rc, "", "remote exited")
         self.dirs.append(Path(argv[argv.index("--spec") + 1]).parent)
@@ -166,6 +167,10 @@ def test_a_bundle_that_is_not_the_charges_is_unrunnable(
     steps = Steps()
     rc, lines = _main(tmp_path, [charge], steps, capsys)
     assert rc == 1 and lines[0]["status"] == "UNRUNNABLE" and steps.calls == []
+    why = {"sha": "not the charged", "no-sha": "records no registration_bundle_sha256",
+           "fp": "names fingerprint", "domain": "weather only", "rule": "relative",
+           "malformed": "not a bundle"}[case]  # fmt: skip
+    assert why in lines[0]["why"]
 
 
 def test_a_looked_charge_is_not_asked_again(tmp_path, capsys) -> None:
@@ -274,9 +279,10 @@ def test_a_v4_charge_with_an_unusable_cadence_is_an_error(tmp_path, capsys, cade
     assert rc == 1 and lines[0]["status"] == "ERROR" and steps.calls == []
 
 
-def test_a_failed_extract_is_an_error_and_no_look(tmp_path, capsys) -> None:
+@pytest.mark.parametrize("partial", [False, True])
+def test_a_failed_extract_is_an_error_and_no_look(tmp_path, capsys, partial: bool) -> None:
     sha = _bundle(tmp_path / "b")
-    steps = Steps(extract_rc=1)
+    steps = Steps(extract_rc=1, partial=partial)
     rc, lines = _main(tmp_path, [_charge(sha, source=V4)], steps, capsys)
     assert rc == 1 and steps.kinds() == ["extract"] and lines[0]["status"] == "ERROR"
     assert not any(d.exists() for d in steps.dirs)

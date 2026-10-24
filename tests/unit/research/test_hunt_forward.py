@@ -129,7 +129,9 @@ def _census(**r: Any) -> dict[str, Any]:
         (0, _census(n=40, clusters_settled=40), 50, False),  # a census for another n
         (0, _census(n=0, clusters_settled=0), 0, False),
         (0, _census(clusters_settled="50"), 50, False),
-        (0, _census(clusters_settled=True), 1, False),
+        (0, _census(n=1, clusters_settled=True), 1, False),  # a bool is not a count
+        (0, _census(n=True, clusters_settled=1), 1, False),
+        (0, _census(n=1, clusters_settled=1), True, False),
         (0, _census(n=50.0), 50, False),
         (0, _census(), "50", False),
         (1, _census(), 50, False),
