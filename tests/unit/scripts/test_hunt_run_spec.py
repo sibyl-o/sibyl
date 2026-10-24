@@ -30,6 +30,21 @@ from unit.research.test_hunt import (
 
 #: The real guard, before any fixture stubs it.
 REAL_SD_GUARD = hunt.sd_guard
+#: The real rule check, before the autouse fixture stubs it.
+REAL_RULE_REF_PROBLEM = __import__("sibyl.research.hunt_forward", fromlist=["x"]).rule_ref_problem
+
+
+@pytest.fixture(autouse=True)
+def _bundles_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """Registration bundles go to the test's tmp dir, never the repo's data/hunt/forward;
+    the rule check is the real one only where a test says so (these CLI tests' rules are
+    tmp files, which the daily look could never run)."""
+    from sibyl.research import hunt_forward as hf
+
+    out = tmp_path / "bundles"
+    monkeypatch.setattr(hf, "BUNDLE_DIR", out)
+    monkeypatch.setattr(hf, "rule_ref_problem", lambda ref, **k: None)
+    return out
 
 
 @pytest.fixture(autouse=True)
@@ -1092,3 +1107,116 @@ def test_the_census_refuses_a_changed_spec_and_a_spent_look(calibrated, monkeypa
            subject_fingerprint=r.fingerprint, idempotency_key="look")  # fmt: skip
     with pytest.raises(hunt.SpecRefused, match="one look"):
         hunt.forward_readiness(_spec(), FWD_CARD, rule, r, book=both, settled=settled, db=db)
+
+
+# ── the daily look (tau 2026-10-23, gap 10): the registration bundle, --ssh-host local ──
+
+
+def test_forward_register_writes_the_bundle_and_charges_its_sha(
+    wx_files, capsys, calibrated, on_reg, _bundles_in_tmp
+) -> None:
+    from sibyl.research import hunt_forward as hf
+
+    _fwd_files(wx_files)
+    db = _Db(window=None)
+    assert cli.main(_args(wx_files, "buy_yes", "--forward-register"), db_factory=lambda: db) == 0
+    out = json.loads(capsys.readouterr().out)
+    (charge,) = db.hunt
+    fp = charge["subject_fingerprint"]
+    path = hf.bundle_path(fp, _bundles_in_tmp)
+    data = path.read_bytes()
+    assert out["bundle"] == {"path": str(path), "sha256": hf.sha256(data)}
+    assert json.loads(charge["reason_detail"])["registration_bundle_sha256"] == hf.sha256(data)
+    body, _ = hf.load_bundle(path)
+    assert body["spec"] == json.loads((wx_files / "spec.json").read_text())
+    assert body["card"] == json.loads((wx_files / "card.json").read_text())
+    assert body["rule_ref"] == f"{wx_files / 'rules.py'}:buy_yes" and body["fingerprint"] == fp
+    # the bundle's own spec/card/rule recompute the charged fingerprint
+    assert hunt.spec_fingerprint(body["spec"], body["card"], cli.load_rule(body["rule_ref"],
+                                 body["spec"]), "forward") == fp  # fmt: skip
+    assert not list(_bundles_in_tmp.glob("*.partial"))
+
+
+def test_a_rerun_after_a_lost_ack_writes_the_same_bundle_once(
+    wx_files, capsys, calibrated, on_reg, _bundles_in_tmp
+) -> None:
+    _fwd_files(wx_files)
+    db = _AckLost("forward_charge", window=None)
+    argv = _args(wx_files, "buy_yes", "--forward-register")
+    assert cli.main(argv, db_factory=lambda: db) == 1  # committed, ack lost: no bundle yet
+    assert list(_bundles_in_tmp.glob("*.json")) == []
+    assert cli.main(argv, db_factory=lambda: db) == 0  # already registered: written now
+    (bundle,) = list(_bundles_in_tmp.glob("*.json"))
+    detail = json.loads(db.hunt[0]["reason_detail"])
+    from sibyl.research import hunt_forward as hf
+
+    assert detail["registration_bundle_sha256"] == hf.sha256(bundle.read_bytes())
+    assert [r["stage"] for r in db.hunt] == ["forward_charge"]
+
+
+def test_a_different_bundle_on_disk_refuses_before_any_charge(
+    wx_files, capsys, calibrated, on_reg, _bundles_in_tmp
+) -> None:
+    from sibyl.research import hunt_forward as hf
+
+    _fwd_files(wx_files)
+    spec = json.loads((wx_files / "spec.json").read_text())
+    card = json.loads((wx_files / "card.json").read_text())
+    ref = f"{wx_files / 'rules.py'}:buy_yes"
+    spec["signal"] = {**spec["signal"], "rule_ref": ref}
+    fp = hunt.spec_fingerprint(spec, card, cli.load_rule(ref), "forward")
+    _bundles_in_tmp.mkdir(parents=True)
+    hf.bundle_path(fp, _bundles_in_tmp).write_bytes(b"{}\n")
+    db = _Db(window=None)
+    rc = cli.main(_args(wx_files, "buy_yes", "--forward-register"), db_factory=lambda: db)
+    assert rc == 2 and "other bytes" in json.loads(capsys.readouterr().out)["refused"]
+    assert db.hunt == []
+
+
+def test_a_rule_the_daily_look_cannot_run_refuses_registration(
+    wx_files, capsys, calibrated, on_reg, monkeypatch, _bundles_in_tmp
+) -> None:
+    """The real check (the autouse fixture stubs it): a tmp file rule is an absolute path."""
+    from sibyl.research import hunt_forward as hf
+
+    monkeypatch.setattr(hf, "rule_ref_problem", REAL_RULE_REF_PROBLEM)
+    _fwd_files(wx_files)
+    db = _Db(window=None)
+    rc = cli.main(_args(wx_files, "buy_yes", "--forward-register"), db_factory=lambda: db)
+    assert rc == 2 and "relative" in json.loads(capsys.readouterr().out)["refused"]
+    assert db.hunt == [] and list(_bundles_in_tmp.glob("*")) == []
+
+
+@pytest.mark.parametrize(("kind", "sha"), [("validate", "a" * 64), ("forward", "A" * 64),
+                                         ("forward", "a" * 63), ("forward", 7)])  # fmt: skip
+def test_bundle_sha256_is_a_forward_charges_sha256_only(calibrated, kind, sha) -> None:
+    from unit.research.test_hunt import CARD as C
+    from unit.research.test_hunt import RULE_REF, _buy_yes, _train
+    from unit.research.test_hunt import _spec as tspec
+
+    tr, out = _train()
+    db = _Db(window=None)
+    with pytest.raises(hunt.SpecRefused, match="bundle_sha256"):
+        hunt.freeze(tspec(), C, _buy_yes, train=tr, train_outcomes=out, db=db, cache=None,
+                    kind=kind, rule_ref=RULE_REF, bundle_sha256=sha)  # fmt: skip
+    assert db.hunt == []
+
+
+@pytest.mark.parametrize(("host", "argv"), [
+    ("local", ["docker", "exec", "-i", "sibyl-db-1", "psql"]),
+    ("gmk-ts", ["ssh", "-o", "BatchMode=yes", "gmk-ts"]),
+])  # fmt: skip
+def test_ssh_host_local_is_gmk_without_ssh(host: str, argv: list[str]) -> None:
+    db = cli.gmk_db(host)
+    assert db._argv[: len(argv)] == argv
+
+
+def test_the_local_look_runner_is_the_containers_psql(monkeypatch) -> None:
+    import argparse
+
+    bp = cli._look_reader().bp
+    seen: list[Any] = []
+    monkeypatch.setattr(bp, "ssh_runner", lambda h: pytest.fail("no ssh on gmk"))
+    monkeypatch.setattr(bp, "psql_runner", lambda prefix, **kw: seen.append((prefix, kw)) or "L")
+    assert cli.look_runner(argparse.Namespace(ledger="gmk", ssh_host="local")) == "L"
+    assert seen == [([], {})]  # the defaults: container sibyl-db-1, database sibyl

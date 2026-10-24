@@ -1,0 +1,16 @@
+[Unit]
+Description=Daily hunt forward look, 21:00 America/New_York (after the 18:30 determinations capture)
+
+# 18:30 ET is the determinations capture (sibyl-v4-weather-determinations.timer, bounded at
+# 2 h); 21:00 leaves it 2.5 h, and the service's After= orders a boot catch-up. A charge not
+# yet ready is asked again the next day: the dry run is outcome-blind, so asking costs
+# nothing. The zone is explicit so DST cannot move it (scripts/check_timer_timezones.py).
+
+[Timer]
+OnCalendar=*-*-* 21:00:00 America/New_York
+Persistent=true
+RandomizedDelaySec=120
+Unit=sibyl-hunt-forward-look.service
+
+[Install]
+WantedBy=timers.target
