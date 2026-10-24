@@ -18,7 +18,22 @@ caller:
 * ``forward``: the ``forward_charge`` row's ``bar.span`` ``[start, end]`` plus its
   ``reason_detail.registered_at`` (which must equal ``bar.span.start_ts``, fall on the ET
   day ``start``, and whose ``clock_end`` must equal ``end``); every quote is observed
-  STRICTLY after ``registered_at``.
+  STRICTLY after ``registered_at``. A forward-only season's charge records BOTH ``end``
+  and ``clock_end`` null: its range never ends (``hunt.OPEN_END``); one null alone refuses.
+
+Sources (tau 2026-10-23, B2): the rows come from the KIND of source the charge records
+(``reason_detail.wx_quotes_source`` / ``wx_verdicts_source``, copied at freeze from the
+packet data card), never the caller's choice. ``ledger_export``: the TRAIN export SQL
+below. ``v4_book_replay``: a ``wx20_book_extract.py`` output the operator passes
+(``wx_quotes_v4``), turned into rows by the TRAIN builder's own
+:func:`sibyl.research.weather_v4.hunt_quotes.quote_rows` at the charge's ``cadence_s``, then
+bounded by the SAME predicates the SQL ``WHERE`` applies and checked as every row is; the
+charge's ``max_ttc_h`` and venue clock snapshot sha256 must be today's
+(QUOTE_SOURCE_CHANGED). The extract's own sha256 is never matched (a look reads new data);
+it is reported in :attr:`LookRows.source`. The verdicts run the recorded export: the
+wx20 union needs its research table to exist (VERDICT_TABLE_ABSENT). A charge recording no
+source refuses (NO_QUOTE_SOURCE); a v4 charge read without an extract, or a ledger charge
+with one, refuses (QUOTE_SOURCE_MISMATCH).
 
 Cluster key: every quote row gets ``cluster_key`` (:mod:`sibyl.research.hunt_clusters`)
 under the partition the CHARGE row records (``reason_detail.cluster_partition``, copied at
@@ -49,19 +64,22 @@ generator's packet stays TRAIN-only.
 
 from __future__ import annotations
 
+import dataclasses
+import hashlib
 import importlib.util
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-from sibyl.research import hunt
+from sibyl.research import hunt, hunt_weather
 from sibyl.research import hunt_clusters as hk
 from sibyl.research import hunt_packets as hp
 from sibyl.research.verdicts import HUNT_SUBJECT_KIND
+from sibyl.research.weather_v4 import hunt_quotes as hq
 
 
 def _train_builder() -> ModuleType:
@@ -124,14 +142,28 @@ class LookRefused(Exception):
 @dataclass(frozen=True)
 class LookBounds:
     """The look's range: ``[lo, hi]`` ET days; ``after`` (forward only): quotes observed
-    strictly after this instant (the charge's ``registered_at``); ``cluster_partition``:
-    the charge's recorded partition, verbatim (None: it records none)."""
+    strictly after this instant (the charge's ``registered_at``); ``cluster_partition``,
+    ``quotes_source`` and ``verdicts_source``: the charge's records, verbatim (None: it
+    records none)."""
 
     kind: str
     lo: str
     hi: str
     after: datetime | None
     cluster_partition: Any = None
+    quotes_source: Any = None
+    verdicts_source: Any = None
+
+
+@dataclass(frozen=True)
+class LookSource:
+    """Where the look's rows come from: the charge's recorded kind, checked."""
+
+    kind: str
+    verdicts_sql: str
+    research_table: str | None = None
+    extract: Path | None = None
+    cadence_s: int | None = None
 
 
 @dataclass(frozen=True)
@@ -140,6 +172,9 @@ class LookRows:
     as_of: str
     quotes: list[dict[str, Any]]
     verdicts: list[dict[str, Any]]
+    #: what was read (stdout only: the kind, the verdict export, a v4 extract's file,
+    #: sha256 and replay counters); never written to a verdict row
+    source: dict[str, Any] = field(default_factory=dict)
 
 
 def look_bounds(
@@ -168,11 +203,16 @@ def look_bounds(
             span = bar.get("span")
             if not isinstance(span, Mapping):
                 raise LookRefused("BAD_CHARGE", "the forward charge records no bar.span")
-            lo, hi = hunt.iso_range(span, "the forward charge's bar.span")
             after = hunt._registration(detail)
-            clock = hunt.iso_day(detail.get("clock_end"), "the forward charge's clock_end")
-            if clock != hi:
-                raise LookRefused("BAD_CHARGE", f"clock_end {clock} is not bar.span.end {hi}")
+            if hunt._open_span(span) and "clock_end" in detail and detail["clock_end"] is None:
+                # a forward-only season's charge: no clock, a span that never ends
+                lo = hunt.iso_day(span.get("start"), "the forward charge's bar.span start")
+                hi = hunt.OPEN_END
+            else:
+                lo, hi = hunt.iso_range(span, "the forward charge's bar.span")
+                clock = hunt.iso_day(detail.get("clock_end"), "the forward charge's clock_end")
+                if clock != hi:
+                    raise LookRefused("BAD_CHARGE", f"clock_end {clock} is not bar.span.end {hi}")
             start_ts = _instant(span.get("start_ts"))
             if start_ts is None or start_ts != after:
                 raise LookRefused(
@@ -196,7 +236,8 @@ def look_bounds(
                 f"requested [{s}, {e}] is not inside the charge's [{lo}, {hi}]",
             )
         lo, hi = s, e
-    return LookBounds(kind, lo, hi, after, detail.get("cluster_partition"))
+    return LookBounds(kind, lo, hi, after, detail.get("cluster_partition"),
+                      detail.get("wx_quotes_source"), detail.get("wx_verdicts_source"))  # fmt: skip
 
 
 def look_partition(bounds: LookBounds) -> hk.Partition:
@@ -212,6 +253,97 @@ def look_partition(bounds: LookBounds) -> hk.Partition:
         raise LookRefused("CLUSTER_MAP_CHANGED", str(exc)) from None
     except (hk.ClusterKeyError, OSError, ValueError) as exc:
         raise LookRefused("BAD_CLUSTER_PARTITION", str(exc)) from None
+
+
+def clock_source_sha256() -> str:
+    """Today's venue clock snapshot (the v4 builder's ``hq.SNAPSHOT_PATH``)."""
+    return hashlib.sha256(hq.SNAPSHOT_PATH.read_bytes()).hexdigest()
+
+
+def look_source(bounds: LookBounds, wx_quotes_v4: Path | None) -> LookSource:
+    """The charge's recorded sources, checked against what this look would read. Matched on
+    the KIND, the build parameters and the verdict export, never the extract's sha256."""
+    q, v = bounds.quotes_source, bounds.verdicts_source
+    if q is None or v is None:
+        raise LookRefused("NO_QUOTE_SOURCE", "the charge records no wx_quotes_source /"
+                          " wx_verdicts_source (no default)")  # fmt: skip
+    if not (isinstance(q, Mapping) and isinstance(v, Mapping)):
+        raise LookRefused("BAD_QUOTE_SOURCE", f"{q!r} / {v!r} are not mappings")
+    vsql = v.get("sql")
+    if vsql not in (hunt.VERDICT_SQL_LEDGER, hunt.VERDICT_SQL_WX20):
+        raise LookRefused("BAD_QUOTE_SOURCE", f"verdict export {vsql!r}")
+    kind = q.get("kind")
+    if kind == hunt.QUOTE_SOURCE_LEDGER:
+        if wx_quotes_v4 is not None:
+            raise LookRefused(
+                "QUOTE_SOURCE_MISMATCH",
+                "the charge was built from the ledger export, not a v4 extract",
+            )
+        if vsql != hunt.VERDICT_SQL_LEDGER:
+            raise LookRefused("BAD_QUOTE_SOURCE", f"a ledger-export charge with {vsql!r}")
+        return LookSource(kind, vsql)
+    if kind != hunt.QUOTE_SOURCE_V4:
+        raise LookRefused("BAD_QUOTE_SOURCE", f"quote source kind {kind!r}")
+    if wx_quotes_v4 is None:
+        raise LookRefused(
+            "QUOTE_SOURCE_MISMATCH",
+            "the charge was built from the v4 book: pass its wx_quotes_v4 extract",
+        )
+    cadence = q.get("cadence_s")
+    if not (type(cadence) is int and cadence > 0):
+        raise LookRefused("BAD_QUOTE_SOURCE", f"cadence_s {cadence!r}")
+    if q.get("max_ttc_h") != hq.MAX_TTC_H:
+        raise LookRefused(
+            "QUOTE_SOURCE_CHANGED",
+            f"max_ttc_h {q.get('max_ttc_h')!r} is not today's {hq.MAX_TTC_H}",
+        )
+    if q.get("clock_source_sha256") != clock_source_sha256():
+        raise LookRefused("QUOTE_SOURCE_CHANGED",
+                          "the venue clock snapshot changed since the charge")  # fmt: skip
+    table = v.get("research_table")
+    if vsql == hunt.VERDICT_SQL_WX20 and table != bp.WX20_VERDICT_TABLE:
+        raise LookRefused("QUOTE_SOURCE_CHANGED",
+                          f"research table {table!r} is not {bp.WX20_VERDICT_TABLE!r}")  # fmt: skip
+    return LookSource(kind, vsql, table if isinstance(table, str) else None,
+                      Path(wx_quotes_v4), cadence)  # fmt: skip
+
+
+def in_look(row: Mapping[str, Any], bounds: LookBounds) -> bool:
+    """The export SQL's ``WHERE`` (:func:`export_sql`), for rows built in Python: a quote's
+    target day in ``[lo, hi]``, observed on or after ``lo``, decided on or before ``hi``,
+    and (forward) observed after the registration. A row whose fields cannot be read is
+    KEPT, so :func:`check_rows` refuses the read (never a silent drop)."""
+    td = hp.parse_date(row.get("target_date"))
+    qo, pa = _instant(row.get("quote_observed_at")), _instant(row.get("predicted_at"))
+    if td is None or qo is None or pa is None:
+        return True
+    if not bounds.lo <= td.isoformat() <= bounds.hi:
+        return False
+    if hunt.hunt_day(qo) < bounds.lo or hunt.hunt_day(pa) > bounds.hi:
+        return False
+    return bounds.after is None or qo > bounds.after
+
+
+def v4_quote_rows(source: LookSource, bounds: LookBounds, as_of: str) -> tuple[
+    list[list[Any]], dict[str, Any]
+]:  # fmt: skip
+    """The v4 extract's ``wx_quotes`` rows inside the look (as TRAIN's builder makes them),
+    and what was read."""
+    assert source.extract is not None and source.cadence_s is not None
+    names = [c for c, _ in WEATHER_EXPORTS[0].columns]
+    try:
+        stats = hq.read_stats(source.extract)
+        built = hq.quote_rows(
+            hq.read_grid(source.extract), clocks=hq.load_clocks(), train_start=bounds.lo,
+            train_end=bounds.hi, as_of=as_of, cadence_s=source.cadence_s,
+        )  # fmt: skip
+        sha = hashlib.sha256(Path(source.extract).read_bytes()).hexdigest()
+    except (OSError, ValueError, EOFError) as exc:
+        raise bp.BuildError(f"wx_quotes v4 extract {source.extract}: {exc}") from exc
+    kept = [r for r in built.rows if in_look(r, bounds)]
+    read = {"extract_file": Path(source.extract).name, "extract_sha256": sha,
+            "replay": stats, "census": {**built.census, "in_look": len(kept)}}  # fmt: skip
+    return [[r[c] for c in names] for r in kept], read
 
 
 def _instant(raw: Any) -> datetime | None:
@@ -291,11 +423,13 @@ def read_ledger(runner: Any) -> list[dict[str, Any]]:
 
 def read_look_rows(
     fingerprint: str, kind: str, *, runner: Any, dates: tuple[str, str] | None = None,
-    now: Callable[[], datetime] | None = None,
+    now: Callable[[], datetime] | None = None, wx_quotes_v4: Path | None = None,
 ) -> LookRows:  # fmt: skip
     """``fingerprint``'s ``kind`` ("validate" | "forward") look rows: the ledger is read
     first (no data query runs for a refused look), then each TRAIN weather export inside
-    the charge's bounds. ``now`` is the look instant (default: the hunt clock)."""
+    the charge's bounds, from the source the charge records (``wx_quotes_v4``: the v4
+    extract a v4 charge's quotes are built from). ``now`` is the look instant (default:
+    the hunt clock)."""
     bounds = look_bounds(read_ledger(runner), fingerprint, kind, dates=dates)
     at = (now or hunt._utcnow)()
     if at.tzinfo is None or at.utcoffset() is None:
@@ -303,6 +437,7 @@ def read_look_rows(
     if bounds.after is not None and not at > bounds.after:
         raise LookRefused("LOOK_BEFORE_REGISTRATION", f"{at} is not after {bounds.after}")
     partition = look_partition(bounds)  # before any data query
+    source = look_source(bounds, wx_quotes_v4)  # and so are the sources
     as_of = at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     variables = {
         "domain": "weather",
@@ -314,14 +449,29 @@ def read_look_rows(
     }
     if bounds.after is not None:
         variables["look_after"] = bounds.after.isoformat()
+    read: dict[str, Any] = {"kind": source.kind, "verdicts_sql": source.verdicts_sql}
+    specs = list(WEATHER_EXPORTS)
+    if source.verdicts_sql == hunt.VERDICT_SQL_WX20:
+        variables["wx20_verdict_table"] = bp.WX20_VERDICT_TABLE
+        text = runner(name=bp.WX20_VERDICT_TABLE_SQL, sql=bp.load_sql(bp.WX20_VERDICT_TABLE_SQL),
+                      variables=variables, timeout_s=bp.QUERY_TIMEOUT_S["weather"])  # fmt: skip
+        present = bp._parse_lines(bp.WX20_VERDICT_TABLE_SQL, text, dict)
+        if len(present) != 1 or present[0].get("present") is not True:
+            raise LookRefused("VERDICT_TABLE_ABSENT",
+                              f"{bp.WX20_VERDICT_TABLE} is not present ({present!r})")  # fmt: skip
+        specs[1] = dataclasses.replace(specs[1], sql=hunt.VERDICT_SQL_WX20)
     out: dict[str, list[dict[str, Any]]] = {}
-    for spec in WEATHER_EXPORTS:
+    for spec in specs:
         names = [c for c, _ in spec.columns]
-        text = runner(
-            name=spec.sql, sql=export_sql(spec, bounds), variables=variables,
-            timeout_s=bp.QUERY_TIMEOUT_S["weather"],
-        )  # fmt: skip
-        raw = bp._parse_lines(spec.sql, text, list)
+        if spec.table == QUOTES_TABLE and source.kind == hunt.QUOTE_SOURCE_V4:
+            raw, v4_read = v4_quote_rows(source, bounds, as_of)
+            read.update(v4_read)
+        else:
+            text = runner(
+                name=spec.sql, sql=export_sql(spec, bounds), variables=variables,
+                timeout_s=bp.QUERY_TIMEOUT_S["weather"],
+            )  # fmt: skip
+            raw = bp._parse_lines(spec.sql, text, list)
         for i, r in enumerate(raw):
             if len(r) != len(names):
                 raise bp.BuildError(f"{spec.sql}: row {i} has {len(r)} values, not {len(names)}")
@@ -333,4 +483,21 @@ def read_look_rows(
             except hk.ClusterKeyError as exc:
                 raise LookRefused("CLUSTER_KEY", f"{spec.table}: {exc}") from None
         out[spec.table] = dicts
-    return LookRows(bounds, as_of, out[QUOTES_TABLE], out[VERDICTS_TABLE])
+    return LookRows(bounds, as_of, out[QUOTES_TABLE], out[VERDICTS_TABLE], read)
+
+
+def look_view(spec: Mapping[str, Any], rows: LookRows) -> hunt_weather.WeatherView:
+    """The look's book and outcomes through TRAIN's OWN view builder
+    (:func:`hunt_weather.build_view`, which the packet's ``train.sqlite`` is read through),
+    so a holdout or forward look is scored exactly as TRAIN was."""
+    return hunt_weather.build_view(spec, rows.quotes, rows.verdicts)
+
+
+def settled_tickers(verdicts: Sequence[Mapping[str, Any]]) -> frozenset[str]:
+    """The tickers the venue has SETTLED, without their result: the outcome-blind
+    readiness census's one read of a verdict row, projected to one bit at once (the
+    result values ``build_view`` maps to a side, never which side)."""
+    return frozenset(
+        str(v["ticker"]) for v in verdicts
+        if str(v.get("venue_result") or "").strip().lower() in hunt_weather._SIDES
+    )  # fmt: skip

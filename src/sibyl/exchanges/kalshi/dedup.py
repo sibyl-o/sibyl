@@ -124,6 +124,13 @@ _UNAMBIGUOUS_BINARY_GAME_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 
 
+def is_unambiguous_binary_game(contract_id: str) -> bool:
+    """True when ``contract_id`` alone names one binary game (date + matchup), i.e. it
+    matches a ``_UNAMBIGUOUS_BINARY_GAME_PATTERNS`` series. Such a contract is never a
+    scalar-bracket leg: its event's other contract is ``NO`` on it."""
+    return any(p.match(contract_id) for p in _UNAMBIGUOUS_BINARY_GAME_PATTERNS)
+
+
 def dedupe_contract_ids_by_event(contract_ids: list[str]) -> list[str]:
     """Defense-in-depth: dedup binary-game contract IDs whose event is
     unambiguously encoded in the contract_id itself.
@@ -141,8 +148,7 @@ def dedupe_contract_ids_by_event(contract_ids: list[str]) -> list[str]:
     which has parsed metadata + Kalshi event_ticker available.
     """
 
-    def _eligible(cid: str) -> bool:
-        return any(p.match(cid) for p in _UNAMBIGUOUS_BINARY_GAME_PATTERNS)
+    _eligible = is_unambiguous_binary_game
 
     canonical: dict[str, str] = {}
     for cid in contract_ids:

@@ -1218,6 +1218,63 @@ def _cluster_detail(domain: str, card: Mapping[str, Any]) -> dict[str, Any]:
     return {"cluster_partition": hunt_clusters.record(partition)}
 
 
+#: The weather quote source kinds a packet declares (``data_card.wx_quotes_source.kind``;
+#: a card declaring none was built from the ledger export).
+QUOTE_SOURCE_LEDGER, QUOTE_SOURCE_V4 = "ledger_export", "v4_book_replay"
+#: The weather verdict exports a packet may run (``build_packets``' committed SQL names).
+VERDICT_SQL_LEDGER, VERDICT_SQL_WX20 = "wx_export_verdicts.sql", "wx20_export_verdicts.sql"
+_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _source_detail(domain: str, card: Mapping[str, Any]) -> dict[str, Any]:
+    """What a weather charge records of the packet's quote and verdict sources (tau
+    2026-10-23, B2): the look reads its rows from the same KIND of source, built with the
+    same parameters. A ledger-export packet declares neither block: ``{"kind":
+    "ledger_export"}`` and the ledger verdict export. A v4 packet declares both: its build
+    parameters (``cadence_s``, ``max_ttc_h``, the venue clock snapshot's sha256) and its
+    extract file and sha256 (provenance only: a look reads new data), and the verdict
+    export it ran. Anything else refuses. Other domains: nothing."""
+    if domain != "weather":
+        return {}
+    quotes, verdicts = card.get("wx_quotes_source"), card.get("wx_verdicts_source")
+    if quotes is None:
+        if verdicts is not None:
+            raise SpecRefused("the card declares a wx_verdicts_source with no wx_quotes_source")
+        return {"wx_quotes_source": {"kind": QUOTE_SOURCE_LEDGER},
+                "wx_verdicts_source": {"sql": VERDICT_SQL_LEDGER}}  # fmt: skip
+    if not isinstance(quotes, Mapping):
+        raise SpecRefused(f"the card's wx_quotes_source {quotes!r} is not a mapping")
+    if quotes.get("kind") != QUOTE_SOURCE_V4:
+        raise SpecRefused(f"the card's wx_quotes_source kind {quotes.get('kind')!r} is not"
+                          f" {QUOTE_SOURCE_V4!r}")  # fmt: skip
+    cadence, ttc = quotes.get("cadence_s"), quotes.get("max_ttc_h")
+    if not (type(cadence) is int and cadence > 0 and cadence % 60 == 0):
+        raise SpecRefused(f"the card's wx_quotes_source cadence_s {cadence!r} is not whole minutes")
+    if not (_real(ttc) and ttc > 0):
+        raise SpecRefused(f"the card's wx_quotes_source max_ttc_h {ttc!r} is not a number > 0")
+    for key in ("extract_sha256", "clock_source_sha256"):
+        if not (isinstance(quotes.get(key), str) and _SHA256.match(quotes[key])):
+            raise SpecRefused(f"the card's wx_quotes_source {key} {quotes.get(key)!r} is not a"
+                              " sha256")  # fmt: skip
+    if not (isinstance(quotes.get("extract_file"), str) and quotes["extract_file"]):
+        raise SpecRefused("the card's wx_quotes_source names no extract_file")
+    if not isinstance(verdicts, Mapping) or verdicts.get("sql") not in (
+        VERDICT_SQL_LEDGER, VERDICT_SQL_WX20
+    ):  # fmt: skip
+        raise SpecRefused(f"the card's wx_verdicts_source {verdicts!r} names no verdict export")
+    table = verdicts.get("research_table")
+    if not (isinstance(table, str) and table):
+        raise SpecRefused("the card's wx_verdicts_source names no research_table")
+    return {
+        "wx_quotes_source": {
+            "kind": QUOTE_SOURCE_V4, "extract_file": quotes["extract_file"],
+            "extract_sha256": quotes["extract_sha256"], "cadence_s": cadence,
+            "max_ttc_h": float(ttc), "clock_source_sha256": quotes["clock_source_sha256"],
+        },
+        "wx_verdicts_source": {"sql": verdicts["sql"], "research_table": table},
+    }  # fmt: skip
+
+
 def spec_buffer(spec: Mapping[str, Any]) -> int:
     """``trade_rule.slippage_c``: the slippage buffer in cents per contract (default and
     floor 1, the pre-registered buffer)."""
@@ -3174,6 +3231,7 @@ def freeze(
     if not season:
         raise SpecRefused("the card names no season_id (an operator-recorded season)")
     clusters = _cluster_detail(domain, card)  # before the ledger read: nothing charged
+    clusters.update(_source_detail(domain, card))  # and the sources the look reads from
     with db.transaction() as conn, conn.cursor() as cur:
         recorded = _read_ledger(cur, domain)
     if hold is None:
@@ -3530,23 +3588,12 @@ def _judge_once(
                     " reads the charged window only"
                 )
 
-            def counts(d: Decision) -> bool:
+            def in_window(d: Decision) -> bool:
                 return lo <= hunt_day(d.decision_ts) <= hi
-        else:
-            after = _registration(charge)
-            span = charge_bar.get("span")
-            if not isinstance(span, Mapping):
-                raise SpecRefused("the forward charge records no bar.span: nothing is read")
-            # A forward-only season's charge records BOTH its clock and its span end null.
-            if _open_span(span) and "clock_end" in charge and charge["clock_end"] is None:
-                clock = OPEN_END
-            else:
-                clock = iso_day(charge.get("clock_end"), "the forward charge's clock")
-            first = iso_day(span.get("start"), "the forward charge's bar.span.start")
 
-            def counts(d: Decision) -> bool:
-                day = hunt_day(d.decision_ts)
-                return d.decision_ts > after and first <= day <= clock
+            counts: Callable[[Decision], bool] = in_window
+        else:
+            counts = _forward_counts(charge, charge_bar)
 
         try:
             full = load_book()
@@ -3594,6 +3641,74 @@ def _judge_once(
         if vid is None:
             raise SpecRefused("a concurrent look won: this look's verdict was not recorded")
     return verdict
+
+
+def _forward_counts(
+    charge: Mapping[str, Any], charge_bar: Mapping[str, Any]
+) -> Callable[[Decision], bool]:
+    """The decisions a forward look counts, from its CHARGE (fail-closed): after the
+    registration instant, on or after ``bar.span.start``'s day, on or before the clock.
+    The ONE predicate: the look and its outcome-blind readiness census both use it."""
+    after = _registration(charge)
+    span = charge_bar.get("span")
+    if not isinstance(span, Mapping):
+        raise SpecRefused("the forward charge records no bar.span: nothing is read")
+    # A forward-only season's charge records BOTH its clock and its span end null.
+    if _open_span(span) and "clock_end" in charge and charge["clock_end"] is None:
+        clock = OPEN_END
+    else:
+        clock = iso_day(charge.get("clock_end"), "the forward charge's clock")
+    first = iso_day(span.get("start"), "the forward charge's bar.span.start")
+
+    def counts(d: Decision) -> bool:
+        day = hunt_day(d.decision_ts)
+        return d.decision_ts > after and first <= day <= clock
+
+    return counts
+
+
+def forward_readiness(
+    spec: Mapping[str, Any], card: Mapping[str, Any], rule: Rule, receipt: FreezeReceipt, *,
+    book: Book, settled: frozenset[str], db: Any,
+) -> dict[str, Any]:  # fmt: skip
+    """OUTCOME-BLIND (tau 2026-10-23, B2): is a forward look ready to run? A look run
+    before its n clusters have settled is a spent shortfall FAIL (A10), so the operator
+    asks first. From the committed charge (read, never written) and the rule run on the
+    decisions the look would count: those decisions, the clusters the rule fills (in
+    decision order, as the look takes them) and how many of them have a SETTLED fill, the
+    look's own count, against the charged n. ``settled`` is the set of tickers the venue
+    has settled, without their result; nothing here reads an outcome, a P&L, a bound or a
+    pass bit, and nothing is written. Refuses as the look would: no committed charge, or a
+    look already recorded."""
+    if receipt.kind != "forward":
+        raise SpecRefused("not a forward receipt")
+    fp = spec_fingerprint(spec, card, rule, "forward")
+    if fp != receipt.fingerprint:
+        raise SpecRefused("the spec, card or rule changed since freeze")
+    with db.transaction() as conn, conn.cursor() as cur:
+        rows = _read_ledger(cur, str(spec["domain"]))
+    charge, charge_bar = _committed_charge(rows, fp, STAGE_FWD_CHARGE)
+    if any(r.get("stage") == STAGE_FORWARD and str(r.get("subject_fingerprint")) == fp
+           for r in rows):  # fmt: skip
+        raise SpecRefused(f"this fingerprint already has a {STAGE_FORWARD} verdict: one look")
+    counts = _forward_counts(charge, charge_bar)
+    counted = Book([d for d in book.decisions if counts(d)], book.snapshots)
+    census: dict[str, int] = {}
+    fills = run_rule(
+        rule, counted, quote_max_age_s=quote_max_age(spec), census=census,
+        buffer=spec_buffer(spec), declared_size=declared_size(spec),
+        size_unverified=size_unverified(spec), fill_at_trigger=fills_at_trigger(spec),
+    )  # fmt: skip
+    order = list(dict.fromkeys(d.cluster for d in counted.decisions))
+    filled = {f.cluster for f in fills}
+    ready = {f.cluster for f in fills if f.ticker in settled}
+    n = int(charge["n"])
+    return {
+        "n": n, "decisions": len(counted.decisions),
+        "clusters_filled": sum(c in filled for c in order),
+        "clusters_settled": sum(c in ready for c in order),
+        "ready": sum(c in ready for c in order) >= n,
+    }  # fmt: skip
 
 
 def validate(

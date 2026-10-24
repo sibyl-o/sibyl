@@ -295,10 +295,16 @@ def _unverified() -> dict[str, Any]:
 
 
 def _clusters() -> dict[str, Any]:
-    """What a weather charge records for the card's partition (tau 2026-10-23); nothing for NFL."""
+    """What a weather charge records for the card's partition (tau 2026-10-23) and sources
+    (B2); nothing for NFL."""
     if _dom() != "weather":
         return {}
-    return {"cluster_partition": hunt_clusters.record(hunt_clusters.load("nws"))}
+    return {
+        "cluster_partition": hunt_clusters.record(hunt_clusters.load("nws")),
+        # and the sources the look reads from (B2): CARD is a ledger-export packet's
+        "wx_quotes_source": {"kind": "ledger_export"},
+        "wx_verdicts_source": {"sql": "wx_export_verdicts.sql"},
+    }
 
 
 def _tr(**kw: Any) -> dict[str, Any]:

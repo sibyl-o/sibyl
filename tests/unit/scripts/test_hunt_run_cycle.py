@@ -45,6 +45,12 @@ run = _lib.run
 rc_mod = _load_by_path("hunt_run_cycle", "scripts/hunt/run_cycle.py")
 
 
+@pytest.fixture(autouse=True)
+def _no_repo_graveyard_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The CLI's default root is the checkout's reports/hunt: never read it from a test."""
+    monkeypatch.setattr(hc, "DEFAULT_GRAVEYARD_ROOT", tmp_path / "default-root")
+
+
 def _packet(tmp: Path) -> Path:
     d = tmp / "packets" / WEEK / "weather"
     if not d.exists():
@@ -65,6 +71,47 @@ def test_fake_backend_smoke_runs_the_whole_pipeline_to_a_report(
     assert (out / "graveyard.jsonl").read_text(encoding="utf-8") == ""
     stdout = capsys.readouterr().out
     assert str(out / "report.md") in stdout
+    assert f"survivors: {out / 'survivors.jsonl'}" in stdout
+    assert (out / "survivors.jsonl").read_text(encoding="utf-8") == ""
+
+
+def test_the_cli_loads_prior_run_dirs_from_the_default_root(tmp_path: Path) -> None:
+    root = hc.DEFAULT_GRAVEYARD_ROOT
+    run(tmp_path, parent="default-root", run_name="c1")
+    out = root / "c2"
+    rc = rc_mod.main(
+        ["--packets", str(_packet(tmp_path)), "--run-dir", str(out), "--backend", "fake"]
+    )
+    assert rc == 0
+    info = json.loads((out / "run.json").read_text(encoding="utf-8"))
+    assert (info["graveyard_root"], info["graveyard_root_files"]) == (
+        str(root), ["c1/graveyard.jsonl"],
+    )  # fmt: skip
+
+
+def test_the_cli_takes_an_explicit_graveyard_root(tmp_path: Path) -> None:
+    root = tmp_path / "elsewhere"
+    run(tmp_path, parent="elsewhere", run_name="c1")
+    out = tmp_path / "runs" / "c2"
+    rc = rc_mod.main(
+        ["--packets", str(_packet(tmp_path)), "--run-dir", str(out), "--backend", "fake",
+         "--graveyard-root", str(root)]
+    )  # fmt: skip
+    assert rc == 0
+    info = json.loads((out / "run.json").read_text(encoding="utf-8"))
+    assert (info["graveyard_root"], info["graveyard_root_files"]) == (
+        str(root), ["c1/graveyard.jsonl"],
+    )  # fmt: skip
+
+
+def test_an_explicit_graveyard_root_that_is_not_a_dir_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(SystemExit) as e:
+        rc_mod.main(
+            ["--packets", str(_packet(tmp_path)), "--run-dir", str(tmp_path / "r"),
+             "--backend", "fake", "--graveyard-root", str(tmp_path / "missing")]
+        )  # fmt: skip
+    assert e.value.code == 2
+    assert not (tmp_path / "r").exists()
 
 
 def test_recorded_backend_replays_a_cycle_byte_identically(
