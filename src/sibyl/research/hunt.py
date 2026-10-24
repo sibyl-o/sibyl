@@ -1106,6 +1106,13 @@ def freeze_problems(
     declared = (spec.get("signal") or {}).get("rule_digest")
     if declared is not None and declared != rule_digest(rule):
         problems.append("signal.rule_digest is not the rule's source digest")
+    # The definition hashes these card ids RAW while the charge row records them as text
+    # (``_claim``'s ``str(...)``): a non-text id (an int 7) would validate, then a forward
+    # promotion restoring the recorded "7" would hash differently (review 3). Text only.
+    for id_field in ("window_id", "season_id"):
+        value = card.get(id_field)
+        if value is not None and not (isinstance(value, str) and value):
+            problems.append(f"card.{id_field} {value!r} is not a non-empty string")
     hold = card.get("holdout") or {}
     if kind == "forward" and not card.get("window_id") and not hold:
         pass  # a forward card naming no window: nothing to check (tau 2026-10-23, B1)
@@ -3190,11 +3197,21 @@ _GENERATOR_FP_RE = re.compile(r"[0-9a-f]{64}")
 class _GeneratorCharged(Exception):
     """Raised inside freeze's ledger reads (the locked one included, so the transaction
     holding the lock rolls back and writes nothing); recorded and re-raised as SpecRefused
-    after it."""
+    after it. ``ids`` (the blocking rows' verdict ids) are SORTED here: the ledger SELECT
+    has no ORDER BY and :func:`_canonical` sorts dict keys, never lists, so the refusal
+    row's idempotency key and its message must not depend on the row order PG returns."""
 
     def __init__(self, code: str, ids: list[Any]) -> None:
         super().__init__(code)
-        self.code, self.ids = code, ids
+        self.code, self.ids = code, sorted(ids, key=_id_order)
+
+
+def _id_order(v: Any) -> tuple[int, int, str]:
+    """A total order over verdict ids (ints, in number order; anything else after them,
+    by text), keeping each id's own type in the row."""
+    if isinstance(v, int) and not isinstance(v, bool):
+        return (0, v, "")
+    return (1, 0, str(v))
 
 
 def _own_charge(r: Mapping[str, Any], *, kind: str, fp: str, window: str, season: str) -> bool:

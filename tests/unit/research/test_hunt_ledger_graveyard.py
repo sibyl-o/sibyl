@@ -656,3 +656,85 @@ def test_a_pass_row_of_another_fingerprint_does_not_promote(
            reason_detail=json.dumps({"charge_verdict_id": charge["verdict_id"]}))  # fmt: skip
     with pytest.raises(SpecRefused, match=hunt.GENERATOR_FINGERPRINT_CHARGED):
         th._freeze(db, kind="forward", card=th.CARD, today=date(2026, 10, 21))
+
+
+# ── review 3: a repeat refusal is idempotent whatever order the ledger returns its rows ──
+# _LEDGER_ROWS has no ORDER BY and _canonical sorts dict keys, not lists: the blocking ids
+# are sorted where the exception is built, so the key (and the message) are deterministic.
+
+
+def _two_blocking(db: th._Db, gen_fp: Any) -> None:
+    """Two charge rows of one key (ids 12 then 9: insertion order is not id order)."""
+    for subject, vid in (("blockA", 12), ("blockB", 9)):
+        th._charge_row(db, fp=subject, gen_fp=gen_fp)
+        db.rows[-1]["verdict_id"] = vid
+
+
+@pytest.mark.parametrize("code", ["charged", "unkeyed"])
+def test_a_repeat_refusal_over_reordered_rows_writes_nothing(shape: str, code: str) -> None:
+    """The same refusal with its blocking rows presented in REVERSED order mints the same
+    idempotency key, so the repeat writes no second freeze_refused row; the ids it names
+    (row and message) are sorted."""
+    want = hunt.GENERATOR_FINGERPRINT_CHARGED if code == "charged" else hunt.LEDGER_CHARGE_UNKEYED
+    db = th._Db()
+    _two_blocking(db, hunt.generator_fingerprint(th._spec()) if code == "charged" else None)
+    with pytest.raises(SpecRefused, match=want) as first:
+        th._freeze(db)
+    assert "[9, 12]" in first.value.reason
+    (row,) = _refusals(db)
+    assert json.loads(row["reason_detail"])["charge_verdict_ids"] == [9, 12]
+    blocking = [r for r in db.rows if r["stage"] == hunt.STAGE_CHARGE]
+    others = [r for r in db.rows if r["stage"] != hunt.STAGE_CHARGE]
+    db.rows[:] = others[:2] + blocking[::-1] + others[2:]  # the same rows, reversed
+    with pytest.raises(SpecRefused, match=want) as again:
+        th._freeze(db)
+    assert again.value.reason == first.value.reason
+    assert _refusals(db) == [row] and th._charges(db) == blocking[::-1]
+
+
+# ── review 3: the card ids the definition hashes RAW must be the text the ledger records ──
+# fingerprint_definition hashes card.window_id / card.season_id as given; _claim records
+# str(...). An int 7 would validate, then its forward promotion would restore "7" and hash
+# differently: a PASSed idea buried. freeze_problems refuses a non-text id; no row written.
+
+
+def _int_card_db(field: str) -> tuple[th._Db, dict[str, Any]]:
+    """A ledger whose records name the str form of an int card id, so only the TYPE of the
+    card's id is wrong (pre-fix, the freeze charged)."""
+    if field == "window_id":
+        db = th._Db(window=None)
+        th._window_row(db, "7", "2026-10-10", "2026-10-20")
+        return db, {**th.CARD, "window_id": 7}
+    db = th._Db(season=None, window=None)
+    db.add(stage="season_open", outcome="ABANDONED", reason_code="season_open",
+           idempotency_key=f"hunt-season:{th._dom()}:2026",
+           reason_detail=json.dumps({"season": "2026", "clock_end": "2026-12-31"}))  # fmt: skip
+    th._window_row(db, "wx-2026-10", "2026-10-10", "2026-10-20", season="2026")
+    return db, {**th.CARD, "season_id": 2026}
+
+
+@pytest.mark.parametrize("field", ["window_id", "season_id"])
+def test_a_non_text_card_id_is_refused_at_freeze_with_no_row(shape: str, field: str) -> None:
+    db, card = _int_card_db(field)
+    with pytest.raises(SpecRefused, match=f"card.{field} .* is not a non-empty string"):
+        th._freeze(db, card=card)
+    assert db.hunt == []  # a freeze_problems refusal writes nothing (not UNDECIDABLE)
+    for kind in ("validate", "forward"):
+        problems = hunt.freeze_problems(th._spec(), card, th._buy_yes, th.RULE_REF, kind=kind)
+        assert any(f"card.{field}" in p for p in problems), (kind, problems)
+    for bad in ("", 7.0, ["7"]):
+        problems = hunt.freeze_problems(th._spec(), {**th.CARD, field: bad}, th._buy_yes,
+                                        th.RULE_REF)  # fmt: skip
+        assert any(f"card.{field}" in p for p in problems), (bad, problems)
+
+
+@pytest.mark.parametrize("field", ["window_id", "season_id"])
+def test_a_text_card_id_still_freezes(shape: str, field: str) -> None:
+    """Control: the same ledger with the id as the text it records charges (the legit
+    validate -> forward promotion over str ids is
+    test_a_validate_pass_is_promoted_to_its_forward_charge)."""
+    db, card = _int_card_db(field)
+    card = {**card, field: str(card[field])}
+    assert hunt.freeze_problems(th._spec(), card, th._buy_yes, th.RULE_REF) == []
+    assert th._freeze(db, card=card).slot == 1
+    assert len(th._charges(db)) == 1
