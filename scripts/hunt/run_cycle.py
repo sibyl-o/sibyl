@@ -6,7 +6,7 @@ Usage::
     scripts/hunt/run_cycle.py --packets data/hunt/packets/2026-W43/weather \\
         --run-dir reports/hunt/2026-W43-c1 --backend live \\
         --generator-model <pinned> --adjudicator-model <pinned> \\
-        [--graveyard-extra reports/hunt/2026-W42-c1/graveyard.jsonl] \\
+        [--graveyard-root reports/hunt] [--graveyard-extra other/graveyard.jsonl] \\
         [--state-brief brief.txt] [--reasoning-effort high]
 
 Pipeline (``sibyl.research.hunt_cycle.run_cycle``): packet -> generator -> spec
@@ -14,8 +14,11 @@ validation (V1-V9) -> each spec's kill query in the TRAIN sandbox -> red team (o
 ``panel_consult``; the shim's raw stdout written and hashed BEFORE any parse; fewer than
 5 of 7 parseable legs is PANEL_QUORUM_FAILED: an outage, nothing survives, and the specs
 are retryable) -> adjudication (the harness runs each objection's SQL; a bare LLM labels
-the quoted result) -> ``report.md`` +
-``graveyard.jsonl`` in the run dir. One cycle at a time per run dir (an flock on
+the quoted result) -> ``report.md``, ``survivors.jsonl`` (one row per dry survivor: the
+spec, its packet and the card fields freeze reads) and ``graveyard.jsonl`` in the run dir.
+Every earlier run dir's ``graveyard.jsonl`` under ``--graveyard-root`` (default: this
+checkout's ``reports/hunt``) is loaded with the seed, so a dead idea is not regenerated;
+``--graveyard-extra`` adds files from elsewhere. One cycle at a time per run dir (an flock on
 ``run.lock``). Every generator, panel and adjudicator call writes an intent record first.
 Re-running into the same run dir resumes: a stage whose reply is on disk is reused, and a
 stage with an intent but no reply (killed mid-call; it may have been paid) is refused, so
@@ -81,7 +84,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="append",
         type=Path,
         default=[],
-        help="a graveyard.jsonl from an earlier run (repeatable)",
+        help="a graveyard.jsonl from an earlier run outside the root (repeatable)",
+    )
+    ap.add_argument(
+        "--graveyard-root",
+        type=Path,
+        default=None,
+        help="earlier run dirs live here; each one's graveyard.jsonl is loaded "
+        "(default: reports/hunt in this checkout, read if it exists)",
     )
     ap.add_argument("--state-brief", type=Path, default=None, help="`sibyl doctor state --brief`")
     ap.add_argument("--reasoning-effort", default="high", help="panel effort (default high)")
@@ -90,6 +100,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         ap.error("--backend recorded needs --fixtures")
     if args.backend == "live" and not (args.generator_model and args.adjudicator_model):
         ap.error("--backend live needs --generator-model and --adjudicator-model (pinned)")
+    if args.graveyard_root is not None and not args.graveyard_root.is_dir():
+        ap.error(f"--graveyard-root {args.graveyard_root} is not a directory")
     llm, redteam = _backends(args)
     state_brief = args.state_brief.read_text(encoding="utf-8") if args.state_brief else ""
     try:
@@ -101,6 +113,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             generator_model=args.generator_model or args.backend,
             adjudicator_model=args.adjudicator_model or args.backend,
             graveyard_extra=args.graveyard_extra,
+            graveyard_root=args.graveyard_root or hc.DEFAULT_GRAVEYARD_ROOT,
             state_brief=state_brief,
             reasoning_effort=args.reasoning_effort,
             dry=args.dry,
@@ -120,6 +133,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     s = result.summary
     print(f"report: {result.report_path}")
     print(f"graveyard: {result.graveyard_path}")
+    print(f"survivors: {result.survivors_path}")
     print(
         f"generated {s['generated']}; refused {s['refused']}; killed by kill query "
         f"{s['killed_by_query']}; adjudication "
