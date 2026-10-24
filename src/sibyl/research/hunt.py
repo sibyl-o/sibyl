@@ -907,13 +907,15 @@ _SPEC_MAPPINGS = ("decision_time", "unit", "trade_rule", "signal", "provenance")
 
 def freeze_problems(
     spec: Mapping[str, Any], card: Mapping[str, Any], rule: Rule, rule_ref: str | None = None,
-    *, today: date | None = None,
+    *, today: date | None = None, kind: str = "validate",
 ) -> list[str]:  # fmt: skip
     """Why the harness refuses to freeze a spec (empty: it may be frozen). PLAN §4 and
     ADR-032 §6, §1. ``rule_ref`` is the rule the caller actually loaded (the CLI's
     ``--rule``): the spec must name it in ``signal.rule_ref``. With ``today``, a data-seen
     range may not end after it. A problem starting ``UNDECIDABLE_AT_FREEZE`` is a §6 refusal
-    (the graveyard row)."""
+    (the graveyard row). A validate card names its ``window_id`` and ``holdout``; a
+    ``kind='forward'`` card may name neither (a forward charge reads no window, and its
+    fingerprint excludes one, B11), and one that names either is checked as a validate's."""
     shapes = [
         f"spec.{k} {spec.get(k)!r} is not a mapping"
         for k in _SPEC_MAPPINGS if not spec_mapping_ok(spec.get(k))
@@ -1027,7 +1029,9 @@ def freeze_problems(
     if declared is not None and declared != rule_digest(rule):
         problems.append("signal.rule_digest is not the rule's source digest")
     hold = card.get("holdout") or {}
-    if not card.get("window_id") or not hold.get("start") or not hold.get("end"):
+    if kind == "forward" and not card.get("window_id") and not hold:
+        pass  # a forward card naming no window: nothing to check (tau 2026-10-23, B1)
+    elif not card.get("window_id") or not hold.get("start") or not hold.get("end"):
         problems.append("the card names no window_id or holdout {start, end}")
     else:
         try:
@@ -2487,35 +2491,51 @@ def record_holdout_exposure(
 @dataclass(frozen=True)
 class Season:
     season: str
-    clock_end: str  # ISO date: the season clock; the season is open through this date
+    #: ISO date: the season clock; the season is open through this date. None: a
+    #: FORWARD-ONLY season, open with no end (forward charges only; no validate window).
+    clock_end: str | None
+
+
+#: The day an open-ended range (a forward-only season's span) is compared as.
+OPEN_END = date.max.isoformat()
 
 
 def open_season_of(rows: Iterable[Mapping[str, Any]], today: date) -> Season | None:
-    """The domain's OPEN season: its recorded season whose clock has not passed. None when
-    no season is open (then nothing may be charged: fail-closed)."""
+    """The domain's OPEN season: its recorded season whose clock has not passed, or a
+    forward-only one (a row recording ``forward_only: true`` with ``clock_end`` null, which
+    never passes). None when no season is open (then nothing may be charged: fail-closed);
+    a row with no clock that does not declare itself forward-only is not open."""
     open_: list[Season] = []
     for r in rows:
         if r.get("stage") != STAGE_SEASON:
             continue
         d = _json_field(r.get("reason_detail"))
-        if not (d.get("season") and d.get("clock_end")):
+        if not d.get("season"):
+            continue
+        if d.get("forward_only") is True and "clock_end" in d and d["clock_end"] is None:
+            open_.append(Season(str(d["season"]), None))
+            continue
+        if not d.get("clock_end"):
             continue
         clock = iso_day(d["clock_end"], f"season {d['season']!r} clock")
         if clock >= today.isoformat():
             open_.append(Season(str(d["season"]), clock))
-    return max(open_, key=lambda x: x.clock_end) if open_ else None
+    return max(open_, key=lambda x: x.clock_end or OPEN_END) if open_ else None
 
 
 def open_season(
-    db: Any, *, domain: str, season: str, clock_end: str, opened_by: str, today: date
+    db: Any, *, domain: str, season: str, clock_end: str | None, opened_by: str, today: date
 ) -> Season:
     """Record a domain's season (an OPERATOR action, ADR-032 B2): an identifier never
     derived from, or equal to, a window id, with its clock. At most one season per domain
-    is open: a new one opens only after the previous season's clock has passed."""
+    is open: a new one opens only after the previous season's clock has passed.
+    ``clock_end=None`` records a FORWARD-ONLY season (dro 2026-10-23): open with no end,
+    for forward charges only. It never passes, so the domain opens no other season."""
     if domain not in HUNT_DOMAINS:
         raise SpecRefused(f"domain {domain!r} is not in the closed domain set")
-    clock_end = iso_day(clock_end, "the season clock")  # a malformed clock refuses
-    if not season or clock_end < today.isoformat():
+    if clock_end is not None:
+        clock_end = iso_day(clock_end, "the season clock")  # a malformed clock refuses
+    if not season or (clock_end is not None and clock_end < today.isoformat()):
         raise SpecRefused("a season needs an id and a clock that has not passed")
     with db.transaction() as conn, conn.cursor() as cur:
         cur.execute(_LOCK, (domain_lock(domain),))
@@ -2526,7 +2546,8 @@ def open_season(
         current = open_season_of(rows, today)
         if current is not None:
             raise SpecRefused(
-                f"season {current.season!r} is open until {current.clock_end}: one at a time"
+                f"season {current.season!r} is open until"
+                f" {current.clock_end or 'no end (forward-only)'}: one at a time"
             )
         if any(
             r.get("stage") == STAGE_SEASON
@@ -2538,8 +2559,11 @@ def open_season(
             cur, subject_id=f"season:{season}", domain=domain, definition={"season": season},
             outcome="ABANDONED", stage=STAGE_SEASON, reason_code="season_open",
             idempotency_key=f"hunt-season:{domain}:{season}", written_by=opened_by,
-            write_trigger="operator", reason_detail={"season": season, "clock_end": clock_end,
-                                                     "opened": today.isoformat()},
+            write_trigger="operator", reason_detail={
+                "season": season, "clock_end": clock_end,
+                **({"forward_only": True} if clock_end is None else {}),
+                "opened": today.isoformat(),
+            },
         )  # fmt: skip
     return Season(season, clock_end)
 
@@ -2575,6 +2599,10 @@ def open_window(
             raise SpecRefused(
                 f"season {season!r} is not the domain's open season"
                 f" ({current.season if current else 'none open'})"
+            )
+        if current.clock_end is None:
+            raise SpecRefused(
+                f"season {season!r} is forward-only (no clock): no validate window opens in it"
             )
         if window in windows_of(rows):
             raise SpecRefused(f"window {window!r} was already recorded")
@@ -2945,13 +2973,13 @@ def _undecidable(problems: Sequence[str]) -> list[str]:
 
 
 def _availability_problem(
-    spec: Mapping[str, Any], *, kind: str, n: int, record: Window | None, clock: str
+    spec: Mapping[str, Any], *, kind: str, n: int, record: Window | None, clock: str | None
 ) -> str | None:
     """ADR-032 §6: n may not exceed the unseen units available to the charge: the window's
     recorded holdout units for a validate; for a forward look, the admitting
     ``detectable_effect`` row's ``date_reached`` (ISO date; the column spec_validate's
     ``hunt_spec.EFFECT_COLUMNS`` checks and the generator emits) must not be after the
-    season clock."""
+    season clock (a forward-only season has none: any parsed date_reached fits)."""
     if kind == "validate":
         units = record.units if record is not None else 0
         if n > units:
@@ -2968,7 +2996,7 @@ def _availability_problem(
         reached = iso_day((row or {}).get("date_reached"), f"detectable_effect n={n} date_reached")
     except SpecRefused as exc:
         return f"{UNDECIDABLE_AT_FREEZE}: {exc.reason}"
-    if reached > clock:
+    if clock is not None and reached > clock:
         return (
             f"{UNDECIDABLE_AT_FREEZE}: n {n} is reached by {reached} (date_reached), after the"
             f" season clock {clock}"
@@ -3041,27 +3069,37 @@ def freeze(
     if kind not in ("validate", "forward"):
         raise ValueError(kind)
     today = today or hunt_today()
-    problems = freeze_problems(spec, card, rule, rule_ref, today=today)
+    problems = freeze_problems(spec, card, rule, rule_ref, today=today, kind=kind)
     if problems:
         if _undecidable(problems):
             _record_undecidable(db, spec, card, rule, kind, written_by, checks=[], slot=None,
                                 why=_undecidable(problems))  # fmt: skip
         raise SpecRefused("; ".join(problems))
     domain = str(spec["domain"])
-    window = str(card["window_id"])
-    lo, hi = iso_range(card["holdout"], "the card's holdout")
-    hold = {"start": lo, "end": hi}
+    # A forward card may name no window (freeze_problems): then there is no card holdout to
+    # check TRAIN or the span against, and only the ledger's holdouts bound the span.
+    window = str(card.get("window_id") or "")
+    hold: dict[str, str] | None = None
+    if card.get("holdout"):
+        lo, hi = iso_range(card["holdout"], "the card's holdout")
+        hold = {"start": lo, "end": hi}
     season = str(card.get("season_id") or "")
     if not season:
         raise SpecRefused("the card names no season_id (an operator-recorded season)")
     clusters = _cluster_detail(domain, card)  # before the ledger read: nothing charged
     with db.transaction() as conn, conn.cursor() as cur:
         recorded = _read_ledger(cur, domain)
-    if kind == "validate":
+    if hold is None:
+        assert kind == "forward" and not window  # freeze_problems: a validate names both
+        lo = hi = ""
+    elif kind == "validate":
         _validate_window(recorded, window=window, season=season, lo=lo, hi=hi)
     else:
         _card_matches_record(recorded, window=window, lo=lo, hi=hi)
-    exposed = [d.decision_id for d in train.decisions if lo <= hunt_day(d.decision_ts) <= hi]
+    exposed = [
+        d.decision_id for d in train.decisions
+        if hold is not None and lo <= hunt_day(d.decision_ts) <= hi
+    ]  # fmt: skip
     if exposed:
         record_holdout_exposure(
             db, domain=domain, window=window, written_by=written_by,
@@ -3177,7 +3215,7 @@ def _card_matches_record(rows: list[dict[str, Any]], *, window: str, lo: str, hi
 
 def _claim(
     cur: Any, *, kind: str, domain: str, window: str, season: str, slot: int, alpha: float,
-    n: int, test: str, lo: str, hi: str, clock: str, today: date,
+    n: int, test: str, lo: str, hi: str, clock: str | None, today: date,
     admitted: list[dict[str, Any]], name: str, definition: dict[str, Any], written_by: str,
     extra: Mapping[str, Any] | None = None,
 ) -> int | None:  # fmt: skip
@@ -3220,20 +3258,34 @@ def _claim(
 def _spans(rows: Iterable[Mapping[str, Any]], stage: str, field: str) -> list[tuple[str, str]]:
     """Every ``stage`` row's ``bar.{field}`` range. A row whose range is missing or has a
     missing bound refuses, never skipped (as :func:`windows_of` refuses a malformed record):
-    a skipped span is a firewall that reads nothing."""
-    return [
-        iso_range(_json_field(r.get("bar")).get(field), f"a {stage} row's bar.{field}")
-        for r in rows if r.get("stage") == stage
-    ]  # fmt: skip
+    a skipped span is a firewall that reads nothing. The one exception is a forward
+    charge's span recording ``end`` null (a forward-only season's): it never ends, so it is
+    read as ending at :data:`OPEN_END`, overlapping every later range."""
+    out: list[tuple[str, str]] = []
+    for r in rows:
+        if r.get("stage") != stage:
+            continue
+        raw = _json_field(r.get("bar")).get(field)
+        what = f"a {stage} row's bar.{field}"
+        if stage == STAGE_FWD_CHARGE and isinstance(raw, Mapping) and _open_span(raw):
+            out.append((iso_day(raw["start"], f"{what} start"), OPEN_END))
+        else:
+            out.append(iso_range(raw, what))
+    return out
+
+
+def _open_span(raw: Any) -> bool:
+    """A range that RECORDS its end as null (the key present): a forward-only season's."""
+    return isinstance(raw, Mapping) and "end" in raw and raw["end"] is None
 
 
 def _next_slot(
     rows: list[dict[str, Any]], *, kind: str, window: str, season: str, fp: str,
-    hold: Mapping[str, Any], today: date,
-) -> tuple[int, str, Window | None]:  # fmt: skip
-    """The candidate slot, the open season's clock and (for a validate) the window's
-    operator record, or SpecRefused."""
-    lo, hi = str(hold["start"]), str(hold["end"])
+    hold: Mapping[str, Any] | None, today: date,
+) -> tuple[int, str | None, Window | None]:  # fmt: skip
+    """The candidate slot, the open season's clock (None: forward-only) and (for a
+    validate) the window's operator record, or SpecRefused. ``hold``: the card's holdout
+    (None only for a forward card naming no window)."""
     current = open_season_of(rows, today)
     if current is None or current.season != season:
         raise SpecRefused(
@@ -3241,6 +3293,13 @@ def _next_slot(
             f" ({current.season if current else 'none open'}): nothing is charged"
         )
     if kind == "validate":
+        if hold is None:
+            raise SpecRefused("a validate needs the card's holdout")
+        lo, hi = str(hold["start"]), str(hold["end"])
+        if current.clock_end is None:
+            raise SpecRefused(
+                f"season {season!r} is forward-only (no clock): nothing is validated in it"
+            )
         record = _validate_window(rows, window=window, season=season, lo=lo, hi=hi)
         state = window_state(rows, window)
         # Before retirement: a charge already committed (its window's 10th, say) is resumed
@@ -3267,13 +3326,15 @@ def _next_slot(
     n, fps = season_charges(rows, season)
     if fp in fps:
         raise SpecRefused("this fingerprint already has a forward charge this season")
-    span = (today.isoformat(), current.clock_end)
-    holdouts = [(lo, hi), *_spans(rows, STAGE_CHARGE, "window"),
+    span = (today.isoformat(), current.clock_end or OPEN_END)
+    card_hold = [] if hold is None else [(str(hold["start"]), str(hold["end"]))]
+    holdouts = [*card_hold, *_spans(rows, STAGE_CHARGE, "window"),
                 *[(w.start, w.end) for w in windows_of(rows).values()]]  # fmt: skip
     for s0, e0 in holdouts:
         if s0 <= span[1] and e0 >= span[0]:
             raise SpecRefused(
-                f"the forward span [{span[0]}, {span[1]}] overlaps a declared holdout [{s0}, {e0}]"
+                f"the forward span [{span[0]}, {current.clock_end or 'open'}] overlaps a"
+                f" declared holdout [{s0}, {e0}]"
             )
     if n >= MAX_FORWARD_PER_SEASON:
         raise _ForwardFamilyRetired
@@ -3379,10 +3440,14 @@ def _judge_once(
                 return lo <= hunt_day(d.decision_ts) <= hi
         else:
             after = _registration(charge)
-            clock = iso_day(charge.get("clock_end"), "the forward charge's clock")
             span = charge_bar.get("span")
             if not isinstance(span, Mapping):
                 raise SpecRefused("the forward charge records no bar.span: nothing is read")
+            # A forward-only season's charge records BOTH its clock and its span end null.
+            if _open_span(span) and "clock_end" in charge and charge["clock_end"] is None:
+                clock = OPEN_END
+            else:
+                clock = iso_day(charge.get("clock_end"), "the forward charge's clock")
             first = iso_day(span.get("start"), "the forward charge's bar.span.start")
 
             def counts(d: Decision) -> bool:

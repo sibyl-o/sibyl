@@ -159,6 +159,7 @@ def _args(d: Path, rule: str, *extra: str) -> list[str]:
     base = [
         "--spec", str(d / "spec.json"), "--card", str(d / "card.json"),
         "--rule", f"{d / 'rules.py'}:{rule}", "--cache", str(d / "cache.json"),
+        "--ledger", "dev",  # every write names its ledger (a preflight ignores it)
     ]  # fmt: skip
     for part in ("train", "holdout"):
         for what in ("decisions", "snapshots", "outcomes"):
@@ -309,7 +310,7 @@ def test_a_timestamp_without_a_zone_is_refused() -> None:
 def test_the_operator_opens_a_season_from_the_cli(capsys) -> None:
     db = _Db(season=None)
     argv = ["--open-season", "wx-2099", "--domain", "weather", "--clock-end", "2099-12-31",
-            "--opened-by", "operator"]  # fmt: skip
+            "--opened-by", "operator", "--ledger", "dev"]  # fmt: skip
     assert cli.main(argv, db_factory=lambda: db) == 0
     assert json.loads(capsys.readouterr().out) == {
         "mode": "open_season",
@@ -396,7 +397,7 @@ def test_the_operator_opens_a_window_from_the_cli(capsys) -> None:
     db = _Db(window=None)
     argv = ["--open-window", "wx-2026-11", "--domain", "weather", "--start", "2026-11-01",
             "--end", "2026-11-10", "--season", "wx-2026", "--units", "55",
-            "--opened-by", "operator"]  # fmt: skip
+            "--opened-by", "operator", "--ledger", "dev"]  # fmt: skip
     assert cli.main(argv, db_factory=lambda: db) == 0
     assert json.loads(capsys.readouterr().out) == {
         "mode": "open_window", "window": "wx-2026-11",
@@ -603,3 +604,180 @@ def test_a_weather_preflight_reports_it_and_an_nfl_one_does_not(
     _as_nfl(wx_files)
     cli.main(_args(wx_files, "buy_yes"))
     assert "size_unverified" not in json.loads(capsys.readouterr().out)
+
+
+# ── PR B1 (tau 2026-10-23): --ledger, --forward-register, a forward-only season ──
+
+import contextlib  # noqa: E402
+
+from sibyl.research import hunt_ledger as hl  # noqa: E402
+from unit.research.test_hunt import REG, _set_clock  # noqa: E402
+
+
+def _no_ledger(argv: list[str]) -> list[str]:
+    i = argv.index("--ledger")
+    return argv[:i] + argv[i + 2 :]
+
+
+def _fwd_files(d: Path) -> None:
+    """A forward card naming no window, in a _Db(window=None) ledger: the span (REG's day
+    through the clock) reads no recorded holdout."""
+    card = {k: v for k, v in CARD.items() if k not in ("window_id", "holdout")}
+    (d / "card.json").write_text(json.dumps(card))
+
+
+@pytest.fixture()
+def on_reg(monkeypatch: pytest.MonkeyPatch) -> None:
+    _set_clock(monkeypatch, REG)
+
+
+SEASON = ["--open-season", "wx-fwd", "--domain", "weather", "--opened-by", "dro"]
+WINDOW = ["--open-window", "wx-2026-11", "--domain", "weather", "--start", "2026-11-01",
+          "--end", "2026-11-10", "--season", "wx-2026", "--units", "55", "--opened-by", "dro"]  # fmt: skip
+
+
+@pytest.mark.parametrize("write", ["--validate", "--forward-register", "season", "window"])
+def test_every_write_names_its_ledger(files, write, capsys) -> None:
+    argv = {"season": SEASON, "window": WINDOW}.get(write) or _no_ledger(
+        _args(files, "buy_yes", write)
+    )
+    with pytest.raises(SystemExit) as exc:
+        cli.main(argv, db_factory=lambda: pytest.fail("no ledger was named"))
+    assert exc.value.code == 2
+    assert "--ledger" in capsys.readouterr().err
+
+
+def test_a_preflight_takes_no_ledger(files, capsys, calibrated) -> None:
+    rc = cli.main(_no_ledger(_args(files, "buy_yes")), db_factory=lambda: pytest.fail("no db"))
+    assert json.loads(capsys.readouterr().out)["mode"] == "preflight" and rc in (0, 2)
+
+
+def test_a_bad_ledger_name_is_refused(files) -> None:
+    argv = _args(files, "buy_yes", "--validate")
+    argv[argv.index("--ledger") + 1] = "prod"
+    with pytest.raises(SystemExit):
+        cli.main(argv, db_factory=lambda: pytest.fail("no db"))
+
+
+@pytest.mark.parametrize(("ledger", "host"), [("dev", None), ("gmk", "gmk"), ("gmk", "gmk-ts")])
+def test_the_named_ledger_is_the_one_written(monkeypatch, capsys, ledger, host) -> None:
+    opened: list[Any] = []
+    db = _Db(season=None, window=None)
+    monkeypatch.setattr(cli, "dev_db", lambda: opened.append("dev") or db)
+    monkeypatch.setattr(cli, "gmk_db", lambda h: opened.append(("gmk", h)) or db)
+    argv = [*SEASON, "--clock-end", "2099-12-31", "--ledger", ledger]
+    if host and host != "gmk":
+        argv += ["--ssh-host", host]
+    assert cli.main(argv) == 0
+    assert opened == (["dev"] if ledger == "dev" else [("gmk", host)])
+    assert [r["stage"] for r in db.rows] == ["season_open"]
+
+
+def test_the_gmk_ledger_is_the_hunt_ledger_over_ssh() -> None:
+    db = cli.gmk_db("gmk-ts")
+    assert isinstance(db, hl.GmkLedger) and db._argv == hl.psql_argv("gmk-ts")
+    assert db._argv[:4] == ["ssh", "-o", "BatchMode=yes", "gmk-ts"] and db._session is None
+
+
+def test_the_dev_ledger_is_unchanged() -> None:
+    assert cli.DEV_DATABASES == frozenset({"sibyl_gmk", "sibyl_gmk_test"})
+
+
+def test_an_open_season_with_no_clock_is_forward_only(capsys) -> None:
+    db = _Db(season=None, window=None)
+    assert cli.main([*SEASON, "--ledger", "dev"], db_factory=lambda: db) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "mode": "open_season", "season": "wx-fwd", "clock_end": None,
+    }  # fmt: skip
+    detail = json.loads(db.rows[0]["reason_detail"])
+    assert detail["clock_end"] is None and detail["forward_only"] is True
+
+
+def test_forward_register_charges_the_forward_slot_and_reads_nothing(
+    wx_files, capsys, calibrated, on_reg
+) -> None:
+    _fwd_files(wx_files)
+    db = _Db(window=None)
+    # the holdout files are never opened: a registration reads nothing after the charge
+    for what in ("decisions", "snapshots", "outcomes"):
+        (wx_files / f"holdout_{what}.jsonl").unlink()
+    rc = cli.main(_args(wx_files, "buy_yes", "--forward-register"), db_factory=lambda: db)
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 0 and out["mode"] == "forward_register" and out["already_registered"] is False
+    assert (out["ledger"], out["slot"], out["alpha"]) == ("dev", 1, hunt.alpha_i(1))
+    (charge,) = db.hunt
+    assert charge["stage"] == "forward_charge"
+    assert charge["subject_fingerprint"] == out["fingerprint"]
+    detail = json.loads(charge["reason_detail"])
+    assert detail["registered"] == "2026-10-19" and detail["cluster_partition"]["name"] == "nws"
+
+
+def test_forward_register_applies_the_freeze_guards(wx_files, capsys, calibrated, on_reg) -> None:
+    card = {k: v for k, v in CARD.items() if k not in ("window_id", "holdout", "cluster_partition")}
+    (wx_files / "card.json").write_text(json.dumps(card))
+    db = _Db(window=None)
+    rc = cli.main(_args(wx_files, "buy_yes", "--forward-register"), db_factory=lambda: db)
+    assert rc == 2 and "no cluster_partition" in json.loads(capsys.readouterr().out)["refused"]
+    assert db.hunt == []
+
+
+def test_validate_and_forward_register_are_one_kind_per_run(files) -> None:
+    with pytest.raises(SystemExit):
+        cli.main(_args(files, "buy_yes", "--validate", "--forward-register"), db_factory=_Db)
+
+
+class _AckLost(_Db):
+    """research_verdicts that COMMITS the first transaction writing ``stage`` and then
+    loses its acknowledgement (the ssh drops after COMMIT reached the server)."""
+
+    def __init__(self, stage: str, **kw: Any) -> None:
+        super().__init__(**kw)
+        self.lose_on, self.lost = stage, False
+
+    @contextlib.contextmanager
+    def transaction(self):
+        before = len(self.rows)
+        with super().transaction() as conn:
+            yield conn
+        if not self.lost and any(r["stage"] == self.lose_on for r in self.rows[before:]):
+            self.lost = True
+            raise hl.CommitUnacknowledged("COMMIT sent; the stream ended before its sentinel")
+
+
+def test_a_lost_commit_ack_on_a_forward_registration_recovers_with_one_charge(
+    wx_files, capsys, calibrated, on_reg
+) -> None:
+    _fwd_files(wx_files)
+    db = _AckLost("forward_charge", window=None)
+    argv = _args(wx_files, "buy_yes", "--forward-register")
+    assert cli.main(argv, db_factory=lambda: db) == 1
+    lost = json.loads(capsys.readouterr().out)
+    assert lost["commit_unacknowledged"] is True and "ledger_error" in lost
+    assert [r["stage"] for r in db.hunt] == ["forward_charge"]  # it DID commit
+    assert cli.main(argv, db_factory=lambda: db) == 0  # the re-run finds it by its key
+    out = json.loads(capsys.readouterr().out)
+    assert out["already_registered"] is True and out["slot"] == 1
+    assert [r["stage"] for r in db.hunt] == ["forward_charge"]  # never a second charge
+
+
+def test_a_lost_commit_ack_on_a_validate_charge_resumes_its_look_once(
+    files, capsys, calibrated
+) -> None:
+    db = _AckLost("validate_charge")
+    argv = _args(files, "buy_yes", "--validate")
+    assert cli.main(argv, db_factory=lambda: db) == 1
+    assert json.loads(capsys.readouterr().out)["commit_unacknowledged"] is True
+    assert [r["stage"] for r in db.hunt] == ["validate_charge"]
+    assert cli.main(argv, db_factory=lambda: db) == 0  # AlreadyCharged -> receipt_for -> look
+    assert json.loads(capsys.readouterr().out)["result"] == {"pass": False}
+    assert [r["stage"] for r in db.hunt] == ["validate_charge", "validate"]
+
+
+def test_a_ledger_session_failure_is_exit_1_with_its_reason(files, capsys) -> None:
+    def broken() -> Any:
+        raise hl.LedgerError("ssh: connect to host gmk port 22: Operation timed out")
+
+    assert cli.main([*SEASON, "--ledger", "gmk"], db_factory=broken) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out == {"ledger_error": "ssh: connect to host gmk port 22: Operation timed out",
+                   "commit_unacknowledged": False}  # fmt: skip
