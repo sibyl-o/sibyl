@@ -3849,6 +3849,8 @@ def forward_pnl(
     per = cluster_pnl(settled, outcomes, {})
     net = sum(per.get(c, 0) for c in counted)
     contracts = sum(f.size for f in settled)
+    # n_trades counts the SETTLED fills of the counted clusters, the ones the P&L sums, so
+    # it is not Judgement.n_trades (len(fills): every fill the look made, settled or not).
     return {
         "gross_cents": gross, "fee_cents": fee, "slippage_cents": slippage, "net_cents": net,
         "n_trades": len(settled), "n_clusters": len(counted), "n_contracts": contracts,
