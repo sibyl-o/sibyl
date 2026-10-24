@@ -95,9 +95,42 @@ def _canon(obj: Any) -> Any:
 # output and must match exactly.
 _VOLATILE = ("next_cadence_in_seconds",)
 
+# #2699: the details helper fills ``configured_weights`` / ``min_conviction`` from the
+# ``sibyl festina weights`` subprocess (``_read_festina_weights_cached``, 5 s timeout).
+# Under runner load one HTTP call could time out while the other succeeded, and the
+# parity assert failed on subprocess timing, not on drift. The parity tests stub the
+# reader with a fixed answer, once WITH a weights payload (the
+# ``allocator_config_from_weights_cmd`` path) and once with None (the
+# ``allocator_default`` fallback), so both routes are driven down both branches.
+_WEIGHTS = {
+    "weights": [{"source": "equities_v7", "prior": 0.16}, {"source": "accumulation", "prior": 0.5}],
+    "min_sources": 3,
+    "halflife_days": 13.0,
+    "missing_source_policy": "zero",
+    "min_conviction": 0.42,
+}
+_SOURCE = {True: "allocator_config_from_weights_cmd", False: "allocator_default"}
 
+
+@pytest.fixture(params=[True, False], ids=["weights", "no-weights"])
+def weights_stub(request, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """Replace the weights subprocess with a fixed answer and count its callers."""
+    import sibyl.monitoring.portal_routes as _pr
+
+    state: dict[str, Any] = {"has_weights": request.param, "calls": 0}
+
+    async def _fixed(_project_root: Path) -> dict[str, Any] | None:
+        state["calls"] += 1
+        return _json.loads(_json.dumps(_WEIGHTS)) if request.param else None
+
+    monkeypatch.setattr(_pr, "_read_festina_weights_cached", _fixed)
+    _pr._FESTINA_WEIGHTS_CACHE.clear()
+    return state
+
+
+@pytest.mark.usefixtures("weights_stub")
 class TestFestinaDetailsParity:
-    def test_standalone_route_equals_composite_details_section(self, client):
+    def test_standalone_route_equals_composite_details_section(self, client, weights_stub):
         """The standalone ``/api/portal/festina/details`` payload must equal the
         ``/api/portal/festina`` composite's ``details`` section — they share the
         ``_read_festina_details`` helper, so any future drift in one without the
@@ -116,6 +149,14 @@ class TestFestinaDetailsParity:
             b.pop(k, None)
 
         assert a == b, "standalone festina/details drifted from composite details section"
+        # Both routes read the (stubbed) weights, and each took the branch the stub chose.
+        assert weights_stub["calls"] == 2
+        assert a["min_conviction_source"] == _SOURCE[weights_stub["has_weights"]]
+        if weights_stub["has_weights"]:
+            assert a["configured_weights"] == _WEIGHTS["weights"]
+            assert a["min_conviction"] == pytest.approx(0.42)
+        else:
+            assert a["configured_weights"] == []
 
     def test_min_conviction_source_present_in_both(self, client):
         """The ``min_conviction_source`` tag (the field the review specifically
