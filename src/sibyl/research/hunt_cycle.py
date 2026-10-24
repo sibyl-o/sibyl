@@ -38,11 +38,12 @@ Stages, in order:
    ``detectable_effect`` row whose ``n_for_target`` is below :func:`n_floor` at that row's
    own alpha (``N_FOR_TARGET_UNDERPOWERED``, reported first). report.md also prints a
    report-only reach line (:func:`reach_line`: the largest declared n, its floor and the
-   date it is reached from the run date at the TRAIN cluster rate). On a matched
-   population, :func:`calendar_check` refuses a spec whose SMALLEST decidable n is reached
-   after :data:`TIMEBOX_DECISION_DATE` (``CALENDAR_INFEASIBLE``, the last stop reason
-   after the floor and the population/R_train/cap codes); with no rate it is unchecked and
-   flagged. No alpha is spent; no stop here buries.
+   date it is reached from the run date at the TRAIN cluster rate). :func:`calendar_check`
+   is DORMANT: :data:`TIMEBOX_DECISION_DATE` is None (dro 2026-10-23, no firm deadline),
+   so it only reports the smallest decidable n's reach date; set to a date, it refuses a
+   spec whose smallest decidable n is reached after it (``CALENDAR_INFEASIBLE``, the last
+   stop reason after the floor and the population/R_train/cap codes). No alpha is spent;
+   no stop here buries.
 4c. **respec** (:func:`respec`, ``scripts/hunt/respec.py``; tau 2026-10-23): a finished
    cycle's spec_validate-passed specs re-read against ANOTHER packet's sandbox (the same
    TRAIN cut under another cluster partition): the kill query and the TRAIN stage above,
@@ -76,7 +77,9 @@ Stages, in order:
    cited query" (INVOKE §2.2): the query is still the evidence, and the stage is
    replayable.
 7. **report**: ``report.md`` (every stage as X of N, the red team's parseable legs as
-   X of 7, and the line ``k confirmed, r refuted, u other of n``) and ``graveyard.jsonl``:
+   X of 7, and the line ``k confirmed, r refuted, u other of n``), ``survivors.jsonl``
+   (:func:`_survivor_row`: one row per dry survivor, what freeze is handed) and
+   ``graveyard.jsonl``:
    one row per spec that did NOT survive (a ``PANEL_QUORUM_FAILED`` spec is neither a
    survivor nor a row: it was never judged), with the single outcome ``NON_PASS`` and the
    stage it stopped at, loadable by ``hunt_packets.GraveyardIndex``. A dry survivor is not
@@ -86,6 +89,12 @@ Stages, in order:
    Every other stop (a validation refusal such as an uncited number, a bad kill-query
    shape) records the mechanism with ``fingerprint: null`` and the
    spec's fingerprint under ``unburied_fingerprint``, so fixing the prose is not refused.
+
+Graveyard inputs: the committed seed, every ``graveyard_extra`` file, and with
+``graveyard_root`` (the CLI's default :data:`DEFAULT_GRAVEYARD_ROOT`) every earlier run
+dir's ``graveyard.jsonl`` under it (:func:`prior_graveyards`), so a dead idea is not
+regenerated. The root's files are listed in ``run.json``, and a resume reads that list,
+never a fresh glob.
 
 Run dir (:class:`RunDir`): every file is created exclusively (``O_EXCL``), fsync'd, chmod
 0o444, and its sha256 appended to ``manifest.jsonl`` (the ordering oracle). Every read
@@ -203,14 +212,14 @@ N_FOR_TARGET_UNDERPOWERED = "N_FOR_TARGET_UNDERPOWERED"
 #: The power :func:`n_floor` sizes n for (one-sided). A FLOOR: freeze's simulated
 #: power_check (rho, the rule's own TRAIN cluster sizes since #2672) is the binding test.
 FLOOR_POWER = 0.80
-#: The operator's time-box decision date (hunt-only until then; MEMORY 10-19), the one
-#: place it is written: the operator's criterion is a forward PASS by this day. It gates
-#: the TRAIN stage (:func:`calendar_check`, :data:`CALENDAR_INFEASIBLE`) and flags the
-#: report-only :func:`reach_line`; moving the date is this one line.
-TIMEBOX_DECISION_DATE = date(2027, 1, 11)
-#: A spec whose SMALLEST declared decidable ``n_for_target`` is reached, at its rule's TRAIN
-#: cluster rate counted from the run date, after :data:`TIMEBOX_DECISION_DATE`: it cannot
-#: meet the operator's criterion, so it stops at the TRAIN check, unburied.
+#: The operator's decision date, or None: no deadline. None since dro 2026-10-23 18:19
+#: ("we dont have a firm deadline"; the 2027-01-11 time box is retired), so
+#: :func:`calendar_check` refuses nothing and :func:`reach_line` flags nothing; the reach
+#: date stays in report.md as information. A date here re-arms both (read at call time).
+TIMEBOX_DECISION_DATE: date | None = None
+#: With :data:`TIMEBOX_DECISION_DATE` set: a spec whose SMALLEST declared decidable
+#: ``n_for_target`` is reached, at its rule's TRAIN cluster rate counted from the run date,
+#: after that date stops at the TRAIN check, unburied. Never raised while it is None.
 CALENDAR_INFEASIBLE = "CALENDAR_INFEASIBLE"
 #: A spec whose ``signal.rule_ref`` and ``signal.params`` equal the generator prompt's
 #: format example (:func:`format_example`): refused at spec_validate, unburied.
@@ -219,6 +228,11 @@ RULING_LABELS = ("CONFIRMED", "REFUTED", "INCONCLUSIVE")
 #: The single graveyard outcome this DRY cycle writes (no spec can PASS without alpha).
 GRAVEYARD_OUTCOME = "NON_PASS"
 SURVIVOR_STAGE = "dry_survivor"
+#: The fields a freeze card needs that no packet holds: the operator records them
+#: (``run_spec.py --open-window``); a survivors.jsonl row names them, never fills them.
+FREEZE_OPERATOR_FIELDS = ("window_id", "holdout", "season_id")
+#: The CLI's default graveyard root: earlier run dirs live under it (tau 2026-10-23).
+DEFAULT_GRAVEYARD_ROOT = Path(__file__).resolve().parents[3] / "reports" / "hunt"
 #: Fields dropped from a spec before the red team sees it (identity of the generator).
 ANON_DROP = ("name", "rank", "provenance")
 PANEL_DIR = Path(__file__).resolve().parents[3] / "tools" / "mcp-expert-panel"
@@ -1091,8 +1105,8 @@ def reach_line(
     ``n_for_target`` across decidable rows, that row's floor_n, and the date that n is
     reached at the TRAIN cluster rate ``clusters / train_days``, counted from the cycle's
     ``run_date`` (forward clusters accrue only after freeze, so never from train_end):
-    ``run_date + ceil(n / rate)`` days. A date after :data:`TIMEBOX_DECISION_DATE` says
-    so literally."""
+    ``run_date + ceil(n / rate)`` days. With :data:`TIMEBOX_DECISION_DATE` set, a date
+    after it says so literally (None: never flagged)."""
     if not floor_rows:
         return "power floor (report only): no decidable row"
     top = max(floor_rows, key=lambda r: r["n_for_target"])  # first row on a tie
@@ -1109,8 +1123,9 @@ def reach_line(
         f"{clusters / train_days:.3f}/day; run_date={run_date}; n reached {reached} "
         f"(run_date + {days} days)"
     )
-    if reached > TIMEBOX_DECISION_DATE:
-        line += f"; date > {TIMEBOX_DECISION_DATE.isoformat()}"
+    deadline = TIMEBOX_DECISION_DATE
+    if deadline is not None and reached > deadline:
+        line += f"; date > {deadline.isoformat()}"
     return line
 
 
@@ -1122,48 +1137,38 @@ def reach_date(n: int, clusters: int, train_days: int, run_date: date) -> tuple[
     return days, run_date + timedelta(days=days)
 
 
-def calendar_budget(
-    quotes: Iterable[Mapping[str, Any]], partition: str, as_of: str
-) -> dict[str, Any]:
-    """The weather data card's ``calendar_budget``: the most clusters a spec could reach by
-    :data:`TIMEBOX_DECISION_DATE`, at the rate of EVERY wx_quotes row. Each quote is one
-    decision (:func:`hunt_weather.build_view`), so the rate is the packet's distinct
-    ``cluster_key`` over the calendar days its decisions span (:func:`_span_days`, the
-    denominator :func:`calendar_check` uses), counted from ``as_of``'s UTC date.
-    ``max_n`` is the largest n :func:`reach_date` lands on or before the deadline:
-    ``floor(clusters * days / train_days)``, exact."""
+def cluster_rate(quotes: Iterable[Mapping[str, Any]], partition: str) -> dict[str, Any]:
+    """The weather data card's ``cluster_rate``: the packet's clusters per day at the rate
+    of EVERY wx_quotes row, with no horizon. Each quote is one decision
+    (:func:`hunt_weather.build_view`), so the rate is the packet's distinct ``cluster_key``
+    over the calendar days its decisions span (:func:`_span_days`, the denominator
+    :func:`reach_line` uses for a rule's own rate)."""
     quotes = list(quotes)
     clusters = len({str(q[hs.WEATHER_CLUSTER]) for q in quotes})
     train_days = _span_days(
         datetime.fromisoformat(str(q["quote_observed_at"]).replace("Z", "+00:00")) for q in quotes
     )
     if not clusters or train_days is None:
-        raise CycleError("CALENDAR_BUDGET", "no wx_quotes row: no clusters-per-day rate")
-    start = date.fromisoformat(as_of[:10])
-    days = (TIMEBOX_DECISION_DATE - start).days
+        raise CycleError("CLUSTER_RATE", "no wx_quotes row: no clusters-per-day rate")
     return {
         "partition": partition,
         "clusters": clusters,
         "train_days": train_days,
         "clusters_per_day": round(clusters / train_days, 4),
-        "from_date": start.isoformat(),
-        "deadline": TIMEBOX_DECISION_DATE.isoformat(),
-        "days": days,
-        "max_n": max(0, clusters * days // train_days),
         "note": (
             "UPPER BOUND, not a spec's own rate: a rule trades a subset of these clusters, "
             "so its clusters per day is at most this whenever its TRAIN decisions span all "
-            "train_days (a rule matching fewer days can run faster over them). The run "
-            "date is on or after from_date, so the real budget only shrinks: size "
-            "n_for_target well under max_n."
+            "train_days (a rule matching fewer days can run faster over them). "
+            "n_for_target sets how long the forward test runs, not whether it may run."
         ),
     }
 
 
 class CalendarCheck(NamedTuple):
-    """The TRAIN-stage calendar gate. ``checked`` False = no rate (no matched TRAIN
-    population): never a refusal, flagged in report.md. ``reach`` / ``deadline`` are ISO
-    dates (checks.json is JSON)."""
+    """The TRAIN-stage calendar gate. ``checked`` False = no deadline
+    (:data:`TIMEBOX_DECISION_DATE` None) or no rate (no matched TRAIN population): never a
+    refusal, said in report.md. ``reach`` / ``deadline`` are ISO dates (checks.json is
+    JSON); ``deadline`` None = no deadline."""
 
     code: str | None
     detail: str
@@ -1174,7 +1179,7 @@ class CalendarCheck(NamedTuple):
     train_days: int | None = None
     days: int | None = None
     reach: str | None = None
-    deadline: str = TIMEBOX_DECISION_DATE.isoformat()
+    deadline: str | None = None
 
 
 def calendar_check(
@@ -1188,9 +1193,13 @@ def calendar_check(
     decidable row is enough) is reached after :data:`TIMEBOX_DECISION_DATE` at the matched
     TRAIN cluster rate ``clusters / train_days`` from ``run_date`` (:func:`reach_date`, the
     arithmetic :func:`reach_line` uses with the LARGEST n). Reached ON the date passes. No
-    rate (no matched population, e.g. :data:`POP_UNAVAILABLE`): unchecked, never refused."""
+    rate (no matched population, e.g. :data:`POP_UNAVAILABLE`): unchecked, never refused.
+    No deadline (:data:`TIMEBOX_DECISION_DATE` None, the default since 2026-10-23):
+    unchecked, never refused; the reach date is still computed, as information."""
+    deadline = TIMEBOX_DECISION_DATE
+    iso = None if deadline is None else deadline.isoformat()
     if not floor_rows:
-        return CalendarCheck(None, "calendar unchecked: no decidable row", False)
+        return CalendarCheck(None, "calendar unchecked: no decidable row", False, deadline=iso)
     low = min(floor_rows, key=lambda r: r["n_for_target"])  # first row on a tie
     n = int(low["n_for_target"])
     if not clusters or not train_days:
@@ -1200,19 +1209,23 @@ def calendar_check(
             False,
             row=low["row"],
             n_for_target=n,
+            deadline=iso,
         )
     days, reached = reach_date(n, clusters, train_days, run_date)
     detail = (
         f"row {low['row']} declares the smallest n_for_target={n} of {len(floor_rows)} "
         f"decidable rows; rate={clusters} clusters / {train_days} days = "
         f"{clusters / train_days:.3f}/day; run_date={run_date}; n reached {reached} "
-        f"(run_date + {days} days); deadline {TIMEBOX_DECISION_DATE.isoformat()}"
+        f"(run_date + {days} days)"
     )
     found = {
         "row": low["row"], "n_for_target": n, "clusters": clusters,
-        "train_days": train_days, "days": days, "reach": reached.isoformat(),
+        "train_days": train_days, "days": days, "reach": reached.isoformat(), "deadline": iso,
     }  # fmt: skip
-    if reached > TIMEBOX_DECISION_DATE:
+    if deadline is None:
+        return CalendarCheck(None, f"calendar gate retired (no deadline): {detail}", False, **found)
+    detail += f"; deadline {iso}"
+    if reached > deadline:
         return CalendarCheck(CALENDAR_INFEASIBLE, f"{detail}: after it", True, **found)
     return CalendarCheck(None, f"{detail}: on or before it", True, **found)
 
@@ -1351,6 +1364,7 @@ class CycleResult:
     report_path: Path
     graveyard_path: Path
     summary: dict[str, Any]
+    survivors_path: Path | None = None
 
 
 @dataclass
@@ -1601,6 +1615,7 @@ def run_cycle(
     generator_model: str,
     adjudicator_model: str,
     graveyard_extra: Iterable[Path] = (),
+    graveyard_root: Path | None = None,
     state_brief: str = "",
     reasoning_effort: str = "high",
     required_legs: int = REQUIRED_LEGS,
@@ -1609,15 +1624,26 @@ def run_cycle(
     sandbox_timeout_s: float = DEFAULT_SANDBOX_TIMEOUT_S,
     sandbox_max_rows: int = DEFAULT_SANDBOX_MAX_ROWS,
 ) -> CycleResult:
-    """Run (or resume) one DRY cycle over ONE packet directory. See the module docstring."""
+    """Run (or resume) one DRY cycle over ONE packet directory. See the module docstring.
+    ``graveyard_root`` None reads no root (the library default; the CLI passes
+    :data:`DEFAULT_GRAVEYARD_ROOT`)."""
     if not dry:
         raise CycleError("DRY_ONLY", "PR3 runs DRY only: no alpha, no research_verdicts")
     pdir = Path(packet_dir)
     packets, domain, sandbox_path = _open_packet(pdir)
     extra = [Path(p) for p in graveyard_extra]
-    graveyard = GraveyardIndex.load(SEED_PATH, extra)
     run_dir = Path(run_dir)
     with run_dir_lock(run_dir):
+        root = None if graveyard_root is None else Path(graveyard_root)
+        recorded = _recorded_run_info(run_dir)
+        if root is not None and recorded is not None and "graveyard_root" not in recorded:
+            root = None  # a run dir begun without a root resumes without one
+        rooted: list[str] = []
+        files = list(extra)
+        if root is not None:
+            rooted = prior_graveyards(root, run_dir, extra)
+            files += [root / f for f in rooted]
+        graveyard = GraveyardIndex.load(SEED_PATH, files)
         return _run_cycle_locked(
             pdir,
             run_dir,
@@ -1625,6 +1651,8 @@ def run_cycle(
             domain=domain,
             sandbox_path=sandbox_path,
             extra=extra,
+            root=root,
+            rooted=rooted,
             graveyard=graveyard,
             llm=llm,
             redteam=redteam,
@@ -1639,6 +1667,35 @@ def run_cycle(
         )
 
 
+def _recorded_run_info(run_dir: Path) -> dict[str, Any] | None:
+    """A resumed run dir's ``run.json`` as written (None for a new run dir). Read
+    unverified: it only selects the graveyard inputs, and the cycle's own ``ensure`` of
+    run.json then refuses (``RESUME_MISMATCH``) unless the recomputed record is these bytes."""
+    path = run_dir / "run.json"
+    if not path.is_file():
+        return None
+    info = json.loads(path.read_text(encoding="utf-8"))
+    return info if isinstance(info, dict) else {}
+
+
+def prior_graveyards(root: Path, run_dir: Path, extra: Sequence[Path] = ()) -> list[str]:
+    """The earlier run dirs' ``graveyard.jsonl`` files under ``root``, as sorted paths
+    relative to it: one per child dir holding a ``run.json`` (a cycle run dir; a stray
+    file is not), never one already in ``extra`` (a row id read twice would refuse). A
+    missing root holds none. A resume reads the list its ``run.json`` recorded instead (a
+    run dir finished since would change it), so a run dir never reads its own rows: a new
+    one has no graveyard.jsonl yet."""
+    files = (_recorded_run_info(run_dir) or {}).get("graveyard_root_files")
+    if isinstance(files, list):
+        return [str(f) for f in files]
+    skip = {Path(p).resolve() for p in extra}  # a missing root globs to nothing
+    return [
+        f.relative_to(root).as_posix()
+        for f in sorted(root.glob("*/graveyard.jsonl"))
+        if (f.parent / "run.json").is_file() and f.resolve() not in skip
+    ]
+
+
 def _run_cycle_locked(
     pdir: Path,
     run_dir: Path,
@@ -1647,6 +1704,8 @@ def _run_cycle_locked(
     domain: str,
     sandbox_path: Path,
     extra: Sequence[Path],
+    root: Path | None,
+    rooted: Sequence[str],
     graveyard: GraveyardIndex,
     llm: HuntLLM,
     redteam: RedTeam,
@@ -1684,6 +1743,10 @@ def _run_cycle_locked(
         "graveyard_extra_sha256": [_sha_bytes(p.read_bytes()) for p in extra],
         "kill_column": KILL_COLUMN,
     }
+    if root is not None:  # only then: a run dir from before the root resumes byte-stable
+        run_info["graveyard_root"] = str(root)
+        run_info["graveyard_root_files"] = list(rooted)
+        run_info["graveyard_root_sha256"] = [_sha_bytes((root / f).read_bytes()) for f in rooted]
     rd.ensure("run", "run.json", _canon(run_info))
     cards: dict[str, str] = {}
     for name in ("packet", "data_card", "terms_card", "anomalies", "graveyard"):
@@ -1821,6 +1884,14 @@ def _run_cycle_locked(
     ]
     gy_text = "".join(json.dumps(r, sort_keys=True, ensure_ascii=False) + "\n" for r in gy_rows)
     rd.ensure("report", "graveyard.jsonl", gy_text)
+    data_card = json.loads(cards["data_card"])
+    sv_rows = [
+        _survivor_row(run_info, data_card, s, train_checks[s.sid], str(pdir))
+        for s in specs
+        if s.stage == SURVIVOR_STAGE
+    ]
+    sv_text = "".join(json.dumps(r, sort_keys=True, ensure_ascii=False) + "\n" for r in sv_rows)
+    rd.ensure("report", "survivors.jsonl", sv_text)
     summary = _summary(specs, validated, to_panel, batch_refusal, adjudication)
     report = _report(
         run_info,
@@ -1839,6 +1910,7 @@ def _run_cycle_locked(
         report_path=run_dir / "report.md",
         graveyard_path=run_dir / "graveyard.jsonl",
         summary=summary,
+        survivors_path=run_dir / "survivors.jsonl",
     )
 
 
@@ -1983,6 +2055,42 @@ def buries_fingerprint(stage: str, reason: str | None) -> bool:
     the same trade fields by itself), and a bad kill query, an uncited number or an
     insufficient red team say nothing about the trade, so none of them buries it."""
     return stage == "adjudicate" or (stage == "kill_query" and reason == KQ_KILLED)
+
+
+def _survivor_row(
+    info: Mapping[str, Any],
+    data_card: Mapping[str, Any],
+    s: _Spec,
+    train: Mapping[str, Any],
+    packet_dir: str,
+) -> dict[str, Any]:
+    """One dry survivor's freeze handoff (survivors.jsonl): the spec (its run-dir path, the
+    sha256 of those bytes and its fingerprint), the packet it survived on (dir and
+    content_sha256), the TRAIN numbers, and the data card fields freeze reads
+    (``hunt._cluster_detail`` re-reads ``cluster_partition``; the holdout must start after
+    ``train_end``). :data:`FREEZE_OPERATOR_FIELDS` are the operator's to record."""
+    path = f"generate/specs/{s.sid}.spec.json"
+    return {
+        "run": info["run_id"],
+        "spec_id": s.sid,
+        "spec_name": s.name,
+        "domain": info["domain"],
+        "week": info["week"],
+        "train_end": data_card.get("train_end"),
+        "fingerprint": hs.spec_fingerprint(s.spec),
+        "spec_path": path,
+        "spec_sha256": _sha_text(_canon(s.spec)),
+        "packet_dir": packet_dir,
+        "packet_content_sha256": info["packet_content_sha256"],
+        "target_effect_c": s.spec.get("target_effect_c"),
+        "train": {k: train.get(k) for k in ("r_train", "cap_c", "rule_clusters", "train_days")},
+        "card": {
+            "cluster_partition": data_card.get("cluster_partition"),
+            "holdout_rule": data_card.get("holdout_rule"),
+            "train_end": data_card.get("train_end"),
+        },
+        "operator_fields": list(FREEZE_OPERATOR_FIELDS),
+    }
 
 
 def _graveyard_row(run_id: str, domain: str, s: _Spec) -> dict[str, Any]:
@@ -2423,7 +2531,7 @@ def _train_lines(train_checks: Mapping[str, Mapping[str, Any]], run_date: date) 
         )
         cal = c["calendar"]
         if not cal["checked"]:
-            lines.append(f"  - {cal['detail']}; deadline {cal['deadline']}")
+            lines.append(f"  - {cal['detail']}; deadline {cal['deadline'] or 'none'}")
         else:
             verdict = f"REFUSED {cal['code']}" if cal["code"] else "PASS"
             lines.append(

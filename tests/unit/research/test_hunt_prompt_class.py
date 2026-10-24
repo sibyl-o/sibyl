@@ -12,7 +12,7 @@ class, not the instance:
    (``hunt_cycle.power_floor_check``), the catalog binding (``hunt_rules.rule_for``) and a
    real TRAIN sandbox (kill query shape + the population gate on its one fixture row);
 2. a table-driven sweep: every type/range check V5-V7 run on a generator-written field,
-   every ``hunt.*_ok`` predicate over one, and the TRAIN-stage calendar gate, is a row
+   and every ``hunt.*_ok`` predicate over one, is a row
    (field, the check with file:line, the phrase the addendum must contain, a mutation of
    the example the check refuses);
 3. attempt 3's own two specs, verbatim but for ``trades_per_cluster`` rounded, pass the
@@ -119,8 +119,6 @@ def test_the_worked_example_passes_the_full_validator_and_the_n_floor() -> None:
     hunt_rules.rule_for(spec)  # its params bind to the catalog entry (no SpecRefused)
     assert spec["calibration"]["trades_per_cluster"] == 3
     assert type(spec["calibration"]["trades_per_cluster"]) is int
-    # and at a rate it can reach, the calendar gate passes it too (the sweep's base)
-    assert _calendar_problems(spec) == []
 
 
 # ── 1b. a format example, not a thesis: EXAMPLE_COPY ──────────────────────────
@@ -252,20 +250,6 @@ def _drop(path: str) -> Callable[[dict[str, Any]], None]:
 HS = "src/sibyl/research/hunt_spec.py"
 HU = "src/sibyl/research/hunt.py"
 HC = "src/sibyl/research/hunt_cycle.py"
-
-#: The calendar row's rate and run date: 30 matched TRAIN clusters over 1 day, from
-#: 2026-10-23 (80 days before 2027-01-11). The example's n 1700 lands +57 days; 2500, +84.
-SWEEP_CLUSTERS, SWEEP_TRAIN_DAYS, SWEEP_RUN_DATE = 30, 1, date(2026, 10, 23)
-
-
-def _calendar_problems(spec: Mapping[str, Any]) -> list[str]:
-    """The TRAIN-stage calendar gate at the sweep's fixed rate (the floor's rows feed it,
-    as in the cycle)."""
-    cal = hc.calendar_check(
-        hc.power_floor_check(spec).rows, SWEEP_CLUSTERS, SWEEP_TRAIN_DAYS, SWEEP_RUN_DATE
-    )
-    return [] if cal.code is None else [f"{cal.code}:{cal.detail}"]
-
 
 #: (field, the check that enforces it at file:line, the phrase the addendum must contain,
 #: a mutation of the worked example, the refusal code that mutation must produce). Every
@@ -401,11 +385,6 @@ SWEEP: list[tuple[str, str, str, Callable[[dict[str, Any]], None], str]] = [
     ("provenance", f"{HU}:868 spec_mapping_ok (+ {HS}:523 V3)",
      '`provenance`: {"generator", "parents", "inspired_by_data_seen"',
      _set("provenance", "seen"), "SEEN_NOT_A_RANGE"),
-    # the TRAIN-stage calendar gate (the operator's forward-PASS date, hunt_cycle's constant)
-    ("detectable_effect[i].n_for_target", f"{HC}:1216 calendar_check (CALENDAR_INFEASIBLE)",
-     "n_floor ÷ the population's TRAIN clusters per day, counted from the run date, must "
-     "land by 2027-01-11",
-     _set("detectable_effect.0.n_for_target", 2500), "CALENDAR_INFEASIBLE"),
 ]  # fmt: skip
 
 
@@ -422,29 +401,26 @@ def test_the_addendum_names_every_constraint_the_validator_enforces(
     spec = copy.deepcopy(example())
     mutate(spec)
     problems = generator_problems(spec)
-    if not hs.refusals(problems):  # only a spec the generator stage passes reaches TRAIN
-        problems += _calendar_problems(spec)
     assert code in {hs.problem_code(p) for p in hs.refusals(problems)}, (field, problems)
 
 
-def test_the_addendum_states_the_calendar_deadline_from_the_constant() -> None:
+def test_the_addendum_states_no_deadline() -> None:
+    """dro 2026-10-23 18:19, "we dont have a firm deadline": the prompt names no date that
+    gates a spec and no CALENDAR_INFEASIBLE (TIMEBOX_DECISION_DATE is None)."""
     flat = _flat()
-    deadline = hc.TIMEBOX_DECISION_DATE.isoformat()
-    assert deadline == "2027-01-11"
+    assert hc.TIMEBOX_DECISION_DATE is None
     prose = flat.split("Worked example:", 1)[0]
-    # outside the example, every 2027 date is the constant's (a moved date fails here)
-    assert set(re.findall(r"2027-\d\d-\d\d", prose)) == {deadline}
+    assert re.findall(r"2027-\d\d-\d\d", prose) == []  # the retired date, or any
+    assert hc.CALENDAR_INFEASIBLE not in flat and "calendar_budget" not in flat
+    assert "max_n" not in flat and "forward PASS by" not in flat
+    para = flat.split("- Forward duration (no deadline):", 1)[1].split(" - Cluster rate", 1)[0]
     for phrase in (
-        f"the operator's criterion is a forward PASS by {deadline}",
-        hc.CALENDAR_INFEASIBLE,
-        "the harness takes the SMALLEST `n_for_target` among your decidable rows",
-        f"(landing on {deadline} passes)",
-        "Prefer populations with MORE clusters per day: pool across many series and cities, "
-        "trade both sides where a catalog rule allows it, use wider ask bands, and use a "
-        "larger `target_effect_c` (a smaller n_floor) only where R_train supports it (the "
-        "cap is min(5, 0.5 × R_train))",
+        "no date refuses a spec",
+        "n_for_target sets how long the forward test runs, not whether it may run.",
+        "the date your largest declared `n_for_target` is reached at your rule's TRAIN "
+        "clusters per day",
     ):
-        assert phrase in flat, phrase
+        assert phrase in para, phrase
 
 
 def test_the_sweep_cites_real_lines() -> None:
@@ -515,27 +491,24 @@ def test_attempt3_fixture_index_holds_exactly_the_ids_the_specs_cite() -> None:
     }  # fmt: skip
 
 
-def test_the_addendum_points_at_the_calendar_budget_with_arithmetic_only() -> None:
+def test_the_addendum_points_at_the_cluster_rate_with_arithmetic_only() -> None:
     flat = _flat()
-    para = flat.split("- Calendar budget (weather):", 1)[1].split(" - Fill model", 1)[0]
+    para = flat.split("- Cluster rate (weather):", 1)[1].split(" - Fill model", 1)[0]
     assert (
-        "- Calendar budget (weather):"
+        "- Cluster rate (weather):"
         not in hs.load_prompt("generator").split(hs.ADDENDUM_MARKER, 1)[0]
     )  # outside the sha-pinned PLAN body
-    # every card key it names is one calendar_budget emits
-    card = hc.calendar_budget(
-        [{"cluster_key": "k", "quote_observed_at": "2026-10-07T15:00:00Z"}], "nws",
-        "2026-10-23T00:00:00Z",
-    )  # fmt: skip
-    other = {"calendar_budget", "cluster_key", "target_effect_c", "n_for_target", "numbers"}
+    # every card key it names is one cluster_rate emits
+    card = hc.cluster_rate(
+        [{"cluster_key": "k", "quote_observed_at": "2026-10-07T15:00:00Z"}], "nws"
+    )
+    other = {"cluster_rate", "cluster_key", "target_effect_c", "n_for_target", "numbers"}
     named = set(re.findall(r"`([a-z_]+)`", para)) - other
-    assert named == {"clusters", "train_days", "clusters_per_day", "from_date", "deadline",
-                     "days", "max_n"}  # fmt: skip
+    assert named == {"clusters", "train_days", "clusters_per_day"}
     assert named <= set(card)
     for phrase in (
-        "`max_n` is an UPPER BOUND",
+        "an UPPER BOUND on your rule's own rate",
         "`target_effect_c` <= min(5, 0.5 × R_train)",
-        "CALENDAR_INFEASIBLE",
         "n_for_target ≈ ((z(1 - alpha) + z(0.80)) × sd_c ÷ target_effect_c)²",
     ):
         assert phrase in para, phrase

@@ -491,6 +491,10 @@
     "class": "DARK_DEFERRED",
     "reason": "DEFERRED (verified 2026-06-27): infra-gated \u2014 promotion-gate check blocked: the explain prompt emits prose so materialize yields n=0."
   },
+  "src/sibyl/research/hunt_sizing.py": {
+    "class": "DARK_DEFERRED",
+    "reason": "sized only once a hunt spec PASSes a forward look; the consumer is run_spec after #2689/#2691; max_fraction is unset pending dro"
+  },
   "src/sibyl/research/photo_intake.py": {
     "class": "WIRED_FP",
     "reason": "src/sibyl/cli/__init__.py:2170 imports intake_photo and calls it in intake_photo_cmd() CLI endpoint (accessible via `sibyl research intake photo`)"
