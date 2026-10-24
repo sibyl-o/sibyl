@@ -53,6 +53,8 @@ logs/
 .flagged
 mlruns/
 reports/audit/
+# hunt cycle run dirs (run_cycle.py --run-dir; the graveyard root's default)
+reports/hunt/
 data/dashboard_pane_schemas.json
 data/audit_warn_seen.json
 data/dx_paper_health_seen.json
