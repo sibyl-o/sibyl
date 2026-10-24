@@ -1384,10 +1384,10 @@ class KillSwitchInvestigatorSubscriber:
         return proc.returncode == 0
 
     def _list_failed_checks(self, pr_url: str) -> str:
-        """Raw failed-check lines from `gh pr checks --failed` (best-effort)."""
+        """Raw check lines from `gh pr checks --required` (best-effort)."""
         try:
             proc = self._subprocess_runner(
-                [_DEFAULT_GH_BIN, "pr", "checks", pr_url, "--required", "--failed"],
+                [_DEFAULT_GH_BIN, "pr", "checks", pr_url, "--required"],
                 cwd=str(self._repo_dir),
                 capture_output=True,
                 text=True,
