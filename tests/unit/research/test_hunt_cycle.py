@@ -359,6 +359,7 @@ def run(
     gen: str | None = None,
     extra: bool = True,
     parent: str = "runs",
+    graveyard_root: Path | None = None,
 ) -> tuple[hc.CycleResult, Any, Any]:
     packet = tmp / "packets" / WEEK / "weather"
     if not packet.exists():
@@ -373,6 +374,7 @@ def run(
         generator_model="fixture-gen",
         adjudicator_model="fixture-adj",
         graveyard_extra=[graveyard_extra(tmp)] if extra else [],
+        graveyard_root=graveyard_root,
     )
     return result, llm, redteam
 
@@ -1178,6 +1180,146 @@ def test_cycle_graveyard_feeds_the_next_cycle(tmp_path: Path) -> None:
     assert rows3["wx-confirmed"]["reason_code"] == "GRAVEYARD_FINGERPRINT"
     # ... while the dry survivor is not buried: it is not refused at V2
     assert "wx-survivor" not in rows3
+
+
+# ── survivors.jsonl: the freeze handoff ──────────────────────────────────────
+
+
+def _survivors(run_dir: Path) -> list[dict[str, Any]]:
+    return [json.loads(x) for x in (run_dir / "survivors.jsonl").read_text().splitlines()]
+
+
+def test_cycle_writes_one_survivors_row_per_dry_survivor(tmp_path: Path) -> None:
+    res, _, _ = run(tmp_path)
+    rd = res.run_dir
+    assert res.survivors_path == rd / "survivors.jsonl"
+    (row,) = _survivors(rd)
+    info = json.loads((rd / "run.json").read_text())
+    card = json.loads((rd / "packets" / "data_card.json").read_text())
+    spec_ = json.loads((rd / row["spec_path"]).read_text())
+    assert row["spec_path"] == "generate/specs/G1.spec.json" and spec_["name"] == "wx-survivor"
+    assert row["fingerprint"] == hs.spec_fingerprint(spec_)
+    assert row["spec_sha256"] == hashlib.sha256((rd / row["spec_path"]).read_bytes()).hexdigest()
+    by_path = {r["path"]: r["sha256"] for r in _manifest(rd)}
+    assert row["spec_sha256"] == by_path[row["spec_path"]]
+    assert row["packet_content_sha256"] == info["packet_content_sha256"]
+    assert (row["run"], row["spec_id"], row["spec_name"], row["domain"]) == (
+        "2026-W42-c1", "G1", "wx-survivor", "weather",
+    )  # fmt: skip
+    assert (row["week"], row["train_end"]) == (WEEK, TE)
+    assert row["card"] == {
+        "cluster_partition": card.get("cluster_partition"),
+        "holdout_rule": card["holdout_rule"],
+        "train_end": TE,
+    }
+    assert row["operator_fields"] == ["window_id", "holdout", "season_id"]
+    train = json.loads((rd / "train" / "checks.json").read_text())["G1"]
+    assert row["target_effect_c"] == spec_["target_effect_c"]
+    assert row["train"] == {k: train[k] for k in ("r_train", "cap_c", "rule_clusters",
+                                                  "train_days")}  # fmt: skip
+    assert "survivors.jsonl" in by_path
+
+
+def test_cycle_with_no_survivor_writes_an_empty_survivors_file(tmp_path: Path) -> None:
+    shape = spec("wx-survivor", logic="a", kill_query="SELECT count(*) AS n FROM wx_quotes")
+    res, _, _ = run(tmp_path, gen=generator_text([shape]))
+    assert (res.run_dir / "survivors.jsonl").read_text() == ""
+    assert res.summary["survivors"] == []
+
+
+def test_a_panel_outage_is_not_a_survivor(tmp_path: Path) -> None:
+    dead = hc.FakeRedTeam({lab: "[ERROR] down" for lab in LABELS})
+    res, _, _ = run(tmp_path, redteam=dead)
+    assert res.summary["panel_quorum_failed"] is True
+    assert _survivors(res.run_dir) == []
+
+
+# ── the graveyard root: prior run dirs load themselves ───────────────────────
+
+
+def _quiet_panel() -> hc.FakeRedTeam:
+    """No objections: the fixture legs name wx-confirmed, which a buried run never sends."""
+    return hc.FakeRedTeam({lab: _fence({"objections": []}) for lab in LABELS})
+
+
+def test_a_run_dir_begun_without_a_root_resumes_without_one(tmp_path: Path) -> None:
+    """An in-flight run dir from before the root (the CLI now always passes one) resumes:
+    its run.json says no root, so none is read."""
+    root = tmp_path / "hunt"
+    run(tmp_path, parent="hunt", run_name="c1")
+    first = tmp_path / "hunt" / "c1"
+    before = (first / "report.md").read_bytes()
+    run(tmp_path, parent="hunt", run_name="c0", graveyard_root=root, redteam=_quiet_panel())
+    again, _, _ = run(tmp_path, parent="hunt", run_name="c1", graveyard_root=root)
+    assert (again.run_dir / "report.md").read_bytes() == before
+    assert "graveyard_root" not in json.loads((first / "run.json").read_text())
+
+
+def test_a_cycle_loads_every_prior_run_dirs_graveyard_from_the_root(tmp_path: Path) -> None:
+    root = tmp_path / "hunt"
+    first, _, _ = run(tmp_path, parent="hunt", run_name="c1", graveyard_root=root)
+    # a stray graveyard.jsonl in a dir with no run.json is not a run dir: never loaded
+    (root / "stray").mkdir()
+    (root / "stray" / "graveyard.jsonl").write_text("not json\n")
+    second, _, _ = run(
+        tmp_path,
+        parent="hunt",
+        run_name="c2",
+        extra=False,
+        graveyard_root=root,
+        redteam=_quiet_panel(),
+    )
+    rows = _graveyard_rows(second.run_dir)
+    assert rows["wx-killed"]["reason_code"] == "GRAVEYARD_FINGERPRINT"  # c1 buried it
+    info = json.loads((second.run_dir / "run.json").read_text())
+    assert info["graveyard_root"] == str(root)
+    assert info["graveyard_root_files"] == ["c1/graveyard.jsonl"]
+    assert info["graveyard_root_sha256"] == [
+        hashlib.sha256((first.run_dir / "graveyard.jsonl").read_bytes()).hexdigest()
+    ]
+    seen = json.loads((second.run_dir / "packets" / "graveyard_digest_seen.json").read_text())
+    assert any(r["id"].startswith("c1:") for r in seen["rows"])
+
+
+def test_the_graveyard_root_is_off_by_default_in_the_library(tmp_path: Path) -> None:
+    res, _, _ = run(tmp_path)
+    info = json.loads((res.run_dir / "run.json").read_text())
+    assert not {"graveyard_root", "graveyard_root_files", "graveyard_root_sha256"} & set(info)
+
+
+def test_a_resume_reads_the_graveyard_files_its_run_json_recorded(tmp_path: Path) -> None:
+    """Its own graveyard.jsonl is never loaded, and a run dir finished after it started is
+    not read on resume (run.json would differ): the recorded list is the one read."""
+    root = tmp_path / "hunt"
+    first, _, _ = run(tmp_path, parent="hunt", run_name="c1", graveyard_root=root)
+    before = (first.run_dir / "report.md").read_bytes()
+    run(tmp_path, parent="hunt", run_name="c2", graveyard_root=root, redteam=_quiet_panel())
+    again, _, _ = run(tmp_path, parent="hunt", run_name="c1", graveyard_root=root)
+    assert (again.run_dir / "report.md").read_bytes() == before
+    assert json.loads((again.run_dir / "run.json").read_text())["graveyard_root_files"] == []
+
+
+def test_an_extra_that_is_a_root_file_is_loaded_once(tmp_path: Path) -> None:
+    root = tmp_path / "hunt"
+    first, _, _ = run(tmp_path, parent="hunt", run_name="c1", graveyard_root=root)
+    res = hc.run_cycle(
+        tmp_path / "packets" / WEEK / "weather",
+        root / "c2",
+        llm=hc.FakeHuntLLM(generate=generator_text(), adjudicate=adjudicate_text),
+        redteam=_quiet_panel(),
+        generator_model="fixture-gen",
+        adjudicator_model="fixture-adj",
+        graveyard_extra=[first.run_dir / "graveyard.jsonl"],
+        graveyard_root=root,
+    )  # a duplicate graveyard id would raise ValueError
+    info = json.loads((res.run_dir / "run.json").read_text())
+    assert info["graveyard_root_files"] == []  # already an explicit extra
+    assert len(info["graveyard_extra_sha256"]) == 1
+
+
+def test_a_missing_graveyard_root_loads_nothing(tmp_path: Path) -> None:
+    res, _, _ = run(tmp_path, graveyard_root=tmp_path / "nowhere")
+    assert json.loads((res.run_dir / "run.json").read_text())["graveyard_root_files"] == []
 
 
 def test_cycle_run_dir_files_are_all_manifested_and_read_only(tmp_path: Path) -> None:
@@ -2706,6 +2848,20 @@ def _floor_rows(*ns: int) -> list[dict[str, Any]]:
     return [{"row": k, "n_for_target": n, "floor_n": 100} for k, n in enumerate(ns, start=1)]
 
 
+@pytest.fixture
+def timebox(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The retired 2027-01-11 deadline, set again: the dormant gate's mechanism."""
+    monkeypatch.setattr(hc, "TIMEBOX_DECISION_DATE", date(2027, 1, 11))
+
+
+def test_the_time_box_is_retired_by_default() -> None:
+    """dro 2026-10-23 18:19: "we dont have a firm deadline". No date gates a spec."""
+    assert hc.TIMEBOX_DECISION_DATE is None
+    line = hc.reach_line(_floor_rows(90, 10**6), 60, 30, date(2026, 11, 1))
+    assert "n reached" in line and "date >" not in line  # reported, never flagged
+
+
+@pytest.mark.usefixtures("timebox")
 def test_reach_line_after_the_timebox_says_so_literally() -> None:
     """60 clusters over 30 days = 2/day; n 150 -> +75 days from the RUN date."""
     line = hc.reach_line(_floor_rows(90, 150), 60, 30, date(2026, 11, 1))
@@ -2714,6 +2870,7 @@ def test_reach_line_after_the_timebox_says_so_literally() -> None:
     assert line.endswith("date > 2027-01-11")
 
 
+@pytest.mark.usefixtures("timebox")
 def test_reach_line_on_or_before_the_timebox_has_no_flag() -> None:
     line = hc.reach_line(_floor_rows(150), 60, 30, date(2026, 10, 28))
     assert "n reached 2027-01-11" in line  # equal to the decision date: not after it
@@ -2739,7 +2896,7 @@ def _q(ck: str, seen: str) -> dict[str, str]:
     return {"cluster_key": ck, "quote_observed_at": seen}
 
 
-def test_the_calendar_budget_counts_clusters_over_hunt_days_to_the_time_box() -> None:
+def test_the_cluster_rate_counts_clusters_over_hunt_days_with_no_horizon() -> None:
     quotes = [
         _q("2026-10-07|eastern", "2026-10-07T15:00:00Z"),
         _q("2026-10-07|eastern", "2026-10-07T16:00:00Z"),  # same cluster: one, not two
@@ -2747,28 +2904,30 @@ def test_the_calendar_budget_counts_clusters_over_hunt_days_to_the_time_box() ->
         # 03:00Z on 10-12 is 10-11 on the hunt day basis (Kalshi ET): the span is 5, not 6
         _q("2026-10-11|western", "2026-10-12T03:00:00Z"),
     ]
-    got = hc.calendar_budget(quotes, "nws", "2026-10-24T12:35:00Z")
+    got = hc.cluster_rate(quotes, "nws")
     assert {k: v for k, v in got.items() if k != "note"} == {
         "partition": "nws", "clusters": 3, "train_days": 5, "clusters_per_day": 0.6,
-        "from_date": "2026-10-24", "deadline": "2027-01-11", "days": 79,
-        "max_n": 47,  # floor(3 * 79 / 5) = floor(47.4): a ceil would say 48
     }  # fmt: skip
-    start = date(2026, 10, 24)
-    assert hc.reach_date(47, 3, 5, start)[1] == hc.TIMEBOX_DECISION_DATE  # lands ON it: passes
-    assert hc.reach_date(48, 3, 5, start)[1] > hc.TIMEBOX_DECISION_DATE
+    assert "UPPER BOUND" in got["note"] and "not whether it may run" in got["note"]
 
 
-def test_the_calendar_budget_after_the_time_box_is_zero_and_no_quote_refuses() -> None:
-    late = hc.calendar_budget([_q("a", "2026-10-07T15:00:00Z")], "event", "2027-02-01T00:00:00Z")
-    assert (late["days"], late["max_n"]) == (-21, 0)
-    with pytest.raises(hc.CycleError, match="CALENDAR_BUDGET"):
-        hc.calendar_budget([], "nws", "2026-10-23T12:35:00Z")
+def test_the_cluster_rate_rounds_to_four_places_and_no_quote_refuses() -> None:
+    quotes = [_q(f"k{i}", f"2026-10-0{1 + i % 3}T15:00:00Z") for i in range(2)]
+    quotes.append(_q("k2", "2026-10-03T15:00:00Z"))
+    assert hc.cluster_rate(quotes, "event")["clusters_per_day"] == 1.0  # 3 over 3 days
+    one = hc.cluster_rate([_q("a", "2026-10-01T15:00:00Z"), _q("b", "2026-10-03T15:00:00Z"),
+                           _q("c", "2026-10-03T16:00:00Z"), _q("d", "2026-10-02T16:00:00Z"),
+                           _q("e", "2026-10-02T17:00:00Z")], "event")  # fmt: skip
+    assert one["clusters_per_day"] == 1.6667  # 5 / 3, rounded: not 1.67 nor 1.666
+    with pytest.raises(hc.CycleError, match="CLUSTER_RATE"):
+        hc.cluster_rate([], "nws")
 
 
 def _pin_clock(monkeypatch: pytest.MonkeyPatch, stamp: str) -> None:
     monkeypatch.setattr(hc, "_utc_stamp", lambda: stamp)
 
 
+@pytest.mark.usefixtures("timebox")
 def test_cycle_reach_line_counts_from_the_run_date_not_train_end(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2784,6 +2943,7 @@ def test_cycle_reach_line_counts_from_the_run_date_not_train_end(
     assert TE not in [ln for ln in report.splitlines() if "reach" in ln][0]
 
 
+@pytest.mark.usefixtures("timebox")
 def test_cycle_reach_line_the_day_before_has_no_flag(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2807,9 +2967,38 @@ def test_cycle_resume_on_a_later_day_renders_the_same_report(
     assert b"run_date=2026-10-22" in before
 
 
-# ── CALENDAR_INFEASIBLE: the smallest declared n must be reached by the time box ──
+# ── CALENDAR_INFEASIBLE: dormant since 10-23 (TIMEBOX_DECISION_DATE None); set, it gates ──
 
 
+def test_calendar_retired_never_refuses_and_still_reports_the_reach() -> None:
+    cal = hc.calendar_check(_floor_rows(10**6, 150), 60, 30, date(2026, 10, 28))
+    assert (cal.code, cal.checked, cal.deadline) == (None, False, None)
+    assert (cal.row, cal.n_for_target, cal.reach, cal.days) == (2, 150, "2027-01-11", 75)
+    assert cal.detail.startswith("calendar gate retired (no deadline): row 2 declares")
+    assert "n reached 2027-01-11 (run_date + 75 days)" in cal.detail
+    # no rate: still unchecked, with the rate wording
+    assert (
+        "rate unavailable" in hc.calendar_check(_floor_rows(9), None, 30, date(2026, 10, 28)).detail
+    )
+
+
+def test_cycle_with_no_deadline_sends_a_far_n_to_the_panel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """n 10**6 at 60 clusters/day is years away: n_for_target sets how long the forward
+    test runs, not whether it may run."""
+    _pin_clock(monkeypatch, "2026-10-23T12:00:00Z")
+    res, _, rt = run(tmp_path, gen=generator_text(_calendar_pair(10**6)))
+    c = json.loads((res.run_dir / "train" / "checks.json").read_text())["G1"]
+    assert (c["code"], c["calendar"]["code"], c["calendar"]["checked"]) == (None, None, False)
+    assert c["calendar"]["reach"] == "2072-06-10"  # reported as information
+    assert len(rt.calls) == 1
+    report = (res.run_dir / "report.md").read_text()
+    assert "  - calendar gate retired (no deadline): row 1 declares" in report
+    assert "CALENDAR_INFEASIBLE" not in report
+
+
+@pytest.mark.usefixtures("timebox")
 def test_calendar_reached_exactly_on_the_timebox_passes_and_one_day_later_refuses() -> None:
     """60 clusters / 30 days = 2/day from 2026-10-28: n 150 -> +75 days = 2027-01-11."""
     on = hc.calendar_check(_floor_rows(150), 60, 30, date(2026, 10, 28))
@@ -2835,6 +3024,7 @@ def test_calendar_rate_unavailable_is_unchecked_never_refused() -> None:
     assert hc.calendar_check([], 60, 30, date(2026, 10, 1)).checked is False
 
 
+@pytest.mark.usefixtures("timebox")
 def test_calendar_uses_the_smallest_decidable_n_one_reachable_row_is_enough() -> None:
     """Row 1 (n 150) lands 2027-01-11, row 2 (n 900) years later: passes on row 1, while
     the report-only reach line still reports row 2, the largest."""
@@ -2868,6 +3058,7 @@ def _calendar_pair(n_for_target: int) -> list[dict[str, Any]]:
     return two
 
 
+@pytest.mark.usefixtures("timebox")
 @pytest.mark.parametrize(("n", "refused"), [(4800, False), (4801, True)])
 def test_cycle_calendar_infeasible_stops_before_the_panel_unburied(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, n: int, refused: bool
@@ -2902,6 +3093,7 @@ def test_cycle_calendar_infeasible_stops_before_the_panel_unburied(
     assert "- G1 wx-survivor: train_check CALENDAR_INFEASIBLE" in report
 
 
+@pytest.mark.usefixtures("timebox")
 def test_cycle_calendar_is_the_last_stop_reason_and_every_code_is_recorded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
