@@ -3228,6 +3228,14 @@ def _own_charge(r: Mapping[str, Any], *, kind: str, fp: str, window: str, season
 #: definition field (it is the charge's ``reason_detail.n``), so nothing size-derived needs
 #: clearing; ``season_id`` is kept compared because no ADR-032 line licenses a promotion
 #: across seasons (``:119``: one forward look per fingerprint per (domain, season)).
+#:
+#: The boundary is the harness definition, by ruling (tau, review 2): identity is "every
+#: field that can change a trade" (ADR-032 A17, ``:53``). Spec fields outside it
+#: (``target_effect_c``, ``calibration``, ``detectable_effect``) are NOT pinned across a
+#: promotion and may differ: they change no trade, freeze re-runs its own power and sizing
+#: checks at beta_j on the forward look, and the target stays capped at min(5c, 0.5 x the
+#: TRAIN estimate) (``:130``). Pinning them would need a new stored field (a ledger-shape
+#: change) for no trade-level difference.
 PROMOTION_CLEARED_FIELDS: tuple[str, ...] = ("kind", "window_id")
 
 #: How the validate charge row (as :func:`_claim` writes it, ``reason_detail``) records each
