@@ -562,3 +562,97 @@ def test_a_validate_pass_promotes_only_to_a_forward_look(shape: str) -> None:
     with pytest.raises(SpecRefused, match=hunt.GENERATOR_FINGERPRINT_CHARGED):
         th._freeze(db, card=LATER, rule=rule)
     _assert_buried_refusal(db, hunt.GENERATOR_FINGERPRINT_CHARGED, 1)
+
+
+# ── review 2: exception (b) promotes the VALIDATED spec, never another one of its idea ──
+# The generator key is the IDEA (no rule AST, canonicalised values): a forward freeze of a
+# different rule, or of a canonical-equal but harness-different spec, or on another season's
+# card, shares the key yet is NOT the spec that passed. Its definition, with only
+# hunt.PROMOTION_CLEARED_FIELDS cleared, must hash to the validate charge's fingerprint.
+
+
+def _passed(monkeypatch: pytest.MonkeyPatch) -> tuple[th._Db, Any]:
+    book, truth = th._book(50, seed=3)
+    rule = th._oracle(truth)
+    db = _promotion_db(rule, monkeypatch)
+    assert db.hunt[-1]["outcome"] == "PASS"
+    return db, rule
+
+
+def test_a_validate_pass_does_not_promote_a_different_rule(
+    shape: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The review probe: same idea key, another rule (``rule_ast``) -> buried, no charge."""
+    db, rule = _passed(monkeypatch)
+    (vc,) = th._charges(db)
+    assert hunt.spec_fingerprint(th._spec(), th.CARD, th._buy_yes) != vc["subject_fingerprint"]
+    with pytest.raises(SpecRefused, match=hunt.GENERATOR_FINGERPRINT_CHARGED):
+        th._freeze(db, kind="forward", card=th.CARD, rule=th._buy_yes, today=date(2026, 10, 21))
+    row = _assert_buried_refusal(db, hunt.GENERATOR_FINGERPRINT_CHARGED, 1)
+    assert json.loads(row["reason_detail"])["charge_verdict_ids"] == [vc["verdict_id"]]
+
+
+def test_a_validate_pass_does_not_promote_a_canonical_twin_spec(
+    shape: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A spec field that differs only in what the generator key canonicalises away
+    (whitespace) is the same idea but a different harness definition -> buried."""
+    db, rule = _passed(monkeypatch)
+    twin = th._spec(population={"view": " test_view "})
+    assert hunt.generator_fingerprint(twin) == hunt.generator_fingerprint(th._spec())
+    assert hunt.spec_fingerprint(twin, th.CARD, rule) != hunt.spec_fingerprint(
+        th._spec(), th.CARD, rule
+    )
+    with pytest.raises(SpecRefused, match=hunt.GENERATOR_FINGERPRINT_CHARGED):
+        th._freeze(db, kind="forward", spec=twin, card=th.CARD, rule=rule,
+                   today=date(2026, 10, 21))  # fmt: skip
+    _assert_buried_refusal(db, hunt.GENERATOR_FINGERPRINT_CHARGED, 1)
+
+
+def test_a_validate_pass_does_not_promote_into_another_season(
+    shape: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The card's ``season_id`` stays COMPARED (no ADR-032 line licenses a cross-season
+    promotion; §5's one forward look is per (domain, season), ``:119``): a spec that PASSed
+    in wx-2026 gets no forward charge in wx-2027, while another spec there still charges."""
+    db, rule = _passed(monkeypatch)
+    db.add(stage="season_open", outcome="ABANDONED", reason_code="season_open",
+           idempotency_key=f"hunt-season:{th._dom()}:wx-2027",
+           reason_detail=json.dumps({"season": "wx-2027", "clock_end": "2027-12-31"}))  # fmt: skip
+    s2 = {**th.CARD, "season_id": "wx-2027"}
+    with pytest.raises(SpecRefused, match=hunt.GENERATOR_FINGERPRINT_CHARGED):
+        th._freeze(db, kind="forward", card=s2, rule=rule, today=date(2026, 10, 21))
+    _assert_buried_refusal(db, hunt.GENERATOR_FINGERPRINT_CHARGED, 1)
+    # control: the season IS open to a forward charge (another idea charges there)
+    r = th._freeze(db, kind="forward", card=s2, spec=_other(), rule=rule,
+                   today=date(2026, 10, 21))  # fmt: skip
+    assert r.kind == "forward" and len(th._charges(db)) == 2
+
+
+def test_a_validate_pass_promotes_the_same_spec_as_a_forward_charge(
+    shape: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The legit path: the same spec and rule, the forward card naming NO window (the
+    forward definition's window_id is None whatever the card says), is charged forward."""
+    db, rule = _passed(monkeypatch)
+    no_window = {k: v for k, v in th.CARD.items() if k not in ("window_id", "holdout")}
+    r = th._freeze(db, kind="forward", card=no_window, rule=rule, today=date(2026, 10, 21))
+    stages = [c["stage"] for c in th._charges(db)]
+    assert r.kind == "forward" and stages == [hunt.STAGE_CHARGE, hunt.STAGE_FWD_CHARGE]
+    assert _refusals(db) == []
+
+
+def test_a_pass_row_of_another_fingerprint_does_not_promote(
+    shape: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ADR-032 §8 (``:167``): the PASS must be "of the same fingerprint" as the charge it
+    names. A PASS naming this charge's id under another subject fingerprint is a protocol
+    violation, never a promotion."""
+    db = _promotion_db(th._buy_yes, monkeypatch)
+    assert db.hunt[-1]["outcome"] == "FAIL"
+    (charge,) = th._charges(db)
+    db.add(stage="validate", outcome="PASS", reason_code="lb_above_bar",
+           subject_fingerprint="f" * 64,
+           reason_detail=json.dumps({"charge_verdict_id": charge["verdict_id"]}))  # fmt: skip
+    with pytest.raises(SpecRefused, match=hunt.GENERATOR_FINGERPRINT_CHARGED):
+        th._freeze(db, kind="forward", card=th.CARD, today=date(2026, 10, 21))

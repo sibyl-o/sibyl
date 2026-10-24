@@ -3212,15 +3212,67 @@ def _own_charge(r: Mapping[str, Any], *, kind: str, fp: str, window: str, season
     return r.get("stage") == STAGE_FWD_CHARGE and d.get("season") == season
 
 
-def _promoted(r: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]) -> bool:
+#: Exception (b)'s CLOSED set of :func:`fingerprint_definition` fields that legitimately
+#: differ between a validated spec's validate charge and its forward look (review 2). Every
+#: other field (the TRADE_FIELDS, ``signal`` without ``rule_digest``, ``rule_ast``,
+#: ``season_id``) stays COMPARED: a forward look promotes only the spec that passed.
+#:
+#: - ``kind``: the definition's own charge-type tag (``fingerprint_definition``,
+#:   ``out["kind"] = kind``), "validate" vs "forward" by construction; ADR-032 §5
+#:   (``docs/adr/032-hunt-error-budget.md:114``) gives the validate-PASS spec a forward
+#:   look, a charge of the other type (``:160``: ``validate_charge`` / ``forward_charge``).
+#: - ``window_id``: ``:119`` "the forward fingerprint excludes the window id" (B11), so the
+#:   forward definition always carries None where the validate one names its window.
+#:
+#: Not cleared, and why: n is re-sized at beta_j (``:117``, ``:72``) but n is no
+#: definition field (it is the charge's ``reason_detail.n``), so nothing size-derived needs
+#: clearing; ``season_id`` is kept compared because no ADR-032 line licenses a promotion
+#: across seasons (``:119``: one forward look per fingerprint per (domain, season)).
+PROMOTION_CLEARED_FIELDS: tuple[str, ...] = ("kind", "window_id")
+
+#: How the validate charge row (as :func:`_claim` writes it, ``reason_detail``) records each
+#: definition field a promotion may clear. The ledger stores only the definition's sha
+#: (``subject_fingerprint``), so a cleared field is restored to the VALIDATE side's value
+#: from the row and the forward spec's definition re-hashed; a cleared field the row does
+#: not record cannot be restored, and refuses (fail closed).
+_VALIDATE_CHARGE_RECORDS: dict[str, Callable[[Mapping[str, Any]], Any]] = {
+    "kind": lambda d: "validate",  # the row's stage is STAGE_CHARGE (checked first)
+    "window_id": lambda d: d.get("window"),  # _claim: detail["window"]
+    "season_id": lambda d: d.get("season"),  # _claim: detail["season"]
+}
+
+
+def _validated_this_spec(r: Mapping[str, Any], definition: Mapping[str, Any], domain: str) -> bool:
+    """The forward spec's :func:`fingerprint_definition`, its :data:`PROMOTION_CLEARED_FIELDS`
+    restored to the validate charge row's recorded values, hashes to that row's
+    ``subject_fingerprint``: the SAME rule, spec and card fields as the spec that passed."""
+    detail = _json_field(r.get("reason_detail"))
+    restored = {k: v for k, v in definition.items() if k not in PROMOTION_CLEARED_FIELDS}
+    for name in PROMOTION_CLEARED_FIELDS:
+        record = _VALIDATE_CHARGE_RECORDS.get(name)
+        if record is None:
+            return False
+        restored[name] = record(detail)
+    fp = subject_fingerprint(subject_kind=HUNT_SUBJECT_KIND, domain=domain, definition=restored)
+    return fp == str(r.get("subject_fingerprint"))
+
+
+def _promoted(
+    r: Mapping[str, Any], rows: Sequence[Mapping[str, Any]], *,
+    definition: Mapping[str, Any], domain: str,
+) -> bool:  # fmt: skip
     """Exception (b), forward freezes only: a VALIDATE charge whose look PASSed, the PASS
-    bound to it. ADR-032 §5 (``docs/adr/032-hunt-error-budget.md:114``: "A spec that passes
-    validate ... gets one fixed forward look"; ``:117`` and ``:72``: it "is re-sized at
-    beta_j and re-checked against §6 at registration") and §8 (``:167``: "A result row
-    promotes only if ``reason_detail.charge_verdict_id`` names a committed charge row of the
-    same fingerprint"). Only that PASS row promotes: a FAIL, a shortfall, an unread charge
-    or a PASS naming another charge does not."""
+    bound to it, of THIS spec (:func:`_validated_this_spec`; review 2: the generator key is
+    the idea, so another rule or a canonical twin of the spec shares it). ADR-032 §5
+    (``docs/adr/032-hunt-error-budget.md:114``: "A spec that passes validate ... gets one
+    fixed forward look"; ``:117`` and ``:72``: it "is re-sized at beta_j and re-checked
+    against §6 at registration") and §8 (``:167``: "A result row promotes only if
+    ``reason_detail.charge_verdict_id`` names a committed charge row of the same
+    fingerprint"). Only that PASS row promotes: a FAIL, a shortfall, an unread charge, a
+    PASS naming another charge, or another spec of the idea does not."""
     if r.get("stage") != STAGE_CHARGE or r.get("verdict_id") is None:
+        return False
+    if not _validated_this_spec(r, definition, domain):
         return False
     return any(
         v.get("stage") == STAGE_VALIDATE
@@ -3233,7 +3285,7 @@ def _promoted(r: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]) -> bool:
 
 def _refuse_charged(
     rows: Sequence[Mapping[str, Any]], *, gen_fp: str, kind: str, fp: str, window: str,
-    season: str,
+    season: str, definition: Mapping[str, Any], domain: str,
 ) -> None:  # fmt: skip
     """Freeze's burial check (audit gap 11, review 1), on the SAME ledger snapshot
     :func:`_next_slot` reads (the locked re-read included: no TOCTOU). V2 refuses a charged
@@ -3259,7 +3311,9 @@ def _refuse_charged(
         key = _json_field(r.get("reason_detail")).get(GENERATOR_FINGERPRINT)
         if not (isinstance(key, str) and _GENERATOR_FP_RE.fullmatch(key)):
             unkeyed.append(r.get("verdict_id"))
-        elif key == gen_fp and not (kind == "forward" and _promoted(r, rows)):
+        elif key == gen_fp and not (
+            kind == "forward" and _promoted(r, rows, definition=definition, domain=domain)
+        ):
             charged.append(r.get("verdict_id"))
     if unkeyed:
         raise _GeneratorCharged(LEDGER_CHARGE_UNKEYED, unkeyed)
@@ -3453,7 +3507,8 @@ def freeze(
             rows = _read_ledger(cur, domain)
         try:
             # a buried idea is refused before any calibration is spent on it
-            _refuse_charged(rows, gen_fp=gen_fp, kind=kind, fp=fp, window=window, season=season)
+            _refuse_charged(rows, gen_fp=gen_fp, kind=kind, fp=fp, window=window, season=season,
+                            definition=definition, domain=domain)  # fmt: skip
             slot, clock, record = _next_slot(rows, kind=kind, window=window, season=season, fp=fp,
                                              hold=hold, today=today)  # fmt: skip
         except _ForwardFamilyRetired:
@@ -3486,7 +3541,7 @@ def freeze(
                 locked = _read_ledger(cur, domain)
                 # the authoritative burial check: the locked snapshot _next_slot reads
                 _refuse_charged(locked, gen_fp=gen_fp, kind=kind, fp=fp, window=window,
-                                season=season)  # fmt: skip
+                                season=season, definition=definition, domain=domain)  # fmt: skip
                 again, _, _ = _next_slot(locked, kind=kind, window=window, season=season, fp=fp,
                                          hold=hold, today=today)  # fmt: skip
                 if again != slot:
