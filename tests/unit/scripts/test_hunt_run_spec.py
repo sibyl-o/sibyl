@@ -781,3 +781,314 @@ def test_a_ledger_session_failure_is_exit_1_with_its_reason(files, capsys) -> No
     out = json.loads(capsys.readouterr().out)
     assert out == {"ledger_error": "ssh: connect to host gmk port 22: Operation timed out",
                    "commit_unacknowledged": False}  # fmt: skip
+
+
+# ── PR B2 (tau 2026-10-23): --forward-look, and its outcome-blind --dry-run ─────
+
+import dataclasses  # noqa: E402
+from datetime import timedelta as _td  # noqa: E402
+
+from sibyl.research import hunt_weather  # noqa: E402
+
+LATER = REG + _td(days=3)  # 2026-10-22: the look instant, after the registration
+
+
+class _LookRunner:
+    """The look's read path: the ledger is ``db``'s committed rows (as gmk would print
+    them), each export its canned rows; ``fail`` makes the exports raise."""
+
+    def __init__(self, db: Any, quotes: list[list[Any]], verdicts: list[list[Any]],
+                 fail: bool = False) -> None:  # fmt: skip
+        self.db, self.quotes, self.verdicts, self.fail = db, quotes, verdicts, fail
+        self.names: list[str] = []
+
+    def __call__(self, *, name: str, sql: str, variables: Any, timeout_s: int) -> str:
+        lr = cli._look_reader()
+        self.names.append(name)
+        if name == lr.LEDGER_QUERY:
+            rows = []
+            for r in self.db.rows:
+                if r["stage"] in (hunt.STAGE_FWD_CHARGE, hunt.STAGE_FORWARD):
+                    rows.append({
+                        "subject_fingerprint": r["subject_fingerprint"], "stage": r["stage"],
+                        "verdict_id": r["verdict_id"],
+                        "reason_detail": json.loads(r["reason_detail"] or "{}"),
+                        "bar": json.loads(r["bar"] or "{}"),
+                    })  # fmt: skip
+            return "".join(json.dumps(r) + "\n" for r in rows)
+        if self.fail:
+            raise lr.bp.BuildError(f"{name}: ssh: connection reset")
+        out = self.quotes if "quotes" in name else self.verdicts
+        return "".join(json.dumps(r) + "\n" for r in out)
+
+
+def _look_rows() -> tuple[list[list[Any]], list[list[Any]]]:
+    from unit.scripts.test_hunt_look_reader import _quote, _verdict
+
+    qs = [_quote(td="2026-10-21", qo=f"2026-10-21T{h:02d}:00:00.000000Z",
+                 pa=f"2026-10-21T{h:02d}:00:00.000000Z", pid=f"p{h}") for h in (14, 15)]  # fmt: skip
+    return qs, [_verdict("2026-10-21")]
+
+
+def _registered(files: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, str]:
+    """A forward charge committed through the CLI, then the clock moved to LATER."""
+    _fwd_files(files)
+    db = _Db(window=None)
+    assert cli.main(_args(files, "buy_yes", "--forward-register"), db_factory=lambda: db) == 0
+    (charge,) = db.hunt
+    _set_clock(monkeypatch, LATER)
+    return db, charge["subject_fingerprint"]
+
+
+def _look_argv(files: Path, fp: str, *extra: str) -> list[str]:
+    return ["--forward-look", fp, "--spec", str(files / "spec.json"),
+            "--card", str(files / "card.json"), "--rule", f"{files / 'rules.py'}:buy_yes",
+            "--ledger", "dev", *extra]  # fmt: skip
+
+
+def _look(files, fp, db, runner, *extra):
+    return cli.forward_look_main(_look_argv(files, fp, *extra), db_factory=lambda: db,
+                                 runner_factory=lambda a: runner)  # fmt: skip
+
+
+def test_a_forward_look_reads_inside_the_look_and_writes_one_verdict(
+    wx_files, capsys, calibrated, on_reg, monkeypatch
+) -> None:
+    db, fp = _registered(wx_files, monkeypatch)
+    capsys.readouterr()
+    runner = _LookRunner(db, *_look_rows())
+    assert _look(wx_files, fp, db, runner) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["mode"] == "forward_look" and out["fingerprint"] == fp
+    assert out["result"] == {"pass": False}  # 1 cluster of the charged n: a shortfall
+    assert out["read"] == {"kind": "ledger_export", "verdicts_sql": "wx_export_verdicts.sql"}
+    assert set(out) == {"mode", "ledger", "digest", "fingerprint", "size_unverified", "result",
+                        "read"}  # fmt: skip
+    assert [r["stage"] for r in db.hunt] == ["forward_charge", "forward"]
+    assert db.hunt[-1]["reason_code"] == "HUNT_NON_PASS"
+    lr = cli._look_reader()
+    assert runner.names == [lr.LEDGER_QUERY, lr.LEDGER_QUERY, "wx_export_quotes.sql",
+                            "wx_export_verdicts.sql"]  # fmt: skip
+    assert _look(wx_files, fp, db, runner) == 2  # one look
+    assert "one look" in json.loads(capsys.readouterr().out)["refused"]
+
+
+def test_a_read_failure_inside_the_look_is_the_one_non_pass_bit(
+    wx_files, capsys, calibrated, on_reg, monkeypatch
+) -> None:
+    db, fp = _registered(wx_files, monkeypatch)
+    capsys.readouterr()
+    assert _look(wx_files, fp, db, _LookRunner(db, *_look_rows(), fail=True)) == 0
+    assert json.loads(capsys.readouterr().out)["result"] == {"pass": False}
+    assert [r["stage"] for r in db.hunt] == ["forward_charge", "forward"]
+
+
+def test_a_wrong_fingerprint_refuses_before_any_read(
+    wx_files, capsys, calibrated, on_reg, monkeypatch
+) -> None:
+    db, fp = _registered(wx_files, monkeypatch)
+    capsys.readouterr()
+    rc = cli.forward_look_main(_look_argv(wx_files, "0" * 64), db_factory=lambda: db,
+                               runner_factory=lambda a: pytest.fail("no read"))  # fmt: skip
+    assert (
+        rc == 2 and "is not this spec/card/rule's" in json.loads(capsys.readouterr().out)["refused"]
+    )
+    assert [r["stage"] for r in db.hunt] == ["forward_charge"]
+
+
+def test_a_source_mismatch_refuses_with_no_data_read_and_no_row(
+    wx_files, capsys, calibrated, on_reg, monkeypatch, tmp_path
+) -> None:
+    db, fp = _registered(wx_files, monkeypatch)
+    capsys.readouterr()
+    runner = _LookRunner(db, *_look_rows())
+    rc = _look(wx_files, fp, db, runner, "--wx-quotes-v4", str(tmp_path / "x.csv.gz"))
+    assert rc == 2 and "QUOTE_SOURCE_MISMATCH" in json.loads(capsys.readouterr().out)["refused"]
+    assert runner.names == [cli._look_reader().LEDGER_QUERY]
+    assert [r["stage"] for r in db.hunt] == ["forward_charge"]
+
+
+def test_forward_look_names_its_ledger(wx_files) -> None:
+    argv = [a for a in _look_argv(wx_files, "f" * 64) if a not in ("--ledger", "dev")]
+    with pytest.raises(SystemExit) as exc:
+        cli.main(argv, db_factory=lambda: pytest.fail("no ledger"))
+    assert exc.value.code == 2
+
+
+def test_the_look_runner_is_gmks_read_only_ssh_path(monkeypatch) -> None:
+    bp = cli._look_reader().bp
+    seen: list[Any] = []
+    monkeypatch.setattr(bp, "ssh_runner", lambda host: seen.append(("ssh", host)) or "R")
+    monkeypatch.setattr(bp, "psql_runner", lambda prefix, **kw: seen.append((prefix, kw)) or "L")
+    import argparse
+
+    assert cli.look_runner(argparse.Namespace(ledger="gmk", ssh_host="gmk-ts")) == "R"
+    assert cli.look_runner(argparse.Namespace(ledger="dev", dev_database="sibyl_gmk")) == "L"
+    assert seen == [("ssh", "gmk-ts"),
+                    ([], {"container": "sibyl-mac-db-1", "database": "sibyl_gmk"})]  # fmt: skip
+
+
+# -- the dry run: outcome-blind (tau: a repeatable peek would break one look) --
+
+
+class _Poisoned(dict):
+    """A verdict row whose RESULT cannot be read: any access to a value column raises."""
+
+    VALUES = ("venue_result", "venue_expiration_value")
+
+    def __getitem__(self, k: str) -> Any:
+        if k in self.VALUES:
+            raise AssertionError(f"the dry run read the verdict value {k}")
+        return super().__getitem__(k)
+
+    def get(self, k: str, default: Any = None) -> Any:
+        if k in self.VALUES:
+            raise AssertionError(f"the dry run read the verdict value {k}")
+        return super().get(k, default)
+
+    def values(self):  # type: ignore[override]
+        raise AssertionError("the dry run read every verdict value")
+
+    def items(self):  # type: ignore[override]
+        raise AssertionError("the dry run read every verdict value")
+
+
+def _blind(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """From here on every outcome, P&L, bound and look path raises; the verdict rows are
+    poisoned and reach the census only through ``settled_tickers`` (stubbed to the settled
+    set). Applied AFTER the registration (freeze runs the rule on TRAIN outcomes)."""
+    lr = cli._look_reader()
+    for name in (
+        "cluster_pnl",
+        "cluster_costs",
+        "cluster_contracts",
+        "trade_pnl_cents",
+        "live_bound",
+        "bootstrap_t_lb",
+        "forward_look",
+        "_judge_once",
+        "validate",
+    ):
+        monkeypatch.setattr(hunt, name, lambda *a, _n=name, **k: pytest.fail(f"{_n} called"))
+    real_read, real_view = lr.read_look_rows, hunt_weather.build_view
+    seen: dict[str, Any] = {}
+
+    def read(*a: Any, **k: Any) -> Any:
+        got = real_read(*a, **k)
+        return dataclasses.replace(got, verdicts=[_Poisoned(v) for v in got.verdicts])
+
+    def view(spec: Any, quotes: Any, verdicts: Any) -> Any:
+        assert verdicts is None, "the dry run built a view with verdicts"
+        return real_view(spec, quotes, None)
+
+    def settled(verdicts: Any) -> frozenset[str]:
+        seen["settled_rows"] = len(verdicts)
+        return frozenset(dict.get(v, "ticker") for v in verdicts)
+
+    monkeypatch.setattr(lr, "read_look_rows", read)
+    monkeypatch.setattr(hunt_weather, "build_view", view)
+    monkeypatch.setattr(lr, "settled_tickers", settled)
+    return seen
+
+
+def test_a_dry_run_is_outcome_blind_and_writes_nothing(
+    wx_files, capsys, calibrated, on_reg, monkeypatch
+) -> None:
+    db, fp = _registered(wx_files, monkeypatch)
+    blind = _blind(monkeypatch)
+    capsys.readouterr()
+    before = list(db.rows)
+    assert _look(wx_files, fp, db, _LookRunner(db, *_look_rows()), "--dry-run") == 0
+    out = json.loads(capsys.readouterr().out)
+    assert set(out) == {"mode", "ledger", "fingerprint", "readiness", "read"}
+    assert out["mode"] == "forward_look_dry_run"
+    n = json.loads(db.hunt[0]["reason_detail"])["n"]
+    assert out["readiness"] == {"n": n, "decisions": 2, "clusters_filled": 1,
+                                "clusters_settled": 1, "ready": n <= 1}  # fmt: skip
+    assert blind["settled_rows"] == 1
+    assert db.rows == before  # nothing written
+    text = json.dumps(out).lower()
+    assert all(w not in text for w in ('"pass"', '"lb"', '"yes"', '"no"', "pnl"))
+
+
+def test_a_dry_run_leaves_the_one_look_unspent(
+    wx_files, capsys, calibrated, on_reg, monkeypatch
+) -> None:
+    db, fp = _registered(wx_files, monkeypatch)
+    runner = _LookRunner(db, *_look_rows())
+    for _ in range(3):
+        assert _look(wx_files, fp, db, runner, "--dry-run") == 0
+    assert [r["stage"] for r in db.hunt] == ["forward_charge"]
+    capsys.readouterr()
+    assert _look(wx_files, fp, db, runner) == 0  # the one look is still there
+    assert [r["stage"] for r in db.hunt] == ["forward_charge", "forward"]
+    assert _look(wx_files, fp, db, runner, "--dry-run") == 2  # and after it, nothing
+
+
+def test_the_readiness_census_counts_what_the_look_counts(calibrated, monkeypatch) -> None:
+    """The census and the look share hunt._forward_counts: a decision at or before the
+    registration, or after the clock, counts in neither."""
+    from datetime import date
+
+    from unit.research.test_hunt import T0, _book, _freeze, _oracle
+
+    _set_clock(monkeypatch, T0 + _td(hours=60))  # 10-18 ET
+    db = _Db(window=None)
+    early, truth_e = _book(50, seed=3)
+    late, truth = _book(50, seed=4, start_h=100)
+    rule = _oracle({**truth_e, **truth})
+    r = _freeze(db, kind="forward", rule=rule, today=date(2026, 10, 18))
+    both = hunt.Book.build(early.decisions + late.decisions,
+                           [s for b in (early, late) for v in b.snapshots.values() for s in v])  # fmt: skip
+    got = hunt.forward_readiness(_spec(), FWD_CARD, rule, r, book=both,
+                                 settled=frozenset(truth), db=db)  # fmt: skip
+    assert got["decisions"] == 50 and got["clusters_settled"] <= got["clusters_filled"] <= 50
+    none = hunt.forward_readiness(_spec(), FWD_CARD, rule, r, book=both, settled=frozenset(),
+                                  db=db)  # fmt: skip
+    assert none["clusters_settled"] == 0 and none["ready"] is False
+
+
+def _census_setup(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any, Any, Any, frozenset[str]]:
+    from datetime import date
+
+    from unit.research.test_hunt import T0, _book, _freeze, _oracle
+
+    _set_clock(monkeypatch, T0 + _td(hours=60))  # 10-18 ET
+    db = _Db(window=None)
+    early, truth_e = _book(50, seed=3)
+    late, truth = _book(50, seed=4, start_h=100)
+    rule = _oracle({**truth_e, **truth})
+    r = _freeze(db, kind="forward", rule=rule, today=date(2026, 10, 18))
+    both = hunt.Book.build(early.decisions + late.decisions,
+                           [s for b in (early, late) for v in b.snapshots.values() for s in v])  # fmt: skip
+    return db, r, rule, both, frozenset(truth)
+
+
+def _set_n(db: Any, n: int) -> None:
+    (charge,) = [r for r in db.rows if r["stage"] == hunt.STAGE_FWD_CHARGE]
+    detail = json.loads(charge["reason_detail"])
+    charge["reason_detail"] = json.dumps({**detail, "n": n})
+
+
+def test_the_census_is_ready_at_exactly_n_settled_clusters(calibrated, monkeypatch) -> None:
+    db, r, rule, both, settled = _census_setup(monkeypatch)
+    k = hunt.forward_readiness(_spec(), FWD_CARD, rule, r, book=both, settled=settled,
+                               db=db)["clusters_settled"]  # fmt: skip
+    assert k > 0
+    for n, ready in ((k, True), (k + 1, False), (k - 1, True)):
+        _set_n(db, n)
+        got = hunt.forward_readiness(_spec(), FWD_CARD, rule, r, book=both, settled=settled, db=db)
+        assert (got["n"], got["ready"]) == (n, ready)
+
+
+def test_the_census_refuses_a_changed_spec_and_a_spent_look(calibrated, monkeypatch) -> None:
+    from unit.research.test_hunt import _tr
+
+    db, r, rule, both, settled = _census_setup(monkeypatch)
+    with pytest.raises(hunt.SpecRefused, match="changed since freeze"):
+        hunt.forward_readiness(_spec(trade_rule=_tr(variant=9)), FWD_CARD, rule, r, book=both,
+                               settled=settled, db=db)  # fmt: skip
+    db.add(stage=hunt.STAGE_FORWARD, outcome="FAIL", reason_code="HUNT_NON_PASS",
+           subject_fingerprint=r.fingerprint, idempotency_key="look")  # fmt: skip
+    with pytest.raises(hunt.SpecRefused, match="one look"):
+        hunt.forward_readiness(_spec(), FWD_CARD, rule, r, book=both, settled=settled, db=db)

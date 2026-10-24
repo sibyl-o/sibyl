@@ -51,13 +51,17 @@ VERDICT_COLS = [c for c, _ in bp.EXPORTS["weather"][1].columns]
 NWS = hk.load("nws")
 #: what a weather charge records: the packet data card's cluster_partition name, file, sha
 NWS_REC = {"name": "nws", "file": NWS.file, "sha256": NWS.sha256}
+#: and the sources its packet was built from (B2): a ledger-export packet's
+LEDGER_SRC = {"wx_quotes_source": {"kind": "ledger_export"},
+              "wx_verdicts_source": {"sql": "wx_export_verdicts.sql"}}  # fmt: skip
 
 
 # ---- ledger rows ---------------------------------------------------------------------
 def _validate_charge(
-    lo: str = LO, hi: str = HI, fp: str = FP, partition: Any = NWS_REC
-) -> dict[str, Any]:
-    detail: dict[str, Any] = {"alpha": 0.0304, "n": 60, "window": "W1", "i": 1}
+    lo: str = LO, hi: str = HI, fp: str = FP, partition: Any = NWS_REC,
+    source: Mapping[str, Any] = LEDGER_SRC,
+) -> dict[str, Any]:  # fmt: skip
+    detail: dict[str, Any] = {"alpha": 0.0304, "n": 60, "window": "W1", "i": 1, **source}
     if partition is not None:
         detail["cluster_partition"] = partition
     return {
@@ -71,9 +75,11 @@ def _validate_charge(
 def _forward_charge(
     reg: str = REG, start: str = LO, end: str = HI, start_ts: str | None = None,
     clock_end: str | None = None, partition: Any = NWS_REC,
+    source: Mapping[str, Any] = LEDGER_SRC,
 ) -> dict[str, Any]:  # fmt: skip
     detail: dict[str, Any] = {"alpha": 0.0304, "n": 60, "j": 1, "registered": start,
-                              "registered_at": reg, "clock_end": clock_end or end}  # fmt: skip
+                              "registered_at": reg, "clock_end": clock_end or end,
+                              **source}  # fmt: skip
     if partition is not None:
         detail["cluster_partition"] = partition
     return {
