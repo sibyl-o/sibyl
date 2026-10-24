@@ -264,6 +264,32 @@ def test_the_cycle_refuses_a_packet_whose_graveyard_never_read_the_ledger(
         hunt_cycle.cycle_graveyard(pdir, [])
 
 
+@pytest.mark.parametrize("bad", [[None], ["not-a-fingerprint"], ["A" * 64], [1], "f" * 64])
+def test_the_cycle_refuses_a_malformed_charged_list(tmp_path: Path, bad: object) -> None:
+    """A list that is present but not 64-hex strings (or not a list) refuses too: a
+    malformed entry could never match V2, so it would silently bury nothing."""
+    db = th._Db()
+    rc, pdir = _build(tmp_path, db, "weather")
+    assert rc == 0
+    card = json.loads((pdir / "graveyard.json").read_text())
+    card["charged_fingerprints"] = bad
+    (pdir / "graveyard.json").chmod(0o644)
+    (pdir / "graveyard.json").write_text(json.dumps(card))
+    with pytest.raises(hunt_cycle.CycleError, match="charged_fingerprints"):
+        hunt_cycle.cycle_graveyard(pdir, [])
+
+
+def test_freeze_docstrings_never_send_undecidable_to_the_graveyard() -> None:
+    """Ruling (b): UNDECIDABLE_AT_FREEZE spends no alpha and buries nothing; no hunt.py
+    prose may say it goes to the graveyard."""
+    import re
+
+    from sibyl.research import hunt
+
+    src = Path(hunt.__file__).read_text(encoding="utf-8")
+    assert not re.search(r"(UNDECIDABLE_AT_FREEZE|§6)[^\n]{0,40}(to )?the graveyard", src)
+
+
 def test_a_pass_on_a_legacy_charge_still_names_the_spec(shape: str) -> None:
     """The PASS row writes the spec's own generator key, not only what ``**charge`` copies:
     a look on a charge written before the field still records the idea it judged."""

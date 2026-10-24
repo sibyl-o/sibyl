@@ -2958,7 +2958,7 @@ def train_problems(spec: Mapping[str, Any], rule: Rule, train: Book,
     (c) certified the test, A15); the target is at most min(5¢, 0.5 x the TRAIN estimate
     ``R = sum T_g / sum m_g``), so an estimate <= 0 admits no target (plausibility); and a
     perfect-rule (exact test) admission has >= 1 traded TRAIN cluster and 0 losing ones.
-    Every refusal but the band is ``UNDECIDABLE_AT_FREEZE`` (the graveyard)."""
+    Every refusal but the band is ``UNDECIDABLE_AT_FREEZE`` (no charge; buries nothing)."""
     fills = _train_fills(spec, rule, train)
     problems: list[str] = []
     lo, hi = (int(x) for x in spec["calibration"]["price_band"])
@@ -3130,7 +3130,7 @@ def freeze(
 ) -> FreezeReceipt:
     """Freeze ``spec`` and CHARGE its slot (ADR-032 §2, §6, A8, A9, B1, B2, B7, B8). In order:
 
-    1. the freeze refusals (a §6 one, to the graveyard); a validate's window must be an
+    1. the freeze refusals (a §6 one burying nothing); a validate's window must be an
        operator record whose range is the card's holdout, and a card of EITHER kind naming
        a recorded window must carry that record's range (checked before the exposure
        check, so no card's own range retires a real window); the TRAIN slice may not touch
@@ -3144,7 +3144,7 @@ def freeze(
        forward span (today through the season clock) may not overlap any holdout;
     4. n at the candidate's alpha: the smallest declared n that fits the unseen units and
        passes the size certificate and the target-power check there (an n that does not
-       fit is skipped; none left is §6, to the graveyard);
+       fit is skipped; none left is §6, burying nothing);
     5. under the domain's advisory lock, re-read; a moved slot or a taken idempotency key
        (another freeze won the race) goes back to 3, so the checks rerun at the new alpha.
        Else the slot is claimed through the STRICT writer. A forward charge records its
