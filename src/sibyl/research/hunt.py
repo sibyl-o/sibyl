@@ -2606,7 +2606,11 @@ def _not_passed_row(
     reports it either: no log line tells a crash from a FAIL (ADR-032 A13). ``extra`` is the
     spec's declared fill mode (``size_unverified``): a property of the SPEC, the same
     whatever happened, so it tells nothing about the outcome; so is ``generator_fp`` (the
-    spec's :func:`generator_fingerprint`, audit gap 11, for audit)."""
+    spec's :func:`generator_fingerprint`, audit gap 11, for audit). A FORWARD look's
+    ``extra`` also carries its P&L and ``pnl_computed`` (ADR-032 Amendment 2026-10-24):
+    stored on the row, never shown to a generator-facing reader before the season clock
+    passes (``verdicts.GENERATOR_REASON_DETAIL_FIELDS``, ``pnl_released``); to the
+    generator the row stays this one value."""
     return _insert(
         cur, subject_id=name, domain=domain, definition=definition, outcome="FAIL", stage=stage,
         reason_code=NOT_PASSED, idempotency_key=key, written_by=written_by,
@@ -2666,6 +2670,33 @@ def open_season_of(rows: Iterable[Mapping[str, Any]], today: date) -> Season | N
         if clock >= today.isoformat():
             open_.append(Season(str(d["season"]), clock))
     return max(open_, key=lambda x: x.clock_end or OPEN_END) if open_ else None
+
+
+def pnl_released(season_row: Mapping[str, Any] | None, today_et: date) -> bool:
+    """Whether a forward verdict's stored P&L may reach a GENERATOR-facing reader (ADR-032
+    Amendment 2026-10-24, dro: "Store it, hide from generator"): only once its season's
+    clock has PASSED, i.e. the season record's ``clock_end`` is strictly before
+    ``today_et`` (the hunt's day, :data:`HUNT_DAY_BASIS`: America/New_York). A season is
+    open through its clock (:func:`open_season_of` keeps ``clock >= today``), so the clock
+    day itself is not released. NEVER for a forward-only season (``forward_only`` recorded
+    as anything but false, or no clock): it never passes. Fails CLOSED: no season row, a
+    row that is not a ``season_open`` record, an unreadable detail or a malformed clock is
+    not released."""
+    if not isinstance(season_row, Mapping) or season_row.get("stage") != STAGE_SEASON:
+        return False
+    if type(today_et) is not date:  # a datetime has no single ET day here
+        return False
+    d = _json_field(season_row.get("reason_detail"))
+    if "forward_only" in d and d["forward_only"] is not False:
+        return False
+    raw = d.get("clock_end")
+    if not isinstance(raw, str):
+        return False
+    try:
+        clock = iso_day(raw, "the season clock")
+    except SpecRefused:
+        return False
+    return clock < today_et.isoformat()
 
 
 def open_season(
@@ -3796,10 +3827,40 @@ def _lazy(book: Book | Callable[[], Book]) -> Callable[[], Book]:
     return (lambda: book) if isinstance(book, Book) else book
 
 
+def forward_pnl(
+    fills: Sequence[Fill], outcomes: Mapping[str, str], clusters: Sequence[str]
+) -> dict[str, Any]:
+    """The forward look's OWN accounting over the clusters it counted (ADR-032 Amendment
+    2026-10-24): the settled fills of ``clusters``, each held to settlement as
+    :func:`trade_pnl_cents` scores it, split into ``gross_cents`` (``size * (100 * won -
+    ask)``), ``fee_cents`` (the fills' own ``fee_cents``: the one ``kalshi_fee_cents(ask,
+    size)`` :func:`run_rule` charged on each order aggregate, never recomputed) and
+    ``slippage_cents`` (``size * buffer``), so ``gross - fee - slippage == net`` exactly;
+    ``net_cents`` is the sum of :func:`cluster_pnl` over ``clusters`` (the look's
+    numbers). Integer cents only; ``mean_net_per_contract`` is ``net / contracts`` as an
+    exact :class:`~fractions.Fraction` string (``"-123/50"``), None with no contract."""
+    from fractions import Fraction  # local: hunt.py's import block is line-cited by tests
+
+    counted = set(clusters)
+    settled = [f for f in fills if f.cluster in counted and outcomes.get(f.ticker) in SIDES]
+    gross = sum(f.size * (100 * (f.side == outcomes[f.ticker]) - f.ask) for f in settled)
+    fee = sum(f.fee_cents for f in settled)
+    slippage = sum(f.size * f.buffer for f in settled)
+    per = cluster_pnl(settled, outcomes, {})
+    net = sum(per.get(c, 0) for c in counted)
+    contracts = sum(f.size for f in settled)
+    return {
+        "gross_cents": gross, "fee_cents": fee, "slippage_cents": slippage, "net_cents": net,
+        "n_trades": len(settled), "n_clusters": len(counted), "n_contracts": contracts,
+        "mean_net_per_contract": str(Fraction(net, contracts)) if contracts else None,
+    }  # fmt: skip
+
+
 def _judge_once(
     spec: Mapping[str, Any], card: Mapping[str, Any], rule: Rule, receipt: FreezeReceipt, *,
     load_book: Callable[[], Book], read_outcomes: Callable[[], Mapping[str, str]], db: Any,
     stage: str, charge_stage: str, key: str, written_by: str,
+    read_source: Callable[[], Mapping[str, Any]] | None = None,
 ) -> Verdict:  # fmt: skip
     """The one read, in ONE transaction under the domain lock (ADR-032 A8): re-read the
     ledger, re-check the committed charge (fail-closed), refuse a second look, take the
@@ -3810,7 +3871,15 @@ def _judge_once(
     firewall checked); a charge without one refuses with no row. Fewer than n clusters, a
     FAIL or any error after the read is the same one non-PASS bit; the alpha
     stays spent. A verdict insert that finds the key taken (a concurrent look won) returns
-    nothing."""
+    nothing.
+
+    A FORWARD verdict (PASS or not) also stores the look's P&L (:func:`forward_pnl`, the
+    v4 extract's sha256 from ``read_source``, ``pnl_computed: true``) when the look
+    completed; a crash stores ``pnl_computed: false`` and no P&L field (ADR-032
+    Amendment 2026-10-24: stored, hidden from every generator-facing reader until the
+    season clock passes). The outcome and reason code stay the one value."""
+    from sibyl.research.verdicts import PNL_COMPUTED
+
     domain = str(spec["domain"])
     fp = spec_fingerprint(spec, card, rule, receipt.kind)
     if fp != receipt.fingerprint:
@@ -3843,6 +3912,7 @@ def _judge_once(
         else:
             counts = _forward_counts(charge, charge_bar)
 
+        pnl: dict[str, Any] | None = None  # set only once the look completes
         try:
             full = load_book()
             book = Book([d for d in full.decisions if counts(d)], full.snapshots)
@@ -3858,6 +3928,10 @@ def _judge_once(
             # Exactly the declared n (fixed at freeze): the first n clusters in decision order.
             order = list(dict.fromkeys(d.cluster for d in book.decisions))
             clusters = [c for c in order if c in per][:n]
+            if stage == STAGE_FORWARD:
+                source = dict(read_source()) if read_source is not None else {}
+                acct = {**forward_pnl(fills, outcomes, clusters),
+                        "extract_sha256": source.get("extract_sha256")}  # fmt: skip
             if len(clusters) < n:
                 verdict = Verdict(False)
             else:
@@ -3868,8 +3942,13 @@ def _judge_once(
                 lb = live_bound(str(bar["test"]), gains, costs, contracts, a)
                 ok = lb is not None and lb > float(bar["lb_gt_c"])
                 verdict = Verdict(ok, lb if ok else None, n if ok else None)
+            if stage == STAGE_FORWARD:
+                pnl = {**acct, PNL_COMPUTED: True}
         except Exception:  # noqa: BLE001 — a crash after the charge is the same non-PASS bit
-            verdict = Verdict(False)
+            verdict, pnl = Verdict(False), None
+        fwd: dict[str, Any] = {}
+        if stage == STAGE_FORWARD:  # a crash: the flag alone, no P&L field
+            fwd = pnl if pnl is not None else {PNL_COMPUTED: False}
         if verdict.passed:
             vid = _insert(
                 cur, subject_id=name, domain=domain, definition=definition, outcome="PASS",
@@ -3877,14 +3956,14 @@ def _judge_once(
                 written_by=written_by, n_observations=verdict.n_clusters,
                 reason_detail={
                     **charge, "pass": True, "lb": verdict.lb, "n_clusters": verdict.n_clusters,
-                    GENERATOR_FINGERPRINT: gen_fp,
+                    **fwd, GENERATOR_FINGERPRINT: gen_fp,
                 },
             )  # fmt: skip
         else:
             vid = _not_passed_row(cur, fp=fp, name=name, domain=domain, definition=definition,
                                   stage=stage, key=key, written_by=written_by,
                                   charge_id=charge.get("charge_verdict_id"),
-                                  extra=_unverified_detail(spec),
+                                  extra={**_unverified_detail(spec), **fwd},
                                   generator_fp=gen_fp)  # fmt: skip
         if vid is None:
             raise SpecRefused("a concurrent look won: this look's verdict was not recorded")
@@ -3980,17 +4059,20 @@ def validate(
 def forward_look(
     spec: Mapping[str, Any], card: Mapping[str, Any], rule: Rule, receipt: FreezeReceipt, *,
     book: Book | Callable[[], Book], read_outcomes: Callable[[], Mapping[str, str]], db: Any,
-    written_by: str = "hunt_harness",
+    written_by: str = "hunt_harness", read_source: Callable[[], Mapping[str, Any]] | None = None,
 ) -> Verdict:  # fmt: skip
     """FORWARD: one look at the declared n, on decisions AFTER the forward charge's own
     registration instant (read from the charge row, never from the caller), at the beta_j
-    it committed. A shortfall of n is the non-PASS bit, spent, never rerun (ADR-032 A10)."""
+    it committed. A shortfall of n is the non-PASS bit, spent, never rerun (ADR-032 A10).
+    ``read_source`` (called inside the look, after the book) names what was read: its
+    ``extract_sha256`` (``look_reader.v4_quote_rows``: the v4 extract file's sha256) is
+    stored with the P&L, None for a non-v4 source."""
     if receipt.kind != "forward":
         raise SpecRefused("not a forward receipt")
     return _judge_once(
         spec, card, rule, receipt, load_book=_lazy(book), read_outcomes=read_outcomes, db=db,
         stage=STAGE_FORWARD, charge_stage=STAGE_FWD_CHARGE, written_by=written_by,
-        key=f"hunt-forward:{receipt.fingerprint}",
+        key=f"hunt-forward:{receipt.fingerprint}", read_source=read_source,
     )  # fmt: skip
 
 

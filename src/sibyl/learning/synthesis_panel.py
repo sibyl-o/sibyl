@@ -10,6 +10,7 @@ CLI. Term is ``lens`` everywhere — never ``persona``.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -303,6 +304,28 @@ def _sanitise(value: Any) -> str:
     return text
 
 
+def _released_forward_pnl(detail: Any) -> str:
+    """A hunt forward look's RELEASED P&L, as one clause; '' otherwise.
+
+    ``recent_failures`` hands a row its P&L fields only once the row's season clock has
+    passed (ADR-032 Amendment 2026-10-24, ``verdicts.generator_reason_detail``), so this
+    renders only what the reader released: nothing for any other row.
+    """
+    if not isinstance(detail, Mapping) or "pnl_computed" not in detail:
+        return ""
+    if detail["pnl_computed"] is not True:
+        return "; forward look did not complete (released after its season clock)"
+    try:
+        return (
+            f"; forward net {int(detail['net_cents'])}c = gross {int(detail['gross_cents'])}c"
+            f" - fee {int(detail['fee_cents'])}c - slippage {int(detail['slippage_cents'])}c"
+            f" over {int(detail['n_trades'])} trades in {int(detail['n_clusters'])} clusters"
+            " (released after its season clock)"
+        )
+    except (KeyError, TypeError, ValueError):
+        return ""
+
+
 def build_failed_block(
     failures: list[Any],
     stats: dict[str, int] | None = None,
@@ -340,6 +363,7 @@ def build_failed_block(
         lines.append(
             f"- {_sanitise(f.subject_id)} [{_sanitise(f.domain)}] — "
             f"{_sanitise(f.reason_code)} ({_sanitise(regime)}{seen})"
+            f"{_released_forward_pnl(getattr(f, 'reason_detail', None))}"
         )
     body = "\n".join(lines)
 

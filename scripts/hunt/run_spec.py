@@ -420,6 +420,7 @@ def forward_look_main(
             verdict = hunt.forward_look(
                 spec, card, rule, receipt, book=book,
                 read_outcomes=lambda: views[-1].outcomes, db=db,
+                read_source=lambda: dict(read),  # the v4 extract's sha256, stored with the P&L
             )  # fmt: skip
         except hunt.SpecRefused as exc:
             print(json.dumps({"mode": mode, "refused": exc.reason, "result": None}, indent=1))
