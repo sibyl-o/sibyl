@@ -1,0 +1,388 @@
+"""The Kalshi order-book recorder's SERIES REGISTRY and its venue-geometry checks: the pure half
+of generalising the weather v4 recorder to a second (crypto) recorder. RESEARCH ONLY.
+
+ONE ENGINE, TWO PROFILES. ``scripts/weather_v4_book_recorder.py`` runs either profile of
+``configs/book_recorder_series.toml``:
+- ``weather``: the 20 KXHIGH series, exactly as before the registry (legacy discovery: one page
+  of 200, a tickers-only discovery row; a continuous QA rotation; no byte cap, no row flush).
+  A golden test pins that its recorded output did not move a byte.
+- ``crypto``: KXBTC + KXETH hourly bracket ladders (KXSOL listed, disabled), with verified
+  discovery (below), ET-hour-aligned discovery, touch-rung QA sampling, a daily byte cap and a
+  row-count flush.
+
+VERIFIED DISCOVERY (scope G2, G3; ADR-031: the venue's own fields, never ticker parsing):
+- it pages on ``cursor`` up to ``max_pages``; a failed page, or a cursor still set at the
+  bound, makes the listing PARTIAL, and a partial listing is never subscribed;
+- each page's bytes are stored raw (every market object, with ``strike_type``,
+  ``floor_strike``, ``cap_strike``, ``rules_primary``, ``close_time``,
+  ``expected_expiration_time``, ``status``, ``ticker``, ``event_ticker``);
+- ``check_partition`` verifies each recorded event's ladder from the venue's fields. A failure
+  STOPS RECORDING THAT SERIES (it is never fixed up).
+
+THE VENUE GEOMETRY (``execution/price_feed.py``, from venue records; scope §2):
+- ``less``: YES iff value < ``cap_strike`` (strict; ``KXBTC-26SEP2115-T70700`` cap 70700 reads
+  "$70,699.99 or below");
+- ``between``: YES iff ``floor_strike`` <= value <= ``cap_strike`` (inclusive both;
+  ``KXBTC-26SEP2115-B70750`` is [70700, 70799.99]; ``KXXRP-26SEP2008-B1.3899500`` [1.38,
+  1.3999] paid YES at exactly 1.3800);
+- ``greater``: YES iff value > ``floor_strike`` (strict; ``KXBTC-26SEP2115-T89299.99``).
+So a partition is: the less tail's cap == the lowest band's floor; each next band's floor ==
+the band's cap + one ``strike_tick`` (the venue's value resolution: 0.01 for BTC, 1 for the
+KXHIGH degrees); the highest band's cap == the greater tail's floor. The weather venue object
+in ``tests/fixtures/kalshi/venue_20261002T211721Z`` follows the same rule (less cap 68 "67° or
+below", between [74, 75], greater floor 75 "76° or above").
+
+CROSS-TRIPWIRE (scope G7). One account, one IP: a recorder that stops on its OWN venue
+401/403/429 (REST or WS handshake) or WS code 9/27 logs ``<label> recorder: STOPPED FOR GOOD:
+own …``. The other recorder reads that unit's journal and stops for good on such a line. A
+journal it cannot read, or a unit that does not exist yet, NEVER trips it (the crypto unit is
+absent on gmk until enabled; weather is our only live data), and neither does any other line
+(a 5xx, a network error, a suspension).
+"""
+
+from __future__ import annotations
+
+import re
+import tomllib
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from typing import Any
+
+from sibyl.research.weather_v4.book_recorder import ConfigError
+
+REGISTRY_PATH = Path(__file__).resolve().parents[4] / "configs" / "book_recorder_series.toml"
+CADENCES = frozenset({"daily", "hourly_et"})
+GEOMETRIES = frozenset({"partition"})
+DISCOVERY_MODES = frozenset({"legacy", "verified"})
+QA_MODES = frozenset({"rotation", "touch"})
+#: The journal-line labels the engine prints (``<label> recorder: …``).
+LOG_LABELS = ("v4-forward", "crypto-forward")
+STRIKE_TYPES = frozenset({"less", "between", "greater"})
+
+_PROFILE_KEYS = frozenset({
+    "label", "root", "unit", "peer_units", "discovery", "qa", "page_limit", "max_pages",
+    "daily_byte_cap", "flush_rows", "max_resubscribes_per_hour", "max_rolls_per_series_hour",
+    "user_agent", "series",
+})  # fmt: skip
+_SERIES_KEYS = frozenset(
+    {"series", "domain", "geometry", "cadence", "max_open_events", "strike_tick", "enabled"}
+)
+
+
+@dataclass(frozen=True)
+class SeriesSpec:
+    series: str
+    domain: str
+    geometry: str
+    cadence: str
+    max_open_events: int  # 0: no limit (the legacy weather listing)
+    strike_tick: Decimal
+    enabled: bool
+
+
+@dataclass(frozen=True)
+class RecorderProfile:
+    name: str
+    label: str
+    root: Path
+    unit: str
+    peer_units: tuple[str, ...]
+    discovery: str
+    qa: str
+    page_limit: int
+    max_pages: int
+    daily_byte_cap: int  # bytes per ET day; 0 = off
+    flush_rows: int  # flush when the buffer holds this many rows; 0 = time flush only
+    max_resubscribes_per_hour: int
+    max_rolls_per_series_hour: int  # discovery-driven ladder changes; 0 = not windowed
+    user_agent: str
+    series: tuple[SeriesSpec, ...]
+
+    @property
+    def enabled_series(self) -> tuple[SeriesSpec, ...]:
+        return tuple(s for s in self.series if s.enabled)
+
+    @property
+    def cadence(self) -> str:
+        return self.series[0].cadence
+
+
+def _need(table: Mapping, key: str, typ: type | tuple[type, ...], where: str) -> Any:
+    if key not in table:
+        raise ConfigError(f"{where}: missing {key!r}")
+    value = table[key]
+    if isinstance(value, bool) and typ is int or not isinstance(value, typ):
+        raise ConfigError(f"{where}: {key!r} has the wrong type ({type(value).__name__})")
+    return value
+
+
+def _series(table: Mapping, where: str) -> SeriesSpec:
+    extra = set(table) - _SERIES_KEYS
+    if extra:
+        raise ConfigError(f"{where}: unknown keys {sorted(extra)}")
+    tick_s = _need(table, "strike_tick", str, where)
+    try:
+        tick = Decimal(str(tick_s))
+    except InvalidOperation:
+        raise ConfigError(f"{where}: strike_tick {tick_s!r} is not a decimal") from None
+    if not tick.is_finite() or tick <= 0:
+        raise ConfigError(f"{where}: strike_tick must be positive")
+    spec = SeriesSpec(
+        series=str(_need(table, "series", str, where)),
+        domain=str(_need(table, "domain", str, where)),
+        geometry=str(_need(table, "geometry", str, where)),
+        cadence=str(_need(table, "cadence", str, where)),
+        max_open_events=int(_need(table, "max_open_events", int, where)),
+        strike_tick=tick,
+        enabled=bool(_need(table, "enabled", bool, where)),
+    )
+    if spec.geometry not in GEOMETRIES:
+        raise ConfigError(f"{where}: geometry {spec.geometry!r} not in {sorted(GEOMETRIES)}")
+    if spec.cadence not in CADENCES:
+        raise ConfigError(f"{where}: cadence {spec.cadence!r} not in {sorted(CADENCES)}")
+    if spec.max_open_events < 0:
+        raise ConfigError(f"{where}: max_open_events must be >= 0")
+    return spec
+
+
+def _profile(name: str, table: Mapping) -> RecorderProfile:
+    where = f"recorders.{name}"
+    extra = set(table) - _PROFILE_KEYS
+    if extra:
+        raise ConfigError(f"{where}: unknown keys {sorted(extra)}")
+    series_tables = _need(table, "series", list, where)
+    if not all(isinstance(t, dict) for t in series_tables):
+        raise ConfigError(f"{where}: every series is a [[...series]] table")
+    series = tuple(_series(t, f"{where}.series[{i}]") for i, t in enumerate(series_tables))
+    peers = _need(table, "peer_units", list, where)
+    if not all(isinstance(u, str) and u for u in peers):
+        raise ConfigError(f"{where}: peer_units are unit names")
+    ints = {
+        k: int(_need(table, k, int, where))
+        for k in ("page_limit", "max_pages", "daily_byte_cap", "flush_rows",
+                  "max_resubscribes_per_hour", "max_rolls_per_series_hour")
+    }  # fmt: skip
+    prof = RecorderProfile(
+        name=name,
+        label=str(_need(table, "label", str, where)),
+        root=Path(str(_need(table, "root", str, where))),
+        unit=str(_need(table, "unit", str, where)),
+        peer_units=tuple(peers),
+        discovery=str(_need(table, "discovery", str, where)),
+        qa=str(_need(table, "qa", str, where)),
+        user_agent=str(_need(table, "user_agent", str, where)),
+        series=series,
+        **ints,
+    )
+    if prof.label not in LOG_LABELS:
+        raise ConfigError(f"{where}: label {prof.label!r} not in {LOG_LABELS}")
+    if prof.discovery not in DISCOVERY_MODES:
+        raise ConfigError(f"{where}: discovery {prof.discovery!r} not in {sorted(DISCOVERY_MODES)}")
+    if prof.qa not in QA_MODES:
+        raise ConfigError(f"{where}: qa {prof.qa!r} not in {sorted(QA_MODES)}")
+    if not series or len({s.series for s in series}) != len(series):
+        raise ConfigError(f"{where}: needs one or more series, each listed once")
+    if len({s.cadence for s in series}) != 1:
+        raise ConfigError(f"{where}: every series of one recorder shares one cadence")
+    if any(v < 0 for v in ints.values()) or prof.page_limit < 1 or prof.max_pages < 1:
+        raise ConfigError(f"{where}: page_limit and max_pages >= 1, the rest >= 0")
+    if prof.unit in prof.peer_units:
+        raise ConfigError(f"{where}: a recorder is not its own peer")
+    return prof
+
+
+def load_registry(path: Path = REGISTRY_PATH) -> dict[str, RecorderProfile]:
+    """Every recorder profile in the registry file. Fail closed (ConfigError) on anything
+    missing, mistyped or unknown."""
+    try:
+        data = tomllib.loads(path.read_text())
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        raise ConfigError(f"registry {path} unreadable ({type(exc).__name__})") from None
+    recorders = data.get("recorders")
+    if not isinstance(recorders, dict) or not recorders:
+        raise ConfigError(f"registry {path}: no [recorders.*] table")
+    profiles = {name: _profile(name, t) for name, t in recorders.items()}
+    units = [p.unit for p in profiles.values()]
+    if len(set(units)) != len(units):
+        raise ConfigError(f"registry {path}: two recorders share a unit")
+    return profiles
+
+
+def load_profile(
+    name: str, path: Path = REGISTRY_PATH, enable: Iterable[str] = ()
+) -> RecorderProfile:
+    """One profile; ``enable`` turns on series the registry lists as disabled (KXSOL)."""
+    profiles = load_registry(path)
+    if name not in profiles:
+        raise ConfigError(f"no recorder {name!r} in {path} (have {sorted(profiles)})")
+    prof = profiles[name]
+    want = set(enable)
+    unknown = want - {s.series for s in prof.series}
+    if unknown:
+        raise ConfigError(f"--enable-series {sorted(unknown)}: not a series of {name!r}")
+    if not want:
+        return prof
+    series = tuple(
+        SeriesSpec(**{**s.__dict__, "enabled": s.enabled or s.series in want}) for s in prof.series
+    )
+    return RecorderProfile(**{**prof.__dict__, "series": series})
+
+
+# ── the venue's partition (G3) ───────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class PartitionResult:
+    event_ticker: str
+    ok: bool
+    reason: str
+    tickers: tuple[str, ...]  # in strike order: less, bands by floor, greater
+
+
+def strike(value: object) -> Decimal | None:
+    """A venue ``floor_strike`` / ``cap_strike`` (a JSON number) as an exact Decimal, or None
+    when absent or not a finite number. A float goes through its shortest repr, so 70799.99
+    is Decimal("70799.99"), never its binary expansion."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int | float | str):
+        try:
+            d = Decimal(repr(value) if isinstance(value, float) else str(value))
+        except InvalidOperation:
+            return None
+        return d if d.is_finite() else None
+    return None
+
+
+def check_partition(
+    event_ticker: str, markets: Sequence[Mapping], tick: Decimal
+) -> PartitionResult:
+    """The venue's own fields say this event's rungs are a partition: exactly one ``less``,
+    exactly one ``greater``, one or more ``between``, contiguous with no gap and no overlap
+    under the geometry in the module docstring. Never reads a ticker's letters."""
+
+    def fail(reason: str) -> PartitionResult:
+        tks = tuple(sorted(str(m.get("ticker")) for m in markets))
+        return PartitionResult(event_ticker, False, reason, tks)
+
+    if not markets:
+        return fail("no markets")
+    tickers = [m.get("ticker") for m in markets]
+    if not all(isinstance(t, str) and t for t in tickers) or len(set(tickers)) != len(tickers):
+        return fail("a missing or duplicated ticker")
+    if any(m.get("event_ticker") != event_ticker for m in markets):
+        return fail("a market of another event")
+    kinds = [m.get("strike_type") for m in markets]
+    unknown = sorted({str(k) for k in kinds if k not in STRIKE_TYPES})
+    if unknown:
+        return fail(f"strike_type {unknown} is not in the known geometry {sorted(STRIKE_TYPES)}")
+    less = [m for m in markets if m["strike_type"] == "less"]
+    greater = [m for m in markets if m["strike_type"] == "greater"]
+    bands = [m for m in markets if m["strike_type"] == "between"]
+    if len(less) != 1:
+        return fail(f"{len(less)} less tails (exactly one expected)")
+    if len(greater) != 1:
+        return fail(f"{len(greater)} greater tails (exactly one expected)")
+    if not bands:
+        return fail("no between rungs")
+    lo_cap = strike(less[0].get("cap_strike"))
+    hi_floor = strike(greater[0].get("floor_strike"))
+    if lo_cap is None or less[0].get("floor_strike") is not None:
+        return fail("the less tail needs a cap_strike and no floor_strike")
+    if hi_floor is None or greater[0].get("cap_strike") is not None:
+        return fail("the greater tail needs a floor_strike and no cap_strike")
+    spans: list[tuple[Decimal, Decimal, str]] = []
+    for b in bands:
+        f, c = strike(b.get("floor_strike")), strike(b.get("cap_strike"))
+        if f is None or c is None or f > c:
+            return fail(f"{b['ticker']}: a between rung needs floor_strike <= cap_strike")
+        spans.append((f, c, b["ticker"]))
+    spans.sort()
+    if lo_cap < spans[0][0]:
+        return fail(f"gap: the less tail ends below {lo_cap}, the first band starts {spans[0][0]}")
+    if lo_cap > spans[0][0]:
+        return fail(
+            f"overlap: the less tail (< {lo_cap}) covers {spans[0][2]}'s floor {spans[0][0]}"
+        )
+    for (_f, cap, tk), (nxt, _c, tk2) in zip(spans, spans[1:], strict=False):
+        if nxt <= cap:
+            return fail(f"overlap: {tk} [.., {cap}] and {tk2} [{nxt}, ..]")
+        if nxt != cap + tick:
+            return fail(f"gap: {tk} ends {cap}, {tk2} starts {nxt} (tick {tick})")
+    top = spans[-1][1]
+    if hi_floor > top:
+        return fail(f"gap: the last band ends {top}, the greater tail starts above {hi_floor}")
+    if hi_floor < top:
+        return fail(f"overlap: the greater tail (> {hi_floor}) covers {spans[-1][2]}'s cap {top}")
+    order = (less[0]["ticker"], *(t for _f, _c, t in spans), greater[0]["ticker"])
+    return PartitionResult(event_ticker, True, "ok", order)
+
+
+def touch_sample(order: Sequence[str], markets: Mapping[str, Mapping]) -> list[str]:
+    """QA's sample for one event (G6): the rung with the highest venue ``yes_bid_dollars``
+    (the YES-bid touch, where the ladder's mass sits) and its two strike-order neighbours.
+    Empty when no rung carries a positive bid."""
+    best, best_i = Decimal(0), None
+    for i, t in enumerate(order):
+        raw = markets.get(t, {}).get("yes_bid_dollars")
+        try:
+            bid = Decimal(raw) if isinstance(raw, str) else None
+        except InvalidOperation:
+            bid = None
+        if bid is not None and bid.is_finite() and bid > best:
+            best, best_i = bid, i
+    if best_i is None:
+        return []
+    return list(order[max(0, best_i - 1) : best_i + 2])
+
+
+# ── discovery schedule (G4) ──────────────────────────────────────────────────────────────
+
+#: Offsets after each ET half hour: :00:30 (30 s after an hourly close) and :30:30 (the
+#: mid-hour refresh, for rungs relisted inside the hour).
+ALIGN_OFFSET = timedelta(seconds=30)
+
+
+def next_aligned(now: datetime) -> datetime:
+    """The next :00:30 or :30:30. America/New_York's offset is a whole number of hours (-4 or
+    -5) on every day, so a UTC :00:30 IS an ET :00:30."""
+    base = now.replace(minute=(now.minute // 30) * 30, second=0, microsecond=0) + ALIGN_OFFSET
+    while base <= now:
+        base += timedelta(minutes=30)
+    return base
+
+
+# ── the cross-tripwire (G7) ──────────────────────────────────────────────────────────────
+
+#: A PEER's stop on its own venue limit or auth. The WS codes are their WS twins (asyncapi: 27
+#: "Too many requests", 9 "Authentication required"). Anything else never trips a peer.
+PEER_STOP_STATUSES = frozenset({401, 403, 429})
+PEER_STOP_WS_CODES = frozenset({9, 27})
+_LABELS = "|".join(re.escape(x) for x in LOG_LABELS)
+_PEER_HTTP = re.compile(
+    rf"(?:{_LABELS}) recorder: STOPPED FOR GOOD: own (?:REST|WS handshake) (\d{{3}})\b"
+)
+_PEER_WS = re.compile(rf"(?:{_LABELS}) recorder: STOPPED FOR GOOD: own WS error code (\d+):")
+
+
+def peer_stop(message: str) -> str | None:
+    """The reason to stop when a PEER recorder logged ``message``, else None. Anchored at the
+    line's start, so venue text quoted inside another line can never match."""
+    m = _PEER_HTTP.match(message)
+    if m and int(m.group(1)) in PEER_STOP_STATUSES:
+        return f"venue {m.group(1)}"
+    m = _PEER_WS.match(message)
+    if m and int(m.group(1)) in PEER_STOP_WS_CODES:
+        return f"WS error code {m.group(1)}"
+    return None
+
+
+# ── byte cap (G8) ────────────────────────────────────────────────────────────────────────
+
+
+def over_cap(written: int, cap: int) -> bool:
+    """True when ``written`` bytes reach ``cap`` (0 = no cap). AT the cap stops."""
+    return cap > 0 and written >= cap

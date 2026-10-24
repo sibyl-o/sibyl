@@ -1,0 +1,71 @@
+[Unit]
+Description=Sibyl crypto Kalshi order-book recorder: one read-only WebSocket (orderbook_delta + trade) on the KXBTC/KXETH hourly bracket ladders, research only, never an order
+After=network-online.target
+Wants=network-online.target
+# At most 3 starts an hour (StartLimitBurst=3): the third crash within an hour leaves the
+# unit failed for tau to read.
+StartLimitIntervalSec=3600
+StartLimitBurst=3
+
+# THE PROBE UNIT. NOT ENABLED, and it cannot be enabled by a merge (no [Install] section, see
+# the end). As committed it runs ONE bounded probe and exits: --max-runtime 3600 (1 h) and
+# --max-bytes 200000000 (200 MB), Restart=no, then prints a PROBE SUMMARY to this journal.
+# tau starts it by hand (`systemctl --user start`). It runs under THIS unit name so the weather
+# recorder's cross-tripwire sees it. The PR that makes it always-on drops the two probe flags,
+# sets Restart=always and adds [Install], after the probe is read.
+#
+# WHAT. scripts/weather_v4_book_recorder.py --profile crypto: the SAME engine as
+# sibyl-v4-kalshi-book-recorder.service, on the crypto profile of
+# configs/book_recorder_series.toml (KXBTC + KXETH; KXSOL listed, off).
+# - Verified discovery at each ET :00:30 and :30:30: GET /markets paged on cursor (at most 10
+#   pages of 200); a partial listing is never subscribed; every page is stored raw; each
+#   recorded event's ladder is partition-checked from the venue's strike fields, and a failed
+#   check stops that series.
+# - QA: per event and ET hour, the YES-bid touch rung and its 2 neighbours, at most 30 GETs an
+#   hour (one every 120 s).
+# - Append-only parquet under data/crypto_forward/kalshi_book/ (gitignored), flushed every 5
+#   minutes or at 200k buffered rows. One "crypto-forward SUMMARY recorder" line per ET day.
+#
+# NEVER AN ORDER, structurally: as the weather unit (no sibyl.exchanges import, a two-path GET
+# allowlist, subscribe/unsubscribe/update_subscription get_snapshot only).
+#
+# THE KEY: the recorder key files, shared with the weather recorder (credential isolation
+# from the prod key, NOT extra rate budget: one account, one IP). NO EnvironmentFile.
+#
+# TRIPWIRES (exit 3 = stopped for good):
+# - every tripwire of the weather unit (its own 401/403/429, WS 9/27, REST suspensions,
+#   re-request and reconnect limits, unreadable book journals);
+# - CROSS-TRIPWIRE: the weather recorder logging its own venue 401/403/429 (or WS 9/27) stops
+#   this one, and this one's stop on those stops the weather recorder. An unreadable or absent
+#   peer journal never stops either;
+# - more than 4 ladder changes of one series in an hour;
+# - the daily byte cap: 3 GB written in one ET day;
+# - every series stopped on a failed partition check.
+
+[Service]
+Type=simple
+WorkingDirectory=/home/sibyl/sibyl
+# Zombie guard (postmortem 2026-05-13 #14): refuse to run from a stale cwd.
+ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD: cwd=$$PWD != /home/sibyl/sibyl"; exit 1; }'
+Environment=SIBYL_KALSHI_RECORDER_KEY_PATH=%h/.config/sibyl/keys/kalshi_recorder_ed25519.pem
+Environment=SIBYL_KALSHI_RECORDER_KEY_ID_PATH=%h/.config/sibyl/keys/kalshi_recorder_key_id
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/weather_v4_book_recorder.py --profile crypto --max-runtime 3600 --max-bytes 200000000
+# The probe runs once: never restarted (exit 0 = the probe ended, 2 = config, 3 = a tripwire).
+Restart=no
+# SIGTERM: the same bounded stop as the weather unit (35 s write deadline + 20 s journal read).
+KillSignal=SIGTERM
+TimeoutStopSec=60
+# Scope risk 3 (gmk CPU, 16 cores shared with the fleet and CI): the research slice, at most
+# one core. A 4-20x weather delta rate is unmeasured until the probe [UNVERIFIED].
+Slice=sibyl-research.slice
+CPUQuota=100%
+MemoryMax=1G
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-crypto-kalshi-book-recorder
+
+# NO [Install] section, deliberately: scripts/sync_user_units.sh (run by the post-merge hook)
+# auto-enables any NEW service carrying WantedBy=default.target. This unit must not be enabled
+# by a merge. To run it: `systemctl --user start` it by hand for the probe, and add the
+# [Install] section in the PR that turns it on for good.

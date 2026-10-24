@@ -1,0 +1,680 @@
+"""The crypto profile of the one recorder engine (``scripts/weather_v4_book_recorder.py
+--profile crypto``), against fakes only: no Kalshi, no gmk, no real key.
+
+Covers G2 (paginated discovery, partial ladders never subscribed), G3 (raw market objects,
+the per-event partition check stops the series), G4 (ET-aligned discovery), G6 (touch QA),
+G7 (the cross-tripwire, both directions, read failures never trip), G8 (the byte cap and the
+row flush), G12 (no order endpoint is reachable) and the probe mode. The market objects come
+from ``tests/unit/research/weather_v4/test_book_registry.py``'s builders (provenance there).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import httpx
+import pyarrow.parquet as pq
+import pytest
+from cryptography.hazmat.primitives.asymmetric import ed25519
+from websockets.exceptions import ConnectionClosed
+
+_ROOT = Path(__file__).resolve().parents[3]
+_PATH = _ROOT / "scripts" / "weather_v4_book_recorder.py"
+_spec = importlib.util.spec_from_file_location("weather_v4_book_recorder_crypto", _PATH)
+rec_mod = importlib.util.module_from_spec(_spec)
+sys.modules["weather_v4_book_recorder_crypto"] = rec_mod
+_spec.loader.exec_module(rec_mod)
+br = rec_mod.br
+bk = rec_mod.bk
+
+_reg_spec = importlib.util.spec_from_file_location(
+    "_book_registry_fixtures", _ROOT / "tests/unit/research/weather_v4/test_book_registry.py"
+)
+fx = importlib.util.module_from_spec(_reg_spec)
+_reg_spec.loader.exec_module(fx)
+
+T0 = datetime(2026, 9, 21, 18, 10, tzinfo=UTC)  # 14:10 EDT
+SIGNER = br.Signer("recorder-key-id", ed25519.Ed25519PrivateKey.generate())
+CRYPTO = bk.load_profile("crypto")
+WEATHER = bk.load_profile("weather")
+
+
+def _event(series, hour, rungs="btc"):
+    ev = f"{series}-26SEP21{hour:02d}"
+    ladder = fx.btc_ladder(ev) if rungs == "btc" else fx.eth_ladder(ev)
+    close = f"2026-09-21T{hour + 4:02d}:00:00Z"
+    for i, m in enumerate(ladder):
+        m["close_time"] = close
+        m["yes_bid_dollars"] = "0.0100" if i != 40 else "0.3000"
+    return ladder
+
+
+class Pages:
+    """``GET /markets`` paginated on ``cursor`` (an offset here), per series."""
+
+    def __init__(self, markets, fail_page=None, status=200):
+        self.markets = markets  # series -> list of market objects
+        self.requests: list[httpx.Request] = []
+        self.fail_page = fail_page
+        self.status = status
+
+    def __call__(self, request):
+        self.requests.append(request)
+        if self.status != 200:
+            return httpx.Response(self.status, json={})
+        if request.url.path.endswith("/orderbook"):
+            return httpx.Response(200, json={"orderbook_fp": {"yes_dollars": [["0.3000", "5.00"]]}})
+        p = request.url.params
+        rows = self.markets.get(p.get("series_ticker"), [])
+        start = int(p.get("cursor") or 0)
+        page = start // int(p["limit"])
+        if self.fail_page is not None and page == self.fail_page:
+            return httpx.Response(503, json={})
+        chunk = rows[start : start + int(p["limit"])]
+        nxt = str(start + len(chunk)) if start + len(chunk) < len(rows) else ""
+        return httpx.Response(200, json={"markets": chunk, "cursor": nxt})
+
+
+class FakeWS:
+    def __init__(self, incoming=()):
+        self.sent: list[dict] = []
+        self.incoming = list(incoming)
+
+    async def send(self, text):
+        self.sent.append(json.loads(text))
+
+    async def recv(self, decode=None):
+        if not self.incoming:
+            await asyncio.sleep(3600)
+        return self.incoming.pop(0)
+
+
+def hanging(*a, **k):
+    class CM:
+        async def __aenter__(self):
+            await asyncio.sleep(3600)
+
+        async def __aexit__(self, *exc):
+            return False
+
+    return CM()
+
+
+def _make(tmp_path, profile=CRYPTO, http=None, peer=None, lines=None, clock=None, **kw):
+    http = http or Pages({})
+    now = clock or [T0]
+
+    async def sleep(s):
+        await asyncio.sleep(0)
+
+    def fresh(unit, cursor, since):
+        return [(int(now[0].timestamp() * 1e6), "ok")], "c"
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(http))
+    r = rec_mod.Recorder(
+        SIGNER, tmp_path, client, profile=profile, connect=hanging,
+        journal=fresh, peer_journal=peer or (lambda u, c, s: ([], c)),
+        now=lambda: now[0], sleep=sleep,
+        out=(lines.append if lines is not None else (lambda s: None)),
+        monotonic=lambda: 1000.0, **kw,
+    )  # fmt: skip
+    return r, http
+
+
+def _rows(root):
+    return [row for p in sorted(root.rglob("*.parquet")) for row in pq.read_table(p).to_pylist()]
+
+
+def test_the_weather_profile_root_is_the_recorders_default_root():
+    assert WEATHER.root == rec_mod.DEFAULT_ROOT  # the determinations capture reads DEFAULT_ROOT
+    assert WEATHER.user_agent == rec_mod.USER_AGENT and WEATHER.label == "v4-forward"
+
+
+def test_a_recorder_built_without_a_profile_is_the_weather_recorder(tmp_path):
+    r = rec_mod.Recorder(SIGNER, tmp_path, httpx.AsyncClient())
+    assert r.profile == WEATHER
+
+
+def test_the_crypto_unit_runs_the_crypto_profile_capped_and_cannot_be_auto_enabled():
+    unit = (_ROOT / "deploy/systemd-user/sibyl-crypto-kalshi-book-recorder.service").read_text()
+    lines = unit.splitlines()
+    assert (
+        "ExecStart=/home/sibyl/sibyl/.venv/bin/python "
+        "/home/sibyl/sibyl/scripts/weather_v4_book_recorder.py --profile crypto "
+        "--max-runtime 3600 --max-bytes 200000000"
+    ) in lines  # the bounded probe: one hour, 200 MB
+    for want in ("Slice=sibyl-research.slice", "CPUQuota=100%", "MemoryMax=1G",
+                 "Restart=no", "TimeoutStopSec=60"):  # fmt: skip
+        assert want in lines, want
+    # sync_user_units.sh auto-enables a NEW service with WantedBy=default.target
+    assert not any(ln.startswith(("WantedBy=", "[Install]")) for ln in lines)
+    assert not any(ln.startswith("EnvironmentFile") for ln in lines)  # never the prod key
+    assert f"SyslogIdentifier={CRYPTO.unit}" in lines
+
+
+# ── G2: paginated discovery; a partial ladder is never subscribed ────────────────────────
+
+
+def test_a_300_rung_eth_event_across_two_pages_is_subscribed_whole(tmp_path):
+    eth = _event("KXETH", 15, "eth")
+    http = Pages({"KXETH": eth, "KXBTC": _event("KXBTC", 15)})
+    r, _ = _make(tmp_path, http=http)
+    asyncio.run(r.discover())
+    eth_gets = [q for q in http.requests if q.url.params.get("series_ticker") == "KXETH"]
+    assert len(eth_gets) == 2 and eth_gets[1].url.params["cursor"] == "200"
+    assert {q.url.params["limit"] for q in eth_gets} == {"200"}
+    assert {q.url.params["status"] for q in eth_gets} == {"open"}
+    assert len(r.tickers["KXETH"]) == 300 and len(r.tickers["KXBTC"]) == 188
+    assert r.dirty == {"KXBTC", "KXETH"}
+
+
+def test_a_listing_still_paged_at_the_bound_is_partial_and_never_subscribed(tmp_path):
+    from dataclasses import replace
+
+    prof = replace(CRYPTO, max_pages=1)
+    lines: list[str] = []
+    r, http = _make(tmp_path, profile=prof, http=Pages({"KXETH": _event("KXETH", 15, "eth")}),
+                    lines=lines)  # fmt: skip
+    asyncio.run(r.discover())
+    assert "KXETH" not in r.tickers and "KXETH" not in r.dirty
+    assert r.stats["discovery_partial"] == 1
+    # partial is NOT a partition failure: no check ran, the series is not stopped, and the
+    # next discovery tries again
+    assert r.stopped_series == set()
+    assert not [x for x in r.sink.rows if x["type"] == "partition_check"]
+    assert any("PARTIAL" in ln and "KXETH" in ln for ln in lines)
+
+
+def test_a_failed_second_page_is_partial_and_keeps_the_previous_ladder(tmp_path):
+    http = Pages({"KXETH": _event("KXETH", 15, "eth")})
+    r, _ = _make(tmp_path, http=http)
+    asyncio.run(r.discover())
+    before = list(r.tickers["KXETH"])
+    r.dirty.clear()
+    http.markets["KXETH"] = _event("KXETH", 16, "eth")
+    http.fail_page = 1
+    asyncio.run(r.discover())
+    assert r.tickers["KXETH"] == before and r.dirty == set()  # nothing partial reaches the WS
+    assert r.stats["discovery_partial"] == 1
+
+
+def test_each_page_is_stored_raw_with_the_venues_strike_fields(tmp_path):
+    http = Pages({"KXETH": _event("KXETH", 15, "eth")})
+    r, _ = _make(tmp_path, http=http)
+    asyncio.run(r.discover())
+    asyncio.run(r.flush())
+    pages = [x for x in _rows(tmp_path) if x["kind"] == "discovery" and x["type"] == "markets_page"]
+    assert [p["ticker"] for p in pages] == ["KXBTC", "KXETH", "KXETH"]  # BTC: one empty page
+    pages = pages[1:]
+    objs = [m for p in pages for m in json.loads(p["raw"])["markets"]]
+    assert len(objs) == 300
+    for key in ("strike_type", "rules_primary", "close_time", "expected_expiration_time",
+                "status", "ticker", "event_ticker"):  # fmt: skip
+        assert all(key in m for m in objs), key
+    assert all("floor_strike" in m or "cap_strike" in m for m in objs)
+    checks = [x for x in _rows(tmp_path) if x["type"] == "partition_check"]
+    assert len(checks) == 1 and json.loads(checks[0]["raw"])["ok"] is True
+
+
+def test_only_the_earliest_closing_open_events_are_recorded(tmp_path):
+    rows = _event("KXBTC", 17) + _event("KXBTC", 15) + _event("KXBTC", 16)
+    r, _ = _make(tmp_path, http=Pages({"KXBTC": rows}))
+    asyncio.run(r.discover())
+    events = {t.rsplit("-", 1)[0] for t in r.tickers["KXBTC"]}
+    assert events == {"KXBTC-26SEP2115", "KXBTC-26SEP2116"} and len(r.tickers["KXBTC"]) == 376
+
+
+# ── G3: a failed partition check stops that series ───────────────────────────────────────
+
+
+def test_a_failed_partition_stops_that_series_and_not_the_other(tmp_path):
+    bad = _event("KXBTC", 15)
+    del bad[60]  # a gap
+    lines: list[str] = []
+    http = Pages({"KXBTC": bad, "KXETH": _event("KXETH", 15, "eth")})
+    r, _ = _make(tmp_path, http=http, lines=lines)
+    asyncio.run(r.discover())
+    assert "KXBTC" in r.stopped_series and "KXBTC" not in r.tickers
+    assert len(r.tickers["KXETH"]) == 300
+    assert any("SERIES STOPPED" in ln and "KXBTC" in ln and "gap" in ln for ln in lines)
+    http.markets["KXBTC"] = _event("KXBTC", 16)  # whole again: still stopped (no fix-up)
+    n = len(http.requests)
+    asyncio.run(r.discover())
+    assert "KXBTC" not in r.tickers
+    assert all(q.url.params.get("series_ticker") != "KXBTC" for q in http.requests[n:])
+
+
+def test_a_series_stopped_while_subscribed_is_unsubscribed(tmp_path):
+    http = Pages({"KXBTC": _event("KXBTC", 15), "KXETH": _event("KXETH", 15, "eth")})
+    r, _ = _make(tmp_path, http=http)
+    asyncio.run(r.discover())
+    r.ws = FakeWS()
+    r.sids = {("KXBTC", "orderbook_delta"): 7, ("KXBTC", "trade"): 8}
+    bad = _event("KXBTC", 16)
+    bad[0]["strike_type"] = "greater_or_equal"
+    http.markets["KXBTC"] = bad
+    asyncio.run(r.discover())
+    asyncio.run(r.drain())
+    assert {"id": r.ws.sent[0]["id"], "cmd": "unsubscribe", "params": {"sids": [7, 8]}} in r.ws.sent
+    assert not any(c["cmd"] == "subscribe" and "KXBTC" in c["params"]["market_tickers"][0]
+                   for c in r.ws.sent)  # fmt: skip
+
+
+def test_every_series_stopped_stops_the_recorder_for_good(tmp_path):
+    a, b = _event("KXBTC", 15), _event("KXETH", 15, "eth")
+    del a[0], b[-1]
+    r, _ = _make(tmp_path, http=Pages({"KXBTC": a, "KXETH": b}))
+    with pytest.raises(br.StopForGood, match="every series"):
+        asyncio.run(r.discover())
+
+
+def test_more_ladder_changes_than_the_hourly_budget_stop_for_good(tmp_path):
+    http = Pages({"KXBTC": _event("KXBTC", 15)})
+    r, _ = _make(tmp_path, http=http)
+    for h in range(CRYPTO.max_rolls_per_series_hour):
+        http.markets["KXBTC"] = _event("KXBTC", 15 + h)
+        asyncio.run(r.discover())
+    http.markets["KXBTC"] = _event("KXBTC", 20)
+    with pytest.raises(br.StopForGood, match="ladder changes"):
+        asyncio.run(r.discover())
+
+
+def test_a_mid_hour_change_inside_the_same_events_counts_as_a_relist(tmp_path):
+    http = Pages({"KXBTC": _event("KXBTC", 15)})
+    r, _ = _make(tmp_path, http=http)
+    asyncio.run(r.discover())
+    rows = _event("KXBTC", 15)
+    rows[50]["ticker"] += "X"  # the venue relisted one rung (same geometry)
+    http.markets["KXBTC"] = rows
+    asyncio.run(r.discover())
+    assert r.stats["rung_relists"] == 1
+
+
+# ── G4: ET-aligned discovery ─────────────────────────────────────────────────────────────
+
+
+def test_hourly_discovery_runs_at_start_then_at_each_aligned_instant(tmp_path):
+    now = [T0]
+    waits: list[float] = []
+    r, _ = _make(tmp_path, clock=now)
+    calls: list[datetime] = []
+
+    async def discover():
+        calls.append(now[0])
+        if len(calls) == 4:
+            raise ConnectionClosed(None, None)
+
+    async def sleep(s):
+        waits.append(s)
+        now[0] += timedelta(seconds=s)
+
+    r.discover, r.sleep = discover, sleep
+    with pytest.raises(ConnectionClosed):
+        asyncio.run(r.discovery_loop())
+    assert [c.strftime("%H:%M:%S") for c in calls] == [
+        "18:10:00",
+        "18:30:30",
+        "19:00:30",
+        "19:30:30",
+    ]
+
+
+# ── G6: touch QA ─────────────────────────────────────────────────────────────────────────
+
+
+def test_touch_qa_samples_three_rungs_per_event_once_per_hour(tmp_path):
+    http = Pages({"KXBTC": _event("KXBTC", 15) + _event("KXBTC", 16)})
+    r, _ = _make(tmp_path, http=http)
+    asyncio.run(r.discover())
+    asyncio.run(r.discover())  # a second discovery in the same hour plans nothing new
+    assert len(r.qa_queue) == 6
+    order = r.ladders["KXBTC"]["KXBTC-26SEP2115"][0]
+    assert list(r.qa_queue)[:3] == list(order[39:42])  # the 0.30 bid at index 40 + neighbours
+
+
+def test_the_touch_qa_loop_paces_at_30_an_hour(tmp_path):
+    r, http = _make(tmp_path)
+    r.qa_queue.extend(["KXBTC-26SEP2115-B70750", "KXBTC-26SEP2115-B70850"])
+    waits: list[float] = []
+
+    async def sleep(s):
+        if s <= br.QA_PER_HOUR and s <= rec_mod.REST_GAP_S:  # REST pacing between the GETs
+            return
+        waits.append(s)
+        if len(waits) == 3:
+            raise ConnectionClosed(None, None)
+
+    r.sleep = sleep
+    with pytest.raises(ConnectionClosed):
+        asyncio.run(r.qa_loop())
+    obs = [q for q in http.requests if q.url.path.endswith("/orderbook")]
+    assert len(obs) == 2 and waits == [120.0, 120.0, 120.0]
+
+
+# ── G7: the cross-tripwire ───────────────────────────────────────────────────────────────
+
+
+def _stop_lines(tmp_path, profile, status):
+    """The journal lines a recorder REALLY prints when its own REST GET gets ``status``: a
+    stop status ends its run with exit 3; a 5xx only suspends REST (its GET returns None)."""
+    lines: list[str] = []
+    r, _ = _make(tmp_path / f"{profile.name}{status}", profile=profile,
+                 http=Pages({}, status=status), lines=lines)  # fmt: skip
+    if status in (401, 403, 429):
+        assert asyncio.run(r.run(asyncio.Event())) == 3
+    else:
+        assert asyncio.run(r.rest_get(br.MARKETS_PATH)) is None
+    return lines
+
+
+def _peer(lines):
+    ts = [int((T0 + timedelta(seconds=1)).timestamp() * 1e6)]
+    return lambda unit, cursor, since: ([(ts[0], ln) for ln in lines], "c1")
+
+
+@pytest.mark.parametrize("status", [429, 401, 403])
+def test_a_crypto_venue_stop_stops_the_weather_recorder(tmp_path, status):
+    crypto_lines = _stop_lines(tmp_path, CRYPTO, status)
+    assert any(f"own REST {status}" in ln for ln in crypto_lines)
+    w, _ = _make(tmp_path / "w", profile=WEATHER, peer=_peer(crypto_lines))
+    with pytest.raises(br.StopForGood, match="sibyl-crypto-kalshi-book-recorder"):
+        asyncio.run(w.peer_check())
+
+
+@pytest.mark.parametrize("status", [429, 401, 403])
+def test_a_weather_venue_stop_stops_the_crypto_recorder(tmp_path, status):
+    weather_lines = _stop_lines(tmp_path, WEATHER, status)
+    c, _ = _make(tmp_path / "c", profile=CRYPTO, peer=_peer(weather_lines))
+    with pytest.raises(br.StopForGood, match="sibyl-v4-kalshi-book-recorder"):
+        asyncio.run(c.peer_check())
+
+
+def test_the_peer_journal_read_is_the_other_recorders_unit(tmp_path):
+    seen: list[str] = []
+    w, _ = _make(tmp_path / "w", profile=WEATHER, peer=lambda u, c, s: seen.append(u) or ([], c))
+    c, _ = _make(tmp_path / "c", profile=CRYPTO, peer=lambda u, c_, s: seen.append(u) or ([], c_))
+    asyncio.run(w.peer_check())
+    asyncio.run(c.peer_check())
+    assert seen == ["sibyl-crypto-kalshi-book-recorder", "sibyl-v4-kalshi-book-recorder"]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "crypto-forward recorder: REST suspend (own REST 503); suspensions today 1",
+        "crypto-forward recorder: REST network error ConnectError on /trade-api/v2/markets",
+        "crypto-forward recorder: STOPPED FOR GOOD: own REST 500 on /trade-api/v2/markets",
+        "crypto-forward recorder: STOPPED FOR GOOD: more than 3 REST suspensions today",
+        "crypto-forward recorder: SERIES STOPPED: KXBTC partition check failed",
+        "crypto-forward recorder: WS dropped: ConnectionClosedError",
+    ],
+)
+def test_a_non_stop_crypto_line_never_stops_weather(tmp_path, line):
+    w, _ = _make(tmp_path, profile=WEATHER, peer=_peer([line]))
+    asyncio.run(w.peer_check())  # no raise
+
+
+def test_a_real_crypto_5xx_run_never_stops_weather(tmp_path):
+    crypto_lines = _stop_lines(tmp_path, CRYPTO, 503)
+    w, _ = _make(tmp_path / "w", profile=WEATHER, peer=_peer(crypto_lines))
+    asyncio.run(w.peer_check())
+
+
+def test_an_absent_or_unreadable_peer_never_trips_and_is_logged(tmp_path):
+    lines: list[str] = []
+    w, _ = _make(tmp_path, profile=WEATHER, peer=lambda u, c, s: None, lines=lines)
+    for _ in range(5):
+        asyncio.run(w.peer_check())  # unreadable five times: never a stop
+    assert w.stats["peer_unreadable"] == 5
+    assert sum("peer journal" in ln and "unreadable" in ln for ln in lines) == 1  # transitions
+    w.peer_journal = lambda u, c, s: ([], c)  # the unit does not exist: no entries
+    asyncio.run(w.peer_check())
+    assert any("readable again" in ln for ln in lines)
+    assert not any(x["kind"] == "event" and b"peer" in x["raw"] for x in w.sink.rows)
+
+
+def test_a_peer_line_from_before_the_start_is_ignored(tmp_path):
+    old = int((T0 - timedelta(minutes=5)).timestamp() * 1e6)
+    line = "crypto-forward recorder: STOPPED FOR GOOD: own REST 429 on /trade-api/v2/markets"
+    w, _ = _make(tmp_path, profile=WEATHER, peer=lambda u, c, s: ([(old, line)], "c"))
+    asyncio.run(w.peer_check())
+
+
+def _fake_journalctl(tmp_path, monkeypatch, out=b"", rc=0):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (bindir / "out").write_bytes(out)
+    script = bindir / "journalctl"
+    script.write_text(f"#!/bin/sh\ncat {bindir / 'out'}\nexit {rc}\n")
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+
+
+@pytest.mark.parametrize("out, rc", [(b"", 0), (b"", 1), (b"garbage\n", 0)])
+def test_the_real_journal_read_of_an_absent_or_broken_peer_never_trips(
+    tmp_path, monkeypatch, out, rc
+):
+    _fake_journalctl(tmp_path, monkeypatch, out=out, rc=rc)
+    w, _ = _make(tmp_path, profile=WEATHER, peer=rec_mod.read_journal)
+    asyncio.run(w.peer_check())
+
+
+def test_the_real_journal_read_of_a_peer_429_trips(tmp_path, monkeypatch):
+    ts = int((T0 + timedelta(seconds=1)).timestamp() * 1e6)
+    line = "crypto-forward recorder: STOPPED FOR GOOD: own REST 429 on /trade-api/v2/markets"
+    rec = {"__CURSOR": "s=1", "__REALTIME_TIMESTAMP": str(ts), "MESSAGE": line}
+    _fake_journalctl(tmp_path, monkeypatch, out=(json.dumps(rec) + "\n").encode())
+    w, _ = _make(tmp_path, profile=WEATHER, peer=rec_mod.read_journal)
+    with pytest.raises(br.StopForGood, match="venue 429"):
+        asyncio.run(w.peer_check())
+
+
+def test_the_weather_run_includes_the_peer_check(tmp_path):
+    line = "crypto-forward recorder: STOPPED FOR GOOD: own WS handshake 429"
+    lines: list[str] = []
+    w, _ = _make(tmp_path, profile=WEATHER, peer=_peer([line]), lines=lines)
+    assert asyncio.run(w.run(asyncio.Event())) == 3
+    assert any("STOPPED FOR GOOD: peer recorder sibyl-crypto-kalshi-book-recorder" in ln
+               for ln in lines)  # fmt: skip
+
+
+# ── G8: the byte cap and the row flush ───────────────────────────────────────────────────
+
+
+def _sized(r, size):
+    def write(rows):
+        return (Path("x.parquet"), size, None) if rows else None
+
+    r.sink.write = write
+
+
+def test_the_daily_byte_cap_stops_at_the_cap(tmp_path):
+    r, _ = _make(tmp_path)
+    _sized(r, CRYPTO.daily_byte_cap)
+    r.event("x")
+    with pytest.raises(br.StopForGood, match="byte cap"):
+        asyncio.run(r.flush())
+
+
+def test_just_under_the_daily_byte_cap_continues(tmp_path):
+    r, _ = _make(tmp_path)
+    _sized(r, CRYPTO.daily_byte_cap - 1)
+    r.event("x")
+    asyncio.run(r.flush())
+    assert r.stats["bytes"] == CRYPTO.daily_byte_cap - 1
+
+
+def test_the_weather_profile_has_no_byte_cap(tmp_path):
+    r, _ = _make(tmp_path, profile=WEATHER)
+    _sized(r, 10**13)
+    r.event("x")
+    asyncio.run(r.flush())
+
+
+def test_a_full_buffer_wakes_the_flush_before_the_timer(tmp_path):
+    from dataclasses import replace
+
+    r, _ = _make(tmp_path, profile=replace(CRYPTO, flush_rows=3))
+    flushed: list[int] = []
+
+    async def go():
+        async def flush():
+            flushed.append(len(r.sink.rows))
+            r.sink.take()
+            raise ConnectionClosed(None, None)
+
+        r.flush = flush
+        task = asyncio.create_task(r.flush_loop())
+        await asyncio.sleep(0)
+        await r.handle(b"1")
+        await r.handle(b"2")
+        await asyncio.sleep(0)
+        assert flushed == []  # two rows: under the threshold
+        await r.handle(b"3")
+        with pytest.raises(ConnectionClosed):
+            await asyncio.wait_for(task, 1)
+
+    asyncio.run(go())
+    assert flushed == [3]
+
+
+# ── G12: never an order ──────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/trade-api/v2/portfolio/orders",
+        "/trade-api/v2/portfolio/orders/batched",
+        "/trade-api/v2/portfolio/balance",
+        "/trade-api/v2/portfolio/positions",
+        "/trade-api/v2/markets/KXBTC-26SEP2115-B70750",
+        "/trade-api/v2/events",
+        "/trade-api/v2/markets/KXBTC-26SEP2115-B70750/orderbook/../../../portfolio/orders",
+    ],
+)
+def test_no_other_path_reaches_the_network(tmp_path, path):
+    r, http = _make(tmp_path)
+    with pytest.raises(br.RefusedRequest):
+        asyncio.run(r.rest_get(path))
+    assert http.requests == []
+
+
+@pytest.mark.parametrize("method", ["POST", "PUT", "DELETE", "PATCH"])
+def test_no_other_method_is_allowed_on_an_allowlisted_path(method):
+    with pytest.raises(br.RefusedRequest):
+        br.check_request(method, br.MARKETS_PATH)
+    with pytest.raises(br.RefusedRequest):
+        br.check_request(method, br.orderbook_path("KXBTC-26SEP2115-B70750"))
+
+
+def test_the_engine_sends_only_through_get():
+    text = _PATH.read_text() + Path(bk.__file__).read_text()
+    for call in (".post(", ".put(", ".delete(", ".patch(", ".request(", ".send_request("):
+        assert call not in text, call
+    assert "self.http.get(" in text
+
+
+def test_a_fresh_interpreter_loads_no_order_client_with_the_registry():
+    code = (
+        "import importlib.util, json, sys\n"
+        f"spec = importlib.util.spec_from_file_location('r', {str(_PATH)!r})\n"
+        "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n"
+        "m.bk.load_profile('crypto')\n"
+        "print(json.dumps(sorted(k for k in sys.modules if k.startswith('sibyl'))))\n"
+    )
+    res = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    mods = json.loads(res.stdout.strip().splitlines()[-1])
+    assert "sibyl.research.weather_v4.book_registry" in mods
+    assert [m for m in mods if m.startswith("sibyl.exchanges")] == []
+
+
+# ── probe mode ───────────────────────────────────────────────────────────────────────────
+
+
+def _delta(sid, seq, ticker):
+    msg = {"market_ticker": ticker, "market_id": "m", "price_dollars": "0.3000",
+           "delta_fp": "1.00", "side": "yes"}  # fmt: skip
+    return json.dumps({"type": "orderbook_delta", "sid": sid, "seq": seq, "msg": msg})
+
+
+def test_the_probe_ends_at_max_runtime_and_prints_its_summary(tmp_path):
+    lines: list[str] = []
+    mono = [1000.0]
+    http = Pages({"KXBTC": _event("KXBTC", 15), "KXETH": _event("KXETH", 15, "eth")})
+    frames = [_delta(1, i + 1, "KXBTC-26SEP2115-B70750" if i % 3 else "KXETH-26SEP2115-B1010")
+              for i in range(30)]  # fmt: skip
+    ws = FakeWS(frames)
+
+    class CM:
+        async def __aenter__(self):
+            return ws
+
+        async def __aexit__(self, *exc):
+            return False
+
+    r, _ = _make(tmp_path, http=http, lines=lines, max_runtime_s=1800)
+    r.connect = lambda *a, **k: CM()
+    r.monotonic = lambda: mono[0]
+
+    async def sleep(s):
+        if s == 1800:  # the probe timer: let everything else run first
+            for _ in range(200):
+                await asyncio.sleep(0)
+            mono[0] += 1800
+            return
+        if s <= 1:  # REST pacing
+            await asyncio.sleep(0)
+            return
+        await asyncio.Event().wait()  # every periodic loop waits past the probe's end
+
+    r.sleep = sleep
+    assert asyncio.run(r.run(asyncio.Event())) == 0
+    probe = [ln for ln in lines if "PROBE" in ln]
+    assert len(probe) == 2 and "PROBE SUMMARY end=max-runtime" in probe[0]
+    text = "\n".join(probe)
+    assert re.search(r"msgs_per_s=\d", text) and "bytes_per_hour=" in text
+    assert "rest_gets_per_hour=" in text and "tickers_subscribed=488" in text
+    assert "rung_relists=0" in text
+    per = [ln for ln in probe if "per_ticker" in ln]
+    assert per and "KXBTC-26SEP2115-B70750=" in per[-1] and "KXETH-26SEP2115-B1010=" in per[-1]
+
+
+def test_the_probe_ends_at_max_bytes(tmp_path):
+    lines: list[str] = []
+    r, _ = _make(tmp_path, lines=lines, max_bytes=1000)
+    _sized(r, 1000)
+    r.event("x")
+
+    async def go():
+        r._stop = asyncio.Event()
+        await r.flush()
+        return r._stop.is_set()
+
+    assert asyncio.run(go()) is True and r.probe_end == "max-bytes"
+
+
+def test_main_accepts_the_probe_flags(monkeypatch, tmp_path):
+    seen = {}
+
+    async def fake_amain(signer, root, profile, **kw):
+        seen.update(root=root, profile=profile, **kw)
+        return 0
+
+    monkeypatch.setattr(rec_mod.br, "load_signer", lambda: SIGNER)
+    monkeypatch.setattr(rec_mod, "_amain", fake_amain)
+    argv = ["--profile", "crypto", "--root", str(tmp_path / "r"), "--max-runtime", "3600",
+            "--max-bytes", "200000000", "--enable-series", "KXSOL"]  # fmt: skip
+    assert rec_mod.main(argv) == 0
+    assert seen["profile"].name == "crypto" and seen["max_runtime_s"] == 3600
+    assert seen["max_bytes"] == 200_000_000
+    assert [s.series for s in seen["profile"].enabled_series] == ["KXBTC", "KXETH", "KXSOL"]
+    assert (tmp_path / "r").is_dir()

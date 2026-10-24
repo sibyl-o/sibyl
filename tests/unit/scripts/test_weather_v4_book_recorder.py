@@ -146,6 +146,7 @@ def _recorder(
         client,
         connect=connect or (lambda *a, **k: None),
         journal=journal or fresh,
+        peer_journal=lambda unit, cursor, since: ([], cursor),  # the crypto unit: absent
         now=clock,
         sleep=sleep,
         out=(lines.append if lines is not None else (lambda s: None)),

@@ -461,12 +461,15 @@ class ParquetSink:
         return done[0] if done else None
 
 
-def summary_line(day: date, stats: Mapping[str, object], final: bool = False) -> str:
+def summary_line(
+    day: date, stats: Mapping[str, object], final: bool = False, label: str = "v4-forward"
+) -> str:
     """The one journal line a day tau reads health from (GMK_CAPTURE_PLAN §0). The line
-    printed at exit is marked ``final``: it covers the day so far."""
+    printed at exit is marked ``final``: it covers the day so far. ``label`` is the recorder
+    profile's (``book_registry``): the weather recorder's is ``v4-forward``, unchanged."""
     body = " ".join(f"{k}={stats[k]}" for k in sorted(stats))
     tag = " final" if final else ""
-    return f"v4-forward SUMMARY recorder{tag} day={day.isoformat()} {body}"
+    return f"{label} SUMMARY recorder{tag} day={day.isoformat()} {body}"
 
 
 # ── parsing (Decimal strings; the RAW frame is always kept, so a parser bug loses nothing) ──
