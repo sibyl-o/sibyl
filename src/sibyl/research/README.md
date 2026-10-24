@@ -74,5 +74,8 @@ file-backed RAG index over Sibyl's decision history.
   allowlist, no key), and appends each market through
   `reality.kalshi_determination.determination_from_listing` +
   `DeterminationStore.record_many` into `venue_determination`, domain `crypto`. An event whose
-  finalized ladder does not settle exactly one YES is surfaced, never fixed up. Driven by
+  finalized ladder does not settle exactly one YES is surfaced, never fixed up. An event is
+  done only once its completion row (`source_url` `sibyl:crypto-event-complete:<verdict>`,
+  keyed by the event ticker) is written, after the whole listed partition was finalized and
+  recorded with no failed INSERT; until then it is asked again. Driven by
   `scripts/crypto_capture_determinations.py` (unit `sibyl-crypto-determinations`, not enabled).

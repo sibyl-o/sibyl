@@ -24,12 +24,20 @@ default margin is 30 minutes. Whether the venue has settled is read off each mar
 ``status``, never assumed: an event not yet ``finalized`` is asked again on the next run.
 
 IDEMPOTENT. ``venue_determination`` is append-only and has no natural unique key (migration
-069, the store's docstring). The key here is "every market of the event that the table holds
-in domain ``crypto`` is FINAL" (usable and ``finalized``, the store's predicate): such an event
-is not asked again (:func:`store_state`). A re-asked event writes rows only for its markets
-not yet final, so a re-run over a finished window asks nothing and writes nothing. An event
-whose only rows are failures (keyed by the EVENT ticker, which no ``<event>-%`` pattern
-matches) stays open.
+069, the store's docstring). An event is DONE only when the table holds its COMPLETION ROW
+(:func:`completion_row`): one row keyed by the EVENT ticker, ``fetch_error`` NULL,
+``venue_ticker`` NULL (so ``unverifiable``, never evidence) and ``source_url``
+``sibyl:crypto-event-complete:<verdict>``. It is appended only after the WHOLE listed
+partition was transcribed: the listing came back whole (no error, no truncation), every
+listed market is ``finalized`` on the venue, and ``record_many`` wrote every row it was
+handed (``n_failed == 0``). "Every row the table holds is final" is NOT the key (PR #2704
+review): a failed INSERT leaves a partition whose stored rows are all final and one market
+missing, and that event must be asked again. An event without the row is asked again; a
+re-asked event writes rows only for its markets not yet final, so a re-run over a finished
+window asks nothing and writes nothing. An ANOMALOUS finalized partition (say, a result
+``''``) is done too, its verdict in the completion row: re-asking cannot change what the venue
+finalized, and asking every run duplicated its rows and its anomaly line. No migration, no
+UPDATE, no DELETE: the completion row is one more INSERT through ``DeterminationStore``.
 
 THE PARTITION (scope §1b). Each event is a mutually exclusive ladder: exactly one market
 settles YES. Once every listed market is ``finalized`` the count is checked
@@ -104,6 +112,12 @@ EVIDENCE_KEYS: tuple[str, ...] = (
 PARTITION_OK = "ok"
 PARTITION_PENDING = "pending"
 PARTITION_ANOMALOUS = "anomalous"
+
+#: ``source_url`` of an event's completion row, ``+ <partition verdict>``. Not a URL the
+#: module ever fetches: a label, LIKE-literal (checked below), that no venue URL starts with.
+COMPLETE_SOURCE_PREFIX = "sibyl:crypto-event-complete:"
+if set("%_\\'") & set(COMPLETE_SOURCE_PREFIX):
+    raise ValueError(f"COMPLETE_SOURCE_PREFIX must be LIKE-literal: {COMPLETE_SOURCE_PREFIX!r}")
 
 
 class ForbiddenRequest(Exception):
@@ -322,6 +336,20 @@ def _determinations(f: EventFetch, final: frozenset[str] | set[str]) -> list[Ven
     return out
 
 
+def completion_row(event: str, verdict: str) -> VenueDetermination:
+    """The row that says ``event``'s whole listed partition was recorded (module docstring)."""
+    return VenueDetermination(
+        requested_ticker=event,
+        venue_ticker=None,
+        venue_result=None,
+        venue_status=None,
+        fetched_at=datetime.now(UTC),
+        source_url=COMPLETE_SOURCE_PREFIX + verdict,
+        http_status=None,
+        fetch_error=None,
+    )
+
+
 # ── the store's state ──────────────────────────────────────────────────────────────────────
 
 #: Every ticker the table holds for these events in one domain. A FETCH bound: rows are
@@ -331,6 +359,18 @@ SELECT DISTINCT d.requested_ticker AS ticker
   FROM {VENUE_TABLE} d
  WHERE d.domain = %s
    AND d.requested_ticker LIKE ANY(%s)
+"""
+
+
+#: The events whose completion row the table holds, in one domain.
+_EVENT_COMPLETE_SQL = f"""
+SELECT DISTINCT d.requested_ticker AS ticker
+  FROM {VENUE_TABLE} d
+ WHERE d.domain = %s
+   AND d.requested_ticker = ANY(%s)
+   AND d.fetch_error IS NULL
+   AND d.venue_ticker IS NULL
+   AND d.source_url LIKE %s
 """
 
 
@@ -347,7 +387,7 @@ def event_like_patterns(events: Iterable[str]) -> list[str]:
 
 @dataclass(frozen=True)
 class StoreState:
-    done: set[str]  # events whose every captured market is final
+    done: set[str]  # events whose completion row the table holds
     final: set[str]  # market tickers the store holds final
 
 
@@ -365,19 +405,17 @@ def store_state(
         if handle is None:
             return None
         rows = handle.fetch_all_dicts(_EVENT_TICKERS_SQL, (domain, patterns))
+        complete = handle.fetch_all_dicts(
+            _EVENT_COMPLETE_SQL, (domain, events, COMPLETE_SOURCE_PREFIX + "%")
+        )
     except Exception:  # noqa: BLE001 — a failed lookup is unknown, reported by the caller
         return None
     captured = {str(r["ticker"]) for r in rows if r.get("ticker")}
     timing = finalized_capture_timing(captured, domain=domain, db=handle)
     if timing is None:
         return None
-    final = set(timing)
-    done = set()
-    for e in events:
-        mine = {t for t in captured if t.startswith(e + "-")}
-        if mine and mine <= final:
-            done.add(e)
-    return StoreState(done=done, final=final)
+    marked = {str(r["ticker"]) for r in complete if r.get("ticker")}
+    return StoreState(done={e for e in events if e in marked}, final=set(timing))
 
 
 def to_ask(events: Iterable[str], state: StoreState) -> list[str]:
@@ -397,6 +435,8 @@ class RunResult:
     rate_limited: bool = False
     breaker_tripped: bool = False
     cap_reached: bool = False
+    events_completed: int = 0
+    completion_failed: int = 0  # completion rows whose INSERT failed (the event stays open)
     anomalies: list[Anomaly] = field(default_factory=list)
     summary: CaptureSummary = field(default_factory=lambda: CaptureSummary(domain=DOMAIN))
 
@@ -456,13 +496,21 @@ def capture(
             result.events_asked += 1
             if f.error is not None or not f.markets:
                 result.event_errors += 1
-            _add(result.summary, store.record_many(_determinations(f, final), domain=DOMAIN))
+            written = store.record_many(_determinations(f, final), domain=DOMAIN)
+            _add(result.summary, written)
             if f.truncated:
                 result.anomalies.append(Anomaly(event, f.error or "truncated"))
             elif f.error is None and f.markets:
                 verdict, reason = partition_verdict(f.markets)
                 if verdict == PARTITION_ANOMALOUS:
                     result.anomalies.append(Anomaly(event, reason or "", _evidence(f.markets)))
+                # Whole only if the venue finalized every listed market AND every row of
+                # this event reached the table; otherwise no completion row, asked again.
+                if verdict != PARTITION_PENDING and written.n_failed == 0:
+                    if store.record(completion_row(event, verdict), domain=DOMAIN):
+                        result.events_completed += 1
+                    else:
+                        result.completion_failed += 1
             if f.rate_limited:
                 result.rate_limited = True
                 break

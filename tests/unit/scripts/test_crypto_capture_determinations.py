@@ -154,7 +154,10 @@ def test_a_clean_run_records_the_event_and_exits_ok(tmp_path, capsys):
     assert [parse_qs(urlsplit(u).query)["event_ticker"][0] for u in venue.urls] == [
         EVENT, "KXETH-26AUG2909"
     ]  # fmt: skip
-    assert len(db.rows) == 4 + 1  # four BTC markets + the ETH event's "no markets" row
+    # four BTC markets + the BTC event's completion row + the ETH event's "no markets" row
+    assert len(db.rows) == 4 + 1 + 1
+    done = cap_mod.cd.COMPLETE_SOURCE_PREFIX + cap_mod.cd.PARTITION_OK
+    assert [p[8] for p in db.rows].count(done) == 1
     out = capsys.readouterr().out
     assert "crypto-determinations PLAN" in out and "crypto-determinations SUMMARY" in out
 
@@ -247,6 +250,20 @@ def test_a_failed_store_lookup_is_broken_and_asks_nothing(tmp_path):
     venue = _Venue()
     assert _main(tmp_path, venue=venue, db=_Broken()) == cap_mod.EXIT_BROKEN
     assert venue.urls == []
+
+
+def test_a_failed_completion_row_is_broken(tmp_path):
+    # The event's market rows landed but its completion row did not: the event stays open
+    # (asked again next run) and the run says so, never a clean exit.
+    class _NoCompletion(_Db):
+        def execute(self, query, params=None):
+            if params is not None and str(params[8]).startswith(cap_mod.cd.COMPLETE_SOURCE_PREFIX):
+                raise RuntimeError("insert failed")
+            super().execute(query, params)
+
+    db = _NoCompletion()
+    assert _main(tmp_path, venue=_Venue(), db=db) == cap_mod.EXIT_BROKEN
+    assert len(db.rows) == 4 + 1
 
 
 def test_more_events_than_the_cap_is_refused(tmp_path):

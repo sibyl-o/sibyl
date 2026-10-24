@@ -137,6 +137,23 @@ class _Db:
     def fetch_all_dicts(self, query: str, params: tuple | None = None) -> list[dict]:
         self.queries.append(query)
         assert params is not None
+        if "source_url LIKE" in query:
+            domain, events, pattern = params
+            assert pattern.endswith("%") and "%" not in pattern[:-1]
+            return [
+                {"ticker": t}
+                for t in sorted(
+                    {
+                        r["requested_ticker"]
+                        for r in self.rows
+                        if r["domain"] == domain
+                        and r["requested_ticker"] in events
+                        and r["fetch_error"] is None
+                        and r["venue_ticker"] is None
+                        and r["source_url"].startswith(pattern[:-1])
+                    }
+                )
+            ]
         if "LIKE ANY" in query:
             domain, patterns = params
             prefixes = [p[:-1] for p in patterns]
@@ -166,6 +183,15 @@ class _Db:
                     }
                 )
         return out
+
+
+def _market_rows(db: _Db) -> list[dict]:
+    """The rows that transcribe a venue market or a failure: everything but completion rows."""
+    return [r for r in db.rows if not r["source_url"].startswith(cd.COMPLETE_SOURCE_PREFIX)]
+
+
+def _completion_rows(db: _Db) -> list[dict]:
+    return [r for r in db.rows if r["source_url"].startswith(cd.COMPLETE_SOURCE_PREFIX)]
 
 
 def _capture(events, venue, db, **kw):
@@ -428,7 +454,11 @@ class TestPartition:
         venue = _Venue({EVENT: _one_page(_zero_yes())})
         db = _Db()
         res = _capture([EVENT], venue, db)
-        assert len(db.rows) == 4 and {r["venue_result"] for r in db.rows} == {"no"}
+        rows = _market_rows(db)
+        assert len(rows) == 4 and {r["venue_result"] for r in rows} == {"no"}
+        # finalized, so complete: the verdict is in its one completion row
+        (c,) = _completion_rows(db)
+        assert c["source_url"] == cd.COMPLETE_SOURCE_PREFIX + cd.PARTITION_ANOMALOUS
         (a,) = res.anomalies
         assert a.event == EVENT and "0 of 4" in a.reason
         # the evidence is the venue's strike fields, verbatim (ADR-031)
@@ -448,13 +478,23 @@ class TestPartition:
 class TestRows:
     def test_each_market_is_one_row_in_venue_determination_domain_crypto(self):
         db = _Db()
-        _capture([EVENT], _Venue({EVENT: _one_page(_venue_markets())}), db)
-        assert sorted(r["requested_ticker"] for r in db.rows) == sorted(
+        res = _capture([EVENT], _Venue({EVENT: _one_page(_venue_markets())}), db)
+        rows = _market_rows(db)
+        assert sorted(r["requested_ticker"] for r in rows) == sorted(
             m["ticker"] for m in _venue_markets()
         )
         assert {r["domain"] for r in db.rows} == {"crypto"}
-        assert {r["attachment"] for r in db.rows} == {"confirmed"}
-        yes = next(r for r in db.rows if r["venue_result"] == "yes")
+        assert {r["attachment"] for r in rows} == {"confirmed"}
+        # plus ONE completion row: keyed by the event, never evidence, no venue field
+        (c,) = _completion_rows(db)
+        assert c["requested_ticker"] == EVENT and c["source_url"].endswith(cd.PARTITION_OK)
+        assert (c["venue_ticker"], c["venue_result"], c["venue_status"], c["fetch_error"]) == (
+            None, None, None, None
+        )  # fmt: skip
+        assert c["attachment"] == ATTACHMENT_UNVERIFIABLE
+        assert c["requested_ticker"] not in {r["requested_ticker"] for r in rows}
+        assert db.rows[-1] is c and res.events_completed == 1
+        yes = next(r for r in rows if r["venue_result"] == "yes")
         assert yes["venue_ticker"] == "KXBTC-26AUG2909-B77550"
         assert yes["venue_status"] == "finalized"
         assert yes["venue_rules_primary"].startswith("If the simple average of the sixty")
@@ -532,13 +572,73 @@ class TestIdempotency:
         _capture([EVENT], venue, db)
         state = cd.store_state([EVENT], domain="crypto", db=db)
         assert state is not None and state.done == set()
+        assert _completion_rows(db) == []  # not all finalized: no completion row
         assert state.final == {"KXBTC-26AUG2909-B77550"}
         _capture(cd.to_ask([EVENT], state), venue, db, final=state.final)
-        second = [r["requested_ticker"] for r in db.rows[4:]]
+        second = [r["requested_ticker"] for r in _market_rows(db)[4:]]
         assert sorted(second) == sorted(
             m["ticker"] for m in first if m["ticker"] != "KXBTC-26AUG2909-B77550"
         )
         assert cd.store_state([EVENT], domain="crypto", db=db).done == {EVENT}
+
+    def test_a_failed_market_insert_leaves_the_event_open_until_the_partition_is_whole(self):
+        # Review finding 1 (PR #2704): the store held 3 of the 4 venue markets, all final,
+        # because one INSERT failed; "every row it holds is final" called the event done and
+        # the missing market was never asked for again.
+        class _Flaky(_Db):
+            def __init__(self) -> None:
+                super().__init__()
+                self.n, self.fail_at = 0, {2}
+
+            def execute(self, query, params=None):
+                self.n += 1
+                if self.n in self.fail_at:
+                    raise RuntimeError("transient insert failure")
+                return super().execute(query, params)
+
+        db = _Flaky()
+        venue = _Venue({EVENT: _one_page(_venue_markets()) + _one_page(_venue_markets())})
+        state = cd.store_state([EVENT], domain="crypto", db=db)
+        res = _capture(cd.to_ask([EVENT], state), venue, db, final=state.final)
+        assert res.summary.n_failed == 1
+        state = cd.store_state([EVENT], domain="crypto", db=db)
+        assert state is not None and state.done == set()
+        assert cd.to_ask([EVENT], state) == [EVENT]
+        db.fail_at = set()
+        res = _capture(cd.to_ask([EVENT], state), venue, db, final=state.final)
+        assert len(venue.urls) == 2 and res.summary.n_failed == 0
+        markets = {r["requested_ticker"] for r in db.rows if r["venue_ticker"] is not None}
+        assert markets == {m["ticker"] for m in _venue_markets()}
+        # the re-ask wrote only the market that was missing (the three final are not repeated)
+        assert sum(r["venue_ticker"] is not None for r in db.rows) == 4
+        assert cd.store_state([EVENT], domain="crypto", db=db).done == {EVENT}
+
+    def test_a_finalized_anomalous_partition_is_done_and_its_anomaly_surfaces_once(self):
+        # Review finding 2 (PR #2704): a finalized market whose result is '' is never "final"
+        # to the store, so the event was re-asked every run, a duplicate row and a duplicate
+        # anomaly each time. DERIVED: the venue partition with one result emptied.
+        def ms() -> list[dict]:
+            m = _venue_markets()
+            m[0]["result"] = ""
+            return m
+
+        db = _Db()
+        seen = []
+        for _ in range(3):
+            state = cd.store_state([EVENT], domain="crypto", db=db)
+            venue = _Venue({EVENT: _one_page(ms())})
+            res = _capture(cd.to_ask([EVENT], state), venue, db, final=state.final)
+            seen.append((len(venue.urls), len(db.rows), [a.event for a in res.anomalies]))
+        n_rows = seen[0][1]
+        assert seen[0][0] == 1 and seen[0][2] == [EVENT]
+        assert seen[1:] == [(0, n_rows, []), (0, n_rows, [])]
+
+    def test_an_unfinalized_partition_stays_open(self):
+        first = _venue_markets()
+        first[1]["status"] = "determined"  # DERIVED
+        db = _Db()
+        _capture([EVENT], _Venue({EVENT: _one_page(first)}), db)
+        assert cd.store_state([EVENT], domain="crypto", db=db).done == set()
 
     def test_the_prefix_scan_is_scoped_to_the_domain_and_the_event_dash(self):
         db = _Db()

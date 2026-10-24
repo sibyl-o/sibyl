@@ -31,13 +31,16 @@ Usage::
 Exit codes::
 
     0  ran (or a dry run): every planned event asked, every answer recorded, no anomaly
-    1  BROKEN: the store lookup or a store write failed
+    1  BROKEN: the store lookup or a store write failed (a market row or an event's
+       completion row; the event is then asked again on the next run)
     2  REFUSED: more planned events than --cap, or a throttle below the floor; nothing asked
     3  the breaker stopped the run (consecutive transient event failures)
     4  the GET cap was reached before every planned event was asked
     5  LOCKED: another run holds --lock-path; nothing asked
     6  ANOMALY: an event's finalized partition did not have exactly one YES, or was truncated;
-       its rows are recorded as the venue sent them and the event is in --anomaly-log
+       its rows are recorded as the venue sent them and the event is in --anomaly-log. A
+       finalized anomalous event gets its completion row, so it is surfaced ONCE and the
+       next run neither asks it nor exits 6 for it again
     7  RATE LIMITED: the venue answered 429; the run stopped and wrote --trip-file
     8  TRIPWIRE: --trip-file exists, or a recorder is tripped (or unreadable); nothing asked
 """
@@ -272,11 +275,12 @@ def _run(
         f"requests={res.requests} event_errors={res.event_errors} "
         f"recorded={s.n_recorded} usable={s.n_usable} final={len(s.terminal_tickers)} "
         f"fetch_error={s.n_fetch_error} unverifiable={s.n_unverifiable} "
-        f"store_failed={s.n_failed} anomalies={len(res.anomalies)} "
+        f"store_failed={s.n_failed} completed={res.events_completed} "
+        f"completion_failed={res.completion_failed} anomalies={len(res.anomalies)} "
         f"rate_limited={res.rate_limited} breaker={'TRIPPED' if res.breaker_tripped else 'ok'} "
         f"cap_reached={res.cap_reached}"
     )
-    if s.n_failed:
+    if s.n_failed or res.completion_failed:
         return EXIT_BROKEN
     if res.rate_limited:
         return EXIT_RATE_LIMITED
