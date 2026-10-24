@@ -302,12 +302,59 @@ class _NamedDb:
 def test_validate_writes_only_to_a_dev_database(monkeypatch, name, ok) -> None:
     import sibyl.db as sdb
 
-    monkeypatch.setattr(sdb, "SibylDatabase", lambda: _NamedDb(name))
+    monkeypatch.setattr(sdb, "SibylDatabase",
+                        type("F", (), {"from_env": staticmethod(lambda: _NamedDb(name))}))  # fmt: skip
     if ok:
         assert cli.dev_db().name == name
     else:
         with pytest.raises(SystemExit, match="not a dev copy"):
             cli.dev_db()
+
+
+def _env_db(monkeypatch: pytest.MonkeyPatch, name: str, port: str = "5433") -> None:
+    """The dev convention (DB_NAME is exported and wins over .env): the env names the
+    copy; the real SibylDatabase.from_env builds it, and its current_database() is the
+    name it was configured with (no connection is made)."""
+    import sibyl.db as sdb
+
+    monkeypatch.setenv("DB_HOST", "127.0.0.1")
+    monkeypatch.setenv("DB_PORT", port)
+    monkeypatch.setenv("DB_NAME", name)
+    monkeypatch.setattr(sdb.SibylDatabase, "fetch_one_dict",
+                        lambda self, sql, params=None: {"name": self.config.dbname})  # fmt: skip
+
+
+def test_the_dev_ledger_is_the_copy_the_environment_names(monkeypatch) -> None:
+    """The canary's bug: dev_db() built SibylDatabase() from the config DEFAULTS (5432,
+    'sibyl'), so DB_NAME=sibyl_gmk_test reached a stray host postgres, not the container."""
+    _env_db(monkeypatch, "sibyl_gmk_test")
+    c = cli.dev_db().config
+    assert (c.host, c.port, c.dbname) == ("127.0.0.1", 5433, "sibyl_gmk_test")
+
+
+def test_an_environment_naming_a_non_dev_database_is_refused(monkeypatch) -> None:
+    _env_db(monkeypatch, "sibyl", port="5432")
+    with pytest.raises(SystemExit, match="'sibyl' is not a dev copy"):
+        cli.dev_db()
+
+
+def test_a_dev_write_goes_to_the_copy_the_environment_names(monkeypatch, capsys) -> None:
+    """Driven through main(), with no db_factory: the ledger --open-season writes to is the
+    env's copy."""
+    from types import SimpleNamespace
+
+    _env_db(monkeypatch, "sibyl_gmk_test")
+    seen: list[Any] = []
+    monkeypatch.setattr(hunt, "open_season", lambda db, **kw: seen.append(db.config)
+                        or SimpleNamespace(season=kw["season"], clock_end=None))  # fmt: skip
+    assert cli.main(["--open-season", "wx-fwd", "--domain", "weather", "--opened-by", "dro",
+                     "--ledger", "dev"]) == 0  # fmt: skip
+    assert [(c.port, c.dbname) for c in seen] == [(5433, "sibyl_gmk_test")]
+    _env_db(monkeypatch, "sibyl", port="5432")
+    with pytest.raises(SystemExit, match="not a dev copy"):
+        cli.main(["--open-season", "wx-fwd", "--domain", "weather", "--opened-by", "dro",
+                  "--ledger", "dev"])  # fmt: skip
+    assert len(seen) == 1  # the refused copy got nothing
 
 
 def test_validate_needs_the_holdout_files(files) -> None:
@@ -845,10 +892,20 @@ def _look_rows() -> tuple[list[list[Any]], list[list[Any]]]:
     return qs, [_verdict("2026-10-21")]
 
 
+class _DevDb(_Db):
+    """A dev copy that answers ``current_database()`` (the read/write-copy guard asks)."""
+
+    name = "sibyl_gmk"
+
+    def fetch_one_dict(self, sql: str, params: Any = None) -> dict[str, Any]:
+        assert sql == "SELECT current_database() AS name"
+        return {"name": self.name}
+
+
 def _registered(files: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, str]:
     """A forward charge committed through the CLI, then the clock moved to LATER."""
     _fwd_files(files)
-    db = _Db(window=None)
+    db = _DevDb(window=None)
     assert cli.main(_args(files, "buy_yes", "--forward-register"), db_factory=lambda: db) == 0
     (charge,) = db.hunt
     _set_clock(monkeypatch, LATER)
@@ -928,6 +985,52 @@ def test_forward_look_names_its_ledger(wx_files) -> None:
     with pytest.raises(SystemExit) as exc:
         cli.main(argv, db_factory=lambda: pytest.fail("no ledger"))
     assert exc.value.code == 2
+
+
+# -- one dev copy (tau 2026-10-24, the canary): the look READS the ledger from
+# --dev-database and WRITES through dev_db() (DB_NAME); they must be the same copy --
+
+
+def test_a_dev_look_on_the_copy_it_reads_proceeds(
+    wx_files, capsys, calibrated, on_reg, monkeypatch
+) -> None:
+    db, fp = _registered(wx_files, monkeypatch)
+    db.name = "sibyl_gmk_test"
+    capsys.readouterr()
+    runner = _LookRunner(db, *_look_rows())
+    assert _look(wx_files, fp, db, runner, "--dev-database", "sibyl_gmk_test") == 0
+    assert json.loads(capsys.readouterr().out)["result"] == {"pass": False}
+    assert [r["stage"] for r in db.hunt] == ["forward_charge", "forward"]
+
+
+@pytest.mark.parametrize("dry", [False, True])
+def test_a_dev_look_whose_write_copy_is_not_its_read_copy_refuses_with_no_write(
+    wx_files, capsys, calibrated, on_reg, monkeypatch, dry: bool
+) -> None:
+    db, fp = _registered(wx_files, monkeypatch)
+    db.name = "sibyl_gmk_test"  # DB_NAME's copy; --dev-database left at its sibyl_gmk default
+    capsys.readouterr()
+    before = list(db.rows)
+    extra = ("--dry-run",) if dry else ()
+    rc = cli.forward_look_main(_look_argv(wx_files, fp, *extra), db_factory=lambda: db,
+                               runner_factory=lambda a: pytest.fail("no read"))  # fmt: skip
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 2 and out["result"] is None
+    assert out["refused"] == ("DEV_COPY_MISMATCH: the ledger is 'sibyl_gmk_test', the look reads"
+                              " --dev-database 'sibyl_gmk'")  # fmt: skip
+    assert db.rows == before  # no INSERT
+
+
+def test_a_gmk_look_never_asks_the_dev_copy_question(
+    wx_files, capsys, calibrated, on_reg, monkeypatch
+) -> None:
+    db, fp = _registered(wx_files, monkeypatch)
+    db.fetch_one_dict = lambda *a, **k: pytest.fail("gmk is not a dev copy")  # type: ignore[method-assign]
+    capsys.readouterr()
+    argv = [*_look_argv(wx_files, fp)[:-2], "--ledger", "gmk", "--dev-database", "elsewhere"]
+    runner = _LookRunner(db, *_look_rows())
+    assert cli.forward_look_main(argv, db_factory=lambda: db, runner_factory=lambda a: runner) == 0
+    assert [r["stage"] for r in db.hunt] == ["forward_charge", "forward"]
 
 
 def test_the_look_runner_is_gmks_read_only_ssh_path(monkeypatch) -> None:

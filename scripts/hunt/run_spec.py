@@ -50,9 +50,12 @@ count, clusters filled, clusters with a settled fill, vs n); no result, P&L, bou
 pass bit, and nothing written.
 
 Every write names its ledger, ``--ledger {dev,gmk}``, with no default (a preflight writes
-nothing and takes none). ``dev``: the Mac dev copies only (``current_database()`` in
-:data:`DEV_DATABASES`). ``gmk``: the ledger of record, gmk's ``sibyl-db-1`` over ssh
-(``--ssh-host``, default ``gmk``; ``gmk-ts`` off-LAN), append-only hunt rows through
+nothing and takes none). ``dev``: the copy the environment names (``DB_NAME``/``DB_PORT``,
+the repo's dev convention), and only a Mac dev copy (``current_database()`` in
+:data:`DEV_DATABASES`); a dev ``--forward-look`` also refuses (DEV_COPY_MISMATCH) unless that
+copy is the one it reads, ``--dev-database``. ``gmk``: the ledger of record, gmk's
+``sibyl-db-1`` over ssh (``--ssh-host``, default ``gmk``; ``gmk-ts`` off-LAN), append-only
+hunt rows through
 :class:`sibyl.research.hunt_ledger.GmkLedger` (dro 2026-10-23).
 
 Exit: 0 judged (PASS or FAIL) or registered, 2 refused, 1 a ledger session failed.
@@ -158,14 +161,24 @@ def load_rule(ref: str, spec: Mapping[str, Any] | None = None) -> hunt.Rule:
     return rule  # type: ignore[no-any-return]
 
 
+_CURRENT_DATABASE = "SELECT current_database() AS name"
+
+
+def current_database(db: Any) -> str:
+    row = db.fetch_one_dict(_CURRENT_DATABASE)
+    return str((row or {}).get("name") or "")
+
+
 def dev_db() -> Any:
-    """The dev database, refused unless it IS one (by its own ``current_database()``, never
-    by a host name: on gmk, localhost is production)."""
+    """The dev database the environment names (``DB_HOST``/``DB_PORT``/``DB_NAME``, which
+    win over ``.env``: the repo's dev convention; the bare ``SibylDatabase()`` is the
+    config DEFAULTS, port 5432 and database 'sibyl', which on the Mac is a stray host
+    postgres, not the dev container), refused unless it IS a dev copy (by its own
+    ``current_database()``, never by a host name: on gmk, localhost is production)."""
     from sibyl.db import SibylDatabase
 
-    db = SibylDatabase()
-    row = db.fetch_one_dict("SELECT current_database() AS name")
-    name = str((row or {}).get("name") or "")
+    db = SibylDatabase.from_env()
+    name = current_database(db)
     if name not in DEV_DATABASES:
         raise SystemExit(
             f"--validate refused: database {name!r} is not a dev copy {sorted(DEV_DATABASES)}"
@@ -345,6 +358,14 @@ def forward_look_main(
     db = _ledger(args, db_factory)
     try:
         try:
+            if args.ledger == "dev" and (name := current_database(db)) != args.dev_database:
+                # the look READS the ledger from --dev-database (look_runner) and WRITES
+                # through dev_db() (DB_NAME): two copies would read one ledger and write
+                # its verdict into another
+                raise hunt.SpecRefused(
+                    f"DEV_COPY_MISMATCH: the ledger is {name!r}, the look reads"
+                    f" --dev-database {args.dev_database!r}"
+                )
             rule = load_rule(args.rule, spec)
             receipt = hunt.receipt_for(db, spec, card, rule, "forward")
             if receipt.fingerprint != args.fingerprint:

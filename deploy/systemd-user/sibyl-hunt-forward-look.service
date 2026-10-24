@@ -31,7 +31,7 @@ WorkingDirectory=/home/sibyl/sibyl
 # Zombie guard (postmortem 2026-05-13 #14): refuse to run from a stale cwd.
 ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD: cwd=$$PWD != /home/sibyl/sibyl"; exit 1; }'
 EnvironmentFile=/etc/sibyl/env
-ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/hunt/forward_look_daily.py --ssh-host local
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/hunt/forward_look_daily.py --ledger gmk --ssh-host local
 # At most 10 forward charges per season (MAX_FORWARD_PER_SEASON), each an extract (minutes)
 # plus two looks; bounded at 2 h.
 TimeoutStartSec=7200
