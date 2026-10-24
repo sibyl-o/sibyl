@@ -810,7 +810,9 @@ def test_charged_fingerprints_reach_the_graveyard_card_sorted_and_once(tmp_path:
 
 
 @pytest.mark.parametrize(
-    "bad", [None, "", "A" * 64, "a" * 63, 7], ids=["null", "empty", "upper", "short", "int"]
+    "bad",
+    [None, "", "A" * 64, "a" * 63, "a" * 65, "a" * 64 + "\n", "\n" + "a" * 64, 7],
+    ids=["null", "empty", "upper", "short", "long", "trailing-newline", "leading-newline", "int"],
 )
 def test_a_charge_row_without_a_generator_fingerprint_refuses(
     tmp_path: Path, bad: Any, capsys: pytest.CaptureFixture[str]

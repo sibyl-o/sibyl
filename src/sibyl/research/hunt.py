@@ -18,7 +18,7 @@ A ``hunt-spec-1`` trade spec is judged here, and only here:
   for a forward look) are recorded ``UNDECIDABLE_AT_FREEZE``, with no charge, and bury
   nothing (no alpha was spent). Every charge row carries the spec's generator fingerprint
   (``reason_detail.generator_fingerprint``, :func:`generator_fingerprint`): the packet's
-  graveyard buries a CHARGED spec at V2, whatever its look did (audit gap 11).
+  graveyard buries a CHARGED spec at V2 whatever its look did; freeze refuses it (gap 11).
   Otherwise its slot is CHARGED at freeze, through the strict writer, under ONE advisory
   lock per domain, on a deterministic idempotency key (``hunt-charge:{domain}:{window}:{i}``
   / ``hunt-fwd:{domain}:{season}:{j}``, the UNIQUE key of migration 063), and n is fixed at
@@ -3171,6 +3171,141 @@ def _validate_window(
     return record
 
 
+# ── the burial, enforced at freeze (audit gap 11, review 1) ───────────────────────
+
+#: A freeze refusal: the spec's generator fingerprint already holds a CHARGE row (another
+#: window's validate, another season's forward look, ...). The idea spent alpha; it is
+#: never charged again. Recorded at :data:`STAGE_FREEZE_REFUSED`, so the refusal itself
+#: buries nothing new and is no charge.
+GENERATOR_FINGERPRINT_CHARGED = "GENERATOR_FINGERPRINT_CHARGED"
+#: A freeze refusal: a charge row of the domain's hunt ledger carries no valid generator
+#: fingerprint (written before the field), so freeze cannot say which idea it spent alpha
+#: on. The same code ``scripts/hunt/build_packets.py`` refuses the packet with (V2).
+LEDGER_CHARGE_UNKEYED = "LEDGER_CHARGE_UNKEYED"
+#: The canonical generator key: ``hashlib.sha256(...).hexdigest()``, 64 lowercase hex.
+#: Always used with ``fullmatch`` (no ``$``, which also matches before a final newline).
+_GENERATOR_FP_RE = re.compile(r"[0-9a-f]{64}")
+
+
+class _GeneratorCharged(Exception):
+    """Raised inside freeze's ledger reads (the locked one included, so the transaction
+    holding the lock rolls back and writes nothing); recorded and re-raised as SpecRefused
+    after it."""
+
+    def __init__(self, code: str, ids: list[Any]) -> None:
+        super().__init__(code)
+        self.code, self.ids = code, ids
+
+
+def _own_charge(r: Mapping[str, Any], *, kind: str, fp: str, window: str, season: str) -> bool:
+    """Exception (a): THIS slot's own committed charge, the row :func:`_next_slot` resumes
+    (``AlreadyCharged`` for a validate, the season's "already has a forward charge" for a
+    forward look) and :func:`receipt_for` rebuilds: this kind's charge stage, this harness
+    fingerprint, and this card's window (validate) or season (forward), exactly the
+    predicates of :func:`window_state` / :func:`season_charges`. A re-run after a crash or a
+    lost COMMIT acknowledgement spends nothing new (ADR-032 A12), so it is never a burial."""
+    if str(r.get("subject_fingerprint")) != fp:
+        return False
+    d = _json_field(r.get("reason_detail"))
+    if kind == "validate":
+        return r.get("stage") == STAGE_CHARGE and d.get("window") == window
+    return r.get("stage") == STAGE_FWD_CHARGE and d.get("season") == season
+
+
+def _promoted(r: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]) -> bool:
+    """Exception (b), forward freezes only: a VALIDATE charge whose look PASSed, the PASS
+    bound to it. ADR-032 §5 (``docs/adr/032-hunt-error-budget.md:114``: "A spec that passes
+    validate ... gets one fixed forward look"; ``:117`` and ``:72``: it "is re-sized at
+    beta_j and re-checked against §6 at registration") and §8 (``:167``: "A result row
+    promotes only if ``reason_detail.charge_verdict_id`` names a committed charge row of the
+    same fingerprint"). Only that PASS row promotes: a FAIL, a shortfall, an unread charge
+    or a PASS naming another charge does not."""
+    if r.get("stage") != STAGE_CHARGE or r.get("verdict_id") is None:
+        return False
+    return any(
+        v.get("stage") == STAGE_VALIDATE
+        and v.get("outcome") == "PASS"
+        and str(v.get("subject_fingerprint")) == str(r.get("subject_fingerprint"))
+        and _json_field(v.get("reason_detail")).get("charge_verdict_id") == r.get("verdict_id")
+        for v in rows
+    )
+
+
+def _refuse_charged(
+    rows: Sequence[Mapping[str, Any]], *, gen_fp: str, kind: str, fp: str, window: str,
+    season: str,
+) -> None:  # fmt: skip
+    """Freeze's burial check (audit gap 11, review 1), on the SAME ledger snapshot
+    :func:`_next_slot` reads (the locked re-read included: no TOCTOU). V2 refuses a charged
+    idea only as of its packet build; this is the authoritative check, and it covers every
+    caller of :func:`freeze` (``run_spec.py`` never passes V2).
+
+    Every CHARGE row (:data:`CHARGE_STAGES`, the stages ``hunt_charges.sql`` reads; never a
+    refusal, an UNDECIDABLE row or a look, whatever key they carry) other than exception
+    (a)'s row is read. One carrying ``gen_fp`` refuses
+    (:data:`GENERATOR_FINGERPRINT_CHARGED`) unless exception (b) promotes it. One with no
+    valid key refuses (:data:`LEDGER_CHARGE_UNKEYED`): fail CLOSED, as V2's build does,
+    because an unkeyed charge may be this very idea. Scoped as ``hunt_charges.sql`` is (the
+    domain's ``hunt_spec`` rows, :func:`_read_ledger`). It cannot refuse every freeze on
+    gmk: tau read 0 ``hunt_spec`` rows of 315 in ``research_verdicts`` there
+    (2026-10-23T23:27Z), and every charge since is written by :func:`_claim` with the key."""
+    unkeyed: list[Any] = []
+    charged: list[Any] = []
+    for r in rows:
+        if r.get("stage") not in CHARGE_STAGES:
+            continue
+        if _own_charge(r, kind=kind, fp=fp, window=window, season=season):
+            continue
+        key = _json_field(r.get("reason_detail")).get(GENERATOR_FINGERPRINT)
+        if not (isinstance(key, str) and _GENERATOR_FP_RE.fullmatch(key)):
+            unkeyed.append(r.get("verdict_id"))
+        elif key == gen_fp and not (kind == "forward" and _promoted(r, rows)):
+            charged.append(r.get("verdict_id"))
+    if unkeyed:
+        raise _GeneratorCharged(LEDGER_CHARGE_UNKEYED, unkeyed)
+    if charged:
+        raise _GeneratorCharged(GENERATOR_FINGERPRINT_CHARGED, charged)
+
+
+def _record_charged_refusal(
+    db: Any, exc: _GeneratorCharged, *, name: str, domain: str, definition: Mapping[str, Any],
+    fp: str, kind: str, window: str, season: str, written_by: str,
+) -> SpecRefused:  # fmt: skip
+    """Record a :func:`_refuse_charged` refusal the way freeze records its other refusals
+    that spend no alpha (:func:`_record_unburied`): ONE row, ABANDONED, at
+    :data:`STAGE_FREEZE_REFUSED` (not a charge stage, so ``hunt_charges.sql``, K and the
+    slot counts never read it; not in ``verdicts.HUNT_VISIBLE_STAGES``), in its own
+    transaction AFTER the locked one rolled back (no charge row is ever written). It names
+    the blocking charge rows and carries no ``generator_fingerprint`` key, so nothing reads
+    it as a burial. Idempotent per (code, fingerprint, rows): a repeat writes nothing."""
+    if kind == "validate":
+        what = f"a {kind} in window {window}"
+    else:
+        what = f"a {kind} look in season {season}"
+    if exc.code == LEDGER_CHARGE_UNKEYED:
+        why = (
+            f"{LEDGER_CHARGE_UNKEYED}: charge row(s) {exc.ids} carry no valid reason_detail."
+            f"{GENERATOR_FINGERPRINT} (written before the field): freeze cannot say which idea"
+            f" spent alpha, so {what} is not charged"
+        )
+    else:
+        why = (
+            f"{GENERATOR_FINGERPRINT_CHARGED}: this spec's idea was already charged (row(s)"
+            f" {exc.ids}); alpha is never spent twice on it, so {what} is not charged"
+        )
+    body = {"why": why, "kind": kind, "charge_verdict_ids": exc.ids,
+            "card": {"window_id": window, "season_id": season}}  # fmt: skip
+    key = hashlib.sha256(_canonical({"ids": exc.ids, "card": body["card"]}).encode()).hexdigest()
+    with db.transaction() as conn, conn.cursor() as cur:
+        _insert(
+            cur, subject_id=name, domain=domain, definition=definition, outcome="ABANDONED",
+            stage=STAGE_FREEZE_REFUSED, reason_code=exc.code, written_by=written_by,
+            write_trigger="freeze", idempotency_key=f"hunt-buried:{exc.code}:{fp}:{key[:16]}",
+            reason_detail=body,
+        )  # fmt: skip
+    return SpecRefused(why)
+
+
 def freeze(
     spec: Mapping[str, Any],
     card: Mapping[str, Any],
@@ -3208,6 +3343,12 @@ def freeze(
        registration instant, the hunt clock (:func:`_utcnow`, never a caller's) read under
        the lock, and refuses unless that instant's ET day IS ``today`` (the span start the
        firewall checked): its look reads only after it, and never before ``span.start``.
+
+    Before 3, on each ledger read (the locked re-read of 5 included), the burial
+    (:func:`_refuse_charged`, audit gap 11): a spec whose generator fingerprint already
+    holds a charge row, other than this slot's own (a resume) or a validate PASS promoted
+    to its forward look (ADR-032 §5), is refused GENERATOR_FINGERPRINT_CHARGED; an unkeyed
+    charge row refuses LEDGER_CHARGE_UNKEYED. Either is recorded unburied, no charge.
 
     Every refusal raises SpecRefused before any charge."""
     if kind not in ("validate", "forward"):
@@ -3301,14 +3442,24 @@ def freeze(
             f"{MAX_FORWARD_PER_SEASON} forward charges"
         )
 
+    def buried(exc: _GeneratorCharged) -> SpecRefused:
+        return _record_charged_refusal(
+            db, exc, name=name, domain=domain, definition=definition, fp=fp, kind=kind,
+            window=window, season=season, written_by=written_by,
+        )  # fmt: skip
+
     for _ in range(MAX_CLAIM_ATTEMPTS):
         with db.transaction() as conn, conn.cursor() as cur:
             rows = _read_ledger(cur, domain)
         try:
+            # a buried idea is refused before any calibration is spent on it
+            _refuse_charged(rows, gen_fp=gen_fp, kind=kind, fp=fp, window=window, season=season)
             slot, clock, record = _next_slot(rows, kind=kind, window=window, season=season, fp=fp,
                                              hold=hold, today=today)  # fmt: skip
         except _ForwardFamilyRetired:
             raise family_retired() from None
+        except _GeneratorCharged as exc:
+            raise buried(exc) from None
         a = _schedule(slot)
         n, checks, tried, short = _size_n(
             spec, alpha=a, cache=cache, cluster_sizes=sizes,
@@ -3332,8 +3483,12 @@ def freeze(
         try:
             with db.transaction() as conn, conn.cursor() as cur:
                 cur.execute(_LOCK, (domain_lock(domain),))
-                again, _, _ = _next_slot(_read_ledger(cur, domain), kind=kind, window=window,
-                                         season=season, fp=fp, hold=hold, today=today)  # fmt: skip
+                locked = _read_ledger(cur, domain)
+                # the authoritative burial check: the locked snapshot _next_slot reads
+                _refuse_charged(locked, gen_fp=gen_fp, kind=kind, fp=fp, window=window,
+                                season=season)  # fmt: skip
+                again, _, _ = _next_slot(locked, kind=kind, window=window, season=season, fp=fp,
+                                         hold=hold, today=today)  # fmt: skip
                 if again != slot:
                     continue  # another freeze took the slot between the read and the lock
                 vid = _claim(cur, kind=kind, domain=domain, window=window, season=season,
@@ -3345,6 +3500,8 @@ def freeze(
                     continue  # the slot was taken (the UNIQUE key): back to 3 at the next alpha
         except _ForwardFamilyRetired:
             raise family_retired() from None
+        except _GeneratorCharged as exc:  # the locked transaction rolled back: no charge
+            raise buried(exc) from None
         return FreezeReceipt(kind, digest, fp, slot, a, n, controls, checks)
     raise SpecRefused("could not claim a slot (contended)")
 

@@ -10,6 +10,7 @@ and controls (a)-(d) run before any charge.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import importlib.util
 import inspect
 import json
@@ -803,10 +804,27 @@ def _window_row(db: _Db, window: str, start: str, end: str, *, units: int = 60,
                                      "season": season, "units": units, "status": "open"}))  # fmt: skip
 
 
-def _charge_row(db: _Db, *, window: str = "wx-2026-10", fp: str | None = None, start="2026-10-10", end="2026-10-20") -> None:  # fmt: skip
+_OWN_KEY: Any = object()
+
+
+def _key(subject: str) -> str:
+    """A hand-built charge row's own generator key (another idea), as ``_claim`` writes
+    one on every charge: a fixture without it is a LEGACY row, which freeze refuses."""
+    return hashlib.sha256(subject.encode()).hexdigest()
+
+
+def _charge_row(db: _Db, *, window: str = "wx-2026-10", fp: str | None = None, start="2026-10-10", end="2026-10-20", gen_fp: Any = _OWN_KEY) -> None:  # fmt: skip
+    """Another spec's committed validate charge, as ``hunt._claim`` writes it: carrying ITS
+    OWN generator fingerprint (a distinct idea), or ``gen_fp`` (None: a legacy row, the
+    field absent)."""
+    subject = fp or f"other{len(db.rows)}"
+    detail: dict[str, Any] = {"window": window}
+    if gen_fp is _OWN_KEY:
+        detail[hunt.GENERATOR_FINGERPRINT] = _key(subject)
+    elif gen_fp is not None:
+        detail[hunt.GENERATOR_FINGERPRINT] = gen_fp
     db.add(stage="validate_charge", outcome="INSUFFICIENT", reason_code="BUDGET_CHARGED_PRE_READ",
-           subject_fingerprint=fp or f"other{len(db.rows)}",
-           reason_detail=json.dumps({"window": window}),
+           subject_fingerprint=subject, reason_detail=json.dumps(detail),
            bar=json.dumps({"window": {"start": start, "end": end}}))  # fmt: skip
 
 
@@ -1433,7 +1451,8 @@ def test_a_window_holdout_overlapping_a_charged_forward_span_is_refused(calibrat
     }
     _window_row(db, "wx-2026-11", "2026-11-01", "2026-11-15")  # recorded before the charge
     with pytest.raises(SpecRefused, match="overlaps a charged forward span"):
-        _freeze(db, card=late)
+        # another idea (the charged one is refused first: audit gap 11)
+        _freeze(db, card=late, spec=_spec(trade_rule=_tr(variant=2)))
     assert [r["stage"] for r in db.hunt] == ["forward_charge"]
 
 
@@ -1830,7 +1849,9 @@ def test_E15_every_charge_window_season_and_look_takes_the_one_domain_lock(calib
                      opened_by="operator", today=TODAY)  # fmt: skip
     hunt.open_window(db, **_win_args(window="wx-2026-08", start="2026-08-01", end="2026-08-31"))
     r = _freeze(db, card=FWD_CARD)  # a validate in the August window
-    _freeze(db, kind="forward")
+    # another idea's forward charge: this spec's own would be refused (its unread validate
+    # charge buries it, audit gap 11) before taking the lock this test counts
+    _freeze(db, kind="forward", spec=_spec(trade_rule=_tr(variant=2)))
     hunt.validate(_spec(), FWD_CARD, _buy_yes, r, holdout=_shift(_book(50, seed=3)[0], 60),
                   read_holdout_outcomes=dict, db=db)  # fmt: skip
     assert {x for x in db.log if x.startswith("lock:")} == {f"lock:hunt:{_dom()}"}
@@ -2332,7 +2353,8 @@ def test_E1_collisions_retry_until_a_slot_is_free(calibrated) -> None:
     db = _Db()
     db.add(stage="validate_charge", outcome="INSUFFICIENT", reason_code="BUDGET_CHARGED_PRE_READ",
            subject_fingerprint="other", idempotency_key=f"hunt-charge:{_dom()}:wx-2026-10:1",
-           reason_detail=json.dumps({"window": "wx-2026-10"}),
+           reason_detail=json.dumps({"window": "wx-2026-10",
+                                     hunt.GENERATOR_FINGERPRINT: _key("other")}),
            bar=json.dumps({"window": {"start": "2026-10-10", "end": "2026-10-20"}}))  # fmt: skip
     db.stale_reads = 6  # three attempts' reads miss the committed slot-1 row
     assert _freeze(db).slot == 2
@@ -2729,7 +2751,8 @@ def test_F4_a_family_retired_under_the_lock_is_a_refusal_with_its_row(calibrated
     for j in range(1, 11):
         db.add(stage="forward_charge", outcome="INSUFFICIENT", reason_code="BUDGET_CHARGED_PRE_READ",
                subject_fingerprint=f"fp{j}", idempotency_key=f"hunt-fwd:{_dom()}:wx-2026:{j}",
-               reason_detail=json.dumps({"season": "wx-2026", "j": j}),
+               reason_detail=json.dumps({"season": "wx-2026", "j": j,
+                                         hunt.GENERATOR_FINGERPRINT: _key(f"fp{j}")}),
                bar=json.dumps({"season": "wx-2026",
                                "span": {"start": "2026-10-19", "end": "2026-12-31"}}))  # fmt: skip
     db.stale_reads = 2
@@ -2752,7 +2775,9 @@ def test_F5_a_charged_forward_span_missing_a_bound_refuses_never_skips(calibrate
     if span is not _DROP:
         bar["span"] = span
     db.add(stage="forward_charge", outcome="INSUFFICIENT", reason_code="BUDGET_CHARGED_PRE_READ",
-           subject_fingerprint="fp-f", reason_detail=json.dumps({"season": "wx-2026", "j": 1}),
+           subject_fingerprint="fp-f",
+           reason_detail=json.dumps({"season": "wx-2026", "j": 1,
+                                     hunt.GENERATOR_FINGERPRINT: _key("fp-f")}),
            bar=json.dumps(bar))  # fmt: skip
     with pytest.raises(SpecRefused, match="bar.span"):
         hunt.open_window(db, **_win_args())
@@ -2764,7 +2789,9 @@ def test_F5_a_charged_forward_span_missing_a_bound_refuses_never_skips(calibrate
 def test_F5_a_charged_window_missing_a_bound_refuses_a_forward_freeze(calibrated) -> None:
     db = _Db(window=None)
     db.add(stage="validate_charge", outcome="INSUFFICIENT", reason_code="BUDGET_CHARGED_PRE_READ",
-           subject_fingerprint="o1", reason_detail=json.dumps({"window": "wx-2026-07"}),
+           subject_fingerprint="o1",
+           reason_detail=json.dumps({"window": "wx-2026-07",
+                                     hunt.GENERATOR_FINGERPRINT: _key("o1")}),
            bar=json.dumps({"window": {"start": "2026-07-01"}}))  # fmt: skip
     with pytest.raises(SpecRefused, match="bar.window"):
         _freeze(db, kind="forward")
@@ -2884,7 +2911,8 @@ def test_F9_M4_a_freeze_claims_within_eleven_attempts(calibrated, stale, slot) -
     db = _Db()
     db.add(stage="validate_charge", outcome="INSUFFICIENT", reason_code="BUDGET_CHARGED_PRE_READ",
            subject_fingerprint="other", idempotency_key=f"hunt-charge:{_dom()}:wx-2026-10:1",
-           reason_detail=json.dumps({"window": "wx-2026-10"}),
+           reason_detail=json.dumps({"window": "wx-2026-10",
+                                     hunt.GENERATOR_FINGERPRINT: _key("other")}),
            bar=json.dumps({"window": {"start": "2026-10-10", "end": "2026-10-20"}}))  # fmt: skip
     db.stale_reads = stale
     if slot is not None:

@@ -1397,6 +1397,7 @@ def _open_packet(packet_dir: Path) -> tuple[PacketIndex, str, Path]:
     return packets, domain, sandbox
 
 
+#: hashlib's sha256 hexdigest: 64 LOWERCASE hex, always used with ``fullmatch``.
 _FP_RE = re.compile(r"[0-9a-f]{64}")
 
 
@@ -1406,7 +1407,12 @@ def cycle_graveyard(packet_dir: Path, extra: Sequence[Path]) -> GraveyardIndex:
     build read (``graveyard.json``'s ``charged_fingerprints``, audit gap 11: a spec that
     spent alpha is never re-tested). Fails closed: a packet whose graveyard card has no
     such list (built before the ledger read) or a malformed one refuses, never "none
-    charged". The card's bytes are the packet's hashed ones (``PacketIndex`` checks them)."""
+    charged". The card's bytes are the packet's hashed ones (``PacketIndex`` checks them).
+
+    V2's bury is as of the packet build: a charge committed after the build is not in the
+    card, so V2 can pass a spec that is already charged. Freeze is the authoritative check
+    (``hunt._refuse_charged``, on its locked ledger re-read, GENERATOR_FINGERPRINT_CHARGED);
+    V2 only spares the cycle the work of proposing what freeze would refuse."""
     path = Path(packet_dir) / "graveyard.json"
     try:
         card = json.loads(path.read_text(encoding="utf-8"))

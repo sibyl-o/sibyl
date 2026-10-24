@@ -528,7 +528,9 @@ def check_windows(session: Session, train_end: str) -> list[dict[str, Any]]:
     return rows
 
 
-_GENERATOR_FP = re.compile(r"^[0-9a-f]{64}$")
+#: hashlib's sha256 hexdigest: 64 LOWERCASE hex, used with fullmatch (``$`` would also
+#: accept a trailing newline).
+_GENERATOR_FP = re.compile(r"[0-9a-f]{64}")
 
 
 def charged_fingerprints(session: Session) -> list[str]:
@@ -543,7 +545,7 @@ def charged_fingerprints(session: Session) -> list[str]:
         if r.get("stage") not in hunt.CHARGE_STAGES:
             raise BuildError(f"{CHARGES_SQL}: row {i} has stage {r.get('stage')!r}, not a charge")
         fp = r.get(hunt.GENERATOR_FINGERPRINT)
-        if isinstance(fp, str) and _GENERATOR_FP.match(fp):
+        if isinstance(fp, str) and _GENERATOR_FP.fullmatch(fp):
             fps.add(fp)
         else:
             unkeyed.append(r.get("verdict_id"))

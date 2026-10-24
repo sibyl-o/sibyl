@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterator
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -264,7 +265,11 @@ def test_the_cycle_refuses_a_packet_whose_graveyard_never_read_the_ledger(
         hunt_cycle.cycle_graveyard(pdir, [])
 
 
-@pytest.mark.parametrize("bad", [[None], ["not-a-fingerprint"], ["A" * 64], [1], "f" * 64])
+@pytest.mark.parametrize(
+    "bad",
+    [[None], ["not-a-fingerprint"], ["A" * 64], [1], "f" * 64, ["a" * 64 + "\n"],
+     ["a" * 63], ["a" * 65], ["\n" + "a" * 64]],
+)  # fmt: skip
 def test_the_cycle_refuses_a_malformed_charged_list(tmp_path: Path, bad: object) -> None:
     """A list that is present but not 64-hex strings (or not a list) refuses too: a
     malformed entry could never match V2, so it would silently bury nothing."""
@@ -305,3 +310,255 @@ def test_a_pass_on_a_legacy_charge_still_names_the_spec(shape: str) -> None:
     assert json.loads(db.hunt[-1]["reason_detail"])[hunt.GENERATOR_FINGERPRINT] == (
         hunt.generator_fingerprint(th._spec())
     )
+
+
+# ── review 1: FREEZE enforces the burial (the authoritative check; V2 is as of the build) ──
+
+JULY = {**th.CARD, "window_id": "wx-2026-07",
+        "holdout": {"start": "2026-07-01", "end": "2026-07-31"}}  # fmt: skip
+LATER = {**th.CARD, "window_id": "wx-2026-10b",
+         "holdout": {"start": "2026-10-21", "end": "2026-10-31"}}  # fmt: skip
+S2_CARD = {**th.FWD_CARD, "season_id": "wx-2027"}
+
+
+def _refusals(db: th._Db) -> list[dict[str, Any]]:
+    return [r for r in db.hunt if r["stage"] == hunt.STAGE_FREEZE_REFUSED]
+
+
+def _assert_buried_refusal(db: th._Db, code: str, charges_before: int) -> dict[str, Any]:
+    """The refusal wrote NO charge row, and its one row neither buries (a non-charge stage,
+    no ``generator_fingerprint`` key, so hunt_charges.sql never returns it) nor counts as K."""
+    assert len(th._charges(db)) == charges_before
+    (row,) = _refusals(db)
+    assert (row["outcome"], row["reason_code"]) == ("ABANDONED", code)
+    assert row["stage"] not in hunt.CHARGE_STAGES
+    assert hunt.GENERATOR_FINGERPRINT not in json.loads(row["reason_detail"])
+    assert hunt.family_k(db.hunt) == charges_before
+    return row
+
+
+def test_a_validate_in_a_second_window_of_a_charged_spec_is_refused(shape: str) -> None:
+    """W1 charged the idea: a W2 card of the same spec charges NOTHING (alpha is never spent
+    twice on a buried idea), refused GENERATOR_FINGERPRINT_CHARGED naming the W1 row."""
+    db = th._Db()
+    th._freeze(db)
+    (w1,) = th._charges(db)
+    th._window_row(db, "wx-2026-10b", "2026-10-21", "2026-10-31")
+    with pytest.raises(SpecRefused, match=hunt.GENERATOR_FINGERPRINT_CHARGED) as exc:
+        th._freeze(db, card=LATER)
+    assert exc.type is SpecRefused  # never AlreadyCharged: run_spec must not resume it
+    row = _assert_buried_refusal(db, hunt.GENERATOR_FINGERPRINT_CHARGED, 1)
+    assert json.loads(row["reason_detail"])["charge_verdict_ids"] == [w1["verdict_id"]]
+    # a repeat writes no second refusal row (idempotent) and still no charge
+    with pytest.raises(SpecRefused, match=hunt.GENERATOR_FINGERPRINT_CHARGED):
+        th._freeze(db, card=LATER)
+    assert len(_refusals(db)) == 1 and len(th._charges(db)) == 1
+
+
+def test_a_forward_in_a_second_season_of_a_charged_spec_is_refused(shape: str) -> None:
+    db = th._Db(window=None)
+    th._freeze(db, kind="forward")
+    # the operator's next season (its clock later, so it is the open one)
+    db.add(stage="season_open", outcome="ABANDONED", reason_code="season_open",
+           idempotency_key=f"hunt-season:{th._dom()}:wx-2027",
+           reason_detail=json.dumps({"season": "wx-2027", "clock_end": "2027-12-31"}))  # fmt: skip
+    with pytest.raises(SpecRefused, match=hunt.GENERATOR_FINGERPRINT_CHARGED):
+        th._freeze(db, kind="forward", card=S2_CARD)
+    _assert_buried_refusal(db, hunt.GENERATOR_FINGERPRINT_CHARGED, 1)
+    assert not _v2_free(db, other=True)  # control: another trade in S2 still charges
+
+
+def _v2_free(db: th._Db, *, other: bool) -> bool:
+    """Freeze another spec forward in S2: True when it was REFUSED."""
+    try:
+        th._freeze(db, kind="forward", card=S2_CARD, spec=_other() if other else None)
+    except SpecRefused:
+        return True
+    return False
+
+
+def test_a_validate_charged_after_v2_read_is_refused_at_freeze(shape: str) -> None:
+    """The stale packet: V2 passed the spec (the packet was built before the charge), the
+    charge then lands, and freeze, which re-reads the ledger, is the check that holds."""
+    db = th._Db(window=None)
+    th._window_row(db, "wx-2026-07", "2026-07-01", "2026-07-31")
+    th._freeze(db, card=JULY)
+    th._window_row(db, "wx-2026-10b", "2026-10-21", "2026-10-31")  # opened after the charge
+    with pytest.raises(SpecRefused, match=hunt.GENERATOR_FINGERPRINT_CHARGED):
+        th._freeze(db, card=LATER)
+    assert len(th._charges(db)) == 1
+
+
+@pytest.mark.parametrize("kind", ["validate", "forward"])
+def test_the_slots_own_charge_resumes(shape: str, kind: str) -> None:
+    """Exception (a): this slot's OWN committed charge (the row receipt_for rebuilds) is the
+    resume path, never a burial: the validate re-run raises AlreadyCharged (run_spec
+    resumes its look), the forward re-run the season's "already has a forward charge"."""
+    db = th._Db() if kind == "validate" else th._Db(window=None)
+    th._freeze(db, kind=kind)
+    want = hunt.AlreadyCharged if kind == "validate" else SpecRefused
+    with pytest.raises(want) as exc:
+        th._freeze(db, kind=kind)
+    assert hunt.GENERATOR_FINGERPRINT_CHARGED not in exc.value.reason
+    assert _refusals(db) == [] and len(th._charges(db)) == 1
+    receipt = hunt.receipt_for(db, th._spec(), th.CARD if kind == "validate" else th.FWD_CARD,
+                               th._buy_yes, kind)  # fmt: skip
+    assert receipt.slot == 1
+
+
+def test_a_legacy_unkeyed_own_charge_still_resumes(shape: str) -> None:
+    """Exception (a) covers the slot's own row even written before the field (A12: an
+    unread charge is never stranded)."""
+    db = th._Db()
+    th._freeze(db)
+    (charge,) = th._charges(db)
+    legacy = json.loads(charge["reason_detail"])
+    del legacy[hunt.GENERATOR_FINGERPRINT]
+    charge["reason_detail"] = json.dumps(legacy)
+    with pytest.raises(hunt.AlreadyCharged):
+        th._freeze(db)
+
+
+def _promotion_db(rule: Any, monkeypatch: pytest.MonkeyPatch) -> th._Db:
+    """A validate in the October window, its look run (``rule``), then the clock moved past
+    the holdout (2026-10-21) so a forward span may open."""
+    db = th._Db()
+    book, truth = th._book(50, seed=3)
+    receipt = th._freeze(db, rule=rule)
+    th._validate(db, receipt, rule=rule, holdout=(book, truth))
+    th._set_clock(monkeypatch, datetime(2026, 10, 21, 16, 0, tzinfo=UTC))
+    return db
+
+
+def test_a_validate_pass_is_promoted_to_its_forward_charge(
+    shape: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Exception (b), ADR-032 §5 (``docs/adr/032-hunt-error-budget.md:114``, ``:117``, and
+    ``:72``): a spec that PASSED validate gets one forward look, charged at beta_j. Its
+    validate charge, bound to that PASS (§8, ``:167``), does not refuse it."""
+    book, truth = th._book(50, seed=3)
+    rule = th._oracle(truth)
+    db = _promotion_db(rule, monkeypatch)
+    assert db.hunt[-1]["outcome"] == "PASS"
+    r = th._freeze(db, kind="forward", card=th.CARD, rule=rule, today=date(2026, 10, 21))
+    assert r.kind == "forward" and len(th._charges(db)) == 2 and _refusals(db) == []
+    # ... and that one forward look is the last: a later season's charge is refused
+    db.add(stage="season_open", outcome="ABANDONED", reason_code="season_open",
+           idempotency_key=f"hunt-season:{th._dom()}:wx-2027",
+           reason_detail=json.dumps({"season": "wx-2027", "clock_end": "2027-12-31"}))  # fmt: skip
+    with pytest.raises(SpecRefused, match=hunt.GENERATOR_FINGERPRINT_CHARGED):
+        th._freeze(db, kind="forward", card={**th.CARD, "season_id": "wx-2027"}, rule=rule,
+                   today=date(2026, 10, 21))  # fmt: skip
+
+
+def test_a_validate_non_pass_is_not_promoted(shape: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bury on charge: a FAILed validate's spec gets no forward charge."""
+    db = _promotion_db(th._buy_yes, monkeypatch)
+    assert db.hunt[-1]["outcome"] == "FAIL"
+    with pytest.raises(SpecRefused, match=hunt.GENERATOR_FINGERPRINT_CHARGED):
+        th._freeze(db, kind="forward", card=th.CARD, today=date(2026, 10, 21))
+    _assert_buried_refusal(db, hunt.GENERATOR_FINGERPRINT_CHARGED, 1)
+
+
+def test_an_unread_validate_charge_is_not_promoted(shape: str) -> None:
+    """A validate charge with no verdict yet is not a PASS: the forward charge is refused."""
+    db = th._Db(window=None)
+    th._window_row(db, "wx-2026-08", "2026-08-01", "2026-08-31")
+    th._freeze(db, card=th.FWD_CARD)
+    with pytest.raises(SpecRefused, match=hunt.GENERATOR_FINGERPRINT_CHARGED):
+        th._freeze(db, kind="forward")
+
+
+def test_a_pass_of_another_charge_does_not_promote(
+    shape: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The PASS must bind to THIS charge (§8): a PASS row naming another charge id does not
+    exempt a charge of the same idea."""
+    db = _promotion_db(th._buy_yes, monkeypatch)
+    (charge,) = th._charges(db)
+    db.add(stage="validate", outcome="PASS", reason_code="lb_above_bar",
+           subject_fingerprint=charge["subject_fingerprint"],
+           reason_detail=json.dumps({"charge_verdict_id": 999}))  # fmt: skip
+    with pytest.raises(SpecRefused, match=hunt.GENERATOR_FINGERPRINT_CHARGED):
+        th._freeze(db, kind="forward", card=th.CARD, today=date(2026, 10, 21))
+
+
+def test_a_different_spec_still_charges(shape: str) -> None:
+    db = th._Db()
+    th._freeze(db)
+    r = th._freeze(db, spec=_other())
+    assert r.slot == 2 and len(th._charges(db)) == 2 and _refusals(db) == []
+
+
+@pytest.mark.parametrize("kind", ["validate", "forward"])
+def test_a_legacy_unkeyed_charge_row_refuses_freeze(shape: str, kind: str) -> None:
+    """Consistent with V2 (build_packets' LEDGER_CHARGE_UNKEYED): a charge row of the
+    domain's hunt ledger that carries no valid generator fingerprint cannot say which idea it
+    spent alpha on, so freeze fails CLOSED, naming the row, and charges nothing."""
+    db = th._Db() if kind == "validate" else th._Db(window=None)
+    th._charge_row(db, fp="legacy", gen_fp=None)
+    legacy_id = db.rows[-1]["verdict_id"] = 77
+    with pytest.raises(SpecRefused, match=hunt.LEDGER_CHARGE_UNKEYED) as exc:
+        th._freeze(db, kind=kind, spec=_other())
+    assert f"[{legacy_id}]" in exc.value.reason
+    _assert_buried_refusal(db, hunt.LEDGER_CHARGE_UNKEYED, 1)
+
+
+@pytest.mark.parametrize("bad", ["A" * 64, "a" * 63, "a" * 65, "a" * 64 + "\n", 7])
+def test_a_malformed_generator_key_on_a_charge_row_is_unkeyed(shape: str, bad: Any) -> None:
+    db = th._Db()
+    th._charge_row(db, gen_fp=bad)
+    with pytest.raises(SpecRefused, match=hunt.LEDGER_CHARGE_UNKEYED):
+        th._freeze(db)
+
+
+def test_refusals_and_looks_with_the_same_key_do_not_block(shape: str) -> None:
+    """Ruling (b): only a CHARGE stage buries. Rows of every other stage carrying the same
+    generator key (a freeze refusal, an UNDECIDABLE row, a forward-family refusal, a look)
+    leave the spec chargeable; so does a real UNDECIDABLE refusal of it."""
+    gen = hunt.generator_fingerprint(th._spec())
+    for i, stage in enumerate(("freeze_refused", "freeze", "forward_charge_refused",
+                               "validate", "forward")):  # fmt: skip
+        db = th._Db()
+        db.add(stage=stage, outcome="ABANDONED" if "freeze" in stage else "FAIL",
+               reason_code="X", subject_fingerprint=f"s{i}", verdict_id=50 + i,
+               reason_detail=json.dumps({hunt.GENERATOR_FINGERPRINT: gen,
+                                         "window": "wx-2026-10", "season": "wx-2026"}))  # fmt: skip
+        assert th._freeze(db).slot == 1, stage
+    small = th._Db(units=49)
+    with pytest.raises(SpecRefused, match="UNDECIDABLE_AT_FREEZE"):
+        th._freeze(small)
+    big = th._Db()
+    big.rows += [r for r in small.hunt]  # the undecidable row of the same spec
+    assert th._freeze(big).slot == 1
+
+
+def test_the_buried_check_runs_on_the_locked_read(shape: str) -> None:
+    """No TOCTOU: the first (unlocked) read missed the other window's charge (a racing
+    freeze); the LOCKED re-read that _next_slot uses sees it and refuses."""
+    db = th._Db()
+    th._freeze(db)
+    th._window_row(db, "wx-2026-10b", "2026-10-21", "2026-10-31")
+    db.stale_reads = 2  # the window check's read and the first slot read miss the charge
+    with pytest.raises(SpecRefused, match=hunt.GENERATOR_FINGERPRINT_CHARGED):
+        th._freeze(db, card=LATER)
+    assert len(th._charges(db)) == 1
+
+
+def test_cycle_graveyard_docstring_says_freeze_is_authoritative() -> None:
+    doc = " ".join((hunt_cycle.cycle_graveyard.__doc__ or "").split())
+    assert "as of the packet build" in doc and "freeze" in doc and "authoritative" in doc
+
+
+def test_a_validate_pass_promotes_only_to_a_forward_look(shape: str) -> None:
+    """Exception (b) is the forward look's alone (ADR-032 §5): a spec that PASSed in W1 is
+    not validated again in W2 (that would spend alpha_i twice on one idea)."""
+    book, truth = th._book(50, seed=3)
+    rule = th._oracle(truth)
+    db = th._Db()
+    receipt = th._freeze(db, rule=rule)
+    assert th._validate(db, receipt, rule=rule, holdout=(book, truth)).passed
+    th._window_row(db, "wx-2026-10b", "2026-10-21", "2026-10-31")
+    with pytest.raises(SpecRefused, match=hunt.GENERATOR_FINGERPRINT_CHARGED):
+        th._freeze(db, card=LATER, rule=rule)
+    _assert_buried_refusal(db, hunt.GENERATOR_FINGERPRINT_CHARGED, 1)
