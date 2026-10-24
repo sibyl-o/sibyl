@@ -34,8 +34,8 @@ def test_it_runs_the_logger_script_and_the_script_exists() -> None:
     assert (REPO_ROOT / "scripts" / "weather_v4_metar_receipt.py").is_file()
 
 
-def test_it_restarts_on_failure_and_is_memory_capped() -> None:
-    assert _values("Service", "Restart") == ["on-failure"]
+def test_it_always_restarts_and_is_memory_capped() -> None:
+    assert _values("Service", "Restart") == ["always"]
     assert _values("Service", "MemoryMax") == ["256M"]
     assert _values("Service", "Type") == ["simple"]
 

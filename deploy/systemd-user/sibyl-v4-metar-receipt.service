@@ -22,7 +22,8 @@ WorkingDirectory=/home/sibyl/sibyl
 # Zombie guard (postmortem 2026-05-13 #14): refuse to run from a stale cwd.
 ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD: cwd=$$PWD != /home/sibyl/sibyl"; exit 1; }'
 ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/weather_v4_metar_receipt.py
-Restart=on-failure
+# always, not on-failure (check_restart_policy.py): an exit 0 is restarted too.
+Restart=always
 RestartSec=60
 # SIGTERM sets a stop event; the loop leaves within one wait and exits 0.
 KillSignal=SIGTERM

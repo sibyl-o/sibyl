@@ -16,7 +16,7 @@ other non-200 or a network error it backs off: 60 s doubling to 900 s, or the re
 
 One ``metar-receipt SUMMARY`` line an hour, and a final one at exit. Exit 0 on SIGTERM/SIGINT
 (the stop lands within one wait: the loop sleeps on an Event); any crash exits 1 and the unit
-restarts it (Restart=on-failure).
+restarts it (Restart=always).
 """
 
 from __future__ import annotations
