@@ -39,7 +39,9 @@ StartLimitBurst=3
 #   this one, and this one's stop on those stops the weather recorder. An unreadable or absent
 #   peer journal never stops either;
 # - more than 4 ladder changes of one series in an hour;
-# - the daily byte cap: 3 GB written in one ET day;
+# - the daily byte cap: 3 GB written in one ET day on this root, counting the bytes already on
+#   disk for that day (a restart does not reset it). The always-on PR must also set
+#   RestartPreventExitStatus=3, or Restart=always restarts it into the cap again;
 # - every series stopped on a failed partition check.
 
 [Service]

@@ -189,6 +189,11 @@ class Recorder:
         self.unreadable = 0
         self.stats: Counter[str] = Counter()
         self.stats_day: date = civil_day(now(), Basis.KALSHI_ET)
+        self.root = root
+        # G8: the bytes ALREADY on disk for this root and ET day (a restart, or the other
+        # process of the day), so the daily cap is per day, not per process. Capped profiles
+        # only: the weather profile (no cap) never scans.
+        self.day_bytes_seed = self._seed_day_bytes()
         self._last_rest: float | None = None
         self.inflight: tuple[asyncio.Future[Any], list[dict]] | None = None  # the owned write
         self._locks: dict[str, tuple[Any, asyncio.Lock]] = {}
@@ -203,6 +208,7 @@ class Recorder:
         # ── the cross-tripwire (G7) ──
         self.peer_cursor: dict[str, str | None] = dict.fromkeys(self.profile.peer_units)
         self.peer_blind: set[str] = set()
+        self.peer_unreadable = 0  # run total; logged on transitions, not in the SUMMARY
         # ── probe mode and run totals (never reset at the ET day; not recorded) ──
         self.max_runtime_s, self.max_bytes = max_runtime_s, max_bytes
         self.probe = max_runtime_s is not None or max_bytes is not None
@@ -241,6 +247,12 @@ class Recorder:
         if today != self.stats_day:
             self.out(self.summary())
             self.stats, self.stats_day = Counter(), today
+            self.day_bytes_seed = self._seed_day_bytes()
+
+    def _seed_day_bytes(self) -> int:
+        if self.profile.daily_byte_cap <= 0:
+            return 0
+        return br.day_bytes_on_disk(self.root, self.stats_day)
 
     def summary(self, final: bool = False) -> str:
         s: dict[str, object] = {
@@ -779,7 +791,7 @@ class Recorder:
                 async with self.connect(
                     br.WS_URL,
                     additional_headers=self.signer.ws_headers(),
-                    user_agent_header=USER_AGENT,
+                    user_agent_header=self.profile.user_agent,  # weather's IS USER_AGENT
                     **WS_OPTIONS,
                 ) as ws:
                     await self.session(ws)
@@ -854,14 +866,15 @@ class Recorder:
         """The cross-tripwire (G7): the OTHER recorder's journal, by journald cursor. Only a
         peer's own stop on a venue 401/403/429 (or WS code 9/27) stops this recorder. An
         unreadable journal, or a unit that does not exist yet (no entries), NEVER does: it is
-        logged on each transition and counted, nothing more."""
+        logged on each transition and counted (``peer_unreadable``, never a SUMMARY key: the
+        weather health line is unchanged), nothing more."""
         since_s = self.start_us // 1_000_000
         for unit in self.profile.peer_units:
             got = await asyncio.to_thread(
                 self.peer_journal, unit, self.peer_cursor.get(unit), since_s
             )
             if got is None:
-                self.stats["peer_unreadable"] += 1
+                self.peer_unreadable += 1  # never a SUMMARY key: weather's line is unchanged
                 if unit not in self.peer_blind:
                     self.peer_blind.add(unit)
                     self.out(
@@ -897,12 +910,15 @@ class Recorder:
         self.roll_day()
 
     def check_caps(self) -> None:
-        """G8: the profile's daily byte cap (this ET day's written bytes) STOPS FOR GOOD at the
+        """G8: the profile's daily byte cap (this ET day's bytes on this root: those on disk when
+        the process or the day began, plus this process's writes) STOPS FOR GOOD at the
         cap; the probe's ``--max-bytes`` (all bytes written this run) ends the probe."""
         cap = self.profile.daily_byte_cap
-        if bk.over_cap(self.stats["bytes"], cap):
+        day = self.day_bytes_seed + self.stats["bytes"]
+        if bk.over_cap(day, cap):
             raise br.StopForGood(
-                f"daily byte cap {cap} reached ({self.stats['bytes']} bytes written this ET day)"
+                f"daily byte cap {cap} reached ({day} bytes written this ET day, "
+                f"{self.day_bytes_seed} of them on disk before this process or day began)"
             )
         if self.max_bytes is not None and bk.over_cap(self.total_bytes, self.max_bytes):
             self.probe_end = "max-bytes"

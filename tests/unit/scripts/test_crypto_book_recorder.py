@@ -433,7 +433,7 @@ def test_an_absent_or_unreadable_peer_never_trips_and_is_logged(tmp_path):
     w, _ = _make(tmp_path, profile=WEATHER, peer=lambda u, c, s: None, lines=lines)
     for _ in range(5):
         asyncio.run(w.peer_check())  # unreadable five times: never a stop
-    assert w.stats["peer_unreadable"] == 5
+    assert w.peer_unreadable == 5 and "peer_unreadable" not in w.stats
     assert sum("peer journal" in ln and "unreadable" in ln for ln in lines) == 1  # transitions
     w.peer_journal = lambda u, c, s: ([], c)  # the unit does not exist: no entries
     asyncio.run(w.peer_check())
@@ -678,3 +678,115 @@ def test_main_accepts_the_probe_flags(monkeypatch, tmp_path):
     assert seen["max_bytes"] == 200_000_000
     assert [s.series for s in seen["profile"].enabled_series] == ["KXBTC", "KXETH", "KXSOL"]
     assert (tmp_path / "r").is_dir()
+
+
+# ── review fixes (PR #2705) ──────────────────────────────────────────────────────────────
+
+
+def test_the_crypto_ws_handshake_sends_the_crypto_user_agent(tmp_path):
+    """The WS handshake carries the PROFILE's user agent, as the REST client does."""
+    from websockets.datastructures import Headers
+    from websockets.exceptions import InvalidStatus
+    from websockets.http11 import Response
+
+    seen: dict = {}
+
+    def connect(url, **kw):
+        seen.update(kw)
+        raise InvalidStatus(Response(403, "x", Headers()))
+
+    r, _ = _make(tmp_path)
+    r.connect = connect
+    with pytest.raises(br.StopForGood):
+        asyncio.run(r.ws_loop())
+    assert CRYPTO.user_agent != rec_mod.USER_AGENT
+    assert seen["user_agent_header"] == CRYPTO.user_agent
+
+
+def _t0_rows(n, fill=b"x"):
+    base = int(T0.timestamp() * 1e9)
+    return [dict(recv_ns=base + i, kind="event", type="event", raw=fill * 500) for i in range(n)]
+
+
+def test_a_restarted_process_counts_the_days_bytes_already_on_disk(tmp_path, monkeypatch):
+    """The daily cap is per ET day on this root, not per process: process 2 on the same root
+    and ET day starts from the bytes process 1 already wrote, and stops at the cap."""
+    import dataclasses
+
+    r1, _ = _make(tmp_path)
+    for row in _t0_rows(2000):
+        r1.sink.add(**row)
+    asyncio.run(r1.flush())
+    written = r1.stats["bytes"]
+    assert written > 0
+    monkeypatch.setattr(br.os, "getpid", lambda: 99999)  # a restarted process
+    prof = dataclasses.replace(CRYPTO, daily_byte_cap=written + 1)
+    r2, _ = _make(tmp_path, profile=prof)
+    for row in _t0_rows(10, fill=b"y"):
+        r2.sink.add(**row)
+    with pytest.raises(br.StopForGood, match="byte cap"):
+        asyncio.run(r2.flush())
+    # must-survive control: the same cap on an EMPTY root does not stop
+    r3, _ = _make(tmp_path / "fresh", profile=prof)
+    for row in _t0_rows(10, fill=b"y"):
+        r3.sink.add(**row)
+    asyncio.run(r3.flush())
+
+
+def test_the_on_disk_day_total_is_the_et_day_not_the_utc_folder(tmp_path):
+    """Files are foldered by UTC date and named by their first row's UTC time; the day total
+    sums exactly the files whose first row falls in the ET day."""
+    from datetime import date
+
+    def put(folder, name, size):
+        p = tmp_path / folder / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"z" * size)
+
+    put("2026-09-21", "035959_1_1.parquet", 1)  # 23:59:59 EDT 09-20: yesterday
+    put("2026-09-21", "040000_1_2.parquet", 10)  # 00:00 EDT 09-21: today
+    put("2026-09-21", "181000_1_3.parquet", 100)  # today
+    put("2026-09-21", ".181000_1_4.parquet.tmp", 1000)  # an unpublished temp: never
+    put("2026-09-22", "035959_1_5.parquet", 10000)  # 23:59:59 EDT 09-21: today
+    put("2026-09-22", "040000_1_6.parquet", 100000)  # 00:00 EDT 09-22: tomorrow
+    put("2026-09-21", "junk.parquet", 1000000)  # not the sink's name: never
+    assert br.day_bytes_on_disk(tmp_path, date(2026, 9, 21)) == 10110
+    assert br.day_bytes_on_disk(tmp_path / "absent", date(2026, 9, 21)) == 0
+
+
+def test_the_day_seed_is_recomputed_at_the_et_rollover(tmp_path):
+    import dataclasses
+
+    clock = [T0]
+    r1, _ = _make(tmp_path, clock=clock)
+    for row in _t0_rows(2000):
+        r1.sink.add(**row)
+    asyncio.run(r1.flush())
+    written = r1.stats["bytes"]
+    prof = dataclasses.replace(CRYPTO, daily_byte_cap=written + 1)
+    r2, _ = _make(tmp_path, profile=prof, clock=clock)
+    assert r2.day_bytes_seed == written
+    clock[0] = T0 + timedelta(days=1)
+    r2.roll_day()
+    assert r2.day_bytes_seed == 0  # yesterday's files never count toward today's cap
+
+
+def _summary_keys(lines):
+    (line,) = [ln for ln in lines if "SUMMARY" in ln]
+    return {kv.split("=", 1)[0] for kv in line.split()[3:] if "=" in kv}
+
+
+def test_an_unreadable_peer_never_changes_the_weather_summary_keys(tmp_path):
+    """The weather recorder's health line is unchanged by the cross-tripwire: an unreadable
+    peer journal is logged on transitions only, never a SUMMARY key."""
+    base: list[str] = []
+    w0, _ = _make(tmp_path / "a", profile=WEATHER, lines=base)
+    asyncio.run(w0.peer_check())
+    base.append(w0.summary())
+    blind: list[str] = []
+    w1, _ = _make(tmp_path / "b", profile=WEATHER, peer=lambda u, c, s: None, lines=blind)
+    for _ in range(3):
+        asyncio.run(w1.peer_check())
+    blind.append(w1.summary())
+    assert _summary_keys(blind) == _summary_keys(base)
+    assert w1.peer_unreadable == 3
