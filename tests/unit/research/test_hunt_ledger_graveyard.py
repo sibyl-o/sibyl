@@ -262,3 +262,20 @@ def test_the_cycle_refuses_a_packet_whose_graveyard_never_read_the_ledger(
     (pdir / "graveyard.json").write_text(json.dumps(card))
     with pytest.raises(hunt_cycle.CycleError, match="charged_fingerprints"):
         hunt_cycle.cycle_graveyard(pdir, [])
+
+
+def test_a_pass_on_a_legacy_charge_still_names_the_spec(shape: str) -> None:
+    """The PASS row writes the spec's own generator key, not only what ``**charge`` copies:
+    a look on a charge written before the field still records the idea it judged."""
+    book, truth = th._book(50, seed=3)
+    rule = th._oracle(truth)
+    db = th._Db()
+    receipt = th._freeze(db, rule=rule)
+    (charge,) = th._charges(db)
+    legacy = json.loads(charge["reason_detail"])
+    del legacy[hunt.GENERATOR_FINGERPRINT]
+    charge["reason_detail"] = json.dumps(legacy)
+    assert th._validate(db, receipt, rule=rule, holdout=(book, truth)).passed
+    assert json.loads(db.hunt[-1]["reason_detail"])[hunt.GENERATOR_FINGERPRINT] == (
+        hunt.generator_fingerprint(th._spec())
+    )
