@@ -1397,6 +1397,39 @@ def _open_packet(packet_dir: Path) -> tuple[PacketIndex, str, Path]:
     return packets, domain, sandbox
 
 
+#: hashlib's sha256 hexdigest: 64 LOWERCASE hex, always used with ``fullmatch``.
+_FP_RE = re.compile(r"[0-9a-f]{64}")
+
+
+def cycle_graveyard(packet_dir: Path, extra: Sequence[Path]) -> GraveyardIndex:
+    """The graveyard V2 checks this cycle against: the committed seed, ``extra`` (earlier
+    runs' ``graveyard.jsonl``) and the ledger's CHARGED generator fingerprints the packet
+    build read (``graveyard.json``'s ``charged_fingerprints``, audit gap 11: a spec that
+    spent alpha is never re-tested). Fails closed: a packet whose graveyard card has no
+    such list (built before the ledger read) or a malformed one refuses, never "none
+    charged". The card's bytes are the packet's hashed ones (``PacketIndex`` checks them).
+
+    V2's bury is as of the packet build: a charge committed after the build is not in the
+    card, so V2 can pass a spec that is already charged. Freeze is the authoritative check
+    (``hunt._refuse_charged``, on its locked ledger re-read, GENERATOR_FINGERPRINT_CHARGED);
+    V2 only spares the cycle the work of proposing what freeze would refuse."""
+    path = Path(packet_dir) / "graveyard.json"
+    try:
+        card = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise CycleError("PACKET_GRAVEYARD", f"{path}: {exc}") from exc
+    charged = card.get("charged_fingerprints") if isinstance(card, dict) else None
+    if not isinstance(charged, list) or not all(
+        isinstance(fp, str) and _FP_RE.fullmatch(fp) for fp in charged
+    ):
+        raise CycleError(
+            "PACKET_GRAVEYARD",
+            f"{path} carries no valid charged_fingerprints list (the ledger's charge rows):"
+            " rebuild the packet with scripts/hunt/build_packets.py",
+        )
+    return GraveyardIndex.load(SEED_PATH, extra, charged)
+
+
 def _sandbox_schema(packet_text: str) -> str:
     """One line per TRAIN sandbox table, ``table(col TYPE, ...)``, from packet.json's
     ``sandbox.tables[<table>].columns`` (a list of ``[name, type]`` pairs), tables and
@@ -1643,7 +1676,7 @@ def run_cycle(
         if root is not None:
             rooted = prior_graveyards(root, run_dir, extra)
             files += [root / f for f in rooted]
-        graveyard = GraveyardIndex.load(SEED_PATH, files)
+        graveyard = cycle_graveyard(pdir, files)
         return _run_cycle_locked(
             pdir,
             run_dir,

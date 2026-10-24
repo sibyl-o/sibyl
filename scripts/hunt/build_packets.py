@@ -28,6 +28,14 @@ and its validate charges, their ``bar.window``). The build
 refuses when ``train_end`` is on or after any opened window's start, or a window's start
 is unreadable; an unreadable ledger is a failure (exit 1), never "no windows".
 
+Charged ideas (audit gap 11, tau 2026-10-23): the SECOND query (``hunt_charges.sql``) reads the
+domain's hunt ``validate_charge`` / ``forward_charge`` rows and their
+``reason_detail.generator_fingerprint`` (``hunt.generator_fingerprint``: window-agnostic, the
+key V2 checks). They go into the packet's ``graveyard.json`` as ``charged_fingerprints``, and
+the cycle's V2 refuses each: a spec that spent alpha is never re-tested, whatever its look did.
+A charge row without that field (written before it existed) refuses the build (exit 2,
+LEDGER_CHARGE_UNKEYED, naming the rows): never skipped. An unreadable read is exit 1.
+
 Weather quotes from the v4 book (weather-20): with ``--wx-quotes-v4 <extract.csv.gz>`` (the
 output of ``scripts/hunt/wx20_book_extract.py``) the ``wx_quotes`` table is built from the v4
 recorder's replayed order book for every recorded series instead of ``wx_export_quotes.sql``
@@ -66,9 +74,9 @@ Sandbox tables (TRAIN only; no table carries a row past train_end or past the cu
 
 Exit codes: 0 built; 2 refused (missing/malformed train_end or as_of, as_of earlier
 than train_end + 1 day, train_end on/after an opened holdout window's start, a row dated
-after train_end or after kickoff, a stale or late weather quote, a schema mismatch, an
-existing output directory); 1 a query or transport failure (the ledger read included). A
-refusal writes nothing.
+after train_end or after kickoff, a stale or late weather quote, a schema mismatch, a
+ledger charge row with no generator fingerprint, an existing output directory); 1 a query
+or transport failure (the ledger reads included). A refusal writes nothing.
 """
 
 from __future__ import annotations
@@ -89,6 +97,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
+from sibyl.research import hunt
 from sibyl.research import hunt_clusters as hk
 from sibyl.research import hunt_cycle as hc
 from sibyl.research import hunt_packets as hp
@@ -103,6 +112,7 @@ QUERY_TIMEOUT_S = {"weather": 120, "nfl": 300}
 TRANSPORT_SLACK_S = 120
 DEFAULT_NFL_WINDOW_H = 24
 WINDOWS_SQL = "hunt_windows.sql"
+CHARGES_SQL = "hunt_charges.sql"
 #: The research verdict table #2676 writes for the weather-20 series (a schema clone of
 #: venue_determination; tau 2026-10-23: a separate TABLE, not a domain value, so
 #: domain-blind readers of venue_determination never see the rows).
@@ -132,6 +142,7 @@ CLUSTER_DATE_COLUMN: dict[str, str | None] = {
     "anomalies_slc.sql": "max_target_date",
     "anomalies_adc.sql": "max_day",
     WINDOWS_SQL: None,
+    CHARGES_SQL: None,
 }
 
 _WEEK = re.compile(r"^[0-9A-Za-z][0-9A-Za-z_.-]{0,31}$")
@@ -517,6 +528,37 @@ def check_windows(session: Session, train_end: str) -> list[dict[str, Any]]:
     return rows
 
 
+#: hashlib's sha256 hexdigest: 64 LOWERCASE hex, used with fullmatch (``$`` would also
+#: accept a trailing newline).
+_GENERATOR_FP = re.compile(r"[0-9a-f]{64}")
+
+
+def charged_fingerprints(session: Session) -> list[str]:
+    """The generator fingerprints the domain's hunt ledger has CHARGED (audit gap 11): one
+    per ``validate_charge`` / ``forward_charge`` row, sorted, once each. Fails closed: a row
+    whose ``generator_fingerprint`` is missing or not a lowercase sha256 (a pre-field row)
+    refuses the build naming every such row; a row of another stage is a query error."""
+    rows = session.objects(CHARGES_SQL)
+    unkeyed: list[Any] = []
+    fps: set[str] = set()
+    for i, r in enumerate(rows):
+        if r.get("stage") not in hunt.CHARGE_STAGES:
+            raise BuildError(f"{CHARGES_SQL}: row {i} has stage {r.get('stage')!r}, not a charge")
+        fp = r.get(hunt.GENERATOR_FINGERPRINT)
+        if isinstance(fp, str) and _GENERATOR_FP.fullmatch(fp):
+            fps.add(fp)
+        else:
+            unkeyed.append(r.get("verdict_id"))
+    if unkeyed:
+        raise hp.PacketRefused(
+            "LEDGER_CHARGE_UNKEYED",
+            f"research_verdicts charge row(s) {unkeyed} carry no valid reason_detail."
+            f"{hunt.GENERATOR_FINGERPRINT} (written before the field): the packet cannot"
+            " say which ideas spent alpha, so it is not built",
+        )
+    return sorted(fps)
+
+
 # ---- the build ---------------------------------------------------------------------
 @dataclass(frozen=True)
 class DomainQueries:
@@ -607,6 +649,8 @@ def build(
 
     windows = check_windows(session, te)  # FIRST: no data is read for a refused train_end
     meta["windows_checked"] = len(windows)
+    charged = charged_fingerprints(session)  # then the ledger's charged ideas (gap 11)
+    graveyard = hp.GraveyardIndex(graveyard.rows, charged)
     fact_rows: Sequence[Mapping[str, Any]] = session.objects(names.facts)
     fact_exclusions: dict[str, str] | None = None
     if domain == "nfl":  # drop the ttc buckets no test can see, BEFORE numbering (audit #9)
@@ -650,7 +694,8 @@ def build(
         exports.discard("wx_export_quotes.sql")
         exports.discard("wx_export_verdicts.sql")
         exports |= {verdicts_source["sql"], WX20_VERDICT_TABLE_SQL}
-    used = sorted(names.files() | {"anomalies_slc.sql", "anomalies_adc.sql", WINDOWS_SQL} | exports)
+    ledger = {WINDOWS_SQL, CHARGES_SQL}
+    used = sorted(names.files() | {"anomalies_slc.sql", "anomalies_adc.sql"} | ledger | exports)
     sources = {n: sql_sha256(n) for n in used}
     if wx_v4 is not None:
         sources[f"wx_quotes_v4:{Path(wx_v4.path).name}"] = wx_v4.sha256()
@@ -724,6 +769,7 @@ def build(
         "terms": len(terms),
         "anomalies": len(anomalies),
         "graveyard_rows": len(cards["graveyard"]["rows"]),
+        "charged_fingerprints": len(cards["graveyard"]["charged_fingerprints"]),
         "sandbox_rows": {t: m["rows"] for t, m in manifest.items()},
     }
 

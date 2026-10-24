@@ -343,6 +343,8 @@ def test_a_weather_fail_carries_size_unverified_and_nothing_else(calibrated) -> 
     charge, verdict = db.hunt
     assert json.loads(verdict["reason_detail"]) == {
         "charge_verdict_id": charge["verdict_id"], "size_unverified": True,
+        # the spec's generator fingerprint (audit gap 11): a property of the spec
+        "generator_fingerprint": hunt.generator_fingerprint(_spec()),
     }  # fmt: skip
 
 
@@ -357,7 +359,8 @@ def test_a_sized_nfl_look_writes_no_size_unverified_anywhere(calibrated) -> None
     db = _nfl_db()
     _look(db, spec, _buy_yes, (book, truth), train=_train())
     assert json.loads(db.hunt[-1]["reason_detail"]) == {
-        "charge_verdict_id": db.hunt[0]["verdict_id"]
+        "charge_verdict_id": db.hunt[0]["verdict_id"],
+        "generator_fingerprint": hunt.generator_fingerprint(spec),
     }
 
 

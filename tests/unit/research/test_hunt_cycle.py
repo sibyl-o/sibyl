@@ -130,6 +130,7 @@ def build_packet(
     train_end: str = TE,
     quotes: list[tuple[Any, ...]] | None = None,
     partition: dict[str, Any] | None = None,
+    charged: tuple[str, ...] = (),
 ) -> Path:
     """A one-domain weather packet with a real TRAIN sandbox file; returns its dir.
     ``quotes`` replace :data:`QUOTES` (another cluster key); ``partition`` is the data card's
@@ -142,7 +143,9 @@ def build_packet(
         "data_card": hp.data_card("weather", week, train_end, AS_OF, facts, coverage=[], inputs={}),
         "terms_card": hp.terms_card("weather", week, train_end, AS_OF, terms),
         "anomalies": hp.anomalies_card("weather", week, train_end, AS_OF, []),
-        "graveyard": hp.graveyard_digest(GraveyardIndex.load(SEED_PATH), "weather"),
+        "graveyard": hp.graveyard_digest(
+            GraveyardIndex.load(SEED_PATH, charged=charged), "weather"
+        ),
     }
     root.mkdir(parents=True, exist_ok=True)
     sb_file = root / "train.build.sqlite"
@@ -816,6 +819,21 @@ def test_summary_line() -> None:
 
 
 # ── the cycle ─────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("charged", [True, False])
+def test_gap11_the_cycle_refuses_a_spec_the_ledger_charged(tmp_path: Path, charged: bool) -> None:
+    """Audit gap 11: run_cycle's V2 reads the packet graveyard card's charged generator
+    fingerprints (the build's ledger read): with G4's in it and no earlier run's row, G4 is
+    refused at V2; without it (must SURVIVE V2), it is not."""
+    fp = hs.spec_fingerprint(batch_specs()[3])
+    build_packet(tmp_path / "packets", charged=(fp,) if charged else ())
+    res, _, _ = run(tmp_path, extra=False)
+    row = _graveyard_rows(res.run_dir).get("wx-graveyard")
+    refused = row is not None and (row["stage"], row["reason_code"]) == (
+        "spec_validate", "GRAVEYARD_FINGERPRINT",
+    )  # fmt: skip
+    assert refused is charged
 
 
 def test_cycle_end_to_end_stages_and_report(tmp_path: Path) -> None:
