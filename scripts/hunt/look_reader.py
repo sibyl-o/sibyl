@@ -118,6 +118,16 @@ KIND_STAGES = {
 #: the ledger read's name: on build_packets.LEDGER_SQL_NAMES, so a routed runner sends it to
 #: the ledger's target and the exports to the data's
 LEDGER_QUERY: str = bp.LOOK_LEDGER_QUERY
+
+
+def look_query_names() -> tuple[str, ...]:
+    """Every query name :func:`read_look_rows` can send (the ledger read, each weather
+    export, the wx20 verdict export and its table probe): the forward look routes each
+    before the look, where an unroutable name would otherwise be the non-PASS bit."""
+    exports = (s.sql for s in WEATHER_EXPORTS)
+    return (LEDGER_QUERY, *exports, hunt.VERDICT_SQL_WX20, bp.WX20_VERDICT_TABLE_SQL)
+
+
 _STAGES_SQL = ", ".join(f"'{s}'" for pair in KIND_STAGES.values() for s in pair)
 #: The ledger read: every weather hunt charge and look row (the fingerprint is matched in
 #: Python by the harness's own ``_committed_charge``).

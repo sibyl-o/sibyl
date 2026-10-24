@@ -294,6 +294,18 @@ def routing_record(ledger: DbTarget, data: DbTarget) -> dict[str, dict[str, str]
     return {"ledger": ledger.record(), "data": data.record()}
 
 
+def route_class(name: str) -> str:
+    """``"ledger"`` or ``"data"`` for a query name; any other name is
+    :class:`UnroutedQuery` (no default target)."""
+    if name in LEDGER_SQL_NAMES:
+        return "ledger"
+    if name in DATA_SQL_NAMES:
+        return "data"
+    raise UnroutedQuery(
+        f"UNROUTED {name}: neither a ledger read nor a committed data query (no default)"
+    )
+
+
 @dataclass(frozen=True)
 class RoutedRunner:
     """A Runner that sends each query by its NAME: a :data:`LEDGER_SQL_NAMES` read to
@@ -304,13 +316,7 @@ class RoutedRunner:
     data: Runner
 
     def route(self, name: str) -> Runner:
-        if name in LEDGER_SQL_NAMES:
-            return self.ledger
-        if name in DATA_SQL_NAMES:
-            return self.data
-        raise UnroutedQuery(
-            f"UNROUTED {name}: neither a ledger read nor a committed data query (no default)"
-        )
+        return self.ledger if route_class(name) == "ledger" else self.data
 
     def __call__(self, *, name: str, sql: str, variables: Mapping[str, str], timeout_s: int) -> str:
         return self.route(name)(name=name, sql=sql, variables=variables, timeout_s=timeout_s)

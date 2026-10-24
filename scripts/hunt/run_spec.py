@@ -84,7 +84,9 @@ from sibyl.research import hunt, hunt_ledger, hunt_rules, hunt_weather
 from sibyl.research import hunt_forward as hf
 
 #: The only databases ``--validate`` may write to: the Mac dev copies (gmk's is ``sibyl``).
-DEV_DATABASES = frozenset({"sibyl_gmk", "sibyl_gmk_test"})
+#: ``sibyl_gmk_canary`` is the disposable copy the dev canary runs on (tau 2026-10-24: its
+#: append-only rows are permanent, so a rerun drops and recreates it, never sibyl_gmk_test).
+DEV_DATABASES = frozenset({"sibyl_gmk", "sibyl_gmk_test", "sibyl_gmk_canary"})
 DEFAULT_CACHE = Path("data/hunt/calibration_cache.json")
 LEDGERS = ("dev", "gmk")
 
@@ -387,6 +389,13 @@ def forward_look_main(
                     f"DEV_COPY_MISMATCH: the ledger is {name!r}, the look reads"
                     f" --dev-database {args.dev_database!r}"
                 )
+            # the data reads run INSIDE hunt.forward_look, where any exception is the one
+            # non-PASS bit: a name with no route is refused here, before the look spends
+            for q in lr.look_query_names():
+                try:
+                    lr.bp.route_class(q)
+                except lr.bp.UnroutedQuery as exc:
+                    raise hunt.SpecRefused(f"UNROUTED_QUERY: {exc}") from None
             rule = load_rule(args.rule, spec)
             receipt = hunt.receipt_for(db, spec, card, rule, "forward")
             if receipt.fingerprint != args.fingerprint:

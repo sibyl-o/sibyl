@@ -218,7 +218,7 @@ def main(argv: list[str] | None = None, *, run: Run = _run, runner: Any = None) 
                     help="--ledger dev: the copy read (and handed to run_spec)")  # fmt: skip
     ap.add_argument(
         "--ssh-host", default="local",
-        help="'local' on gmk; an ssh alias by hand (a v4 extract always reads gmk)",
+        help="'local' on gmk; an ssh alias by hand (the ledger's host with --ledger gmk)",
     )  # fmt: skip
     ap.add_argument("--data-ssh-host", default=None,
                     help="where run_spec reads the look's DATA (and the v4 extract): gmk's ssh"
