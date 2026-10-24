@@ -71,6 +71,7 @@ from pathlib import Path
 from typing import Any
 
 from sibyl.research import hunt, hunt_ledger, hunt_rules, hunt_weather
+from sibyl.research import hunt_forward as hf
 
 #: The only databases ``--validate`` may write to: the Mac dev copies (gmk's is ``sibyl``).
 DEV_DATABASES = frozenset({"sibyl_gmk", "sibyl_gmk_test"})
@@ -172,9 +173,15 @@ def dev_db() -> Any:
     return db
 
 
+#: ``--ssh-host local``: the run is ON gmk (the daily look's timer), so the ledger and the
+#: look reader exec into the container directly, with no ssh (the same allowlist).
+LOCAL_HOST = "local"
+
+
 def gmk_db(host: str) -> hunt_ledger.GmkLedger:
-    """The ledger of record: gmk's research_verdicts, hunt rows only, over ssh."""
-    return hunt_ledger.GmkLedger(host)
+    """The ledger of record: gmk's research_verdicts, hunt rows only, over ssh (or, with
+    ``host`` "local", by ``docker exec`` on gmk itself)."""
+    return hunt_ledger.GmkLedger(None if host == LOCAL_HOST else host)
 
 
 def _ledger_args(p: argparse.ArgumentParser) -> None:
@@ -182,7 +189,8 @@ def _ledger_args(p: argparse.ArgumentParser) -> None:
         "--ledger", choices=LEDGERS, required=True,
         help="where the write goes: dev (the Mac copies) or gmk (of record)",
     )  # fmt: skip
-    p.add_argument("--ssh-host", default="gmk", help="--ledger gmk: gmk's ssh alias")
+    p.add_argument("--ssh-host", default="gmk",
+                   help="--ledger gmk: gmk's ssh alias ('local': running on gmk)")  # fmt: skip
 
 
 def _ledger(args: argparse.Namespace, db_factory: Callable[[], Any] | None) -> Any:
@@ -302,6 +310,8 @@ def look_runner(args: argparse.Namespace) -> Any:
     """The look's READ path: gmk over the read-only ssh runner, or the Mac dev container."""
     bp = _look_reader().bp
     if args.ledger == "gmk":
+        if args.ssh_host == LOCAL_HOST:
+            return bp.psql_runner([])  # on gmk: docker exec sibyl-db-1, no ssh
         return bp.ssh_runner(args.ssh_host)
     return bp.psql_runner([], container="sibyl-mac-db-1", database=args.dev_database)
 
@@ -428,9 +438,12 @@ def _main(argv: list[str], *, db_factory: Callable[[], Any] | None) -> int:
         help="freeze for a FORWARD look and CHARGE beta_j; reads nothing",
     )  # fmt: skip
     p.add_argument("--slot", type=int, default=1, help="preflight only: the prospective slot")
+    p.add_argument("--bundle-dir", type=Path, default=hf.BUNDLE_DIR,
+                   help="--forward-register: where the registration bundle is written")  # fmt: skip
     p.add_argument("--ledger", choices=LEDGERS, default=None,
                    help="REQUIRED with --validate / --forward-register: dev or gmk")  # fmt: skip
-    p.add_argument("--ssh-host", default="gmk", help="--ledger gmk: gmk's ssh alias")
+    p.add_argument("--ssh-host", default="gmk",
+                   help="--ledger gmk: gmk's ssh alias ('local': running on gmk)")  # fmt: skip
     args = p.parse_args(argv)
     if args.validate and args.forward_register:
         p.error("--validate and --forward-register are two kinds: one per run")
@@ -514,14 +527,34 @@ def _forward_register(
 ) -> int:  # fmt: skip
     """``--forward-register``: freeze and CHARGE the forward slot (every freeze guard), read
     nothing. A charge already committed for this fingerprint (a re-run after a lost COMMIT
-    acknowledgement) is found by its key and printed, never charged again."""
+    acknowledgement) is found by its key and printed, never charged again.
+
+    The registration bundle (:mod:`sibyl.research.hunt_forward`: the spec, card and rule
+    the daily look will run) is checked BEFORE the charge (the rule must be the catalog's
+    or a tracked repo-relative file; a different bundle already on disk for this
+    fingerprint refuses), its sha256 is recorded on the charge, and it is written after
+    the charge, for the operator to commit."""
+    problem = hf.rule_ref_problem(args.rule)
+    fp = hunt.spec_fingerprint(spec, card, rule, "forward")
+    try:
+        data = hf.bundle_bytes(fingerprint=fp, spec=spec, card=card, rule_ref=args.rule)
+        path = hf.bundle_path(fp, args.bundle_dir)
+    except (hf.BundleError, ValueError, TypeError) as exc:
+        problem = problem or f"the registration bundle: {exc}"
+    else:
+        if path.exists() and path.read_bytes() != data:
+            problem = problem or f"{path} exists with other bytes: a different registration"
+    if problem:
+        print(json.dumps({"mode": "forward_register", "refused": problem}, indent=1))
+        return 2
+    sha = hf.sha256(data)
     db = _ledger(args, db_factory)
     resumed = False
     try:
         try:
             receipt = hunt.freeze(
                 spec, card, rule, train=train, train_outcomes=train_outcomes, db=db,
-                cache=cache, kind="forward", rule_ref=args.rule,
+                cache=cache, kind="forward", rule_ref=args.rule, bundle_sha256=sha,
             )  # fmt: skip
         except hunt.SpecRefused as exc:
             try:
@@ -532,10 +565,17 @@ def _forward_register(
             resumed = True
     finally:
         _close(db)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.exists():
+        tmp = path.with_name(path.name + ".partial")
+        tmp.write_bytes(data)
+        tmp.replace(path)
     out = {
         "mode": "forward_register", "ledger": args.ledger, "digest": receipt.digest,
         "fingerprint": receipt.fingerprint, "slot": receipt.slot, "alpha": receipt.alpha,
         "n": receipt.n, "already_registered": resumed, **_unverified(spec),
+        # commit it through a PR: the daily look runs only these bytes
+        "bundle": {"path": str(path), "sha256": sha},
     }  # fmt: skip
     print(json.dumps(out, indent=1, default=str))
     return 0
