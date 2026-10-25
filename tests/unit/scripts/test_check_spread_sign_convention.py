@@ -6,8 +6,9 @@ shape it must leave alone is a line that must not. The correct lines known to be
 anyway are listed with the rule that flags each, as its docstring says; that list is not
 exhaustive. The nfl-analytics lists are copied
 from its hook self-test (``scripts/dev/check_spread_sign_hook.py``, last changed in nfl-analytics
-``e0df438``, 37 wrong and 25 right lines, mostly from its 2026-10 sign survey); the
-Sibyl lists are Sibyl's own shipped lines.
+``e0df438``, 37 wrong and 25 right lines, mostly from its 2026-10 sign survey). The Sibyl
+lists start with lines Sibyl shipped and add constructed variants; each group's comment
+says which.
 """
 
 from __future__ import annotations
@@ -38,15 +39,15 @@ SIBYL_WRONG = [
     "        # predicted_spread + spread_close = 3 + (-3) = 0 → CDF(0) = 0.5",
     "            prob = _normal_cdf(home_spread + line, loc=0, scale=self._spread_std)",
     "        prob = _normal_cdf(spread + parsed.line, loc=0, scale=std)",
-    # the same mistakes in other spellings
+    # constructed: the same mistakes in other spellings
     "edge = pred_home_margin + spread_close",
     "p = 0.5 * math.erfc(-(home_spread + float(row['spread_close'])) / (std * math.sqrt(2)))",
     "clv = predicted_spread - -spread_close",
     'prob = _normal_cdf(home_spread + float(metadata.extra["line"]), scale=std)',
     'book = [_margin(r) + float(r["spread_close"]) for r in rows]',
     "covered = actual_spread(p) + p.spread_close > 0",
-    # Sibyl-named rewrites the 2026-10-25 review found passing the nine original rules
-    # (R3c: a comparison with the negated line; R1c: operands reversed).
+    # constructed: Sibyl-named rewrites the 2026-10-25 review found passing the nine
+    # original rules (R3c: a comparison with the negated line; R1c: operands reversed).
     "        return self.actual_spread > -self.spread_close",
     "        covered = p.actual_spread >= -p.spread_close",
     "        return -self.spread_close < self.actual_spread",
@@ -55,20 +56,41 @@ SIBYL_WRONG = [
     "        return _normal_cdf(self.spread_close + self.predicted_spread, loc=0, scale=self.spread_std)",
     "        edge = p.spread_close + p.predicted_spread",
     "            self.spread_close + self.predicted_spread,",
-    # The reversed cover rule assigned to a name with "cover_margin" in it, which R1c
-    # exempted until its guard was narrowed to a line PLUS a cover margin (second review).
+    # constructed: the reversed cover rule assigned to a name with "cover_margin" in it,
+    # which R1c exempted until its guard was narrowed to a line PLUS a cover margin
+    # (second review).
     "        cover_margin = self.spread_close + self.actual_spread",
     "    home_cover_margin = spread_close + actual_spread",
-    # Home margins whose names end in "away" (Sibyl's diff-feature naming, home_minus_away):
-    # the away exemption must not skip them (third review).
+    # constructed: home margins whose names end in "away" (Sibyl's diff-feature naming,
+    # home_minus_away); the away exemption must not skip them (third review).
     "    covered = actual_home_minus_away > -spread_close",
     "    pick_home = pred_home_minus_away > -spread_close",
     "    pick_home = pred_home_vs_away > -spread_close",
     "    return -spread_close < actual_home_minus_away",
     "    edge = spread_close + pred_home_minus_away",
+    # constructed: home margins with an away-named word in a call argument or a subscript,
+    # or a name that spells out both sides; the away test looks only at the margin word
+    # (fourth review)
+    "    edge = spread_close + pred_margin[away_idx]",
+    "    edge = spread_close + model.predict_home_margin(away_df)",
+    "    edge = spread_close + self.pred_margin(away=False)",
+    "    edge = spread_close + predict_margin(away_team=away, home_team=home)",
+    "    edge = spread_close + pred_home_margin[away_idx]",
+    '    edge = spread_close + preds.loc[away_mask, "pred_home_margin"]',
+    "    edge = spread_close + pred_home_minus_pred_away",
+    "    cover = spread_close + actual_home_minus_actual_away",
+    "    pick_home = pred_home_minus_pred_away > -spread_close",
+    "    covered = actual_home_minus_actual_away > -spread_close",
+    "    pick_home = pred_home_score_minus_pred_away_score > -spread_close",
+    "    covered = actual_home_score_minus_actual_away_score >= -spread_close",
+    # constructed: an operator ends the operand run that R3c's second alternative scans
+    # for an away-named word, so this home margin is still checked
+    "    pick = -spread_close < pred_home_margin*away_weight",
 ]
 
 SIBYL_RIGHT = [
+    # lines Sibyl ships, some shortened to one line (the backtest's helper calls, the
+    # legacy ticker line); several give their file:line
     "        return home_cover_probability(self.predicted_spread, self.spread_close, std)",
     "        return home_covered(self.actual_spread, self.spread_close)",
     "                model_edge(p.predicted_spread, p.spread_close)  # type: ignore[arg-type]",
@@ -85,14 +107,16 @@ SIBYL_RIGHT = [
     "        z = model_edge(predicted_home_margin, spread_close) / spread_std",
     "    return -spread_close",
     "        prob = _normal_cdf(spread + parsed.line, scale=std)  # sign-ok: book line",
-    # the correct comparisons next to R3c's shapes; the away side covers when
-    # away_margin > -spread_close
+    # constructed: the correct comparisons next to R3c's shapes; the away side covers
+    # when away_margin > -spread_close
     "away_covers = -spread_close < away_margin",
     "    return home_margin > spread_close",
     "    covered = actual_spread > spread_close",
     "away_covers = away_actual_margin > -spread_close",
     "pick_away = away_pred_margin > -spread_close",
-    # the away cover margin and edge with the line first: away_margin + spread_close
+    "pick_away = predicted_away > -spread_close",
+    # constructed: the away cover margin and edge with the line first,
+    # away_margin + spread_close
     "away_cover_margin = spread_close + away_margin",
     "away_cover_margin = spread_close + actual_away_margin",
     "away_cover_margin = self.spread_close + self.away_margin",

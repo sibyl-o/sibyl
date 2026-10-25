@@ -55,10 +55,20 @@ alone: only a pinned real-game test of the code that does it catches it
 does.
 
 AWAY-SIDE NAMES. The away side covers when ``away_margin > -spread_close``, so the same
-shapes are correct for an away margin. R3c and R1c skip an operand named for the away
-side: a word that starts with ``away`` or contains ``actual_away``, ``pred_away`` or
-``predicted_away``. A home margin whose name merely ends in ``away``
-(``pred_home_minus_away``) is still checked.
+shapes are correct for an away margin. A word is away-named when it STARTS with ``away``,
+``actual_away``, ``pred_away`` or ``predicted_away`` (``away_margin``,
+``actual_away_margin``, ``predicted_away``). R1c and R3c's first alternative test only
+the margin word itself and skip it when it is away-named: ``spread_close +
+self.away_margin`` and ``away_actual_margin > -spread_close`` pass, while
+``spread_close + pred_home_margin[away_idx]``, ``pred_home_minus_away`` and
+``pred_home_minus_pred_away`` are still checked. So is a correct away line whose margin
+word only contains an away word or belongs to an away object (``model_pred_away >
+-spread_close``, ``spread_close + game.away.margin``); such a line needs ``sign-ok``.
+R3c's second alternative (``-spread_close < x``) is broader: it skips the right operand
+when any word in its run of name, ``.``, ``$``, bracket, quote and ``(`` characters is
+away-named, so a call's first argument or a subscript's first item counts and
+``-spread_close < model.predict_home_margin(away_df)`` passes. A comma, a space or an
+operator ends that run: ``-spread_close < pred_home_margin*away_weight`` is checked.
 
 FALSE POSITIVES. Some correct nflverse lines are flagged anyway; the ones known are listed,
 with the rule that flags each, in the self-test's ``KNOWN_FALSE_POSITIVES``. R1b and R1c
@@ -103,10 +113,15 @@ _LINE = r"\b(?:spread_close|spread_line|vegas_spread)\b"
 _NOT_DISPERSION = r"(?!_?(?:std|sd|se|var|mae|rmse|err))"
 _OPERAND = r"[\w.$\[\]'\"(]*"  # obj.attr, df["col"], df$col, float(row["col"]
 _CALL = r"(?:\([^()]*\))?"  # an optional call after a left operand: margin(row) + ...
-# A name for the away side, matched at a word start: away_margin, actual_away_margin,
-# pred_away_margin, predicted_away_x. Not pred_home_minus_away, which is a home margin.
-_AWAY_NAMED = r"(?:away|\w*?(?:actual|pred(?:icted)?)_away)"
-# An operand whose name is away-named: away_margin, self.away_margin, df["away_margin"].
+# An away-named word, tested where a word starts: one that starts with away, actual_away,
+# pred_away or predicted_away (away_margin, actual_away_margin, predicted_away). R1c and
+# R3c's first alternative apply it to the margin word only, so pred_home_minus_away and
+# pred_home_minus_pred_away are home margins and are checked.
+_AWAY_NAMED = r"(?:away|(?:actual|pred(?:icted)?)_away)"
+# An operand with an away-named word anywhere in its run of name, ".", "$", bracket,
+# quote and "(" characters, so a call's first argument or a subscript's first item counts
+# (model.predict_home_margin(away_df)); a comma, space or operator ends the run. Only
+# R3c's second alternative uses it, so that alternative skips more than the name test.
 _AWAY_OPERAND = rf"[\w.$\[\]'\"(]*?\b{_AWAY_NAMED}"
 
 
@@ -137,7 +152,7 @@ RULES: tuple[Rule, ...] = (
     _rule(
         "R1c",
         rf"""^(?!.*-\s*{_OPERAND}{_LINE})(?!.*{_LINE}\W*\s*\+\s*\S*cover_margin)
-             .*{_LINE}\W*\s*\+\s*(?!{_AWAY_OPERAND}){_OPERAND}
+             .*{_LINE}\W*\s*\+\s*{_OPERAND}\b(?!{_AWAY_NAMED})\w*?
              (?:pred\w*|actual\w*|\w*_spread{_NOT_DISPERSION}\b|\w*margin\b)""",
         "an nflverse line plus a predicted or actual margin, operands reversed"
         " (spread_close + predicted_spread): the sportsbook cover probability or edge",
