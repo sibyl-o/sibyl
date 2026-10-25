@@ -39,10 +39,14 @@ in book notation) carries ``sign-ok: <reason>`` on that line. The reason is the 
 it makes the assumption visible where the arithmetic is.
 
 WHAT IS HONESTLY OUT OF REACH. Data flow. A line passed through a variable named
-``x`` and added three calls later is invisible, and so is a sign flipped inside SQL
-built by concatenation. This lint stops the spellings that have actually shipped; the
-pinned real-game tests (``tests/unit/domains/nfl/test_spread_convention.py``) and the
-integration check on the CI season's real lines stop the rest.
+``x`` and added three calls later is invisible, and so are a negated line handed to a
+helper (``home_covered(m, -spread_close)``), a negation inside an ingest
+(``spread_close = -as.numeric(spread_line)``) and a sign flipped inside SQL built by
+concatenation. This lint stops the spellings that have shipped and their reversed and
+comparison forms. The data-level checks catch what reaches the numbers: the pinned
+real-game tests (``tests/unit/domains/nfl/test_spread_convention.py``), the integration
+check on the CI season's lines, and the backtest, which refuses to grade a test season
+whose lines disagree with the moneyline favorite.
 
 Exit codes follow the project vocabulary: 0 clean, 2 findings, 1 broken.
 """

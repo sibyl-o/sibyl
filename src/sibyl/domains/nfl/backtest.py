@@ -448,8 +448,15 @@ class NFLBacktester:
         train_seasons: list[int],
         test_season: int,
     ) -> SeasonReport:
-        """Train model, predict test season, compute metrics."""
+        """Check the test season's lines, train, predict the test season, compute metrics."""
         from sibyl.domains.nfl.trainer import NFLModelTrainer
+
+        # The test season's games come first: a season whose lines are not nflverse is
+        # refused before minutes of training, and an empty season needs no fold model.
+        test_games = self._fetch_test_games(test_season)
+        if test_games.empty:
+            return SeasonReport(season=test_season, n_games=0, predictions=[])
+        self._check_line_convention(test_season, test_games)
 
         # Train model for this fold
         output_dir = self._model_dir / f"fold_{test_season}"
@@ -485,11 +492,6 @@ class NFLBacktester:
             logger.error("Model failed to load for fold %d", test_season)
             return SeasonReport(season=test_season, n_games=0, predictions=[])
 
-        # Get test games with closing lines
-        test_games = self._fetch_test_games(test_season)
-        if test_games.empty:
-            return SeasonReport(season=test_season, n_games=0, predictions=[])
-
         # Generate predictions
         predictions = self._predict_games(model, test_games, test_season)
 
@@ -505,7 +507,8 @@ class NFLBacktester:
             """
             SELECT game_id, season, week, home_team, away_team,
                    home_score, away_score,
-                   spread_close, total_close
+                   spread_close, total_close,
+                   home_moneyline, away_moneyline
             FROM games
             WHERE season = %s
               AND game_type = 'REG'
@@ -519,6 +522,40 @@ class NFLBacktester:
             return pd.DataFrame()
         logger.info("Test season %d: %d games", season, len(df))
         return df
+
+    @staticmethod
+    def _check_line_convention(season: int, games: pd.DataFrame) -> None:
+        """Refuse to grade a season whose lines are not nflverse; warn when it cannot tell.
+
+        Every ATS, edge and Kelly figure assumes ``spread_close`` is nflverse
+        ``spread_line`` (positive = home favored). The check compares the line's sign with
+        the moneyline favorite (:func:`spread_convention.check_nflverse_convention`); on
+        nflverse's 2018-2025 seasons they disagree in at most two games a season. Raises
+        :class:`spread_convention.SpreadConventionError` when they mostly disagree, and
+        logs a WARNING and goes on when too few games carry both moneylines to tell.
+        """
+
+        def column(name: str) -> list[float | None]:
+            if name not in games.columns:
+                return [None] * len(games)
+            return [_safe_float(v) for v in games[name]]
+
+        result = spread_convention.check_nflverse_convention(
+            zip(column("spread_close"), column("home_moneyline"), column("away_moneyline"))
+        )
+        if result.verdict == "not_nflverse":
+            raise spread_convention.SpreadConventionError(
+                f"season {season}: spread_close names the moneyline favorite in only "
+                f"{result.agreeing} of {result.decided} games, so it is not nflverse "
+                "spread_line (positive = home favored) and cannot be graded"
+            )
+        if result.verdict == "insufficient":
+            logger.warning(
+                "Test season %d: only %d games carry both moneylines and a nonzero line, "
+                "too few to check that spread_close is nflverse; grading it unchecked",
+                season,
+                result.decided,
+            )
 
     def _predict_games(
         self,

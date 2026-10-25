@@ -108,6 +108,10 @@ def implied_probability(american: float) -> float:
     return 100.0 / (american + 100.0)
 
 
+class SpreadConventionError(ValueError):
+    """A set of lines does not follow the nflverse convention, so it cannot be graded."""
+
+
 @dataclass(frozen=True)
 class ConventionCheck:
     """Outcome of :func:`check_nflverse_convention`, with the counts it rests on."""

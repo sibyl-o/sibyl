@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 from unittest.mock import MagicMock, patch
 
@@ -19,6 +20,7 @@ from sibyl.domains.nfl.backtest import (
     _normal_cdf,
     _safe_float,
 )
+from sibyl.domains.nfl.spread_convention import SpreadConventionError
 from unit.domains.nfl.test_spread_convention import REAL_GAMES, load_v2_2025
 
 # ============================================================
@@ -710,3 +712,60 @@ class TestV2Season2025:
             for p in preds
         )
         assert (old, len(preds)) == (201, 272)
+
+
+class TestLineConventionGuard:
+    """The backtest refuses to grade a test season whose lines are not nflverse."""
+
+    @staticmethod
+    def _season(negate: bool = False) -> pd.DataFrame:
+        """The fixture's 272 regular-season games as _fetch_test_games returns them."""
+        sign = -1.0 if negate else 1.0
+        return pd.DataFrame(
+            [
+                {
+                    "game_id": r["game_id"],
+                    "season": int(r["season"]),
+                    "week": int(r["week"]),
+                    "home_team": r["home_team"],
+                    "away_team": r["away_team"],
+                    "home_score": int(r["home_score"]),
+                    "away_score": int(r["away_score"]),
+                    "spread_close": sign * float(r["spread_close"]),
+                    "total_close": float(r["total_close"]),
+                    "home_moneyline": float(r["home_moneyline"]),
+                    "away_moneyline": float(r["away_moneyline"]),
+                }
+                for r in load_v2_2025()
+                if r["game_type"] == "REG"
+            ]
+        )
+
+    def test_the_real_season_passes_quietly(self, caplog: pytest.LogCaptureFixture):
+        with caplog.at_level(logging.WARNING, logger="sibyl.domains.nfl.backtest"):
+            NFLBacktester._check_line_convention(2025, self._season())
+        assert caplog.records == []
+
+    def test_negated_lines_are_refused(self):
+        # 271 of the 272 games are decided (2025_10_PHI_GB is -110/-110).
+        with pytest.raises(SpreadConventionError, match="only 0 of 271 games"):
+            NFLBacktester._check_line_convention(2025, self._season(negate=True))
+
+    def test_without_moneylines_it_warns_and_grades(self, caplog: pytest.LogCaptureFixture):
+        season = self._season().drop(columns=["home_moneyline", "away_moneyline"])
+        with caplog.at_level(logging.WARNING, logger="sibyl.domains.nfl.backtest"):
+            NFLBacktester._check_line_convention(2025, season)
+        assert "too few to check that spread_close is nflverse" in caplog.text
+
+    @patch("sibyl.domains.nfl.trainer.NFLModelTrainer")
+    def test_run_refuses_before_training(self, mock_trainer_cls: MagicMock, mock_db: MagicMock):
+        mock_db.fetch_dataframe = MagicMock(return_value=self._season(negate=True))
+        with pytest.raises(SpreadConventionError):
+            NFLBacktester(mock_db).run(train_start=2022, test_seasons=[2025], min_train_seasons=2)
+        mock_trainer_cls.assert_not_called()
+
+    def test_the_query_reads_both_moneylines(self, mock_db: MagicMock):
+        mock_db.fetch_dataframe = MagicMock(return_value=self._season())
+        NFLBacktester(mock_db)._fetch_test_games(2025)
+        query = mock_db.fetch_dataframe.call_args.args[0]
+        assert "home_moneyline" in query and "away_moneyline" in query

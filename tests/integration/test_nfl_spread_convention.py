@@ -2,10 +2,14 @@
 
 CI's integration job seeds season 2024 from nflreadr (``scripts/ci_seed_nfl_minimal.R``,
 ``spread_close = as.numeric(spread_line)``), so this is a reality-contact check: it fails
-if nflverse ever changes the sign of ``spread_line`` or an ingest starts negating it,
-which no unit test can see. The expectations are nflverse's own 2024 numbers (games.csv
-as downloaded 2026-10-24): 283 of 284 moneyline-decided games have ``spread_close > 0``
-exactly when home is the moneyline favorite, and home covered 146 of 281 decided games.
+if nflverse ever changes the sign of ``spread_line`` or the CI seed starts negating it,
+which no unit test can see. It does not run the production writer,
+``ingest_current_season.R``; what guards that path is the backtest itself, which refuses
+to grade a test season whose lines are not nflverse
+(``NFLBacktester._check_line_convention``). The expectations are nflverse's own 2024
+numbers (games.csv as downloaded 2026-10-24): 283 of 284 moneyline-decided games have
+``spread_close > 0`` exactly when home is the moneyline favorite, and home covered 146 of
+281 decided games.
 """
 
 from __future__ import annotations
