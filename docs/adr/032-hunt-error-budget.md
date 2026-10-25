@@ -1,6 +1,6 @@
 # ADR-032: The hunt's error budget: one α per domain-window, charged before the read
 
-**Status:** Accepted (operator, 2026-10-19). Panel repairs from review rounds 1–3 are marked as such (Notes on provenance).
+**Status:** Accepted (operator, 2026-10-19). Panel repairs from review rounds 1–3 are marked as such (Notes on provenance). Amended 2026-10-24 (operator): forward P&L is stored, hidden from the generator (see the Amendment section).
 **Date:** 2026-10-19
 **Supersedes:** nothing. **Related:** ADR-021 (measurement-first), ADR-023 (falsification bar), ADR-026 (v1.1 readiness; the v1.2 amendment in #2600 defines the promotion bar this budget feeds), ADR-031 (assert against reality)
 
@@ -222,6 +222,20 @@ Since the snapshot was taken, H1 has been killed on its own evidence: 0 of 50 la
 - **A non-PASS teaches the proposer almost nothing,** by design. Ideas have to come from mechanism and data packets, not from holdout feedback.
 - **Windows are a scarce, dated resource,** opened by the operator. Running out of α is a real outcome recorded in the ledger, not something to work around.
 - **The budget is auditable from one table.** "How many tries did this PASS take?" is a `SELECT` on `research_verdicts`.
+
+## Amendment 2026-10-24: forward P&L is stored, hidden from the generator
+
+> Operator decision, verbatim: "Store it, hide from generator" (dro, 2026-10-24, relayed by the PM session).
+
+**What it changes.** §4 says, for every non-PASS row: "The cause is not stored on the row." (line 102), and "No lower bound, effect estimate, n or per-cluster detail is stored on a non-PASS row, in any column." (line 104). §4's "Where the bit flows" (line 108) puts "the archive itself" inside the one-bit rule. The code carries the same rule as A13 (`hunt.py`'s `NOT_PASSED` and `_not_passed_row`; `hunt_packets.py`'s graveyard digest). For a **forward look only**, that rule becomes **stored, but excluded from generator-facing reads until the clock**:
+
+- **Stored.** Every forward verdict row whose look completed its computation (a PASS, a FAIL or a shortfall) records the look's own accounting in `reason_detail`: `gross_cents`, `fee_cents`, `slippage_cents`, `net_cents` (exact integer cents, with `gross − fee − slippage = net`), `n_trades`, `n_clusters`, `n_contracts`, `mean_net_per_contract` (an exact fraction, as a string) and `extract_sha256` (the v4 extract's sha256, which makes the number reproducible; null for a non-v4 source). It also records `pnl_computed: true`. The fee is the one `kalshi_fee_cents(ask, size)` that the look's fills already carry; it is never recomputed. A crash, meaning any path where the look did not complete, records `pnl_computed: false` and no P&L field. That keeps a crash distinguishable from a computed FAIL **in the archive**. No lower bound, effect estimate or per-cluster detail is stored on a non-PASS row: the stored figures are totals.
+- **Hidden.** Every generator-facing reader projects an allowlist (`verdicts.GENERATOR_REASON_DETAIL_FIELDS`: `generator_fingerprint`, `window`, `holdout`). These are properties of the spec or of an operator record, the same whatever a look did, and the readers never pass `reason_detail` whole. The P&L fields and `pnl_computed` reach a generator-facing reader only for a **released** row. A generator-facing reader is the proposer, any agent prompt, `recent_failures` and its weekly synthesis, the packet's graveyard, and the hunt cycle's prompts. The operator's own reads may see the fields **immediately**: ledger SQL, the hunt's ledger readers and **dashboards**. Operator decision, verbatim: "you and the dashboards see it immediately" (dro, 2026-10-24, relayed by the PM session). For a forward look's P&L this **supersedes** §4's listing of the operator's dashboard as hunt-facing (line 103) and inside the one-bit flow (line 108): a dashboard is operator-facing and may show the P&L before the clock. Only generator-facing paths are restricted. No dashboard reads hunt rows at this commit. Whatever renders a dashboard's content into a generator-facing input is generator-facing and projects the allowlist.
+- **The clock.** A row is released only when its season's `season_open` record has a `clock_end` **strictly before** today in America/New_York (`hunt.pnl_released`; the hunt's day basis `KALSHI_ET`). A season is open through its clock day (`open_season_of` keeps `clock >= today`), so the clock day itself is not released. A row is **never** released for a forward-only season (`forward_only: true`, `clock_end` null): that season's clock never passes. The rule fails closed: a missing or unreadable season record, a season the charge does not name exactly once, or a malformed clock means not released. A reader finds the season through the verdict's `charge_verdict_id` (§8), then that charge's `season`, then the domain's `season_open` record.
+
+**What it keeps (§4's intent, A13).** The generator gets no adaptive peek: before the clock, every non-PASS is still one bit **to the generator**, `outcome = 'FAIL'` with `reason_code = 'HUNT_NON_PASS'`. No generator-facing reader, log line or stdout line (`run_spec.py --forward-look` prints `Verdict.public()`) tells a crash from a FAIL or shows a number. A forward look's season is over once its clock has passed. By then, no forward look of that season can still be chosen with the P&L in view, and §4 already reveals the cause to hunt-facing readers at that point (line 103). Validate rows are unchanged: they store no P&L, and their blackout runs until the window retires.
+
+**Scope.** This amendment changes the content of a ledger row only (`reason_detail` is JSON). No column, constraint or migration changes.
 
 ## Notes on provenance
 
