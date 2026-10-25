@@ -3,6 +3,21 @@
 round-1 and round-2 folds 2026-10-06). The runtime half; the rules live in
 ``sibyl.research.weather_v4.book_recorder``.
 
+ONE ENGINE, TWO PROFILES (``--profile``, from ``configs/book_recorder_series.toml`` via
+``sibyl.research.weather_v4.book_registry``):
+- ``weather`` (the default; sibyl-v4-kalshi-book-recorder): everything below, unchanged. A
+  golden test pins that its recorded output did not move a byte.
+- ``crypto`` (sibyl-crypto-kalshi-book-recorder, NOT enabled): KXBTC + KXETH hourly ladders.
+  It differs only where its profile says: verified discovery (paged on cursor, partial ladders
+  never subscribed, raw pages stored, a per-event partition check that stops the series) at
+  each ET :00:30 and :30:30; touch-rung QA; a daily byte cap that stops for good; a row-count
+  flush. Probe mode (``--max-runtime``, ``--max-bytes``) prints a PROBE SUMMARY at exit.
+- Both read each other's journal (``peer_check``), ASYMMETRICALLY (tau 2026-10-24; the
+  profile's ``peer_policy``). Weather (``auth_only``) stops only on crypto's own venue
+  401/403/429 (or WS 9/27). Crypto (``yield``) stops on ANY weather ``STOPPED FOR GOOD`` line,
+  and holds its REST while weather's REST is suspended. An unreadable or absent peer journal
+  never trips either.
+
 WHAT RUNS, on one event loop that nothing blocks (the journal reads and the parquet writes run
 in worker threads):
 - ONE authenticated WebSocket, subscribed to ``orderbook_delta`` and ``trade`` for the open
@@ -56,11 +71,12 @@ import signal
 import subprocess
 import sys
 import time
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Callable, Iterable
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 from websockets.asyncio.client import connect as ws_connect
@@ -68,11 +84,13 @@ from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidSta
 
 from sibyl.civil import Basis, civil_day
 from sibyl.research.weather_v4 import book_recorder as br
-from sibyl.research.weather_v4.stations import STATIONS
+from sibyl.research.weather_v4 import book_registry as bk
+from sibyl.research.weather_v4.stations import STATIONS  # noqa: F401 (the registry pins its order)
 
 DEFAULT_ROOT = Path("/home/sibyl/sibyl/data/v4_forward/kalshi_book")
 USER_AGENT = "sibyl-research v4 KXHIGH order-book recorder (github.com/sibyl-o)"
 CHANNELS = ("orderbook_delta", "trade")
+CHANNEL_TYPES = frozenset({"orderbook_snapshot", "orderbook_delta", "trade"})
 REST_GAP_S = 1.0
 TRIP_EVERY_S = 60
 FLUSH_EVERY_S = 300
@@ -139,13 +157,20 @@ class Recorder:
         out: Callable[[str], None] = print,
         monotonic: Callable[[], float] = time.monotonic,
         hard_exit: Callable[[int], Any] = os._exit,
+        profile: bk.RecorderProfile | None = None,
+        peer_journal: Callable[[str, str | None, int], JournalRead | None] = read_journal,
+        max_runtime_s: float | None = None,
+        max_bytes: int | None = None,
     ) -> None:
         self.signer, self.http, self.connect, self.journal = signer, http, connect, journal
         self.now, self.sleep, self.out, self.monotonic = now, sleep, out, monotonic
         self.hard_exit = hard_exit
+        self.profile = profile if profile is not None else bk.load_profile("weather")
+        self.label = self.profile.label
+        self.peer_journal = peer_journal
         self.sink = br.ParquetSink(root)
         self.susp = br.Suspender()
-        self.resubs = br.RateWindow(br.MAX_RESUBSCRIBES_PER_HOUR)
+        self.resubs = br.RateWindow(self.profile.max_resubscribes_per_hour)
         self.reconnects = br.RateWindow(br.MAX_RECONNECTS_PER_HOUR)
         self.tickers: dict[str, list[str]] = {}
         self.dirty: set[str] = set()  # series to (re)subscribe
@@ -166,15 +191,50 @@ class Recorder:
         self.unreadable = 0
         self.stats: Counter[str] = Counter()
         self.stats_day: date = civil_day(now(), Basis.KALSHI_ET)
+        self.root = root
+        # G8: the bytes ALREADY on disk for this root and ET day (a restart, or the other
+        # process of the day), so the daily cap is per day, not per process. Capped profiles
+        # only: the weather profile (no cap) never scans.
+        self.day_bytes_seed = self._seed_day_bytes()
         self._last_rest: float | None = None
         self.inflight: tuple[asyncio.Future[Any], list[dict]] | None = None  # the owned write
         self._locks: dict[str, tuple[Any, asyncio.Lock]] = {}
+        # ── the verified (crypto) profile; unused by the weather profile ──
+        self.ladders: dict[str, dict[str, tuple[tuple[str, ...], dict[str, dict]]]] = {}
+        self.events_of: dict[str, set[str]] = {}
+        self.stopped_series: set[str] = set()
+        # per series, two windows (review 3): a roll (the event set changed) and a relist (rungs
+        # changed inside a kept event) have separate budgets, so a normal :00:30 roll plus a
+        # :30:30 relist never counts as a third change
+        self.rolls: dict[str, br.RateWindow] = {}
+        self.relists: dict[str, br.RateWindow] = {}
+        self.qa_queue: deque[str] = deque()
+        self.qa_planned: set[tuple[str, str]] = set()
+        self.flush_now = asyncio.Event()
+        # ── the cross-tripwire (G7) ──
+        self.peer_cursor: dict[str, str | None] = dict.fromkeys(self.profile.peer_units)
+        self.peer_blind: set[str] = set()
+        self.peer_unreadable = 0  # run total; logged on transitions, not in the SUMMARY
+        self.peer_yield = self.profile.peer_policy == "yield"
+        #: ``yield`` only: REST is held until this instant (the peer's last suspend/extend line
+        #: plus the peer's own 30-min quiet), or until the peer logs its resume.
+        self.peer_hold_until: datetime | None = None
+        #: the hold state last LOGGED (a hold also ends by time alone, between two checks)
+        self.peer_held_logged = False
+        # ── probe mode and run totals (never reset at the ET day; not recorded) ──
+        self.max_runtime_s, self.max_bytes = max_runtime_s, max_bytes
+        self.probe = max_runtime_s is not None or max_bytes is not None
+        self.probe_end: str | None = None
+        self.per_ticker: Counter[str] = Counter()
+        self.total_frames = self.total_bytes = self.total_rest = self.total_relists = 0
+        self.t_start = monotonic()
+        self._stop: asyncio.Event | None = None
 
     # ── bookkeeping ──────────────────────────────────────────────────────────────────
 
     def event(self, what: str) -> None:
         what = br.encodable(what)  # venue text may carry a lone surrogate
-        self.out(f"v4-forward recorder: {what}")
+        self.out(f"{self.label} recorder: {what}")
         self.sink.add(recv_ns=time.time_ns(), kind="event", type="event", raw=what.encode())
 
     def _lock(self, name: str) -> asyncio.Lock:
@@ -199,6 +259,12 @@ class Recorder:
         if today != self.stats_day:
             self.out(self.summary())
             self.stats, self.stats_day = Counter(), today
+            self.day_bytes_seed = self._seed_day_bytes()
+
+    def _seed_day_bytes(self) -> int:
+        if self.profile.daily_byte_cap <= 0:
+            return 0
+        return br.day_bytes_on_disk(self.root, self.stats_day)
 
     def summary(self, final: bool = False) -> str:
         s: dict[str, object] = {
@@ -207,9 +273,11 @@ class Recorder:
         s.update(self.stats)  # files and bytes are this ET day's
         s.update(
             tickers=sum(len(v) for v in self.tickers.values()),
-            rest_state="suspended" if self.susp.suspended else "active",
+            rest_state="suspended"
+            if self.susp.suspended
+            else ("peer_held" if self.peer_held else "active"),
         )
-        return br.summary_line(self.stats_day, s, final=final)
+        return br.summary_line(self.stats_day, s, final=final, label=self.label)
 
     def count_rerequest(self, why: str) -> None:
         """One re-request (a gap snapshot, a terminal-code resubscribe, a rejected subscribe's
@@ -217,11 +285,20 @@ class Recorder:
         self.stats["rerequests"] += 1
         if self.resubs.add(self.now()):
             raise br.StopForGood(
-                f"more than {br.MAX_RESUBSCRIBES_PER_HOUR} resubscribes or snapshot requests "
-                f"in an hour ({why})"
+                f"more than {self.profile.max_resubscribes_per_hour} resubscribes or snapshot "
+                f"requests in an hour ({why})"
             )
 
     # ── REST (GET only, allowlisted, paced, suspendable) ─────────────────────────────
+
+    @property
+    def peer_held(self) -> bool:
+        """``yield`` only: the peer's REST is suspended, so this recorder's REST waits too."""
+        return self.peer_hold_until is not None and self.now() < self.peer_hold_until
+
+    @property
+    def rest_allowed(self) -> bool:
+        return self.susp.rest_allowed and not self.peer_held
 
     async def rest_get(
         self, path: str, params: dict[str, Any] | None = None
@@ -230,18 +307,19 @@ class Recorder:
         not a stop (logged)."""
         br.check_request("GET", path)
         async with self._lock("rest"):  # ONE admission: discovery and QA never interleave
-            if not self.susp.rest_allowed:
+            if not self.rest_allowed:
                 self.stats["rest_skipped"] += 1
                 return None
             if self._last_rest is not None:
                 gap = REST_GAP_S - (self.monotonic() - self._last_rest)
                 if gap > 0:
                     await self.sleep(gap)
-                if not self.susp.rest_allowed:  # a suspension may have begun during the wait
+                if not self.rest_allowed:  # a suspension may have begun during the wait
                     self.stats["rest_skipped"] += 1
                     return None
             self._last_rest = self.monotonic()
             self.stats["rest_calls"] += 1
+            self.total_rest += 1
             try:
                 r = await self.http.get(
                     br.REST_BASE + path,
@@ -272,7 +350,15 @@ class Recorder:
             return None
 
     async def discover(self) -> None:
-        for st in STATIONS:
+        if self.profile.discovery == "verified":
+            await self.discover_verified()
+        else:
+            await self.discover_legacy()
+
+    async def discover_legacy(self) -> None:
+        """The weather recorder's discovery, unchanged: one page of ``DISCOVERY_LIMIT`` per series
+        and a tickers-only row. Its series are the registry's, in ``STATIONS`` order."""
+        for st in self.profile.enabled_series:
             params = {"series_ticker": st.series, "status": "open", "limit": DISCOVERY_LIMIT}
             got = await self.rest_get(br.MARKETS_PATH, params)
             if got is None:
@@ -299,13 +385,185 @@ class Recorder:
                 self.stats["discovery_changes"] += 1  # bounded by discovery itself: not windowed
                 self.mark_dirty(st.series)
 
+    # ── verified discovery (the crypto profile; scope G2, G3) ────────────────────────────
+
+    def _partial(self, series: str, why: str) -> None:
+        self.stats["discovery_partial"] += 1
+        self.event(
+            f"discovery PARTIAL for {series}: {why}; the ladder is NOT subscribed (fail closed), "
+            "the last whole ladder stands"
+        )
+
+    async def fetch_listing(self, series: str) -> list[dict] | None:
+        """Every open market of ``series``, paged on ``cursor`` up to ``max_pages``. Each page is
+        stored raw (``markets_page``). None when the listing is PARTIAL: a page failed or was
+        malformed, or the venue still had a cursor at the page bound."""
+        markets: list[dict] = []
+        cursor: str | None = None
+        for page in range(1, self.profile.max_pages + 1):
+            params: dict[str, Any] = {
+                "series_ticker": series, "status": "open", "limit": self.profile.page_limit,
+            }  # fmt: skip
+            if cursor:
+                params["cursor"] = cursor
+            got = await self.rest_get(br.MARKETS_PATH, params)
+            if got is None:
+                self._partial(series, f"page {page} failed")
+                return None
+            content, data = got
+            self.sink.add(
+                recv_ns=time.time_ns(), kind="discovery", type="markets_page", ticker=series,
+                raw=content,
+            )  # fmt: skip
+            rows = data.get("markets") if isinstance(data, dict) else None
+            nxt = data.get("cursor") if isinstance(data, dict) else None
+            if (
+                not isinstance(rows, list)
+                or not all(isinstance(m, dict) for m in rows)
+                or not (nxt is None or isinstance(nxt, str))
+            ):
+                self.stats["rest_bad_body"] += 1
+                self._partial(series, f"page {page} malformed")
+                return None
+            markets.extend(rows)
+            if not nxt:
+                return markets
+            cursor = nxt
+        self._partial(
+            series, f"the venue still had a cursor after {self.profile.max_pages} pages "
+            f"({len(markets)} markets)",
+        )  # fmt: skip
+        return None
+
+    def stop_series(self, series: str, failed: bk.PartitionResult) -> None:
+        """A failed partition check STOPS recording ``series`` (never a fix-up). It stays
+        stopped until a restart re-checks it; when every series is stopped, the recorder
+        stops for good."""
+        self.stopped_series.add(series)
+        self.stats["series_stopped"] += 1
+        self.event(
+            f"SERIES STOPPED: {series}: the partition check failed for {failed.event_ticker}: "
+            f"{failed.reason}. It is not recorded until tau reads this"
+        )
+        self.ladders.pop(series, None)
+        if self.tickers.pop(series, None) is not None:
+            self.mark_dirty(series)  # the pump unsubscribes it and subscribes nothing
+        if all(s.series in self.stopped_series for s in self.profile.enabled_series):
+            raise br.StopForGood("every series stopped on a failed partition check")
+
+    def plan_qa(self, ladders: dict[str, tuple[tuple[str, ...], dict[str, dict]]]) -> None:
+        """Queue the touch sample (G6) of each event once per ET hour."""
+        hour = self.now().astimezone(ZoneInfo("America/New_York")).strftime("%Y-%m-%dT%H")
+        self.qa_planned = {k for k in self.qa_planned if k[1] == hour}
+        for ev, (order, by_ticker) in ladders.items():
+            if (ev, hour) in self.qa_planned:
+                continue
+            self.qa_planned.add((ev, hour))
+            self.qa_queue.extend(bk.touch_sample(order, by_ticker))
+
+    async def discover_verified(self) -> None:
+        for spec in self.profile.enabled_series:
+            if spec.series in self.stopped_series:
+                continue
+            markets = await self.fetch_listing(spec.series)
+            if markets is None:
+                continue
+            self.stats["discoveries"] += 1
+            events: dict[str, list[dict]] = {}
+            for m in markets:  # grouped on the venue's event_ticker, never a ticker's letters
+                events.setdefault(str(m.get("event_ticker")), []).append(m)
+            # the earliest-closing events (ISO-8601 Z strings sort in time order)
+            chosen = sorted(
+                events, key=lambda e: (min(str(m.get("close_time")) for m in events[e]), e)
+            )
+            if spec.max_open_events:
+                chosen = chosen[: spec.max_open_events]
+            results = [bk.check_partition(e, events[e], spec.strike_tick) for e in chosen]
+            for res in results:
+                self.sink.add(
+                    recv_ns=time.time_ns(), kind="discovery", type="partition_check",
+                    ticker=res.event_ticker,
+                    raw=json.dumps({"series": spec.series, "event_ticker": res.event_ticker,
+                                    "ok": res.ok, "reason": res.reason,
+                                    "tickers": list(res.tickers)}).encode(),
+                )  # fmt: skip
+            bad = [res for res in results if not res.ok]
+            if bad:
+                self.stop_series(spec.series, bad[0])
+                continue
+            ladders = {
+                res.event_ticker: (res.tickers, {m["ticker"]: m for m in events[res.event_ticker]})
+                for res in results
+            }
+            prev = self.ladders.get(spec.series, {})
+            self.ladders[spec.series] = ladders
+            self.plan_qa(ladders)
+            ticks = sorted(t for res in results for t in res.tickers)
+            old = self.tickers.get(spec.series)
+            if ticks == old:
+                continue
+            self.stats["discovery_changes"] += 1
+            # the first listing after a start is not a ladder CHANGE: never counted
+            if old is not None and set(ladders) == self.events_of.get(spec.series):
+                self.count_relists(spec.series, prev, ladders)
+            elif old is not None:
+                self.stats["ladder_rolls"] += 1
+                self.windowed(self.rolls, spec.series, self.profile.max_rolls_per_series_hour,
+                              "ladder rolls")  # fmt: skip
+            self.events_of[spec.series] = set(ladders)
+            self.tickers[spec.series] = ticks
+            self.mark_dirty(spec.series)
+
+    def windowed(
+        self, windows: dict[str, br.RateWindow], series: str, limit: int, what: str
+    ) -> None:
+        """One more ``what`` of ``series`` in its sliding hour; over ``limit`` stops for good.
+        A limit of 0 is not windowed."""
+        if limit and windows.setdefault(series, br.RateWindow(limit)).add(self.now()):
+            raise br.StopForGood(f"more than {limit} {what} of {series} in an hour")
+
+    def count_relists(self, series: str, prev: dict, ladders: dict) -> None:
+        """Same events, other rungs: each kept event whose rungs changed is ONE relist, logged
+        (series, event, the rung diff) so the probe measures the venue's real rate
+        ([UNVERIFIED] venue behaviour), and windowed against its own budget."""
+        for ev in sorted(ladders):
+            was, new = set(prev.get(ev, ((), {}))[0]), set(ladders[ev][0])
+            if was == new:
+                continue
+            added, removed = len(new - was), len(was - new)
+            self.stats["rung_relists"] += 1
+            self.total_relists += 1
+            self.event(
+                f"RUNG RELIST: {series} {ev}: rung diff {added + removed} (+{added} -{removed})"
+            )
+            self.windowed(self.relists, series, self.profile.max_relists_per_series_hour,
+                          "rung relists")  # fmt: skip
+
+    async def discovery_loop(self) -> None:
+        """hourly_et cadence (G4): discover now, then at each :00:30 and :30:30."""
+        while True:
+            await self.discover()
+            now = self.now()
+            await self.sleep((bk.next_aligned(now) - now).total_seconds())
+
     async def qa_loop(self) -> None:
-        """ONE continuous rotation: a GET every ``QA_GAP_S`` (120 s), i.e. 30 an hour."""
+        """ONE continuous rotation: a GET every ``QA_GAP_S`` (120 s), i.e. 30 an hour. The touch
+        profile samples instead (``qa_touch_loop``), at the same pace."""
+        if self.profile.qa == "touch":
+            await self.qa_touch_loop()
+            return
         while True:
             everything = sorted(t for v in self.tickers.values() for t in v)
             ticker, self.qa_pos = br.qa_next(everything, self.qa_pos)
             if ticker is not None:
                 await self.qa_one(ticker)
+            await self.sleep(QA_GAP_S)
+
+    async def qa_touch_loop(self) -> None:
+        """The touch sample (G6), one GET every ``QA_GAP_S`` (30 an hour at most)."""
+        while True:
+            if self.qa_queue:
+                await self.qa_one(self.qa_queue.popleft())
             await self.sleep(QA_GAP_S)
 
     async def qa_one(self, ticker: str) -> None:
@@ -439,7 +697,15 @@ class Recorder:
 
     async def handle(self, raw: str | bytes) -> None:
         """Record one frame and act on it. It sends nothing: it marks and enqueues for the
-        pump."""
+        pump. A buffer at the profile's ``flush_rows`` wakes the flush (G8)."""
+        try:
+            await self._handle(raw)
+        finally:
+            self.total_frames += 1
+            if self.profile.flush_rows and len(self.sink.rows) >= self.profile.flush_rows:
+                self.flush_now.set()
+
+    async def _handle(self, raw: str | bytes) -> None:
         frame = raw.encode() if isinstance(raw, str) else raw  # stored exactly as received
         recv_ns = time.time_ns()
         try:
@@ -484,6 +750,8 @@ class Recorder:
             price_convention=convention, parse_error="; ".join(errors) or None, **parsed,
         )  # fmt: skip
         known = isinstance(typ, str) and typ in br.KNOWN_TYPES  # never a venue-made stats key
+        if self.probe and isinstance(parsed.get("ticker"), str) and typ in CHANNEL_TYPES:
+            self.per_ticker[parsed["ticker"]] += 1
         self.stats[f"ws_{typ}" if known else "ws_other"] += 1
         code = br.as_int64(msg.get("code")) if typ == "error" else None
         if code in br.WS_STOP_CODES:  # BEFORE any sequence repair: our own limit or auth
@@ -567,7 +835,7 @@ class Recorder:
                 async with self.connect(
                     br.WS_URL,
                     additional_headers=self.signer.ws_headers(),
-                    user_agent_header=USER_AGENT,
+                    user_agent_header=self.profile.user_agent,  # weather's IS USER_AGENT
                     **WS_OPTIONS,
                 ) as ws:
                     await self.session(ws)
@@ -638,6 +906,66 @@ class Recorder:
             why += f"; blind {blind}, unreadable {unreadable}"
         self.transition(self.susp.observe(now, total), why)
 
+    async def peer_check(self) -> None:
+        """The cross-tripwire (G7): the OTHER recorder's journal, by journald cursor. Under
+        ``auth_only`` (weather) only a peer's own stop on a venue 401/403/429 (or WS code 9/27)
+        stops this recorder. Under ``yield`` (crypto) ANY peer stop for good does, and a peer
+        REST suspend/extend line holds this recorder's REST for the peer's own quiet window
+        (``SUSPEND_QUIET`` after that line) or until the peer's resume line. A stop line from
+        before this recorder started never stops it; a suspension line is read from up to one
+        quiet window before the start (it holds only while its window is open). An unreadable
+        journal, or a unit that does not exist yet (no entries), NEVER trips or holds: it is
+        logged on each transition and counted (``peer_unreadable``, never a SUMMARY key: the
+        weather health line is unchanged), nothing more."""
+        since_s = self.start_us // 1_000_000
+        if self.peer_yield:
+            since_s -= int(br.SUSPEND_QUIET.total_seconds())
+        stop_rule = bk.peer_any_stop if self.peer_yield else bk.peer_stop
+        for unit in self.profile.peer_units:
+            got = await asyncio.to_thread(
+                self.peer_journal, unit, self.peer_cursor.get(unit), since_s
+            )
+            if got is None:
+                self.peer_unreadable += 1  # never a SUMMARY key: weather's line is unchanged
+                if unit not in self.peer_blind:
+                    self.peer_blind.add(unit)
+                    self.out(
+                        f"{self.label} recorder: peer journal {unit} unreadable; the "
+                        "cross-tripwire cannot see it (that never stops this recorder)"
+                    )
+                continue
+            if unit in self.peer_blind:
+                self.peer_blind.discard(unit)
+                self.out(f"{self.label} recorder: peer journal {unit} readable again")
+            entries, self.peer_cursor[unit] = got
+            for ts, msg in entries:
+                why = stop_rule(msg) if ts > self.start_us else None
+                if why is not None:
+                    raise br.StopForGood(
+                        f"peer recorder {unit} logged its own {why} (one account, one IP)"
+                    )
+                if self.peer_yield:
+                    self._peer_rest_line(ts, msg)
+        if self.peer_yield and self.peer_held_logged != self.peer_held:
+            self.peer_held_logged = self.peer_held
+            peers = list(self.profile.peer_units)
+            if self.peer_held_logged:
+                self.stats["rest_peer_held"] += 1
+                self.event(
+                    f"REST held: peer {peers} REST suspended "
+                    f"(until {self.peer_hold_until:%H:%M:%S}Z or its resume)"
+                )
+            else:
+                self.event(f"REST released: peer {peers} REST no longer suspended")
+
+    def _peer_rest_line(self, ts_us: int, msg: str) -> None:
+        change = bk.peer_rest_change(msg)
+        if change in ("suspend", "extend"):
+            until = datetime.fromtimestamp(ts_us / 1_000_000, UTC) + br.SUSPEND_QUIET
+            self.peer_hold_until = max(self.peer_hold_until or until, until)
+        elif change == "resume":
+            self.peer_hold_until = None
+
     async def every(self, seconds: float, fn: Callable[[], Any], first: bool = True) -> None:
         if not first:
             await self.sleep(seconds)
@@ -648,10 +976,66 @@ class Recorder:
             await self.sleep(seconds)
 
     async def flush(self) -> None:
-        """One serialized write of the swapped-out batch, then the ET-day roll."""
+        """One serialized write of the swapped-out batch, the byte caps, then the ET-day roll."""
         async with self._lock("write"):
             await self._write(self.sink.take())
+        self.check_caps()
         self.roll_day()
+
+    def check_caps(self) -> None:
+        """G8: the profile's daily byte cap (this ET day's bytes on this root: those on disk when
+        the process or the day began, plus this process's writes) STOPS FOR GOOD at the
+        cap; the probe's ``--max-bytes`` (all bytes written this run) ends the probe."""
+        cap = self.profile.daily_byte_cap
+        day = self.day_bytes_seed + self.stats["bytes"]
+        if bk.over_cap(day, cap):
+            raise br.StopForGood(
+                f"daily byte cap {cap} reached ({day} bytes written this ET day, "
+                f"{self.day_bytes_seed} of them on disk before this process or day began)"
+            )
+        if self.max_bytes is not None and bk.over_cap(self.total_bytes, self.max_bytes):
+            self.probe_end = "max-bytes"
+            if self._stop is not None:
+                self._stop.set()
+
+    async def flush_loop(self) -> None:
+        """Every ``FLUSH_EVERY_S``, or sooner when the buffer reaches ``flush_rows``."""
+        while True:
+            try:
+                await asyncio.wait_for(self.flush_now.wait(), FLUSH_EVERY_S)
+            except TimeoutError:
+                pass
+            self.flush_now.clear()
+            await self.flush()
+
+    async def probe_timer(self) -> None:
+        assert self.max_runtime_s is not None
+        await self.sleep(self.max_runtime_s)
+        self.probe_end = "max-runtime"
+        if self._stop is not None:
+            self._stop.set()
+
+    def probe_lines(self, code: int) -> list[str]:
+        """The probe's exit summary: message rate (overall and per ticker), bytes/hour, REST
+        GETs/hour, tickers subscribed, rung relists."""
+        elapsed = max(self.monotonic() - self.t_start, 1e-9)
+        hours = elapsed / 3600
+        end = self.probe_end or ("stopped-for-good" if code == 3 else "signal")
+        head = (
+            f"{self.label} recorder: PROBE SUMMARY end={end} elapsed_s={elapsed:.0f} "
+            f"msgs={self.total_frames} msgs_per_s={self.total_frames / elapsed:.3f} "
+            f"bytes={self.total_bytes} bytes_per_hour={self.total_bytes / hours:.0f} "
+            f"rest_gets={self.total_rest} rest_gets_per_hour={self.total_rest / hours:.1f} "
+            f"tickers_subscribed={sum(len(v) for v in self.tickers.values())} "
+            f"rung_relists={self.total_relists} series_stopped={sorted(self.stopped_series)}"
+        )
+        top = self.per_ticker.most_common(50)
+        per = " ".join(f"{t}={n / elapsed:.3f}" for t, n in top)
+        return [
+            head,
+            f"{self.label} recorder: PROBE per_ticker msgs_per_s (top {len(top)} of "
+            f"{len(self.per_ticker)}): {per}",
+        ]
 
     async def _write(self, rows: list[dict]) -> bool:
         """Write ``rows`` in a worker thread. The write is OWNED in ``self.inflight`` until it is
@@ -681,20 +1065,38 @@ class Recorder:
             path, size, note = done
             self.stats["files"] += 1
             self.stats["bytes"] += size
+            self.total_bytes += size
             if note:
                 self.event(f"{path.name}: {note}")
         return True
 
     async def run(self, stop: asyncio.Event) -> int:
         self.event("starting")
+        self._stop = stop
+        self.t_start = self.monotonic()
+        hourly = self.profile.cadence == "hourly_et"
+        discovery = (
+            self.discovery_loop() if hourly else self.every(DISCOVERY_EVERY_S, self.discover)
+        )
+        flusher = (
+            self.flush_loop()
+            if self.profile.flush_rows
+            else self.every(FLUSH_EVERY_S, self.flush, first=False)
+        )
         tasks = [
             asyncio.create_task(self.every(TRIP_EVERY_S, self.trip_check), name="tripwire"),
-            asyncio.create_task(self.every(DISCOVERY_EVERY_S, self.discover), name="discovery"),
+            asyncio.create_task(discovery, name="discovery"),
             asyncio.create_task(self.ws_loop(), name="ws"),
             asyncio.create_task(self.qa_loop(), name="qa"),
-            asyncio.create_task(self.every(FLUSH_EVERY_S, self.flush, first=False), name="flush"),
+            asyncio.create_task(flusher, name="flush"),
             asyncio.create_task(stop.wait(), name="stop"),
         ]
+        if self.profile.peer_units:
+            tasks.append(
+                asyncio.create_task(self.every(TRIP_EVERY_S, self.peer_check), name="peer")
+            )
+        if self.max_runtime_s is not None:
+            tasks.append(asyncio.create_task(self.probe_timer(), name="probe"))
         code = 0
         try:
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
@@ -718,12 +1120,15 @@ class Recorder:
             written = await self._bounded_final_writes(code, deadline)
             if not written:
                 self.out(
-                    f"v4-forward recorder: the final write failed; {len(self.sink.rows)} rows "
+                    f"{self.label} recorder: the final write failed; {len(self.sink.rows)} rows "
                     "were not written"
                 )
                 if code == 0:
                     code = 1  # a stop for good keeps its 3
             self.out(self.summary(final=True))
+            if self.probe:
+                for line in self.probe_lines(code):
+                    self.out(line)
         return code
 
     async def _final_writes(self) -> bool:
@@ -746,21 +1151,21 @@ class Recorder:
             await asyncio.wait({work}, timeout=min(SHUTDOWN_WARN_EVERY_S, left))
             if not work.done() and deadline - loop.time() > 0:
                 self.out(
-                    f"v4-forward recorder: WARNING: still writing at shutdown "
+                    f"{self.label} recorder: WARNING: still writing at shutdown "
                     f"({self.at_risk()} rows not yet written)"
                 )
         if work.done():
             if work.cancelled():  # never work.result(): it would raise CancelledError
-                self.out("v4-forward recorder: the final write was cancelled")
+                self.out(f"{self.label} recorder: the final write was cancelled")
                 return False
             exc = work.exception()
             if exc is not None:
-                self.out(f"v4-forward recorder: the final write raised {type(exc).__name__}")
+                self.out(f"{self.label} recorder: the final write raised {type(exc).__name__}")
                 return False
             return bool(work.result())
         try:  # diagnostics may raise (a broken pipe): the hard exit runs regardless
             self.out(
-                f"v4-forward recorder: ERROR: the shutdown write deadline "
+                f"{self.label} recorder: ERROR: the shutdown write deadline "
                 f"({SHUTDOWN_WRITE_DEADLINE_S} s) passed; up to {self.at_risk()} rows may be lost "
                 "(the in-flight batch and the unwritten buffer)"
             )
@@ -776,9 +1181,19 @@ class Recorder:
         return (len(self.inflight[1]) if self.inflight is not None else 0) + len(self.sink.rows)
 
 
-async def _amain(signer: br.Signer, root: Path) -> int:
-    async with httpx.AsyncClient(headers={"User-Agent": USER_AGENT}) as http:
-        rec = Recorder(signer, root, http, out=lambda s: print(s, flush=True))
+async def _amain(
+    signer: br.Signer,
+    root: Path,
+    profile: bk.RecorderProfile,
+    *,
+    max_runtime_s: float | None = None,
+    max_bytes: int | None = None,
+) -> int:
+    async with httpx.AsyncClient(headers={"User-Agent": profile.user_agent}) as http:
+        rec = Recorder(
+            signer, root, http, out=lambda s: print(s, flush=True), profile=profile,
+            max_runtime_s=max_runtime_s, max_bytes=max_bytes,
+        )  # fmt: skip
         stop = asyncio.Event()
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGTERM, signal.SIGINT):
@@ -788,15 +1203,38 @@ async def _amain(signer: br.Signer, root: Path) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
-    p.add_argument("--root", type=Path, default=DEFAULT_ROOT)
+    p.add_argument("--profile", default="weather", help="a [recorders.<name>] of the registry")
+    p.add_argument("--registry", type=Path, default=bk.REGISTRY_PATH)
+    p.add_argument("--root", type=Path, default=None, help="default: the profile's root")
+    p.add_argument(
+        "--enable-series", action="append", default=[], metavar="SERIES",
+        help="turn on a series the registry lists as disabled (KXSOL)",
+    )  # fmt: skip
+    p.add_argument("--max-runtime", type=int, default=None, metavar="SECONDS",
+                   help="probe mode: stop after this long and print the probe summary")  # fmt: skip
+    p.add_argument("--max-bytes", type=int, default=None, metavar="N",
+                   help="probe mode: stop once N parquet bytes are written")  # fmt: skip
     args = p.parse_args(argv)
     try:
         signer = br.load_signer()
     except br.ConfigError as exc:
         print(f"v4-forward recorder CONFIG ERROR (fail closed): {exc}", flush=True)
         return 2
-    args.root.mkdir(parents=True, exist_ok=True)
-    return asyncio.run(_amain(signer, args.root))
+    warnings: list[str] = []
+    try:
+        profile = bk.load_profile(
+            args.profile, args.registry, args.enable_series, warn=warnings.append
+        )
+    except br.ConfigError as exc:
+        print(f"recorder CONFIG ERROR (fail closed): {exc}", flush=True)
+        return 2
+    for w in warnings:  # another profile's error: logged, never this recorder's exit
+        print(f"{profile.label} recorder: CONFIG WARNING: {w}", flush=True)
+    root = args.root if args.root is not None else profile.root
+    root.mkdir(parents=True, exist_ok=True)
+    return asyncio.run(
+        _amain(signer, root, profile, max_runtime_s=args.max_runtime, max_bytes=args.max_bytes)
+    )
 
 
 if __name__ == "__main__":

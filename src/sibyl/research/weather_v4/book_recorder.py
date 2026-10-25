@@ -461,12 +461,42 @@ class ParquetSink:
         return done[0] if done else None
 
 
-def summary_line(day: date, stats: Mapping[str, object], final: bool = False) -> str:
+_SINK_FILE = re.compile(r"(\d{6})_\d+_\d+\.parquet")
+
+
+def day_bytes_on_disk(root: Path, et_day: date) -> int:
+    """The bytes of ``root``'s published parquet files whose first row falls in ``et_day``
+    (America/New_York), whichever process wrote them. ``ParquetSink`` folders by the first
+    row's UTC date and names a file by its UTC ``HHMMSS``, so an ET day spans two UTC folders.
+    Unpublished temps (``.<name>.tmp``) and files not named by the sink are never counted."""
+    total = 0
+    for folder in (et_day, et_day + timedelta(days=1)):  # ET is behind UTC: day D and D+1
+        d = root / folder.isoformat()
+        if not d.is_dir():
+            continue
+        for p in d.iterdir():
+            m = _SINK_FILE.fullmatch(p.name)
+            if m is None:
+                continue
+            first = datetime.strptime(f"{folder.isoformat()}{m.group(1)}", "%Y-%m-%d%H%M%S")
+            if civil_day(first.replace(tzinfo=UTC), Basis.KALSHI_ET) != et_day:
+                continue
+            try:
+                total += p.stat().st_size
+            except OSError:
+                continue
+    return total
+
+
+def summary_line(
+    day: date, stats: Mapping[str, object], final: bool = False, label: str = "v4-forward"
+) -> str:
     """The one journal line a day tau reads health from (GMK_CAPTURE_PLAN §0). The line
-    printed at exit is marked ``final``: it covers the day so far."""
+    printed at exit is marked ``final``: it covers the day so far. ``label`` is the recorder
+    profile's (``book_registry``): the weather recorder's is ``v4-forward``, unchanged."""
     body = " ".join(f"{k}={stats[k]}" for k in sorted(stats))
     tag = " final" if final else ""
-    return f"v4-forward SUMMARY recorder{tag} day={day.isoformat()} {body}"
+    return f"{label} SUMMARY recorder{tag} day={day.isoformat()} {body}"
 
 
 # ── parsing (Decimal strings; the RAW frame is always kept, so a parser bug loses nothing) ──

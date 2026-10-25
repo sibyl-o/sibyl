@@ -345,29 +345,36 @@ deferred=()
 # and only ExecStart says which one a unit actually reads.
 unit_reads_changed_config() {
     [ -z "${CHANGED_CONFIGS:-}" ] && return 1
-    local unit="$1" scope="$2" execstart cfg base c
+    local unit="$1" scope="$2" execstart cfgs cfg base c
     execstart="$(systemctl $scope show "$unit" -p ExecStart --value 2>/dev/null || true)"
     [ -z "$execstart" ] && return 1
-    cfg="$(printf '%s' "$execstart" | grep -oE -- '--config[= ]+[^ ]+' | head -1 | sed -E 's/^--config[= ]+//')"
-    # Strip shell quoting with parameter expansion. A unit that quotes its path
-    # yields `configs/autopilot.toml'` — a distinct string from the same file
-    # unquoted, which is how the twin audit once reported a file against itself.
-    cfg="${cfg%\"}"; cfg="${cfg#\"}"; cfg="${cfg%\'}"; cfg="${cfg#\'}"
-    [ -z "$cfg" ] && return 1
-    base="$(basename "$cfg")"
-    # Here-string, NOT a pipe: a piped `while` runs in a subshell, so `return 0`
-    # inside it would exit the subshell and the function would report "no match"
-    # for every unit — deferring nothing while looking like it worked.
-    #
-    # Matched on BASENAME, which is deliberately conservative: a repo
-    # `configs/paper_mlb.toml` also matches a unit reading
-    # `/etc/sibyl/paper_mlb.toml`, a different file. Deferring a unit that did
-    # not strictly need it costs one delayed restart; restarting one that did
-    # need deferring is the behaviour change this gate exists to prevent.
-    while read -r c; do
-        [ -n "$c" ] || continue
-        [ "$(basename "$c")" = "$base" ] && return 0
-    done <<< "$CHANGED_CONFIGS"
+    # EVERY `--config <path>` and `--registry <path>` the ExecStart names (review 2, PR
+    # #2705): the book recorders read configs/book_recorder_series.toml via `--registry`,
+    # so a gate that saw only `--config` restarted the live weather recorder straight into
+    # an edited registry. A unit naming both flags defers on either file.
+    cfgs="$(printf '%s' "$execstart" | grep -oE -- '--(config|registry)[= ]+[^ ]+' | sed -E 's/^--(config|registry)[= ]+//' || true)"
+    [ -z "$cfgs" ] && return 1
+    while read -r cfg; do
+        # Strip shell quoting with parameter expansion. A unit that quotes its path
+        # yields `configs/autopilot.toml'` — a distinct string from the same file
+        # unquoted, which is how the twin audit once reported a file against itself.
+        cfg="${cfg%\"}"; cfg="${cfg#\"}"; cfg="${cfg%\'}"; cfg="${cfg#\'}"
+        [ -n "$cfg" ] || continue
+        base="$(basename "$cfg")"
+        # Here-string, NOT a pipe: a piped `while` runs in a subshell, so `return 0`
+        # inside it would exit the subshell and the function would report "no match"
+        # for every unit — deferring nothing while looking like it worked.
+        #
+        # Matched on BASENAME, which is deliberately conservative: a repo
+        # `configs/paper_mlb.toml` also matches a unit reading
+        # `/etc/sibyl/paper_mlb.toml`, a different file. Deferring a unit that did
+        # not strictly need it costs one delayed restart; restarting one that did
+        # need deferring is the behaviour change this gate exists to prevent.
+        while read -r c; do
+            [ -n "$c" ] || continue
+            [ "$(basename "$c")" = "$base" ] && return 0
+        done <<< "$CHANGED_CONFIGS"
+    done <<< "$cfgs"
     return 1
 }
 

@@ -336,12 +336,6 @@ ALLOWLIST: dict[str, list[tuple[str, str]]] = {
     "scripts/recover_2026-05-13_outage.sh": [
         ('ok "claude CLI installed: $(claude --version 2>&1 | head -1)"', _BOUNDED),
     ],
-    "scripts/restart_stale_daemons.sh": [
-        (
-            "cfg=\"$(printf '%s' \"$execstart\" | grep -oE -- '--config[= ]+[^ ]+' | head -1 | sed -E 's/^--config[= ]+//')\"",
-            _NO_ERREXIT,
-        ),
-    ],
     "scripts/runner_disk_check.sh": [
         ("top=$(printf '%s\\n' \"$ranked\" | head -1)", _NO_ERREXIT),
     ],

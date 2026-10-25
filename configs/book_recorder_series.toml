@@ -1,0 +1,273 @@
+# The Kalshi order-book recorder's SERIES REGISTRY (scope G1). One engine,
+# scripts/weather_v4_book_recorder.py, runs one [recorders.<name>] per unit (--profile <name>).
+# Loaded by sibyl.research.weather_v4.book_registry, which fails closed on any missing,
+# mistyped or unknown key. Rationale for each number: that module's docstring and the PR.
+#
+# weather: EXACTLY the recorder as it ran before the registry (a golden test pins its output);
+#   the 20 series, in this order, are weather_v4.stations.STATIONS (a test pins equality).
+# crypto: KXBTC + KXETH hourly bracket ladders; KXSOL listed but OFF (--enable-series KXSOL).
+
+[recorders.weather]
+label = "v4-forward"
+root = "/home/sibyl/sibyl/data/v4_forward/kalshi_book"
+unit = "sibyl-v4-kalshi-book-recorder"
+# G7: stop for good when the crypto recorder logs its own 401/403/429 (or WS 9/27). An absent
+# or unreadable crypto journal never trips weather. ASYMMETRIC (tau 10-24): weather is the only
+# live data, so no other crypto line (a REST stop, a reconnect limit, a suspension) touches it.
+peer_units = ["sibyl-crypto-kalshi-book-recorder"]
+peer_policy = "auth_only"
+discovery = "legacy"        # one GET of limit=200 per series, a tickers-only row (unchanged)
+qa = "rotation"             # one continuous rotation, 30 GETs an hour (unchanged)
+page_limit = 200
+max_pages = 1
+daily_byte_cap = 0          # off: unchanged (about 0.4 GB a day)
+flush_rows = 0              # off: the 5-minute flush only (unchanged)
+max_resubscribes_per_hour = 20
+max_rolls_per_series_hour = 0   # discovery changes are not windowed (unchanged)
+max_relists_per_series_hour = 0 # (unchanged; legacy discovery never classifies a change)
+user_agent = "sibyl-research v4 KXHIGH order-book recorder (github.com/sibyl-o)"
+
+[[recorders.weather.series]]
+series = "KXHIGHAUS"
+domain = "weather"
+geometry = "partition"
+cadence = "daily"
+max_open_events = 0
+strike_tick = "1"
+enabled = true
+
+[[recorders.weather.series]]
+series = "KXHIGHCHI"
+domain = "weather"
+geometry = "partition"
+cadence = "daily"
+max_open_events = 0
+strike_tick = "1"
+enabled = true
+
+[[recorders.weather.series]]
+series = "KXHIGHDEN"
+domain = "weather"
+geometry = "partition"
+cadence = "daily"
+max_open_events = 0
+strike_tick = "1"
+enabled = true
+
+[[recorders.weather.series]]
+series = "KXHIGHLAX"
+domain = "weather"
+geometry = "partition"
+cadence = "daily"
+max_open_events = 0
+strike_tick = "1"
+enabled = true
+
+[[recorders.weather.series]]
+series = "KXHIGHMIA"
+domain = "weather"
+geometry = "partition"
+cadence = "daily"
+max_open_events = 0
+strike_tick = "1"
+enabled = true
+
+[[recorders.weather.series]]
+series = "KXHIGHNY"
+domain = "weather"
+geometry = "partition"
+cadence = "daily"
+max_open_events = 0
+strike_tick = "1"
+enabled = true
+
+[[recorders.weather.series]]
+series = "KXHIGHPHIL"
+domain = "weather"
+geometry = "partition"
+cadence = "daily"
+max_open_events = 0
+strike_tick = "1"
+enabled = true
+
+[[recorders.weather.series]]
+series = "KXHIGHTATL"
+domain = "weather"
+geometry = "partition"
+cadence = "daily"
+max_open_events = 0
+strike_tick = "1"
+enabled = true
+
+[[recorders.weather.series]]
+series = "KXHIGHTBOS"
+domain = "weather"
+geometry = "partition"
+cadence = "daily"
+max_open_events = 0
+strike_tick = "1"
+enabled = true
+
+[[recorders.weather.series]]
+series = "KXHIGHTDAL"
+domain = "weather"
+geometry = "partition"
+cadence = "daily"
+max_open_events = 0
+strike_tick = "1"
+enabled = true
+
+[[recorders.weather.series]]
+series = "KXHIGHTDC"
+domain = "weather"
+geometry = "partition"
+cadence = "daily"
+max_open_events = 0
+strike_tick = "1"
+enabled = true
+
+[[recorders.weather.series]]
+series = "KXHIGHTHOU"
+domain = "weather"
+geometry = "partition"
+cadence = "daily"
+max_open_events = 0
+strike_tick = "1"
+enabled = true
+
+[[recorders.weather.series]]
+series = "KXHIGHTLV"
+domain = "weather"
+geometry = "partition"
+cadence = "daily"
+max_open_events = 0
+strike_tick = "1"
+enabled = true
+
+[[recorders.weather.series]]
+series = "KXHIGHTMIN"
+domain = "weather"
+geometry = "partition"
+cadence = "daily"
+max_open_events = 0
+strike_tick = "1"
+enabled = true
+
+[[recorders.weather.series]]
+series = "KXHIGHTNOLA"
+domain = "weather"
+geometry = "partition"
+cadence = "daily"
+max_open_events = 0
+strike_tick = "1"
+enabled = true
+
+[[recorders.weather.series]]
+series = "KXHIGHTOKC"
+domain = "weather"
+geometry = "partition"
+cadence = "daily"
+max_open_events = 0
+strike_tick = "1"
+enabled = true
+
+[[recorders.weather.series]]
+series = "KXHIGHTPHX"
+domain = "weather"
+geometry = "partition"
+cadence = "daily"
+max_open_events = 0
+strike_tick = "1"
+enabled = true
+
+[[recorders.weather.series]]
+series = "KXHIGHTSATX"
+domain = "weather"
+geometry = "partition"
+cadence = "daily"
+max_open_events = 0
+strike_tick = "1"
+enabled = true
+
+[[recorders.weather.series]]
+series = "KXHIGHTSEA"
+domain = "weather"
+geometry = "partition"
+cadence = "daily"
+max_open_events = 0
+strike_tick = "1"
+enabled = true
+
+[[recorders.weather.series]]
+series = "KXHIGHTSFO"
+domain = "weather"
+geometry = "partition"
+cadence = "daily"
+max_open_events = 0
+strike_tick = "1"
+enabled = true
+
+[recorders.crypto]
+label = "crypto-forward"
+root = "/home/sibyl/sibyl/data/crypto_forward/kalshi_book"
+unit = "sibyl-crypto-kalshi-book-recorder"
+peer_units = ["sibyl-v4-kalshi-book-recorder"]
+# G7, ASYMMETRIC (tau 10-24): crypto YIELDS to weather. ANY weather "STOPPED FOR GOOD" line stops
+# crypto for good (a weather REST stop after >3 suspensions is often IP load, which crypto adds
+# to), and crypto holds its REST while weather's REST is suspended (weather's own 30-min rule).
+# An absent or unreadable weather journal never trips crypto.
+peer_policy = "yield"
+discovery = "verified"      # paginated, raw market objects stored, partition-checked
+qa = "touch"                # per event and ET hour: the YES-bid touch rung + 2 neighbours
+page_limit = 200            # the page size the weather recorder already uses at this venue
+# 2 open events x 300 KXETH rungs = 600 markets = 3 pages; 10 leaves room for about 6 open
+# events. A cursor still set after page 10 is a PARTIAL listing: never subscribed.
+max_pages = 10
+daily_byte_cap = 3000000000 # 3 GB per ET day (scope G8): reaching it stops the unit (exit 3)
+flush_rows = 200000         # flush at 200k buffered rows as well as every 5 minutes
+# Re-requests (gap snapshots, terminal-code resubscribes, rejected-subscribe retries) are per
+# sid, not per ticker: 2 series x 2 channels = 4 sids against weather's 40, so weather's 20 an
+# hour is kept. The hourly ladder roll is NOT a re-request: it is windowed per series below.
+max_resubscribes_per_hour = 20
+# hourly_et runs discovery at :00:30 and :30:30, so ANY hour holds at most 3 checkpoints (an
+# hour from one :30:30 to the next includes both ends; an event exactly 1 h old is kept). Two
+# budgets per series, in SEPARATE windows (review 3: one shared window false-stopped the
+# normal roll 19:00:30, relist 19:30:30, roll 20:00:30):
+# - a ROLL is a change of the event set (the hour's event closed, the next is listed). A normal
+#   schedule rolls at most twice in an inclusive hour (19:00:30 and 20:00:30); more than 2 rolls
+#   of one series in an hour stops for good;
+# - a RELIST is a change of the rungs inside a kept event, counted per event (2 open events, so
+#   up to 2 per checkpoint). Relists are [UNVERIFIED] venue behaviour: EVERY relist is logged
+#   ("RUNG RELIST: <series> <event>: rung diff N") so the probe measures the real rate; more
+#   than 4 of one series in an hour stops for good.
+# The first listing after a start is neither. Each change is one unsubscribe + two subscribes.
+max_rolls_per_series_hour = 2
+max_relists_per_series_hour = 4
+user_agent = "sibyl-research crypto order-book recorder (github.com/sibyl-o)"
+
+[[recorders.crypto.series]]
+series = "KXBTC"
+domain = "crypto"
+geometry = "partition"
+cadence = "hourly_et"
+max_open_events = 2         # the current hour's event and the next one
+strike_tick = "0.01"        # B70750 is [70700, 70799.99] (execution/price_feed.py)
+enabled = true
+
+[[recorders.crypto.series]]
+series = "KXETH"
+domain = "crypto"
+geometry = "partition"
+cadence = "hourly_et"
+max_open_events = 2
+strike_tick = "0.01"        # [UNVERIFIED] no captured KXETH between rung; a wrong tick fails the check closed
+enabled = true
+
+[[recorders.crypto.series]]
+series = "KXSOL"
+domain = "crypto"
+geometry = "partition"
+cadence = "hourly_et"
+max_open_events = 2
+strike_tick = "0.01"        # [UNVERIFIED] no captured KXSOL market object at all
+enabled = false             # off by default: --enable-series KXSOL
