@@ -65,7 +65,7 @@ repos:
         pass_filenames: false
       # NFL spread sign lint. games.spread_close is nflverse (positive = home
       # favored); the sportsbook cover rule (margin + line) graded v2's 2025
-      # season 73.9% ATS instead of 48.3% until 2026-10-25.
+      # regular season 73.9% ATS instead of 48.3% until 2026-10-25.
       - id: check-spread-sign-convention
         name: NFL spread sign convention lint
         entry: uv run python scripts/check_spread_sign_convention.py

@@ -32,9 +32,10 @@ the featurized game's own kickoff (``features/semantic_features.py``, TODOS NFL-
 
 Team matching (``_map_team_from_article``) is a raw substring test on the abbreviation
 (``"ne"`` is in "new", ``"car"`` in "Cards"), so most rows it stores do not name the team
-they are stored under. 10 of those 66 name it by nickname or city, a count made on the
-full article text, which the fixture omits. The Rams are stored as ``LAR`` while ``games``
-uses ``LA``. Both are open (TODOS NFL-NEWS-1), not fixed here.
+they are stored under. 10 of those 66 name it by nickname or city [UNVERIFIED in this
+repo: counted in the nfl-analytics salvage on the full article text, which the fixture
+omits]. The Rams are stored as ``LAR`` while ``games`` uses ``LA``. Both are open (TODOS
+NFL-NEWS-1), not fixed here.
 """
 
 from __future__ import annotations

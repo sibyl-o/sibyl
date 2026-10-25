@@ -18,7 +18,8 @@ First and reference domain implementation. Covers game-level predictions (win/sp
   positive when home is favored (2018_01_BUF_BAL = 7.5, BAL -7.5). Home covers when
   `margin - spread_close > 0`. Grade through `spread_convention.py`; the sportsbook rule
   (adding the line) graded v2's 2025 regular season 73.9% ATS instead of 48.3% until
-  2026-10-25, and `scripts/check_spread_sign_convention.py` now rejects it in NFL code.
+  2026-10-25, and `scripts/check_spread_sign_convention.py` now rejects its shipped
+  spellings, and their reversed and comparison forms, in NFL code.
 - Futures: Elo ratings + 10K Monte Carlo simulations
 
 ## Architecture
@@ -53,7 +54,7 @@ Contract ID ──▶ NFLContractParser (10 regex patterns)
 | `QBRFeatureExtractor` | `qbr_` | ~10 | Team | ESPN QBR API |
 | `OpponentFeatureExtractor` | `opp_adj_` | ~38 | Matchup | Opponent-adjusted splits |
 | `SituationalFeatureExtractor` | `rest_`, `pt_` | ~15 | Matchup | Schedule, primetime, rest days |
-| `MarketFeatureExtractor` | `spread_`, `total_` | ~10 | Matchup | Closing lines, odds |
+| `MarketFeatureExtractor` | `opening_` | 5 | Matchup | `odds_history` opening rows only: consensus and dispersion of the home spread and the total, and the book count (closing-derived features removed as leakage 2026-07-10) |
 | `SyntheticFeatureExtractor` | `syn_`, `mom_`, `res_` | ~20 | Derived | Momentum, residuals (no DB) |
 | `SemanticFeatureExtractor` | `sem_` | ~20 | Matchup | LLM inference (Ollama/MLX) |
 
@@ -123,8 +124,8 @@ All scripts use delete-season-then-insert for idempotent loads.
 | `model.py` | `NFLPredictionModel` -- 3 XGBoost models, 5-seed ensemble, beta+Venn-ABERS |
 | `db.py` | `NFLDatabase` -- psycopg2 threaded connection pool |
 | `trainer.py` | `NFLModelTrainer` -- temporal split, 3-model training, nested CV pruning |
-| `backtest.py` | `NFLBacktester` -- walk-forward train/predict/evaluate, Kelly ROI. Grades spreads through `spread_convention.py`; every ATS/edge/Kelly figure it computed before 2026-10-25 used the sportsbook sign and is wrong |
-| `spread_convention.py` | The nflverse spread sign in one place: `home_covered` (None on a push), `model_edge`, `home_cover_probability`, `book_home_line`, and `check_nflverse_convention` (the line's sign against the moneyline favorite: 284 of 284 decided 2025 games). Pinned to real games in `tests/unit/domains/nfl/test_spread_convention.py`; `scripts/check_spread_sign_convention.py` fails pre-push and CI on the sportsbook form |
+| `backtest.py` | `NFLBacktester` -- walk-forward train/predict/evaluate, Kelly ROI. Grades spreads through `spread_convention.py`; every ATS/edge/Kelly figure it computed before 2026-10-25 used the sportsbook sign and is wrong. Checks every test season's lines against the moneyline favorite before the first fold trains |
+| `spread_convention.py` | The nflverse spread sign in one place: `home_covered` (None on a push), `model_edge`, `home_cover_probability`, `book_home_line`, and `check_nflverse_convention` (the line's sign against the moneyline favorite: 284 of 284 decided 2025 games). Pinned to real games in `tests/unit/domains/nfl/test_spread_convention.py`; `scripts/check_spread_sign_convention.py` fails pre-push and CI on the spellings of the sportsbook rule that have shipped and their reversed and comparison forms |
 | `teams.py` | Team name normalization lookup |
 | `season_week.py` | `resolve_season_week` -- the schedule address `(season, week)` + the schedule's OWN team spelling, looked up from `games` by the ticker's civil date. Replaces three text-derived guesses: `week or 1` (the Elo cut `week < %s` selected zero current-season games), a season taken from the CALENDAR year (January playoff games claimed a season `games` does not key), and the ticker's team vocabulary (LAR/JAC/WSH vs the trained LA/JAX/WAS, so three franchises served an Elo that was never stored). Converts before it casts -- `(kickoff AT TIME ZONE 'America/New_York')::date` -- because 55 of 272 ingested 2026 games have a different ET day than UTC day (ADR-029). Refuses rather than guessing when the schedule has no answer |
 | `market_scanner.py` | `NFLMarketScanner` -- discovers NFL markets across 7 Kalshi series |
@@ -134,7 +135,7 @@ All scripts use delete-season-then-insert for idempotent loads.
 | `features/qbr_features.py` | ESPN QBR metrics |
 | `features/opponent_features.py` | Opponent-adjusted stat splits |
 | `features/situational_features.py` | Rest days, primetime, strength of victory |
-| `features/market_features.py` | Closing lines, odds, line movement |
+| `features/market_features.py` | Opening-line consensus, dispersion and book count from `odds_history` (`market_type = 'opening'`); the closing and line-movement features were removed as leakage on 2026-07-10 |
 | `features/synthetic_features.py` | Derived: momentum, residuals, trends (no DB) |
 | `features/semantic_features.py` | LLM-based narrative features (Ollama/MLX) |
 | `futures/ratings.py` | `EloRatings` -- K=20, HFA=48, MOV multiplier |

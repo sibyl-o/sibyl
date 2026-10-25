@@ -375,10 +375,12 @@ cites the PRs it rests on.
   autopilot's walk-forward discarded them, and the CLI that prints them had never run).
   Spreads are now
   graded through `domains/nfl/spread_convention.py`, pinned to real games, and a push is
-  no longer a loss. `scripts/check_spread_sign_convention.py` rejects the known spellings
-  of the sportsbook rule in NFL code in pre-commit, `just pre-push` and CI. The backtest
-  refuses to grade a test season whose lines disagree with the moneyline favorite. The
-  bundled `game_outcome_v2` is marked do-not-deploy.
+  no longer a loss. `scripts/check_spread_sign_convention.py` rejects, in NFL code, the
+  spellings of the sportsbook rule that have shipped and their reversed and comparison
+  forms, in pre-commit, `just pre-push` and CI. The backtest checks every test season's
+  lines against the moneyline favorite before the first fold trains and refuses the run
+  if one disagrees, and a test season without completed games no longer aborts the run.
+  The bundled `game_outcome_v2` is marked do-not-deploy.
 - NFL CLI (PR pending): `sibyl backtest nfl` and `sibyl calibrate nfl` never ran. Both
   were added on 2026-02-21 importing `sibyl.domains.nfl.database`, which never existed, so
   each failed with ModuleNotFoundError (the 2026-04-11 CLI split only moved them). Both now

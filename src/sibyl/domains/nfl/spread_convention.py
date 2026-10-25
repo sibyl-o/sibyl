@@ -22,9 +22,9 @@ line (favorite negative), the mirror image of ``spread_close``. Applied to
 regular-season predictions it graded 201 of 272 games as correct against the spread
 (73.9%); this module grades the same predictions 131-140-1 (48.3%), which nfl-analytics'
 independent ``market_benchmark`` also reports.
-``scripts/check_spread_sign_convention.py`` fails ``just pre-push`` and CI when a known
-spelling of the sportsbook rule reappears in NFL code (the ones that have shipped, and
-the same rule with its operands reversed or written as a comparison).
+``scripts/check_spread_sign_convention.py`` fails ``just pre-push`` and CI when a spelling
+of the sportsbook rule that has shipped reappears in NFL code, or the same rule with its
+operands reversed or written as a comparison, on one line. Data flow is out of its reach.
 
 Two spread conventions live in Sibyl's NFL tables, and only one of them is this one:
 
