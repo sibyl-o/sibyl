@@ -3,7 +3,9 @@
 
 Covers G2 (paginated discovery, partial ladders never subscribed), G3 (raw market objects,
 the per-event partition check stops the series), G4 (ET-aligned discovery), G6 (touch QA),
-G7 (the cross-tripwire, both directions, read failures never trip), G8 (the byte cap and the
+G7 (the asymmetric cross-tripwire: crypto yields to any weather stop and holds REST while
+weather's is suspended, weather stops only on crypto's own 401/403/429 or WS 9/27; read failures
+never trip), G8 (the byte cap and the
 row flush), G12 (no order endpoint is reachable) and the probe mode. The market objects come
 from ``tests/unit/research/weather_v4/test_book_registry.py``'s builders (provenance there).
 """

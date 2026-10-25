@@ -32,12 +32,18 @@ KXHIGH degrees); the highest band's cap == the greater tail's floor. The weather
 in ``tests/fixtures/kalshi/venue_20261002T211721Z`` follows the same rule (less cap 68 "67° or
 below", between [74, 75], greater floor 75 "76° or above").
 
-CROSS-TRIPWIRE (scope G7). One account, one IP: a recorder that stops on its OWN venue
-401/403/429 (REST or WS handshake) or WS code 9/27 logs ``<label> recorder: STOPPED FOR GOOD:
-own …``. The other recorder reads that unit's journal and stops for good on such a line. A
-journal it cannot read, or a unit that does not exist yet, NEVER trips it (the crypto unit is
-absent on gmk until enabled; weather is our only live data), and neither does any other line
-(a 5xx, a network error, a suspension).
+CROSS-TRIPWIRE (scope G7). One account, one IP. Each recorder reads its peer's journal, and
+the policy is ASYMMETRIC (tau 2026-10-24; ``peer_policy``, ``PEER_POLICIES``), because weather
+is our only live data and crypto adds IP load:
+- crypto (``yield``) YIELDS to weather: it stops for good on ANY weather ``<label> recorder:
+  STOPPED FOR GOOD: …`` line (``peer_any_stop``: a REST stop after >3 suspensions is often IP
+  load), and holds its REST while weather's REST is suspended (``peer_rest_change``: from a
+  ``REST suspend``/``extend`` line until weather's own 30-min quiet ends or it logs ``resume``);
+- weather (``auth_only``) stops only on crypto's OWN venue 401/403/429 (REST or WS handshake)
+  or WS code 9/27, logged as ``<label> recorder: STOPPED FOR GOOD: own …`` (``peer_stop``). No
+  other crypto line (a REST stop, a reconnect limit, a suspension, a 5xx) touches weather.
+A journal a recorder cannot read, or a unit that does not exist yet, NEVER trips or holds it
+(the crypto unit is absent on gmk until enabled).
 """
 
 from __future__ import annotations
