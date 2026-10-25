@@ -14,8 +14,9 @@ into ``venue_determination`` with domain ``crypto``: ``venue_result``, ``venue_s
 listed MARKET and nothing else (PM ruling 4 on PR #2704): an EVENT-level failure (an unlisted
 event, a truncated listing, an HTTP or network error, a listed market with no ticker under
 the event) is never a row, because a row keyed on the event reads as a market with a NULL
-result. It is a line in the anomaly log (:class:`AnomalyLog`), once per ``(event, reason)``,
-so a failure met on every hourly run is written once. "Already final" is the store's own
+result. It is a line in the anomaly log (:class:`AnomalyLog`), once per :func:`anomaly_key`
+(``(event, reason)``, plus the offending market's content hash for an unkeyable market), so a
+failure met on every hourly run is written once. "Already final" is the store's own
 ``finalized_capture_timing``. The weather paths are not touched.
 
 THE CALENDAR. One event per series per Eastern wall-clock hour: the ticker is
@@ -74,6 +75,7 @@ never starts an event it could not finish inside ``cap``.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -327,12 +329,29 @@ def partition_verdict(markets: list[Any]) -> tuple[str, str | None]:
 @dataclass(frozen=True)
 class Anomaly:
     """One finding that is NOT a market row: it goes to the anomaly log (:class:`AnomalyLog`,
-    once per ``(event, reason)``), never into ``venue_determination`` (PM ruling 4)."""
+    once per :func:`anomaly_key`), never into ``venue_determination`` (PM ruling 4)."""
 
     event: str
     reason: str
     evidence: tuple[dict[str, Any], ...] = ()
     kind: str = KIND_PARTITION
+    #: ATTACHMENT only: :func:`market_sha256` of the offending market object, part of the
+    #: dedupe key, so two DISTINCT unkeyable markets under one event are two lines.
+    market_sha256: str | None = None
+
+
+def market_sha256(market: Any) -> str:
+    """sha256 of the market object's canonical JSON (sorted keys, no whitespace)."""
+    canon = json.dumps(market, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(canon.encode()).hexdigest()
+
+
+def anomaly_key(rec: dict[str, Any]) -> tuple[str, str, str | None]:
+    """The anomaly log's dedupe key: ``(event, reason, market_sha256)`` for an ATTACHMENT
+    anomaly (review 3 of PR #2704: two strays share a reason), ``(event, reason, None)``
+    for a partition or event anomaly, whose ``(event, reason)`` already names it."""
+    sha = rec.get("market_sha256") if rec.get("kind") == KIND_ATTACHMENT else None
+    return rec["event"], rec["reason"], sha
 
 
 def _evidence(markets: list[Any]) -> tuple[dict[str, Any], ...]:
@@ -360,7 +379,10 @@ def _determinations(
             why = f"listed market not keyed under the event: ticker {d.venue_ticker!r}"
             if d.fetch_error:
                 why += f"; {d.fetch_error}"
-            stray.append(Anomaly(f.event, why, _evidence([m]), kind=KIND_ATTACHMENT))
+            stray.append(
+                Anomaly(f.event, why, _evidence([m]), kind=KIND_ATTACHMENT,
+                        market_sha256=market_sha256(m))
+            )  # fmt: skip
             continue
         if d.requested_ticker in final:
             continue
@@ -481,7 +503,7 @@ class CompletionLog(_JsonlLog):
 
 class AnomalyLog(_JsonlLog):
     """Every finding that is not a market row (:class:`Anomaly`), one JSONL line per
-    ``(event, reason)``: a re-run that meets the same failure writes nothing new (PM ruling
+    :func:`anomaly_key`: a re-run that meets the same failure writes nothing new (PM ruling
     4). Read by the same tail-only rule as the completion log."""
 
     @staticmethod
@@ -493,11 +515,11 @@ class AnomalyLog(_JsonlLog):
         return self._records()
 
     def record(self, anomalies: Iterable[Anomaly]) -> int:
-        """Append each anomaly whose ``(event, reason)`` is new; how many lines were written.
+        """Append each anomaly whose :func:`anomaly_key` is new; how many lines were written.
         Raises ``OSError`` or :class:`CorruptLog` (then nothing is written)."""
         at = datetime.now(UTC).isoformat()
         recs = [{"observed_at": at, **asdict(a)} for a in anomalies]
-        return self._append_new(recs, key=lambda r: (r["event"], r["reason"]))
+        return self._append_new(recs, key=anomaly_key)
 
 
 # ── the store's state ──────────────────────────────────────────────────────────────────────

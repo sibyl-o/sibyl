@@ -970,3 +970,56 @@ class TestAnomalyBeforeCompletion:
         res = _capture([EVENT], _Venue({EVENT: _one_page(_venue_markets())}), db)
         assert (res.anomaly_lines_new, res.anomaly_log_failed, res.events_completed) == (0, 0, 1)
         assert not db.anomalies.path.exists()
+
+
+# ──────────── an attachment anomaly is keyed on the offending MARKET too (C)
+
+
+class TestStrayDedupe:
+    """Review 3 finding C (PR #2704): two DISTINCT unkeyable markets in one event share
+    ``(event, reason)``, so the second one's evidence was dropped as a duplicate. An
+    attachment anomaly's dedupe key carries a content hash of the offending market."""
+
+    def _strays(self) -> list[dict]:
+        """DERIVED: two different venue markets with their ``ticker`` removed."""
+        ms = _venue_markets()
+        del ms[0]["ticker"], ms[1]["ticker"]
+        return ms
+
+    def _attachment_lines(self, db: _Db) -> list[dict]:
+        if not db.anomalies.path.exists():
+            return []
+        return [r for r in db.anomalies.read() if r["kind"] == cd.KIND_ATTACHMENT]
+
+    def test_two_distinct_strays_are_two_lines_and_a_rerun_adds_none(self):
+        db = _Db()
+        for _ in range(2):
+            res = _capture([EVENT], _Venue({EVENT: _one_page(self._strays())}), db)
+            assert [a.kind for a in res.anomalies] == [cd.KIND_ATTACHMENT] * 2
+            assert res.anomalies[0].reason == res.anomalies[1].reason  # the same reason text
+            lines = self._attachment_lines(db)
+            assert len(lines) == 2
+        # each line carries ITS market's evidence and hash: both strays survive
+        assert {r["market_sha256"] for r in lines} == {
+            cd.market_sha256(m) for m in self._strays()[:2]
+        }
+        assert {r["evidence"][0]["strike_type"] for r in lines} == {"less", "between"}
+
+    def test_the_same_stray_twice_is_one_line(self):
+        ms = self._strays()
+        db = _Db()
+        _capture([EVENT], _Venue({EVENT: _one_page([ms[0], copy.deepcopy(ms[0])])}), db)
+        assert len(self._attachment_lines(db)) == 1
+
+    def test_the_hash_is_of_the_canonical_market_object(self):
+        m = self._strays()[0]
+        reordered = dict(reversed(list(m.items())))
+        assert cd.market_sha256(m) == cd.market_sha256(reordered)
+        assert len(cd.market_sha256(m)) == 64
+        assert cd.market_sha256(m) != cd.market_sha256(self._strays()[1])
+
+    def test_partition_and_event_anomalies_keep_the_event_reason_key(self):
+        log = cd.AnomalyLog(_TMP[0] / f"anomalies-{next(_SEQ)}.jsonl")
+        a = cd.Anomaly(EVENT, "x", ({"floor_strike": 1},), kind=cd.KIND_PARTITION)
+        b = cd.Anomaly(EVENT, "x", ({"floor_strike": 2},), kind=cd.KIND_PARTITION)
+        assert log.record([a, b]) == 1

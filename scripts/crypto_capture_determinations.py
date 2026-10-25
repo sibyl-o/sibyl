@@ -47,7 +47,8 @@ Exit codes::
        truncated or unkeyable event stays open and exits 6 on every run that asks it
 
 ANOMALY LOG (--anomaly-log). Every finding that is NOT a market row, one line per (event,
-reason), so a re-run writes nothing new: the anomalies above, and every other event-level
+reason), plus the market's content hash for an unkeyable market (two distinct strays are two
+lines), so a re-run writes nothing new: the anomalies above, and every other event-level
 failure (an unlisted event, an HTTP or network error, a 429). Those last are printed as
 EVENT-FAILURE on every run and do not change the exit code by themselves (the breaker, the
 429 and the cap have their own). None is ever a venue_determination row (PM ruling 4).
