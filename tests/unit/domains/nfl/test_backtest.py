@@ -790,3 +790,45 @@ class TestLineConventionGuard:
         NFLBacktester(mock_db)._fetch_test_games(2025)
         query = mock_db.fetch_dataframe.call_args.args[0]
         assert "home_moneyline" in query and "away_moneyline" in query
+
+
+class TestEmptyTestSeason:
+    """A test season without completed games (a future one) gets a 0-game report and no fold.
+
+    Until 2026-10-25 every fold trained first, and on such a season the trainer raised
+    "Validation set is empty" and aborted the whole run.
+    """
+
+    @patch("sibyl.domains.nfl.trainer.NFLModelTrainer")
+    def test_it_trains_nothing(self, mock_trainer_cls: MagicMock, mock_db: MagicMock):
+        mock_db.fetch_dataframe = MagicMock(return_value=pd.DataFrame())
+        report = NFLBacktester(mock_db).run(
+            train_start=2022, test_seasons=[2026], min_train_seasons=2
+        )
+        assert [(r.season, r.n_games) for r in report.season_reports] == [(2026, 0)]
+        mock_trainer_cls.assert_not_called()
+
+    @patch("sibyl.domains.nfl.model.NFLPredictionModel")
+    @patch("sibyl.domains.nfl.trainer.NFLModelTrainer")
+    def test_the_sweep_goes_on_past_it(
+        self, mock_trainer_cls: MagicMock, mock_model_cls: MagicMock, mock_db: MagicMock
+    ):
+        mock_model = MagicMock()
+        mock_model._loaded = True
+        mock_model.predict_full.return_value = {
+            "home_spread": 3.0,
+            "total_points": 48.0,
+            "home_win_probability": 0.6,
+            "spread_std": 13.5,
+            "total_std": 13.1,
+        }
+        mock_model_cls.return_value = mock_model
+        real = TestLineConventionGuard._season()  # the fixture's real 2025 regular season
+        mock_db.fetch_dataframe = MagicMock(
+            side_effect=lambda query, params: real if params == (2025,) else pd.DataFrame()
+        )
+        report = NFLBacktester(mock_db).run(
+            train_start=2022, test_seasons=[2025, 2026], min_train_seasons=2
+        )
+        assert [(r.season, r.n_games) for r in report.season_reports] == [(2025, 272), (2026, 0)]
+        assert mock_trainer_cls.call_count == 1

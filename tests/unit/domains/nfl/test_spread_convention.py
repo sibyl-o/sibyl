@@ -144,10 +144,20 @@ class TestHelpers:
     def test_convention_check_needs_enough_decided_games(self):
         few = [(7.5, -355.0, 309.0)] * (MIN_DECIDED_GAMES - 1)
         assert check_nflverse_convention(few).verdict == "insufficient"
+        # The documented minimum is 20 decided games (2018_01_BUF_BAL's line and prices).
+        assert check_nflverse_convention([(7.5, -355.0, 309.0)] * 19).verdict == "insufficient"
+        assert check_nflverse_convention([(7.5, -355.0, 309.0)] * 20).verdict == "nflverse"
         # Pick'em lines, equal prices and missing prices decide nothing.
         undecided = [(0.0, -110.0, -110.0), (2.5, -120.0, -120.0), (3.0, None, 130.0)] * 50
         result = check_nflverse_convention(undecided)
         assert (result.verdict, result.decided) == ("insufficient", 0)
+
+    def test_exactly_the_threshold_is_accepted(self):
+        # 18 of 20 agree, 90%: "fewer than 90%" is refused, 90% is not. 2018_01_BUF_BAL's
+        # line and prices, with the line negated in two of the copies (constructed).
+        games = [(7.5, -355.0, 309.0)] * 18 + [(-7.5, -355.0, 309.0)] * 2
+        result = check_nflverse_convention(games)
+        assert (result.verdict, result.agreeing, result.decided) == ("nflverse", 18, 20)
 
 
 class TestV2Season2025:
@@ -180,6 +190,32 @@ class TestV2Season2025:
         ]
         result = check_nflverse_convention(flipped)
         assert (result.verdict, result.agreeing, result.decided) == ("not_nflverse", 0, 284)
+
+    @pytest.mark.parametrize(
+        ("negated", "verdict", "agreeing"),
+        [
+            (14, "nflverse", 270),  # 95.1%
+            (28, "nflverse", 256),  # 90.1%: the fewest of 284 the 0.90 threshold accepts
+            (29, "not_nflverse", 255),  # 89.8%
+            (57, "not_nflverse", 227),  # 79.9%
+        ],
+    )
+    def test_the_agreement_threshold_on_partly_negated_lines(
+        self, rows, negated, verdict, agreeing
+    ):
+        # The real lines with the signs of the first `negated` decided games flipped (in
+        # fixture order), as a negation that reached only part of a season would leave them.
+        lines, flipped = [], 0
+        for r in rows:
+            line, home_ml, away_ml = (
+                float(r[k]) for k in ("spread_close", "home_moneyline", "away_moneyline")
+            )
+            decides = line != 0 and implied_probability(home_ml) != implied_probability(away_ml)
+            if decides and flipped < negated:
+                line, flipped = -line, flipped + 1
+            lines.append((line, home_ml, away_ml))
+        result = check_nflverse_convention(lines)
+        assert (result.verdict, result.agreeing, result.decided) == (verdict, agreeing, 284)
 
     def test_home_moneyline_sign_alone_would_misread_five_games(self, rows):
         # Both prices negative: the favorite is the lower one, not "the negative one".
