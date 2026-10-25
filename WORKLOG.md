@@ -58,7 +58,7 @@ mid-June" or "when did the equities rebaseline happen".
 **decisions:**
 - **The bundled `game_outcome_v2` is DO-NOT-DEPLOY** (2025: 48.9% ATS, MAE 11.05 vs 9.67 for the line), and `[domains.nfl]` stays disabled in `deploy/config.prod.toml`, now with that reason in place of "off-season".
 - **The legacy `KXNFL-*-SPREAD-*` Phi(home_spread + line) is recorded as latent, not changed.** No nflverse number reaches it, but no venue record pins its book-line reading either (TODOS NFL-SPREAD-MKT-1).
-- **On gmk, `models/game_outcome_v2` is the weekly `sibyl-train.service` retrain under the frozen model's name,** registered with any existing status kept; recorded, not changed (TODOS NFL-TRAIN-1).
+- **`sibyl-train.service` writes its weekly retrain to gmk's `models/game_outcome_v2`, the frozen model's name,** and registers it with any existing status kept; what gmk holds there is [UNVERIFIED]; recorded, not changed (TODOS NFL-TRAIN-1).
 
 **incidents:**
 - **The NFL backtest added the line instead of subtracting it** (sportsbook rule on nflverse numbers), so every NFL ATS, CLV and Kelly figure it computed before 2026-10-25 was inflated. The autopilot's walk-forward computed them, but its canary reads only win-probability metrics, so promotion did not rest on them; the CLI that prints them had never run. Lesson, ported from nfl-analytics, where the same bug recurred three times: one helper, real-game pins, a commit-time guard.
