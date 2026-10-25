@@ -352,7 +352,8 @@ _TWICE = textwrap.dedent("""
 """)
 WRAPPED = {
     # A: the decorator wraps a HELPER the rule reaches
-    "helper": _TWICE + textwrap.dedent("""
+    "helper": _TWICE
+    + textwrap.dedent("""
         @twice
         def helper(rows):
             \"\"\"Helper docstring.\"\"\"
@@ -362,7 +363,8 @@ WRAPPED = {
             return helper(rows)
     """),
     # A2: the decorator wraps the RULE itself
-    "rule": _TWICE + textwrap.dedent("""
+    "rule": _TWICE
+    + textwrap.dedent("""
         @twice
         def rule(rows):
             \"\"\"Rule docstring.\"\"\"
@@ -418,6 +420,30 @@ def test_a_wrapped_rule_binds_its_layers_innermost_out(tmp_path, monkeypatch) ->
     plain = _load(tmp_path, "def rule(rows):\n    return rows\n", monkeypatch)
     one = hunt._ast_text(inspect.getsource(plain))
     assert hunt.rule_digest(plain) == hashlib.sha256(one.encode()).hexdigest()
+
+
+def test_a_layer_reached_only_through_wrapped_is_bound(tmp_path, monkeypatch) -> None:
+    """A wrapper that does NOT close over the function it wraps (it calls it through its own
+    ``__wrapped__``): the inner layer is reached by no closure cell and no global, only by
+    the ``__wrapped__`` chain, which the identity binds."""
+    src = textwrap.dedent("""
+        def deco(f):
+            def w(rows):
+                return w.__wrapped__(rows)
+            w.__wrapped__ = f
+            return w
+
+        def _make(k):
+            def inner(rows):
+                return [r for r in rows if r > k]
+            return inner
+
+        rule = deco(_make(1))
+    """)
+    base = _load(tmp_path, src, monkeypatch)
+    edited = _load(tmp_path, src.replace("_make(1)", "_make(2)"), monkeypatch)
+    assert base([1, 2, 3]) != edited([1, 2, 3])
+    assert hunt.rule_ast_digest(edited) != hunt.rule_ast_digest(base)
 
 
 LRU = textwrap.dedent("""
