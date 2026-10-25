@@ -381,6 +381,11 @@ class NFLBacktester:
 
         Returns:
             BacktestReport with per-season and aggregate metrics.
+
+        Raises:
+            spread_convention.SpreadConventionError: a test season's lines are not
+                nflverse (:meth:`_check_line_convention`). Every test season is checked
+                before the first fold trains, so a refused run trains nothing.
         """
         available = self._available_seasons()
         if not available:
@@ -406,8 +411,8 @@ class NFLBacktester:
         deadline = WalkForwardDeadline(max_runtime_seconds)
         season_reports: list[SeasonReport] = []
 
+        folds: list[tuple[int, list[int]]] = []
         for test_season in test_seasons:
-            deadline.check(domain="nfl", completed_folds=len(season_reports))
             train_seasons = [s for s in available if train_start <= s < test_season]
             if len(train_seasons) < min_train_seasons:
                 logger.warning(
@@ -417,13 +422,24 @@ class NFLBacktester:
                     min_train_seasons,
                 )
                 continue
+            folds.append((test_season, train_seasons))
 
+        # Every fold's test games and lines come first, so a season whose lines are not
+        # nflverse is refused before any fold trains. Checked fold by fold, a negation in
+        # the current season's ingest surfaced only after the earlier folds had trained.
+        test_games = {season: self._fetch_test_games(season) for season, _ in folds}
+        for season, games in test_games.items():
+            if not games.empty:
+                self._check_line_convention(season, games)
+
+        for test_season, train_seasons in folds:
+            deadline.check(domain="nfl", completed_folds=len(season_reports))
             logger.info(
                 "Testing season %d (training on %s)",
                 test_season,
                 train_seasons,
             )
-            report = self._run_single_season(train_seasons, test_season)
+            report = self._run_single_season(train_seasons, test_season, test_games[test_season])
             season_reports.append(report)
 
         return BacktestReport(
@@ -449,16 +465,18 @@ class NFLBacktester:
         self,
         train_seasons: list[int],
         test_season: int,
+        test_games: pd.DataFrame,
     ) -> SeasonReport:
-        """Check the test season's lines, train, predict the test season, compute metrics."""
+        """Train, predict the test season, compute metrics.
+
+        ``test_games`` is the season's ``_fetch_test_games`` frame, whose lines ``run()``
+        has already checked. A season without completed games gets an empty report and no
+        fold model: training on it would fail ("Validation set is empty") and abort the run.
+        """
         from sibyl.domains.nfl.trainer import NFLModelTrainer
 
-        # The test season's games come first: a season whose lines are not nflverse is
-        # refused before minutes of training, and an empty season needs no fold model.
-        test_games = self._fetch_test_games(test_season)
         if test_games.empty:
             return SeasonReport(season=test_season, n_games=0, predictions=[])
-        self._check_line_convention(test_season, test_games)
 
         # Train model for this fold
         output_dir = self._model_dir / f"fold_{test_season}"
@@ -533,8 +551,10 @@ class NFLBacktester:
         ``spread_line`` (positive = home favored). The check compares the line's sign with
         the moneyline favorite (:func:`spread_convention.check_nflverse_convention`); on
         nflverse's 2018-2025 seasons they disagree in at most two games a season. Raises
-        :class:`spread_convention.SpreadConventionError` when they mostly disagree, and
-        logs a WARNING and goes on when too few games carry both moneylines to tell.
+        :class:`spread_convention.SpreadConventionError` when fewer than 90% of the decided
+        games agree (``MIN_FAVORITE_AGREEMENT``). Logs a WARNING and goes on when fewer than
+        20 games decide anything (``MIN_DECIDED_GAMES``): a game decides nothing without a
+        nonzero line and two valid moneylines that name a favorite.
         """
 
         def column(name: str) -> list[float | None]:
@@ -553,10 +573,12 @@ class NFLBacktester:
             )
         if result.verdict == "insufficient":
             logger.warning(
-                "Test season %d: only %d games carry both moneylines and a nonzero line, "
-                "too few to check that spread_close is nflverse; grading it unchecked",
+                "Test season %d: only %d games have a nonzero line and two valid moneylines "
+                "that name a favorite (%d needed), too few to check that spread_close is "
+                "nflverse; grading it unchecked",
                 season,
                 result.decided,
+                spread_convention.MIN_DECIDED_GAMES,
             )
 
     def _predict_games(

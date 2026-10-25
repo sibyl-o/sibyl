@@ -758,6 +758,7 @@ class TestLineConventionGuard:
         season = self._season().drop(columns=["home_moneyline", "away_moneyline"])
         with caplog.at_level(logging.WARNING, logger="sibyl.domains.nfl.backtest"):
             NFLBacktester._check_line_convention(2025, season)
+        assert "only 0 games have a nonzero line and two valid moneylines" in caplog.text
         assert "too few to check that spread_close is nflverse" in caplog.text
 
     @patch("sibyl.domains.nfl.trainer.NFLModelTrainer")
@@ -765,6 +766,23 @@ class TestLineConventionGuard:
         mock_db.fetch_dataframe = MagicMock(return_value=self._season(negate=True))
         with pytest.raises(SpreadConventionError):
             NFLBacktester(mock_db).run(train_start=2022, test_seasons=[2025], min_train_seasons=2)
+        mock_trainer_cls.assert_not_called()
+
+    @patch("sibyl.domains.nfl.trainer.NFLModelTrainer")
+    def test_run_checks_every_season_before_the_first_fold_trains(
+        self, mock_trainer_cls: MagicMock, mock_db: MagicMock
+    ):
+        # The first fold gets the fixture's real 2025 regular season, the second the same
+        # lines negated (constructed), as a negation in the current season's ingest would
+        # leave them. Checked fold by fold, the first fold trained before the refusal.
+        real, negated = self._season(), self._season(negate=True)
+        mock_db.fetch_dataframe = MagicMock(
+            side_effect=lambda query, params: real if params == (2025,) else negated
+        )
+        with pytest.raises(SpreadConventionError, match="season 2026: .* only 0 of 271 games"):
+            NFLBacktester(mock_db).run(
+                train_start=2022, test_seasons=[2025, 2026], min_train_seasons=2
+            )
         mock_trainer_cls.assert_not_called()
 
     def test_the_query_reads_both_moneylines(self, mock_db: MagicMock):
