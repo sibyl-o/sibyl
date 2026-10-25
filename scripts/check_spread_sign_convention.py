@@ -54,11 +54,21 @@ alone: only a pinned real-game test of the code that does it catches it
 ``test_spread_convention.py`` for the helpers). In NFL code without such a test, nothing
 does.
 
-FALSE POSITIVES. Some correct nflverse sums are flagged. R1b and R1c flag a line plus a
-total or an edge: R1b the home mean ``(predicted_total + spread_close) / 2``, R1c the same
-mean reversed, ``(spread_close + predicted_total) / 2``, and ``spread_close + pred_edge``.
-R1a, ported from nfl-analytics, flags a cover margin plus the line,
-``margin = cover_margin + spread_close``. None is in the tree today; such a line needs
+AWAY-SIDE NAMES. The away side covers when ``away_margin > -spread_close``, so the same
+shapes are correct for an away margin. R3c and R1c skip an operand named for the away
+side: a word that starts with ``away`` or contains ``actual_away``, ``pred_away`` or
+``predicted_away``. A home margin whose name merely ends in ``away``
+(``pred_home_minus_away``) is still checked.
+
+FALSE POSITIVES. Some correct nflverse lines are flagged anyway; the ones known are listed,
+with the rule that flags each, in the self-test's ``KNOWN_FALSE_POSITIVES``. R1b and R1c
+flag a line plus a total or an edge: R1b the home mean
+``(predicted_total + spread_close) / 2``, R1c the same mean reversed,
+``(spread_close + predicted_total) / 2``, and ``spread_close + pred_edge``. The rules
+ported from nfl-analytics flag a cover margin plus the line (R1a,
+``margin = cover_margin + spread_close``) and three away-side forms: R1a
+``away_margin + spread_close``, R3 ``actual_away_margin > -spread_close`` and R6
+``spread_close + away_margin > 0``. None is in the tree today; such a line needs
 ``sign-ok: <reason>``.
 
 Exit codes follow the project vocabulary: 0 clean, 2 findings, 1 broken.
@@ -93,6 +103,11 @@ _LINE = r"\b(?:spread_close|spread_line|vegas_spread)\b"
 _NOT_DISPERSION = r"(?!_?(?:std|sd|se|var|mae|rmse|err))"
 _OPERAND = r"[\w.$\[\]'\"(]*"  # obj.attr, df["col"], df$col, float(row["col"]
 _CALL = r"(?:\([^()]*\))?"  # an optional call after a left operand: margin(row) + ...
+# A name for the away side, matched at a word start: away_margin, actual_away_margin,
+# pred_away_margin, predicted_away_x. Not pred_home_minus_away, which is a home margin.
+_AWAY_NAMED = r"(?:away|\w*?(?:actual|pred(?:icted)?)_away)"
+# An operand whose name is away-named: away_margin, self.away_margin, df["away_margin"].
+_AWAY_OPERAND = rf"[\w.$\[\]'\"(]*?\b{_AWAY_NAMED}"
 
 
 @dataclass(frozen=True)
@@ -122,7 +137,7 @@ RULES: tuple[Rule, ...] = (
     _rule(
         "R1c",
         rf"""^(?!.*-\s*{_OPERAND}{_LINE})(?!.*{_LINE}\W*\s*\+\s*\S*cover_margin)
-             .*{_LINE}\W*\s*\+\s*{_OPERAND}
+             .*{_LINE}\W*\s*\+\s*(?!{_AWAY_OPERAND}){_OPERAND}
              (?:pred\w*|actual\w*|\w*_spread{_NOT_DISPERSION}\b|\w*margin\b)""",
         "an nflverse line plus a predicted or actual margin, operands reversed"
         " (spread_close + predicted_spread): the sportsbook cover probability or edge",
@@ -146,9 +161,9 @@ RULES: tuple[Rule, ...] = (
     ),
     _rule(
         "R3c",
-        rf"""\b(?!\w*away)\w*?(?:actual|pred)\w*\W*\s*(?:>=?|<=|<(?!-)|==)\s*-\s*
+        rf"""\b(?!{_AWAY_NAMED})\w*?(?:actual|pred)\w*\W*\s*(?:>=?|<=|<(?!-)|==)\s*-\s*
              {_OPERAND}{_LINE}
-             |-\s*{_OPERAND}{_LINE}\W*\s*(?:<=?|>=?|==)\s*(?!\S*away)
+             |-\s*{_OPERAND}{_LINE}\W*\s*(?:<=?|>=?|==)\s*(?!{_AWAY_OPERAND})
              \S*(?:actual|pred|margin|diff)""",
         "a predicted or actual margin compared with a negated nflverse line"
         " (actual_spread > -spread_close): the sportsbook rule as a comparison",

@@ -2,8 +2,9 @@
 
 A gate that cannot be shown to FIRE reports clean for free, so every shape the checker
 claims to catch is below as a line that must produce a finding, and every correct
-shape it must leave alone is a line that must not. The correct lines it flags anyway are
-listed with the rule that flags them, as its docstring says. The nfl-analytics lists are copied
+shape it must leave alone is a line that must not. The correct lines known to be flagged
+anyway are listed with the rule that flags each, as its docstring says; that list is not
+exhaustive. The nfl-analytics lists are copied
 from its hook self-test (``scripts/dev/check_spread_sign_hook.py``, last changed in nfl-analytics
 ``e0df438``, 37 wrong and 25 right lines, mostly from its 2026-10 sign survey); the
 Sibyl lists are Sibyl's own shipped lines.
@@ -58,6 +59,13 @@ SIBYL_WRONG = [
     # exempted until its guard was narrowed to a line PLUS a cover margin (second review).
     "        cover_margin = self.spread_close + self.actual_spread",
     "    home_cover_margin = spread_close + actual_spread",
+    # Home margins whose names end in "away" (Sibyl's diff-feature naming, home_minus_away):
+    # the away exemption must not skip them (third review).
+    "    covered = actual_home_minus_away > -spread_close",
+    "    pick_home = pred_home_minus_away > -spread_close",
+    "    pick_home = pred_home_vs_away > -spread_close",
+    "    return -spread_close < actual_home_minus_away",
+    "    edge = spread_close + pred_home_minus_away",
 ]
 
 SIBYL_RIGHT = [
@@ -84,16 +92,25 @@ SIBYL_RIGHT = [
     "    covered = actual_spread > spread_close",
     "away_covers = away_actual_margin > -spread_close",
     "pick_away = away_pred_margin > -spread_close",
+    # the away cover margin and edge with the line first: away_margin + spread_close
+    "away_cover_margin = spread_close + away_margin",
+    "away_cover_margin = spread_close + actual_away_margin",
+    "away_cover_margin = self.spread_close + self.away_margin",
+    "away_edge = spread_close + pred_away_margin",
 ]
 
-# Correct nflverse lines that are flagged anyway, with the rule that flags each (the
-# script docstring's FALSE POSITIVES): a line plus a total, an edge or a cover margin.
-# Each needs the escape.
+# Correct nflverse lines that are flagged anyway, with the rule that flags each: the
+# known ones, not all (the script docstring's FALSE POSITIVES). A line plus a total, an
+# edge or a cover margin, and away-side forms that the ported rules flag. Each needs the
+# escape.
 KNOWN_FALSE_POSITIVES = [
     ("home_mean = (predicted_total + spread_close) / 2", "R1b"),
     ("home_mean = (spread_close + predicted_total) / 2", "R1c"),
     ("predicted = spread_close + pred_edge", "R1c"),
     ("margin = cover_margin + spread_close", "R1a"),
+    ("away_cover_margin = away_margin + spread_close", "R1a"),
+    ("away_covers = actual_away_margin > -spread_close", "R3"),
+    ("away_cover = spread_close + away_margin > 0", "R6"),
 ]
 
 # nfl-analytics scripts/dev/check_spread_sign_hook.py WRONG, verbatim.
