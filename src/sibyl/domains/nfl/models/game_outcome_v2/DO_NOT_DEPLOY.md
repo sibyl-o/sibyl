@@ -21,15 +21,17 @@ that is gone. Delete it then, or rewrite it for the new one.
 On the 2025 season it has no edge over the closing line. It is worse than the line on
 every measure, and its winner-picking is worse than taking the favorite. The figures below
 were measured on `tests/fixtures/nfl_spread_convention/v2_2025_predictions.csv`, which holds
-its 285 stored 2025 predictions with nflverse lines and scores. Each one is pinned by a test
-or re-derived in that fixture's PROVENANCE.
+its 285 stored 2025 predictions with nflverse lines and scores. Every row is pinned by a test
+in `tests/unit/domains/nfl/test_spread_convention.py` (`TestV2Season2025`; the ATS record also
+through the backtest in `test_backtest.py`), and every row matches nfl-analytics' committed
+grade of the same predictions (`docs/investigations/2026-10-final-evaluation/results/game_outcome_v2_2025.md`).
 
 | Measure (2025, all 285 games) | v2 | Closing market |
 |---|---|---|
 | Home-margin MAE | 11.05 | 9.67 (the line) |
 | Against the spread (nflverse rule) | 139-145-1, 48.9% | breakeven at -110 is 52.4% |
-| Straight-up winners, 284 games with no tie and no pick'em | 162, 57.0% | 187, 65.8% (the favorite) |
-| Win-probability log-loss, 284 non-tie games | 0.687 | 0.607 (de-vigged moneyline) |
+| Straight-up winners, 284 games with no tie | 162, 57.0% (P(home win) > 0.5) | 187, 65.8% (the closing favorite, by line or by de-vigged moneyline) |
+| Win-probability log-loss, 284 games with no tie | 0.687 | 0.607 (moneyline, proportional de-vig) |
 
 On the regular season alone, which is the set Sibyl's backtest grades, it went 131-140-1
 against the spread (48.3%). Before 2026-10-25 Sibyl's backtest graded the same predictions

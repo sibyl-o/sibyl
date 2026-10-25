@@ -213,3 +213,40 @@ class TestV2Season2025:
         mae_line = sum(abs(float(r["spread_close"]) - _margin(r)) for r in rows) / len(rows)
         assert math.isclose(mae, 11.052, abs_tol=5e-4)
         assert math.isclose(mae_line, 9.670, abs_tol=5e-4)
+
+    # The next two pin the remaining rows of the model's DO_NOT_DEPLOY.md table, with the
+    # definitions of nfl-analytics' committed grade of the same predictions
+    # (raold/nfl-analytics, docs/investigations/2026-10-final-evaluation/results/
+    # game_outcome_v2_2025.md, lines 31, 33-34 and 54). The one tie, 2025_04_GB_DAL, is left
+    # out of both.
+
+    def test_v2_picks_fewer_winners_than_the_favorite(self, rows):
+        decided = [r for r in rows if _margin(r) != 0]
+        assert len(decided) == 284
+        model = sum((float(r["pred_home_win_prob"]) > 0.5) == (_margin(r) > 0) for r in decided)
+        # The closing-spread favorite: no decided game has a zero line.
+        line = sum((float(r["spread_close"]) > 0) == (_margin(r) > 0) for r in decided)
+        # The de-vigged moneyline favorite; 2025_10_PHI_GB is -110/-110, so it makes no pick.
+        picks = correct = 0
+        for r in decided:
+            p_home = implied_probability(float(r["home_moneyline"]))
+            p_away = implied_probability(float(r["away_moneyline"]))
+            if p_home == p_away:
+                continue
+            picks += 1
+            correct += (p_home > p_away) == (_margin(r) > 0)
+        assert (model, line, correct, picks) == (162, 187, 187, 283)
+
+    def test_v2_log_loss_is_worse_than_the_market(self, rows):
+        decided = [r for r in rows if _margin(r) != 0]
+        model = market = 0.0
+        for r in decided:
+            won = _margin(r) > 0
+            p = float(r["pred_home_win_prob"])
+            p_home = implied_probability(float(r["home_moneyline"]))
+            p_away = implied_probability(float(r["away_moneyline"]))
+            q = p_home / (p_home + p_away)  # proportional de-vig
+            model -= math.log(p if won else 1.0 - p)
+            market -= math.log(q if won else 1.0 - q)
+        assert math.isclose(model / len(decided), 0.6871, abs_tol=5e-5)
+        assert math.isclose(market / len(decided), 0.6070, abs_tol=5e-5)
