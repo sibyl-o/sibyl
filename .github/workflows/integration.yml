@@ -46,6 +46,9 @@ jobs:
       DB_NAME: sibyl_test
       DB_USER: sibyl
       DB_PASSWORD: sibyl
+      # The one season the NFL seed step loads. tests/integration/test_nfl_spread_convention.py
+      # reads it too, and fails (rather than skips) when that season is missing from games.
+      SIBYL_NFL_SEED_SEASON: '2024'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -133,8 +136,8 @@ jobs:
           Rscript -e 'install.packages(c("nflreadr","dplyr","DBI","RPostgres"), repos="https://packagemanager.posit.co/cran/__linux__/jammy/latest")'
 
       - name: Seed NFL minimal data (F8)
-        # One season (2024) of games + rosters_weekly. Idempotent. ~30s.
-        run: Rscript scripts/ci_seed_nfl_minimal.R --season 2024
+        # One season (SIBYL_NFL_SEED_SEASON, 2024) of games + rosters_weekly. Idempotent. ~30s.
+        run: Rscript scripts/ci_seed_nfl_minimal.R --season "$SIBYL_NFL_SEED_SEASON"
 
       - name: pytest -m integration
         # `-o addopts=…` replaces the default `--disable-socket` so the

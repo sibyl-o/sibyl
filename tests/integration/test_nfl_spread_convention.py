@@ -14,12 +14,18 @@ numbers (games.csv as downloaded 2026-10-24): 283 of 284 moneyline-decided games
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from sibyl.domains.nfl.db import NFLDatabase
 from sibyl.domains.nfl.spread_convention import check_nflverse_convention, home_covered
 
-SEASON = 2024
+#: integration.yml names the season its NFL seed step loads in this variable. When it is
+#: set, the seed ran, so a season missing from ``games`` is a broken check and FAILS.
+#: Without it (a developer's database) a missing season skips.
+SEED_SEASON_ENV = "SIBYL_NFL_SEED_SEASON"
+SEASON = int(os.environ.get(SEED_SEASON_ENV, "2024"))
 
 # (game_id, home covered) — nflverse values: CIN -8 lost 10-16; IND +3 lost 27-29 by 2;
 # BUF -6.5 won 34-28 by 6. The sportsbook rule grades all three the other way.
@@ -34,6 +40,12 @@ def _float(value: object) -> float | None:
     return None if value is None else float(value)  # type: ignore[arg-type]
 
 
+def _season_missing(reason: str) -> None:
+    if SEED_SEASON_ENV in os.environ:
+        pytest.fail(f"{SEED_SEASON_ENV}={SEASON} was seeded, but {reason}")
+    pytest.skip(reason)
+
+
 @pytest.mark.integration
 class TestSpreadConventionOnGames:
     def test_the_line_names_the_moneyline_favorite(self, db: NFLDatabase) -> None:
@@ -42,7 +54,7 @@ class TestSpreadConventionOnGames:
             (SEASON,),
         )
         if not rows:
-            pytest.skip(f"no {SEASON} games in this database")
+            _season_missing(f"no {SEASON} games in this database")
         result = check_nflverse_convention(
             (_float(spread), _float(home_ml), _float(away_ml)) for spread, home_ml, away_ml in rows
         )
@@ -55,7 +67,7 @@ class TestSpreadConventionOnGames:
             (list(KNOWN_2024),),
         )
         if not rows:
-            pytest.skip(f"no {SEASON} games in this database")
+            _season_missing(f"none of the pinned {SEASON} games is in this database")
         graded = {
             game_id: home_covered(int(home) - int(away), _float(spread))
             for game_id, home, away, spread in rows
@@ -70,7 +82,7 @@ class TestSpreadConventionOnGames:
             (SEASON,),
         )
         if len(rows) < 200:
-            pytest.skip(f"only {len(rows)} completed {SEASON} games with a line")
+            _season_missing(f"only {len(rows)} completed {SEASON} games with a line")
         outcomes = [home_covered(int(h) - int(a), float(s)) for h, a, s in rows]
         decided = [o for o in outcomes if o is not None]
         # One season: 2018-2025 range 0.440-0.520 on nflverse. The sportsbook rule
