@@ -48,6 +48,9 @@ jobs:
       DB_PASSWORD: sibyl
       # The one season the NFL seed step loads. tests/integration/test_nfl_spread_convention.py
       # reads it too, and fails (rather than skips) when that season is missing from games.
+      # Its pinned games are per season (KNOWN_GAMES has 2024 only), and TEST_SEASON in
+      # tests/integration/conftest.py and test_training.py are 2024 too: changing this
+      # value needs new pins there.
       SIBYL_NFL_SEED_SEASON: '2024'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
