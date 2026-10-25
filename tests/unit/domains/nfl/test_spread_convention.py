@@ -147,10 +147,24 @@ class TestHelpers:
         # The documented minimum is 20 decided games (2018_01_BUF_BAL's line and prices).
         assert check_nflverse_convention([(7.5, -355.0, 309.0)] * 19).verdict == "insufficient"
         assert check_nflverse_convention([(7.5, -355.0, 309.0)] * 20).verdict == "nflverse"
-        # Pick'em lines, equal prices and missing prices decide nothing.
-        undecided = [(0.0, -110.0, -110.0), (2.5, -120.0, -120.0), (3.0, None, 130.0)] * 50
-        result = check_nflverse_convention(undecided)
-        assert (result.verdict, result.decided) == ("insufficient", 0)
+
+    @pytest.mark.parametrize(
+        "game",
+        [
+            (0.0, -355.0, 309.0),  # a pick'em line, though the prices name a favorite
+            (0.0, -110.0, -110.0),  # a pick'em line and equal prices
+            (2.5, -120.0, -120.0),  # equal prices
+            (3.0, None, 130.0),  # a missing price
+            (7.5, float("nan"), 309.0),  # a NaN price
+            (float("nan"), -355.0, 309.0),  # a NaN line
+            (7.5, float("inf"), -150.0),  # an infinite price is not American odds
+            (-7.5, -355.0, float("-inf")),
+        ],
+    )
+    def test_a_game_that_decides_nothing(self, game):
+        # Constructed from real prices; each case on its own, so each skip is pinned.
+        result = check_nflverse_convention([game] * 50)
+        assert (result.verdict, result.decided) == ("insufficient", 0), game
 
     def test_exactly_the_threshold_is_accepted(self):
         # 18 of 20 agree, 90%: "fewer than 90%" is refused, 90% is not. 2018_01_BUF_BAL's

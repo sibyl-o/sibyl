@@ -104,7 +104,8 @@ def implied_probability(american: float) -> float:
 
     -355 implies 0.780 and +309 implies 0.244. -100 and +100 both imply exactly 0.5.
     A price strictly between -100 and +100 is not an American price (0 would imply 1.0),
-    so it raises ``ValueError``. NaN passes through as NaN; callers drop it first.
+    so it raises ``ValueError``. Non-finite input (NaN, ±inf) is not checked here;
+    :func:`check_nflverse_convention` drops it first.
     """
     if -100 < american < 100:
         raise ValueError(f"{american} is not an American moneyline price (|price| < 100)")
@@ -144,9 +145,9 @@ def check_nflverse_convention(
     for -100 against +100: both imply 50%, so neither side is favored. Testing
     ``home_moneyline < 0`` instead misreads near-pick'em games such as 2025_01_TB_ATL
     (-105 / -115, ``spread_close`` -1.5, the away team favored). Under nflverse,
-    ``spread_close > 0`` exactly when home is the favorite. Games with a missing price, a
-    price that is not American odds (strictly between -100 and +100), prices of equal
-    implied probability or a zero line decide nothing.
+    ``spread_close > 0`` exactly when home is the favorite. Games with a missing or
+    non-finite value (NaN, ±inf), a price that is not American odds (strictly between -100
+    and +100), prices of equal implied probability or a zero line decide nothing.
 
     Reads only the moneylines, never the outcome, so it can run before kickoff.
     """
@@ -154,7 +155,7 @@ def check_nflverse_convention(
     for spread_close, home_ml, away_ml in games:
         if spread_close is None or home_ml is None or away_ml is None:
             continue
-        if math.isnan(spread_close) or math.isnan(home_ml) or math.isnan(away_ml):
+        if not (math.isfinite(spread_close) and math.isfinite(home_ml) and math.isfinite(away_ml)):
             continue
         if abs(home_ml) < 100 or abs(away_ml) < 100:
             continue
