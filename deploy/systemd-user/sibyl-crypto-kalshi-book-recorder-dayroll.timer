@@ -1,0 +1,15 @@
+[Unit]
+Description=Daily at 00:02 ET: start the crypto order-book recorder again if the byte cap stopped it
+
+# The byte cap is per ET day (America/New_York, the venue's day), so the restart is keyed to
+# that zone: 00:02 ET, two minutes after the day the cap counted ends. Midnight never falls in
+# a DST transition (those are at 02:00), so the zone-keyed time fires exactly once a day.
+# Not Persistent: the recorder unit is WantedBy=default.target, so after a reboot it starts by
+# itself (and a same-day restart goes straight back to exit 4 on the bytes already on disk).
+
+[Timer]
+OnCalendar=*-*-* 00:02:00 America/New_York
+Unit=sibyl-crypto-kalshi-book-recorder-dayroll.service
+
+[Install]
+WantedBy=timers.target

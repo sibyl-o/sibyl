@@ -56,8 +56,10 @@ Environment=SIBYL_KALSHI_RECORDER_KEY_ID_PATH=%h/.config/sibyl/keys/kalshi_recor
 ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/weather_v4_book_recorder.py --registry /home/sibyl/sibyl/configs/book_recorder_series.toml
 Restart=always
 RestartSec=120
-# 2 = config (the key), 3 = a tripwire: never restarted automatically.
-RestartPreventExitStatus=2 3
+# 2 = config (the key), 3 = a tripwire: never restarted automatically. 4 (a byte cap) and 5
+# (a yield to its peer) cannot happen under this profile (cap 0, auth_only); they are listed so
+# every StopForGood code is kept down here too (a test pins this list against the engine's).
+RestartPreventExitStatus=2 3 4 5
 # SIGTERM: the stop is BOUNDED. It reconciles the in-flight parquet write and makes one final
 # write within 35 s of the stop (a WARNING every 10 s), while a journal read already running
 # finishes within 20 s, so the whole stop fits inside TimeoutStopSec=60 with 5 s to spare, then

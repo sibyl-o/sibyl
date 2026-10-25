@@ -150,7 +150,36 @@ class ConfigError(Exception):
 
 
 class StopForGood(Exception):
-    """A tripwire fired. The recorder stops and must not restart until tau reads it."""
+    """A tripwire fired. The recorder stops and must not restart until tau reads it.
+
+    ``exit_code`` is the process's exit status and ``headline`` the journal line's prefix. The
+    subclasses below get their own codes so systemd and the determination capture can tell
+    them apart (each unit's ``RestartPreventExitStatus`` lists every code)."""
+
+    exit_code = 3
+    headline = "STOPPED FOR GOOD"
+
+
+class ByteCapReached(StopForGood):
+    """The profile's daily byte cap (G8). Exit 4, not 3: a volume limit on this root, not a
+    venue tripwire, so the capture does not block on it and the crypto unit's day-roll timer
+    starts it again when the ET day rolls. Its line is NOT a ``STOPPED FOR GOOD`` line, so a
+    ``yield`` peer never reads it as a stop."""
+
+    exit_code = 4
+    headline = "BYTE CAP (down until the ET day rolls)"
+
+
+class PeerYield(StopForGood):
+    """A ``yield`` recorder (crypto) stopped because its PEER logged a stop for good. Exit 5,
+    not 3: this recorder's own requests drew nothing, so the capture, which blocks only on a
+    recorder's own stop (3), is not left blocked once the peer is fixed."""
+
+    exit_code = 5
+
+
+#: Every exit status a ``StopForGood`` can produce; the units list them all.
+STOP_EXIT_CODES = frozenset(c.exit_code for c in (StopForGood, ByteCapReached, PeerYield))
 
 
 class RefusedRequest(Exception):

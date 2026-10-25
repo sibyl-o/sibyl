@@ -7,12 +7,14 @@ Wants=network-online.target
 StartLimitIntervalSec=3600
 StartLimitBurst=3
 
-# THE PROBE UNIT. NOT ENABLED, and it cannot be enabled by a merge (no [Install] section, see
-# the end). As committed it runs ONE bounded probe and exits: --max-runtime 3600 (1 h) and
-# --max-bytes 200000000 (200 MB), Restart=no, then prints a PROBE SUMMARY to this journal.
-# tau starts it by hand (`systemctl --user start`). It runs under THIS unit name so the weather
-# recorder's cross-tripwire sees it. The PR that makes it always-on drops the two probe flags,
-# sets Restart=always and adds [Install], after the probe is read.
+# ALWAYS ON (dro, via tau 10-25), after the one-hour probe read on gmk 02:45-03:45 ET 10-25:
+# exit 0 at max-runtime, 121 msg/s, 12.7 MB/h, 33 REST GETs/h, 608 tickers, 2 rolls, 0
+# relists, 0 PARTIAL, no series stopped, no weather suspension. The probe flags
+# (--max-runtime, --max-bytes) are gone; the engine still takes them for a hand-run probe.
+# ENABLING: this unit is not NEW on gmk, so scripts/sync_user_units.sh does not auto-enable it
+# (it auto-enables only a newly installed service). tau runs, once:
+#   systemctl --user enable --now sibyl-crypto-kalshi-book-recorder.service
+#   systemctl --user enable --now sibyl-crypto-kalshi-book-recorder-dayroll.timer
 #
 # WHAT. scripts/weather_v4_book_recorder.py --profile crypto: the SAME engine as
 # sibyl-v4-kalshi-book-recorder.service, on the crypto profile of
@@ -32,23 +34,34 @@ StartLimitBurst=3
 # THE KEY: the recorder key files, shared with the weather recorder (credential isolation
 # from the prod key, NOT extra rate budget: one account, one IP). NO EnvironmentFile.
 #
-# TRIPWIRES (exit 3 = stopped for good):
+# EXIT CODES. 0 = stopped by a signal; 1 = a crash (restarted after RestartSec); 2 = config
+# (the key); 3, 4, 5 = the stops below. 2-5 are in RestartPreventExitStatus: never restarted
+# automatically, except 4 by the day-roll timer.
+#
+# EXIT 3, STOPPED FOR GOOD (down until tau reads the journal; the determination capture
+# refuses while this unit sits at 3):
 # - every tripwire of the weather unit (its own 401/403/429, WS 9/27, REST suspensions,
 #   re-request and reconnect limits, unreadable book journals);
-# - CROSS-TRIPWIRE, ASYMMETRIC (peer_policy; tau 10-24): this one YIELDS to weather. ANY
-#   weather "STOPPED FOR GOOD" line stops this one, and this one holds its REST while weather's
-#   REST is suspended. Weather stops only on THIS one's own venue 401/403/429 (or WS 9/27). An
-#   unreadable or absent peer journal never stops or holds either;
 # - more than 2 ladder ROLLS (the event set changed) of one series in an hour, or more than
 #   4 rung RELISTS (rungs changed inside a kept event; each one logged), in separate windows
 #   (the first listing is neither);
-# - the daily byte cap: 3 GB written in one ET day on this root, counting the bytes already on
-#   disk for that day (a restart does not reset it). The always-on PR must also set
-#   RestartPreventExitStatus=3, or Restart=always restarts it into the cap again;
-# - every series stopped on a failed partition check.
+# - every series stopped on a failed partition check;
 # - #2706: the crypto determination capture's 429 trip file, exactly as the weather unit reads
 #   it (a readable "HTTP 429" line stops, at startup and every 60 s; absent or unreadable never
-#   does). The capture in turn refuses while this unit is stopped by its tripwire (exit 3).
+#   does).
+#
+# EXIT 5, YIELDED (down until tau reads it; the capture does NOT block on it, so the capture
+# resumes once weather is fixed): CROSS-TRIPWIRE, ASYMMETRIC (peer_policy; tau 10-24). ANY
+# weather "STOPPED FOR GOOD" line stops this one, and this one holds its REST while weather's
+# REST is suspended. Weather stops only on THIS one's own venue 401/403/429 (or WS 9/27). An
+# unreadable or absent peer journal never stops or holds either.
+#
+# EXIT 4, BYTE CAP (down until the ET day rolls): 3 GB written in one ET day on this root
+# (configs/book_recorder_series.toml daily_byte_cap), counting the bytes already on disk for
+# that day, so a restart does not reset it. It applies with or without the probe flags. The
+# journal line reads "BYTE CAP (down until the ET day rolls): daily byte cap ..." and the final
+# SUMMARY carries byte_cap=1. sibyl-crypto-kalshi-book-recorder-dayroll.timer starts this unit
+# again just after ET midnight, only when it last exited 4. The capture does not block on it.
 
 [Service]
 Type=simple
@@ -57,14 +70,17 @@ WorkingDirectory=/home/sibyl/sibyl
 ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD: cwd=$$PWD != /home/sibyl/sibyl"; exit 1; }'
 Environment=SIBYL_KALSHI_RECORDER_KEY_PATH=%h/.config/sibyl/keys/kalshi_recorder_ed25519.pem
 Environment=SIBYL_KALSHI_RECORDER_KEY_ID_PATH=%h/.config/sibyl/keys/kalshi_recorder_key_id
-ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/weather_v4_book_recorder.py --profile crypto --registry /home/sibyl/sibyl/configs/book_recorder_series.toml --max-runtime 3600 --max-bytes 200000000
-# The probe runs once: never restarted (exit 0 = the probe ended, 2 = config, 3 = a tripwire).
-Restart=no
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/weather_v4_book_recorder.py --profile crypto --registry /home/sibyl/sibyl/configs/book_recorder_series.toml
+Restart=always
+RestartSec=120
+# 2 = config, 3 = stopped for good, 4 = the byte cap, 5 = yielded to weather (a test pins this
+# list against the engine's StopForGood codes).
+RestartPreventExitStatus=2 3 4 5
 # SIGTERM: the same bounded stop as the weather unit (35 s write deadline + 20 s journal read).
 KillSignal=SIGTERM
 TimeoutStopSec=60
 # Scope risk 3 (gmk CPU, 16 cores shared with the fleet and CI): the research slice, at most
-# one core. A 4-20x weather delta rate is unmeasured until the probe [UNVERIFIED].
+# one core. The probe measured 121 msg/s.
 Slice=sibyl-research.slice
 CPUQuota=100%
 MemoryMax=1G
@@ -73,7 +89,5 @@ StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=sibyl-crypto-kalshi-book-recorder
 
-# NO [Install] section, deliberately: scripts/sync_user_units.sh (run by the post-merge hook)
-# auto-enables any NEW service carrying WantedBy=default.target. This unit must not be enabled
-# by a merge. To run it: `systemctl --user start` it by hand for the probe, and add the
-# [Install] section in the PR that turns it on for good.
+[Install]
+WantedBy=default.target

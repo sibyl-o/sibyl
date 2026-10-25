@@ -231,7 +231,7 @@ page_limit = 200            # the page size the weather recorder already uses at
 # 2 open events x 300 KXETH rungs = 600 markets = 3 pages; 10 leaves room for about 6 open
 # events. A cursor still set after page 10 is a PARTIAL listing: never subscribed.
 max_pages = 10
-daily_byte_cap = 3000000000 # 3 GB per ET day (scope G8): reaching it stops the unit (exit 3)
+daily_byte_cap = 3000000000 # 3 GB per ET day (G8): stops the unit until the ET day rolls (exit 4)
 flush_rows = 200000         # flush at 200k buffered rows as well as every 5 minutes
 # Re-requests (gap snapshots, terminal-code resubscribes, rejected-subscribe retries) are per
 # sid, not per ticker: 2 series x 2 channels = 4 sids against weather's 40, so weather's 20 an

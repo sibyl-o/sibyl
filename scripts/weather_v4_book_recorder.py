@@ -7,16 +7,17 @@ ONE ENGINE, TWO PROFILES (``--profile``, from ``configs/book_recorder_series.tom
 ``sibyl.research.weather_v4.book_registry``):
 - ``weather`` (the default; sibyl-v4-kalshi-book-recorder): everything below, unchanged. A
   golden test pins that its recorded output did not move a byte.
-- ``crypto`` (sibyl-crypto-kalshi-book-recorder, NOT enabled): KXBTC + KXETH hourly ladders.
+- ``crypto`` (sibyl-crypto-kalshi-book-recorder, always on): KXBTC + KXETH hourly ladders.
   It differs only where its profile says: verified discovery (paged on cursor, partial ladders
   never subscribed, raw pages stored, a per-event partition check that stops the series) at
-  each ET :00:30 and :30:30; touch-rung QA; a daily byte cap that stops for good; a row-count
-  flush. Probe mode (``--max-runtime``, ``--max-bytes``) prints a PROBE SUMMARY at exit.
+  each ET :00:30 and :30:30; touch-rung QA; a daily byte cap that stops it until the ET day
+  rolls (exit 4); a row-count flush. Probe mode (``--max-runtime``, ``--max-bytes``) prints a
+  PROBE SUMMARY at exit.
 - Both read each other's journal (``peer_check``), ASYMMETRICALLY (tau 2026-10-24; the
   profile's ``peer_policy``). Weather (``auth_only``) stops only on crypto's own venue
-  401/403/429 (or WS 9/27). Crypto (``yield``) stops on ANY weather ``STOPPED FOR GOOD`` line,
-  and holds its REST while weather's REST is suspended. An unreadable or absent peer journal
-  never trips either.
+  401/403/429 (or WS 9/27). Crypto (``yield``) stops on ANY weather ``STOPPED FOR GOOD`` line
+  (exit 5, its own code), and holds its REST while weather's REST is suspended. An unreadable
+  or absent peer journal never trips either.
 - Both read the crypto determination capture's 429 trip file (the profile's
   ``peer_trip_files``; #2706) at startup, BEFORE any venue request, and on every peer check: a
   readable file with an ``HTTP 429`` line stops either for good (exit 3) with ``PEER TRIP FILE
@@ -54,7 +55,8 @@ Exit codes:
   - So the stop ends inside the unit's TimeoutStopSec = 60, with 5 s to spare (35 + 20 ≤ 55).
   - Past the deadline, it logs an ERROR naming the rows that may be lost (the in-flight batch
     and the unwritten buffer), prints the final SUMMARY, flushes stdout and stderr, and leaves
-    with ``os._exit``: 1, or 3 when a tripwire had already stopped it. The exit is in a
+    with ``os._exit``: 1, or the stop's own code (3, 4 or 5) when one had already stopped
+    it. The exit is in a
     ``finally``, so a diagnostic that raises (a broken pipe) cannot skip it. A worker thread
     cannot be cancelled, and a normal exit would block joining it.
   - A PUBLISHED file is never partial: a write goes to a temp file and is linked into place
@@ -63,7 +65,13 @@ Exit codes:
   The unit restarts it after 120 s, with at most three starts an hour;
 - 2: a config error (the key: fail closed);
 - 3: a tripwire stopped it for good. It wins over anything else that ended in the same wakeup.
-  The unit's ``RestartPreventExitStatus`` keeps it down until tau reads the journal.
+  The unit's ``RestartPreventExitStatus`` keeps it down until tau reads the journal. The
+  determination capture refuses while a recorder sits at 3.
+- 4: the profile's daily byte cap (``BYTE CAP`` line; the final SUMMARY carries
+  ``byte_cap=1``). Kept down like 3; the crypto unit's day-roll timer starts it again at the
+  next ET day. The capture does not block on it.
+- 5: a ``yield`` recorder (crypto) stopped because its peer logged a stop for good. Kept down
+  like 3; the capture does not block on it (the peer's own 3 already does).
 """
 
 from __future__ import annotations
@@ -967,7 +975,7 @@ class Recorder:
             for ts, msg in entries:
                 why = stop_rule(msg) if ts > self.start_us else None
                 if why is not None:
-                    raise br.StopForGood(
+                    raise (br.PeerYield if self.peer_yield else br.StopForGood)(
                         f"peer recorder {unit} logged its own {why} (one account, one IP)"
                     )
                 if self.peer_yield:
@@ -1034,7 +1042,8 @@ class Recorder:
         cap = self.profile.daily_byte_cap
         day = self.day_bytes_seed + self.stats["bytes"]
         if bk.over_cap(day, cap):
-            raise br.StopForGood(
+            self.stats["byte_cap"] = 1  # the final SUMMARY names the cause
+            raise br.ByteCapReached(
                 f"daily byte cap {cap} reached ({day} bytes written this ET day, "
                 f"{self.day_bytes_seed} of them on disk before this process or day began)"
             )
@@ -1065,7 +1074,8 @@ class Recorder:
         GETs/hour, tickers subscribed, rung relists."""
         elapsed = max(self.monotonic() - self.t_start, 1e-9)
         hours = elapsed / 3600
-        end = self.probe_end or ("stopped-for-good" if code == 3 else "signal")
+        stops = {3: "stopped-for-good", 4: "byte-cap", 5: "peer-yield"}
+        end = self.probe_end or stops.get(code, "signal")
         head = (
             f"{self.label} recorder: PROBE SUMMARY end={end} elapsed_s={elapsed:.0f} "
             f"msgs={self.total_frames} msgs_per_s={self.total_frames / elapsed:.3f} "
@@ -1159,8 +1169,8 @@ class Recorder:
                 done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
                 err = _first_error(done)
             if isinstance(err, br.StopForGood):
-                code = 3
-                self.event(f"STOPPED FOR GOOD: {err}")
+                code = err.exit_code
+                self.event(f"{err.headline}: {err}")
                 for t in done:
                     other = None if t.cancelled() else t.exception()
                     if other is not None and other is not err:
@@ -1181,7 +1191,7 @@ class Recorder:
                     "were not written"
                 )
                 if code == 0:
-                    code = 1  # a stop for good keeps its 3
+                    code = 1  # a stop for good keeps its own code
             self.out(self.summary(final=True))
             if self.probe:
                 for line in self.probe_lines(code):
@@ -1230,7 +1240,7 @@ class Recorder:
             sys.stdout.flush()
             sys.stderr.flush()
         finally:
-            self.hard_exit(3 if code == 3 else 1)
+            self.hard_exit(code if code in br.STOP_EXIT_CODES else 1)
         return False  # reached only when hard_exit is a test double
 
     def at_risk(self) -> int:

@@ -1,0 +1,20 @@
+[Unit]
+Description=Start the crypto order-book recorder again for the new ET day, only when its last exit was the daily byte cap (exit 4)
+
+# The recorder exits 4 at its 3 GB/day cap and its RestartPreventExitStatus keeps 4 down, so
+# Restart=always cannot start it straight into the same day's cap. This one-shot, fired by
+# sibyl-crypto-kalshi-book-recorder-dayroll.timer just after ET midnight, starts it when it is
+# down with ExecMainStatus=4 and does nothing otherwise: a recorder down at 3 (stopped for
+# good) or 5 (yielded to weather) waits for tau, and a running one is left alone.
+#
+# Timer-activated only: no [Install] here, so scripts/sync_user_units.sh never enables it.
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/scripts/book_recorder_dayroll.sh sibyl-crypto-kalshi-book-recorder.service
+TimeoutStartSec=120
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-crypto-kalshi-book-recorder-dayroll
