@@ -76,7 +76,7 @@ PEER_POLICIES = frozenset({"auth_only", "yield"})
 _PROFILE_KEYS = frozenset({
     "label", "root", "unit", "peer_units", "peer_policy", "discovery", "qa", "page_limit",
     "max_pages", "daily_byte_cap", "flush_rows", "max_resubscribes_per_hour",
-    "max_rolls_per_series_hour", "user_agent", "series",
+    "max_rolls_per_series_hour", "max_relists_per_series_hour", "user_agent", "series",
 })  # fmt: skip
 _SERIES_KEYS = frozenset(
     {"series", "domain", "geometry", "cadence", "max_open_events", "strike_tick", "enabled"}
@@ -109,7 +109,8 @@ class RecorderProfile:
     daily_byte_cap: int  # bytes per ET day; 0 = off
     flush_rows: int  # flush when the buffer holds this many rows; 0 = time flush only
     max_resubscribes_per_hour: int
-    max_rolls_per_series_hour: int  # discovery-driven ladder changes; 0 = not windowed
+    max_rolls_per_series_hour: int  # the event SET changed (a roll); 0 = not windowed
+    max_relists_per_series_hour: int  # rungs changed inside a kept event; 0 = not windowed
     user_agent: str
     series: tuple[SeriesSpec, ...]
 
@@ -177,7 +178,8 @@ def _profile(name: str, table: object) -> RecorderProfile:
     ints = {
         k: int(_need(table, k, int, where))
         for k in ("page_limit", "max_pages", "daily_byte_cap", "flush_rows",
-                  "max_resubscribes_per_hour", "max_rolls_per_series_hour")
+                  "max_resubscribes_per_hour", "max_rolls_per_series_hour",
+                  "max_relists_per_series_hour")
     }  # fmt: skip
     prof = RecorderProfile(
         name=name,

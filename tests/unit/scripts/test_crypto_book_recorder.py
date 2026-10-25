@@ -283,14 +283,37 @@ class _LoopDone(Exception):
     pass
 
 
-def _run_discovery_schedule(tmp_path, changing: set[int]):
-    """Drive the REAL ``discovery_loop`` on a fake clock: checkpoint 0 is the start (18:10),
-    then 18:30:30, 19:00:30, 19:30:30 (the hourly_et schedule). At each checkpoint in
-    ``changing`` the venue's KXBTC ladder is a different one. Returns the checkpoints run and
-    the exception that ended the loop."""
+#: The hourly_et checkpoints from T0 (18:10, a start): 0 is the first listing, then every
+#: :30:30 and :00:30. Any closed hour holds at most 3 of them (both ends of one :30:30 to the
+#: next are in, the RateWindow keeps an event exactly 1 h old).
+CHECKPOINTS = ["18:10:00", "18:30:30", "19:00:30", "19:30:30", "20:00:30", "20:30:30"]
+
+
+def _btc_open(base: int, relisted: dict[int, str]) -> list[dict]:
+    """KXBTC with TWO open events (hours ``base`` and ``base + 1``, max_open_events = 2).
+    ``relisted`` maps an event's hour to a suffix put on one of its between rungs: the same
+    geometry, another ticker (the venue relisted that rung)."""
+    rows: list[dict] = []
+    for hour in (base, base + 1):
+        ladder = _event("KXBTC", hour)
+        if hour in relisted:
+            ladder[50]["ticker"] += relisted[hour]
+        rows += ladder
+    return rows
+
+
+def _run_discovery_schedule(tmp_path, plan: dict[int, str], n: int = 4, late: dict | None = None):
+    """Drive the REAL ``discovery_loop`` on a fake clock through ``n`` checkpoints. ``plan``
+    maps a checkpoint to what the venue did before it: ``"roll"`` (the earlier event closed,
+    the next hour's listed: the event SET changed), ``"relist"`` (both open events relisted a
+    rung) or ``"relist1"`` (one open event did). ``late`` maps a checkpoint to seconds it runs
+    late (jitter). Returns the checkpoints run, the exception that ended the loop, the recorder
+    and its journal lines."""
     now = [T0]
-    http = Pages({"KXBTC": _event("KXBTC", 15), "KXETH": _event("KXETH", 15, "eth")})
-    r, _ = _make(tmp_path, http=http, clock=now)
+    state: dict = {"base": 15, "sfx": {}}
+    http = Pages({"KXBTC": _btc_open(15, {}), "KXETH": _event("KXETH", 15, "eth")})
+    lines: list[str] = []
+    r, _ = _make(tmp_path, http=http, clock=now, lines=lines)
     ticks = iter(range(0, 10**9, 1000))
     r.monotonic = lambda: float(next(ticks))  # REST pacing never sleeps
     real_discover = r.discover
@@ -299,48 +322,109 @@ def _run_discovery_schedule(tmp_path, changing: set[int]):
     async def discover():
         k = len(at)
         at.append(now[0].strftime("%H:%M:%S"))
-        if k in changing:
-            http.markets["KXBTC"] = _event("KXBTC", 15 + k)
+        what = plan.get(k)
+        if what == "roll":
+            state["base"] += 1
+        elif what in ("relist", "relist1"):
+            offs = (0, 1) if what == "relist" else (1,)
+            state["sfx"].update({state["base"] + o: f"R{k}" for o in offs})
+        http.markets["KXBTC"] = _btc_open(state["base"], state["sfx"])
         await real_discover()
 
     async def sleep(s):
-        if len(at) == 4:
+        if len(at) == n:
             raise _LoopDone
-        now[0] += timedelta(seconds=s)
+        now[0] += timedelta(seconds=s + (late or {}).get(len(at), 0.0))
 
     r.discover, r.sleep = discover, sleep
     try:
         asyncio.run(r.discovery_loop())
     except (_LoopDone, br.StopForGood) as exc:
-        return at, exc, r
+        return at, exc, r, lines
     raise AssertionError("the loop ended without an exception")
 
 
-def test_two_ladder_changes_in_an_hour_keep_recording(tmp_path):
-    """Review 2, finding 2: a normal hour is one roll (+ maybe one relist). The tripwire must
-    be reachable under hourly_et, which has at most 3 checkpoints in any hour."""
+def test_the_roll_and_relist_budgets_are_the_registrys():
     assert CRYPTO.max_rolls_per_series_hour == 2
-    at, exc, r = _run_discovery_schedule(tmp_path, {1, 2})
-    assert at == ["18:10:00", "18:30:30", "19:00:30", "19:30:30"]
+    assert CRYPTO.max_relists_per_series_hour == 4
+
+
+def test_two_rolls_in_an_hour_keep_recording(tmp_path):
+    """Review 2, finding 2: the tripwire must be reachable under hourly_et (3 checkpoints in
+    any closed hour), and two rolls in one closed hour (18:30:30 and 19:00:30) are not over."""
+    at, exc, r, _ = _run_discovery_schedule(tmp_path, {1: "roll", 2: "roll"})
+    assert at == CHECKPOINTS[:4]
     assert isinstance(exc, _LoopDone), exc
-    assert r.stats["discovery_changes"] == 4  # KXBTC and KXETH first listings + 2 KXBTC changes
+    assert r.stats["discovery_changes"] == 4  # KXBTC and KXETH first listings + 2 KXBTC rolls
 
 
-def test_three_ladder_changes_in_an_hour_stop_for_good(tmp_path):
-    at, exc, _r = _run_discovery_schedule(tmp_path, {1, 2, 3})
-    assert at == ["18:10:00", "18:30:30", "19:00:30", "19:30:30"]
-    assert isinstance(exc, br.StopForGood) and "more than 2 ladder changes of KXBTC" in str(exc)
+def test_three_rolls_in_an_hour_stop_for_good(tmp_path):
+    at, exc, _r, _ = _run_discovery_schedule(tmp_path, {1: "roll", 2: "roll", 3: "roll"})
+    assert at == CHECKPOINTS[:4]
+    assert isinstance(exc, br.StopForGood) and "more than 2 ladder rolls of KXBTC" in str(exc)
+
+
+def _relist_lines(lines):
+    return [s for s in lines if "RUNG RELIST" in s]
+
+
+def test_the_normal_schedule_roll_relist_roll_across_two_hours_keeps_recording(tmp_path):
+    """Review 3 (tau): roll 19:00:30, relist 19:30:30, roll 20:00:30 is the NORMAL pattern, and
+    3 changes in one closed hour. Both open events relist at each :30:30 here (4 relists in the
+    closed hour 18:30:30-19:30:30), so one shared window, a relist budget of 2 and a roll limit
+    of 1 each stop it."""
+    plan = {1: "relist", 2: "roll", 3: "relist", 4: "roll", 5: "relist"}
+    at, exc, r, lines = _run_discovery_schedule(tmp_path, plan, n=6)
+    assert at == CHECKPOINTS
+    assert isinstance(exc, _LoopDone), exc
+    assert r.stats["rung_relists"] == 6
+    assert r.stats["ladder_rolls"] == 2
+    relists = _relist_lines(lines)
+    assert len(relists) == 6  # every relist is logged: the probe measures the venue's rate
+    head = "crypto-forward recorder: RUNG RELIST: KXBTC"
+    assert relists[:2] == [
+        f"{head} KXBTC-26SEP2115: rung diff 2 (+1 -1)",
+        f"{head} KXBTC-26SEP2116: rung diff 2 (+1 -1)",
+    ]
+
+
+def test_the_normal_schedule_with_a_late_first_fetch_keeps_recording(tmp_path):
+    """Jitter: the 19:00:30 roll lands 0.8 s late, so it and the 20:00:30 roll are less than an
+    hour apart, with a relist between them."""
+    plan = {2: "roll", 3: "relist", 4: "roll"}
+    at, exc, r, _ = _run_discovery_schedule(tmp_path, plan, n=5, late={2: 0.8})
+    assert at == CHECKPOINTS[:5]
+    assert r.stats["ladder_rolls"] == 2 and r.stats["rung_relists"] == 2
+    assert isinstance(exc, _LoopDone), exc
+
+
+def test_four_relists_in_an_hour_keep_recording(tmp_path):
+    plan = {1: "relist", 2: "relist1", 3: "relist1"}
+    at, exc, r, lines = _run_discovery_schedule(tmp_path, plan)
+    assert isinstance(exc, _LoopDone), exc
+    assert r.stats["rung_relists"] == 4 and len(_relist_lines(lines)) == 4
+
+
+def test_five_relists_in_an_hour_stop_for_good(tmp_path):
+    plan = {1: "relist", 2: "relist", 3: "relist1"}
+    at, exc, _r, _ = _run_discovery_schedule(tmp_path, plan)
+    assert at == CHECKPOINTS[:4]
+    assert isinstance(exc, br.StopForGood) and "more than 4 rung relists of KXBTC" in str(exc)
 
 
 def test_a_mid_hour_change_inside_the_same_events_counts_as_a_relist(tmp_path):
     http = Pages({"KXBTC": _event("KXBTC", 15)})
-    r, _ = _make(tmp_path, http=http)
+    lines: list[str] = []
+    r, _ = _make(tmp_path, http=http, lines=lines)
     asyncio.run(r.discover())
     rows = _event("KXBTC", 15)
     rows[50]["ticker"] += "X"  # the venue relisted one rung (same geometry)
     http.markets["KXBTC"] = rows
     asyncio.run(r.discover())
-    assert r.stats["rung_relists"] == 1
+    assert r.stats["rung_relists"] == 1 and r.stats["ladder_rolls"] == 0
+    assert _relist_lines(lines) == [
+        "crypto-forward recorder: RUNG RELIST: KXBTC KXBTC-26SEP2115: rung diff 2 (+1 -1)"
+    ]
 
 
 # ── G4: ET-aligned discovery ─────────────────────────────────────────────────────────────

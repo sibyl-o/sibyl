@@ -97,6 +97,8 @@ def test_the_registry_holds_the_weather_and_crypto_recorders():
         "legacy", "rotation", 200, 0, 0,
     )  # fmt: skip
     assert w.max_resubscribes_per_hour == 20 and w.max_rolls_per_series_hour == 0
+    assert w.max_relists_per_series_hour == 0
+    assert (c.max_rolls_per_series_hour, c.max_relists_per_series_hour) == (2, 4)
     assert w.root == Path("/home/sibyl/sibyl/data/v4_forward/kalshi_book")
     assert [s.series for s in c.enabled_series] == ["KXBTC", "KXETH"]
     assert {s.series: s.enabled for s in c.series}["KXSOL"] is False
@@ -139,6 +141,10 @@ def _write(tmp_path, text):
         (("flush_rows = 200000", "flush_rows = 200000\nsurprise = 1"), "unknown keys"),
         (('peer_policy = "yield"', 'peer_policy = "symmetric"'), "peer_policy"),
         (('peer_policy = "yield"\n', ""), "peer_policy"),
+        (("max_relists_per_series_hour = 4\n", ""), "max_relists_per_series_hour"),
+        (("max_relists_per_series_hour = 4", 'max_relists_per_series_hour = "4"'), "wrong type"),
+        (("max_relists_per_series_hour = 4", "max_relists_per_series_hour = -1"), ">= 0"),
+        (("max_rolls_per_series_hour = 2", "max_rolls_per_series_hour = -1"), ">= 0"),
     ],
 )
 def test_a_bad_registry_fails_closed(tmp_path, edit, match):

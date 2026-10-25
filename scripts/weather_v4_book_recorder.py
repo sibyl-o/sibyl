@@ -203,7 +203,11 @@ class Recorder:
         self.ladders: dict[str, dict[str, tuple[tuple[str, ...], dict[str, dict]]]] = {}
         self.events_of: dict[str, set[str]] = {}
         self.stopped_series: set[str] = set()
+        # per series, two windows (review 3): a roll (the event set changed) and a relist (rungs
+        # changed inside a kept event) have separate budgets, so a normal :00:30 roll plus a
+        # :30:30 relist never counts as a third change
         self.rolls: dict[str, br.RateWindow] = {}
+        self.relists: dict[str, br.RateWindow] = {}
         self.qa_queue: deque[str] = deque()
         self.qa_planned: set[tuple[str, str]] = set()
         self.flush_now = asyncio.Event()
@@ -491,29 +495,47 @@ class Recorder:
                 res.event_ticker: (res.tickers, {m["ticker"]: m for m in events[res.event_ticker]})
                 for res in results
             }
+            prev = self.ladders.get(spec.series, {})
             self.ladders[spec.series] = ladders
             self.plan_qa(ladders)
             ticks = sorted(t for res in results for t in res.tickers)
             old = self.tickers.get(spec.series)
             if ticks == old:
                 continue
-            if old is not None and set(ladders) == self.events_of.get(spec.series):
-                self.stats["rung_relists"] += 1  # same events, other rungs: relisted in the hour
-                self.total_relists += 1
-            self.events_of[spec.series] = set(ladders)
             self.stats["discovery_changes"] += 1
-            # the first listing after a start is not a ladder CHANGE: never windowed
-            if old is not None and self.profile.max_rolls_per_series_hour:
-                window = self.rolls.setdefault(
-                    spec.series, br.RateWindow(self.profile.max_rolls_per_series_hour)
-                )
-                if window.add(self.now()):
-                    raise br.StopForGood(
-                        f"more than {self.profile.max_rolls_per_series_hour} ladder changes of "
-                        f"{spec.series} in an hour"
-                    )
+            # the first listing after a start is not a ladder CHANGE: never counted
+            if old is not None and set(ladders) == self.events_of.get(spec.series):
+                self.count_relists(spec.series, prev, ladders)
+            elif old is not None:
+                self.stats["ladder_rolls"] += 1
+                self.windowed(self.rolls, spec.series, self.profile.max_rolls_per_series_hour,
+                              "ladder rolls")  # fmt: skip
+            self.events_of[spec.series] = set(ladders)
             self.tickers[spec.series] = ticks
             self.mark_dirty(spec.series)
+
+    def windowed(self, windows: dict[str, br.RateWindow], series: str, limit: int, what: str):
+        """One more ``what`` of ``series`` in its sliding hour; over ``limit`` stops for good.
+        A limit of 0 is not windowed."""
+        if limit and windows.setdefault(series, br.RateWindow(limit)).add(self.now()):
+            raise br.StopForGood(f"more than {limit} {what} of {series} in an hour")
+
+    def count_relists(self, series: str, prev: dict, ladders: dict) -> None:
+        """Same events, other rungs: each kept event whose rungs changed is ONE relist, logged
+        (series, event, the rung diff) so the probe measures the venue's real rate
+        ([UNVERIFIED] venue behaviour), and windowed against its own budget."""
+        for ev in sorted(ladders):
+            was, new = set(prev.get(ev, ((), {}))[0]), set(ladders[ev][0])
+            if was == new:
+                continue
+            added, removed = len(new - was), len(was - new)
+            self.stats["rung_relists"] += 1
+            self.total_relists += 1
+            self.event(
+                f"RUNG RELIST: {series} {ev}: rung diff {added + removed} (+{added} -{removed})"
+            )
+            self.windowed(self.relists, series, self.profile.max_relists_per_series_hour,
+                          "rung relists")  # fmt: skip
 
     async def discovery_loop(self) -> None:
         """hourly_et cadence (G4): discover now, then at each :00:30 and :30:30."""

@@ -24,6 +24,7 @@ daily_byte_cap = 0          # off: unchanged (about 0.4 GB a day)
 flush_rows = 0              # off: the 5-minute flush only (unchanged)
 max_resubscribes_per_hour = 20
 max_rolls_per_series_hour = 0   # discovery changes are not windowed (unchanged)
+max_relists_per_series_hour = 0 # (unchanged; legacy discovery never classifies a change)
 user_agent = "sibyl-research v4 KXHIGH order-book recorder (github.com/sibyl-o)"
 
 [[recorders.weather.series]]
@@ -229,11 +230,19 @@ flush_rows = 200000         # flush at 200k buffered rows as well as every 5 min
 # hour is kept. The hourly ladder roll is NOT a re-request: it is windowed per series below.
 max_resubscribes_per_hour = 20
 # hourly_et runs discovery at :00:30 and :30:30, so ANY hour holds at most 3 checkpoints (an
-# hour from one :30:30 to the next includes both ends). A normal hour is one roll (:00:30) plus
-# at most one relist (:30:30): more than 2 ladder changes of one series in an hour (all 3
-# checkpoints changed it) stops for good (review 2: the old 4 could never fire). The first
-# listing after a start is not a change. Each change is one unsubscribe + two subscribes.
+# hour from one :30:30 to the next includes both ends; an event exactly 1 h old is kept). Two
+# budgets per series, in SEPARATE windows (review 3: one shared window false-stopped the
+# normal roll 19:00:30, relist 19:30:30, roll 20:00:30):
+# - a ROLL is a change of the event set (the hour's event closed, the next is listed). A normal
+#   schedule rolls at most twice in an inclusive hour (19:00:30 and 20:00:30); more than 2 rolls
+#   of one series in an hour stops for good;
+# - a RELIST is a change of the rungs inside a kept event, counted per event (2 open events, so
+#   up to 2 per checkpoint). Relists are [UNVERIFIED] venue behaviour: EVERY relist is logged
+#   ("RUNG RELIST: <series> <event>: rung diff N") so the probe measures the real rate; more
+#   than 4 of one series in an hour stops for good.
+# The first listing after a start is neither. Each change is one unsubscribe + two subscribes.
 max_rolls_per_series_hour = 2
+max_relists_per_series_hour = 4
 user_agent = "sibyl-research crypto order-book recorder (github.com/sibyl-o)"
 
 [[recorders.crypto.series]]
