@@ -1298,6 +1298,8 @@ RULE_DEPENDENT = ("signal.rule_digest is not", "is not the rule loaded")
 # for the cohort window. From 2026-08-14 the venue's own rules text for every KXHIGH series
 # settles "according to The Weather Company" at the CLI station (CLIMDW, CLIDEN, CLILAX,
 # CLIMIA, CLINYC; terms card wx_terms.out T004-T035). The fixture carries the venue's text.
+# The rule_digest placeholder names what hunt.rule_digest hashes since #2715 (PLAN's text
+# said "the function source"; the digest is now docstring-blind).
 PLAN_EXAMPLE_TWC: dict[str, Any] = {
     "spec_version": "hunt-spec-1",
     "name": "wx-certain-cell-latency-v1",
@@ -1321,7 +1323,7 @@ PLAN_EXAMPLE_TWC: dict[str, Any] = {
     "signal": {
         "kind": "rule_ref",
         "rule_ref": "sibyl_hunt.rules.weather:certain_cell",
-        "rule_digest": "<sha256 of the function source>",
+        "rule_digest": "<sha256 of the rule's docstring-blind AST (hunt.rule_digest)>",
         "logic": "running_max_f >= floor_f + margin_f on the 'greater' tail → YES certain;"
         " running_max_f > cap_f + margin_f on a 'between'/'less' cell → NO certain",
     },
