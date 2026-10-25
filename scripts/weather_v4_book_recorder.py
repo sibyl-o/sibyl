@@ -1195,11 +1195,16 @@ def main(argv: list[str] | None = None) -> int:
     except br.ConfigError as exc:
         print(f"v4-forward recorder CONFIG ERROR (fail closed): {exc}", flush=True)
         return 2
+    warnings: list[str] = []
     try:
-        profile = bk.load_profile(args.profile, args.registry, args.enable_series)
+        profile = bk.load_profile(
+            args.profile, args.registry, args.enable_series, warn=warnings.append
+        )
     except br.ConfigError as exc:
         print(f"recorder CONFIG ERROR (fail closed): {exc}", flush=True)
         return 2
+    for w in warnings:  # another profile's error: logged, never this recorder's exit
+        print(f"{profile.label} recorder: CONFIG WARNING: {w}", flush=True)
     root = args.root if args.root is not None else profile.root
     root.mkdir(parents=True, exist_ok=True)
     return asyncio.run(

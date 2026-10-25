@@ -44,7 +44,7 @@ from __future__ import annotations
 
 import re
 import tomllib
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -154,8 +154,10 @@ def _series(table: Mapping, where: str) -> SeriesSpec:
     return spec
 
 
-def _profile(name: str, table: Mapping) -> RecorderProfile:
+def _profile(name: str, table: object) -> RecorderProfile:
     where = f"recorders.{name}"
+    if not isinstance(table, dict):
+        raise ConfigError(f"{where}: not a [recorders.{name}] table")
     extra = set(table) - _PROFILE_KEYS
     if extra:
         raise ConfigError(f"{where}: unknown keys {sorted(extra)}")
@@ -205,9 +207,7 @@ def _profile(name: str, table: Mapping) -> RecorderProfile:
     return prof
 
 
-def load_registry(path: Path = REGISTRY_PATH) -> dict[str, RecorderProfile]:
-    """Every recorder profile in the registry file. Fail closed (ConfigError) on anything
-    missing, mistyped or unknown."""
+def _recorders(path: Path) -> dict[str, Any]:
     try:
         data = tomllib.loads(path.read_text())
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
@@ -215,7 +215,14 @@ def load_registry(path: Path = REGISTRY_PATH) -> dict[str, RecorderProfile]:
     recorders = data.get("recorders")
     if not isinstance(recorders, dict) or not recorders:
         raise ConfigError(f"registry {path}: no [recorders.*] table")
-    profiles = {name: _profile(name, t) for name, t in recorders.items()}
+    return recorders
+
+
+def load_registry(path: Path = REGISTRY_PATH) -> dict[str, RecorderProfile]:
+    """Every recorder profile in the registry file. Fail closed (ConfigError) on anything
+    missing, mistyped or unknown, in ANY profile (the strict whole-file read; a running
+    recorder uses ``load_profile``)."""
+    profiles = {name: _profile(name, t) for name, t in _recorders(path).items()}
     units = [p.unit for p in profiles.values()]
     if len(set(units)) != len(units):
         raise ConfigError(f"registry {path}: two recorders share a unit")
@@ -223,13 +230,34 @@ def load_registry(path: Path = REGISTRY_PATH) -> dict[str, RecorderProfile]:
 
 
 def load_profile(
-    name: str, path: Path = REGISTRY_PATH, enable: Iterable[str] = ()
+    name: str,
+    path: Path = REGISTRY_PATH,
+    enable: Iterable[str] = (),
+    warn: Callable[[str], None] | None = None,
 ) -> RecorderProfile:
-    """One profile; ``enable`` turns on series the registry lists as disabled (KXSOL)."""
-    profiles = load_registry(path)
-    if name not in profiles:
-        raise ConfigError(f"no recorder {name!r} in {path} (have {sorted(profiles)})")
-    prof = profiles[name]
+    """One profile; ``enable`` turns on series the registry lists as disabled (KXSOL).
+
+    A recorder validates only its OWN profile (review 2): it fails closed on any error in
+    ``name``'s table, while an error in ANOTHER profile is passed to ``warn`` and ignored, so a
+    bad crypto entry never exits the weather recorder with 2 (its unit's
+    RestartPreventExitStatus=2 would keep the only live data down). That other profile still
+    fails closed when its own recorder loads it. A valid other profile on this one's unit is
+    still an error."""
+    recorders = _recorders(path)
+    if name not in recorders:
+        raise ConfigError(f"no recorder {name!r} in {path} (have {sorted(recorders)})")
+    prof = _profile(name, recorders[name])
+    for other, table in recorders.items():
+        if other == name:
+            continue
+        try:
+            peer = _profile(other, table)
+        except ConfigError as exc:
+            if warn is not None:
+                warn(f"registry {path}: recorder {other!r} is invalid and ignored here ({exc})")
+            continue
+        if peer.unit == prof.unit:
+            raise ConfigError(f"registry {path}: two recorders share a unit")
     want = set(enable)
     unknown = want - {s.series for s in prof.series}
     if unknown:

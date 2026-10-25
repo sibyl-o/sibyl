@@ -147,6 +147,65 @@ def test_a_bad_registry_fails_closed(tmp_path, edit, match):
         bk.load_registry(_write(tmp_path, text))
 
 
+#: a bad key in the CRYPTO table only (``qa = "touch"`` appears only under [recorders.crypto])
+_CRYPTO_ONLY_BAD = ('qa = "touch"', 'qa = "random"')
+
+
+def test_a_bad_crypto_entry_does_not_stop_weather_but_stops_crypto(tmp_path):
+    """Review 2, finding 1a: a recorder validates only its OWN profile. A bad crypto entry is
+    logged and ignored by weather (the only live data; RestartPreventExitStatus=2 would keep
+    it down), and still fails the crypto profile closed."""
+    text = bk.REGISTRY_PATH.read_text()
+    assert text.count(_CRYPTO_ONLY_BAD[0]) == 1
+    path = _write(tmp_path, text.replace(*_CRYPTO_ONLY_BAD, 1))
+    warned: list[str] = []
+    weather = bk.load_profile("weather", path, warn=warned.append)
+    assert weather == bk.load_profile("weather")
+    assert len(warned) == 1 and "'crypto'" in warned[0] and "qa" in warned[0], warned
+    with pytest.raises(ConfigError, match="qa"):
+        bk.load_profile("crypto", path, warn=warned.append)
+    with pytest.raises(ConfigError, match="qa"):
+        bk.load_registry(path)  # the whole-registry read stays strict
+    # a bad WEATHER entry is the weather profile's own error: it still fails closed
+    assert text.count('qa = "rotation"') == 1
+    bad_w = _write(tmp_path, text.replace('qa = "rotation"', 'qa = "random"', 1))
+    with pytest.raises(ConfigError, match="qa"):
+        bk.load_profile("weather", bad_w)
+    assert bk.load_profile("crypto", bad_w, warn=warned.append).name == "crypto"
+
+
+def test_a_clean_registry_warns_nothing():
+    warned: list[str] = []
+    for name in ("weather", "crypto"):
+        bk.load_profile(name, warn=warned.append)
+    assert warned == []
+
+
+def test_a_non_table_profile_is_ignored_by_the_others_and_never_a_crash(tmp_path):
+    text = bk.REGISTRY_PATH.read_text()
+    path = _write(
+        tmp_path, text.replace("[recorders.weather]", "[recorders]\nbroken = 5\n\n[recorders.weather]", 1)
+    )
+    warned: list[str] = []
+    assert bk.load_profile("weather", path, warn=warned.append).name == "weather"
+    assert any("'broken'" in w for w in warned), warned
+    with pytest.raises(ConfigError, match="broken"):
+        bk.load_profile("broken", path)
+
+
+def test_two_profiles_sharing_a_unit_still_fail_the_profile_closed(tmp_path):
+    text = bk.REGISTRY_PATH.read_text()
+    path = _write(
+        tmp_path,
+        text.replace('unit = "sibyl-crypto-kalshi-book-recorder"',
+                     'unit = "sibyl-v4-kalshi-book-recorder"', 1)
+        .replace('peer_units = ["sibyl-v4-kalshi-book-recorder"]',
+                 'peer_units = ["sibyl-x"]', 1),
+    )  # fmt: skip
+    with pytest.raises(ConfigError, match="share a unit"):
+        bk.load_profile("weather", path)
+
+
 def test_an_unreadable_registry_fails_closed(tmp_path):
     with pytest.raises(ConfigError, match="unreadable"):
         bk.load_registry(tmp_path / "missing.toml")

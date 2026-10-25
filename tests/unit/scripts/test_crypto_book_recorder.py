@@ -859,6 +859,32 @@ def test_main_accepts_the_probe_flags(monkeypatch, tmp_path):
     assert (tmp_path / "r").is_dir()
 
 
+def test_main_starts_weather_past_a_bad_crypto_entry_and_logs_it(monkeypatch, tmp_path, capsys):
+    """Review 2, finding 1a, driven through main(): a crypto-only bad key never exits weather
+    with 2 (RestartPreventExitStatus=2 would keep the only live data down); crypto refuses."""
+    text = bk.REGISTRY_PATH.read_text()
+    assert text.count('qa = "touch"') == 1
+    reg = tmp_path / "reg.toml"
+    reg.write_text(text.replace('qa = "touch"', 'qa = "random"', 1))
+    seen = {}
+
+    async def fake_amain(signer, root, profile, **kw):
+        seen["profile"] = profile
+        return 0
+
+    monkeypatch.setattr(rec_mod.br, "load_signer", lambda: SIGNER)
+    monkeypatch.setattr(rec_mod, "_amain", fake_amain)
+    assert rec_mod.main(["--registry", str(reg), "--root", str(tmp_path / "w")]) == 0
+    assert seen["profile"] == WEATHER
+    out = capsys.readouterr().out
+    assert "v4-forward recorder: CONFIG WARNING" in out and "'crypto'" in out, out
+    assert "STOPPED FOR GOOD" not in out  # a peer never reads a warning as a stop
+    seen.clear()
+    argv = ["--profile", "crypto", "--registry", str(reg), "--root", str(tmp_path / "c")]
+    assert rec_mod.main(argv) == 2 and not seen
+    assert "CONFIG ERROR (fail closed)" in capsys.readouterr().out
+
+
 # ── review fixes (PR #2705) ──────────────────────────────────────────────────────────────
 
 
