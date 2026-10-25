@@ -19,6 +19,7 @@ from sibyl.domains.nfl.backtest import (
     _normal_cdf,
     _safe_float,
 )
+from unit.domains.nfl.test_spread_convention import REAL_GAMES, load_v2_2025
 
 # ============================================================
 # Helper functions
@@ -102,7 +103,11 @@ class TestSafeFloat:
 
 
 def _make_prediction(**overrides) -> GamePrediction:
-    """Create a GamePrediction with sensible defaults."""
+    """Create a GamePrediction with sensible defaults.
+
+    ``spread_close`` is nflverse (expected home margin, + = home favored), so the default
+    3.0 is "KC -3".
+    """
     defaults = {
         "game_id": "2025_01_KC_BUF",
         "season": 2025,
@@ -116,7 +121,7 @@ def _make_prediction(**overrides) -> GamePrediction:
         "total_std": 13.1,
         "home_score": 27,
         "away_score": 20,
-        "spread_close": -3.0,
+        "spread_close": 3.0,
         "total_close": 47.5,
     }
     defaults.update(overrides)
@@ -137,26 +142,40 @@ class TestGamePrediction:
         assert _make_prediction(home_score=17, away_score=24).home_won is False
 
     def test_spread_prob(self):
-        p = _make_prediction(predicted_spread=3.0, spread_close=-3.0, spread_std=13.5)
+        p = _make_prediction(predicted_spread=3.0, spread_close=3.0, spread_std=13.5)
         prob = p.spread_prob
         assert prob is not None
-        # Model says home wins by 3, spread is -3 (home favored by 3)
-        # predicted_spread + spread_close = 3 + (-3) = 0 → CDF(0) = 0.5
-        assert prob == pytest.approx(0.5, abs=0.05)
+        # Model says home wins by 3; spread_close +3 (nflverse: home favored by 3)
+        # edge = predicted_spread - spread_close = 0 → CDF(0) = 0.5
+        assert prob == pytest.approx(0.5, abs=1e-9)
+
+    def test_spread_prob_favors_the_side_the_model_likes(self):
+        # Model: home by 3. Line: home is a 3-point underdog (away favored by 3).
+        p = _make_prediction(predicted_spread=3.0, spread_close=-3.0, spread_std=13.5)
+        assert p.spread_prob == pytest.approx(_normal_cdf(6.0 / 13.5), abs=1e-12)
+        assert p.spread_prob > 0.5
 
     def test_spread_prob_no_line(self):
         p = _make_prediction(spread_close=None)
         assert p.spread_prob is None
 
     def test_home_covered(self):
-        # Actual spread 7, line -3: 7 + (-3) = 4 > 0 → covered
-        p = _make_prediction(home_score=27, away_score=20, spread_close=-3.0)
+        # Home won by 7, spread_close +3: 7 - 3 = 4 > 0 → covered
+        p = _make_prediction(home_score=27, away_score=20, spread_close=3.0)
         assert p.home_covered is True
 
     def test_home_not_covered(self):
-        # Actual spread 1, line -3: 1 + (-3) = -2 < 0 → not covered
-        p = _make_prediction(home_score=21, away_score=20, spread_close=-3.0)
+        # Home won by 1, spread_close +3: 1 - 3 = -2 < 0 → not covered
+        p = _make_prediction(home_score=21, away_score=20, spread_close=3.0)
         assert p.home_covered is False
+
+    @pytest.mark.parametrize(
+        ("game_id", "home", "away", "line", "home_ml", "away_ml", "covered"), REAL_GAMES
+    )
+    def test_home_covered_on_real_games(self, game_id, home, away, line, home_ml, away_ml, covered):
+        # Includes the push 2025_12_PIT_CHI (CHI -3, won 31-28): neither cover nor loss.
+        p = _make_prediction(game_id=game_id, home_score=home, away_score=away, spread_close=line)
+        assert p.home_covered is covered
 
     def test_total_over_prob(self):
         p = _make_prediction(predicted_total=50.0, total_close=47.5, total_std=13.1)
@@ -613,3 +632,81 @@ class TestRunIntegration:
         mock_trainer.train.assert_called_once()
         call_args = mock_trainer.train.call_args
         assert 2025 in call_args.kwargs.get("seasons", call_args.args[0] if call_args.args else [])
+
+
+# ============================================================
+# Real predictions: Game Outcome v2 on the 2025 season
+# ============================================================
+
+
+def _v2_predictions(game_types: set[str] | None = None) -> list[GamePrediction]:
+    """GamePredictions built from the v2-2025 fixture exactly as _predict_games builds them."""
+    return [
+        GamePrediction(
+            game_id=r["game_id"],
+            season=int(r["season"]),
+            week=int(r["week"]),
+            home_team=r["home_team"],
+            away_team=r["away_team"],
+            predicted_spread=float(r["pred_home_spread"]),
+            predicted_total=float(r["pred_total"]),
+            predicted_win_prob=float(r["pred_home_win_prob"]),
+            spread_std=float(r["spread_std"]),
+            total_std=float(r["total_std"]),
+            home_score=int(r["home_score"]),
+            away_score=int(r["away_score"]),
+            spread_close=_safe_float(r["spread_close"]),
+            total_close=_safe_float(r["total_close"]),
+        )
+        for r in load_v2_2025()
+        if game_types is None or r["game_type"] in game_types
+    ]
+
+
+class TestV2Season2025:
+    """The grading that `sibyl backtest nfl` prints, on real model output and real lines.
+
+    The same predictions graded with the sportsbook rule this module used until
+    2026-10-25 read 201/272 = 73.9% ATS on the regular season (213/285 = 74.7% on all
+    games), "CLV" +4.12 and a half-Kelly bankroll x15,873. nfl-analytics'
+    market_benchmark, which shares no code with this module, grades them 131-140-1.
+    """
+
+    def test_regular_season_against_the_spread(self, mock_db: MagicMock):
+        preds = _v2_predictions({"REG"})
+        report = NFLBacktester(mock_db)._compute_metrics(2025, preds)
+        graded = [p for p in preds if p.home_covered is not None]
+        wins = sum((p.spread_prob >= 0.5) == p.home_covered for p in graded)
+        assert (report.n_games, len(graded), wins) == (272, 271, 131)
+        assert report.spread_ats_accuracy == pytest.approx(131 / 271)
+        # The one push is 2025_12_PIT_CHI, which the old rule graded as a home cover.
+        assert [p.game_id for p in preds if p.home_covered is None] == ["2025_12_PIT_CHI"]
+
+    def test_all_games_against_the_spread(self, mock_db: MagicMock):
+        preds = _v2_predictions()
+        report = NFLBacktester(mock_db)._compute_metrics(2025, preds)
+        assert report.n_games == 285
+        assert report.spread_ats_accuracy == pytest.approx(139 / 284)
+
+    def test_edge_and_kelly(self, mock_db: MagicMock):
+        preds = _v2_predictions({"REG"})
+        report = NFLBacktester(mock_db)._compute_metrics(2025, preds)
+        graded = [p for p in preds if p.home_covered is not None]
+        mean_edge = sum(p.predicted_spread - p.spread_close for p in graded) / len(graded)
+        assert report.spread_clv == pytest.approx(mean_edge)
+        assert report.spread_clv == pytest.approx(1.112, abs=5e-4)
+        # A model with no edge loses at -110; graded correctly, every fraction loses.
+        assert report.roi_half_kelly == pytest.approx(-0.8769, abs=5e-4)
+        assert report.roi_quarter_kelly < 0 and report.roi_full_kelly < 0
+        assert "ATS=48.3%" in report.summary_line()
+        assert "edge=+1.1" in report.summary_line()
+
+    def test_the_old_rule_reproduces_the_retracted_number(self):
+        # Counterfactual, computed inline: the rule backtest.py used before 2026-10-25.
+        preds = _v2_predictions({"REG"})
+        old = sum(
+            ((p.predicted_spread + p.spread_close) >= 0)  # sign-ok: the old rule, on purpose
+            == ((p.actual_spread + p.spread_close) > 0)  # sign-ok: the old rule, on purpose
+            for p in preds
+        )
+        assert (old, len(preds)) == (201, 272)

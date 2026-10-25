@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""Fail when NFL code grades nflverse spreads with the sportsbook cover rule.
+
+``games.spread_close`` is nflverse ``spread_line``: the expected HOME margin, positive
+when home is favored (2018_01_BUF_BAL = 7.5, Baltimore -7.5). Home covers when
+``margin - spread_close > 0``; the model edge is ``predicted_margin - spread_close``
+(``src/sibyl/domains/nfl/spread_convention.py`` holds both). The sportsbook rule adds
+the line instead, because a book quotes the favorite negative. Applied to nflverse
+numbers it grades every favorite as if it had received the points, and
+``domains/nfl/backtest.py`` did exactly that until 2026-10-25, in three places:
+
+    self.predicted_spread + self.spread_close   (cover probability)
+    self.actual_spread + self.spread_close > 0  (cover)
+    p.predicted_spread - (-p.spread_close)      ("CLV")
+
+On Game Outcome v2's 2025 regular season that rule graded 201 of 272 games correct
+against the spread (73.9%); the nflverse rule grades the same predictions 131-140-1
+(48.3%). nfl-analytics re-derived the same rule three times before it put one helper,
+one pinned test and one commit hook in place, and the hook here is the port of that
+hook: its alternatives are rules R1a, R3, R3b, R4, R5 and R6 below, and R1b, R2 and R7
+are the shapes Sibyl's own code used, which its pattern does not see (its operands are
+named margin/score/diff/actual; Sibyl calls a margin ``predicted_spread``).
+
+WHAT IS SCANNED. NFL code only, by path: ``src/sibyl/domains/nfl/``,
+``src/sibyl/domains/nfl_props/``, ``src/sibyl/trading/_legacy_parsing.py``, and every
+``.py``/``.R``/``.sql`` file under ``scripts/`` and ``tests/`` whose path contains
+``nfl``. Other domains say "spread" for a bid-ask spread (``vpin + spread_blow`` in the
+flash-crash tests), so a repo-wide scan would cry wolf, and a lint that cries wolf
+gets deleted.
+
+THE ESCAPE. A line that must say the wrong thing on purpose (a test that computes the
+old rule as a counterfactual, a docstring quoting it, or code whose line is genuinely
+in book notation) carries ``sign-ok: <reason>`` on that line. The reason is the point:
+it makes the assumption visible where the arithmetic is.
+
+WHAT IS HONESTLY OUT OF REACH. Data flow. A line passed through a variable named
+``x`` and added three calls later is invisible, and so is a sign flipped inside SQL
+built by concatenation. This lint stops the spellings that have actually shipped; the
+pinned real-game tests (``tests/unit/domains/nfl/test_spread_convention.py``) and the
+integration check on the CI season's real lines stop the rest.
+
+Exit codes follow the project vocabulary: 0 clean, 2 findings, 1 broken.
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+
+#: Directory trees scanned in full, and single files, relative to the repo root.
+SCAN_TREES = ("src/sibyl/domains/nfl", "src/sibyl/domains/nfl_props")
+SCAN_FILES = ("src/sibyl/trading/_legacy_parsing.py",)
+#: Trees in which only files whose repo-relative path contains "nfl" are scanned.
+NFL_NAMED_TREES = ("scripts", "tests")
+SUFFIXES = frozenset({".py", ".R", ".r", ".sql"})
+
+ESCAPE = "sign-ok"
+#: The escape counts only with a reason after it: ``sign-ok: <reason>``.
+_ESCAPE_RE = re.compile(r"sign-ok:\s*\S")
+
+# An nflverse line column (games.spread_close, nflverse spread_line, nfl-analytics'
+# vegas_spread). A spread-named operand that is NOT a dispersion statistic.
+_LINE = r"\b(?:spread_close|spread_line|vegas_spread)\b"
+_NOT_DISPERSION = r"(?!_?(?:std|sd|se|var|mae|rmse|err))"
+_OPERAND = r"[\w.$\[\]'\"(]*"  # obj.attr, df["col"], df$col, float(row["col"]
+_CALL = r"(?:\([^()]*\))?"  # an optional call after a left operand: margin(row) + ...
+
+
+@dataclass(frozen=True)
+class Rule:
+    code: str
+    pattern: re.Pattern[str]
+    why: str
+
+
+def _rule(code: str, pattern: str, why: str) -> Rule:
+    return Rule(code, re.compile(pattern, re.VERBOSE), why)
+
+
+RULES: tuple[Rule, ...] = (
+    _rule(
+        "R1a",
+        rf"""(?:margin|score(?!s\b)|diff|actual)\w*{_CALL}\W*\s*\+\s*\S*spread{_NOT_DISPERSION}""",
+        "a margin plus a spread: the sportsbook cover rule (margin + line > 0)",
+    ),
+    _rule(
+        "R1b",
+        rf"""(?:pred\w*|\w*_spread|\bspread){_NOT_DISPERSION}\w*{_CALL}\W*\s*\+\s*
+             (?!-|\(\s*-){_OPERAND}{_LINE}""",
+        "an nflverse line added to a predicted margin: Phi(pred + spread_close) is the"
+        " sportsbook cover probability; use home_cover_probability()",
+    ),
+    _rule(
+        "R2",
+        rf"""-\s*\(\s*-\s*{_OPERAND}{_LINE}|-\s+-\s*{_OPERAND}{_LINE}""",
+        "a doubly negated nflverse line, x - (-spread_close) = x + spread_close;"
+        " the model edge is model_edge(pred, spread_close) = pred - spread_close",
+    ),
+    _rule(
+        "R3",
+        r"""\b(?!away)\w*(?:margin|diff)\w*\W*\s*(?:>=?|<=|<(?!-)|==)\s*-\s*\S*spread""",
+        "a margin compared with a negated line: margin > -spread_close is the"
+        " sportsbook rule; home covers when margin > spread_close",
+    ),
+    _rule(
+        "R3b",
+        r"""home_score\s*-\s*\S*away_score\W*\s*(?:>=?|<=|<(?!-)|==)\s*-\s*\S*spread""",
+        "(home_score - away_score) compared with a negated line (sportsbook rule)",
+    ),
+    _rule(
+        "R4",
+        rf"""^(?!.*(?i:away|road|visit))(?=.*(?i:fav)).*{_LINE}\W*\s*<=?\s*0(?![\d.])""",
+        "a favorite read from spread_close < 0; under nflverse that is the home underdog",
+    ),
+    _rule(
+        "R5",
+        r"""^(?!.*(?i:away|road|visit))(?=.*(?i:home)).*total\w*\W*\s*
+            (?:/\s*2(?:\.0*)?\s*-\s*\S*spread|-\s*\S*spread\w*\W*\s*\)\s*/\s*2)""",
+        "total/2 - spread/2 as the HOME mean; under nflverse that is the away mean",
+    ),
+    _rule(
+        "R6",
+        rf"""(?:^|[\s(=,\[])[\w.$]*(?:\[["']?)?\w*spread{_NOT_DISPERSION}\w*\W*\s*\+\s*
+             \S*(?:margin|score|diff|actual)\w*\W*\s*(?:-\s*\S*score\w*\W*\s*)?
+             (?:[<>]=?|==)\s*(?:0(?![\d.])|\S*score)""",
+        "a spread plus a margin compared with 0: the sportsbook rule, operands reversed",
+    ),
+    _rule(
+        "R7",
+        rf"""(?:margin|score|diff|actual|pred\w*|\w*_spread|\bspread)\w*{_CALL}\W*\s*\+\s*
+             {_OPERAND}\bline\b""",
+        "a margin plus a ticker line: P(home covers) only if the line is the home"
+        " team's BOOK line (favorite negative); say which with sign-ok",
+    ),
+)
+
+
+@dataclass(frozen=True)
+class Finding:
+    path: str
+    line: int
+    rule: Rule
+    text: str
+
+
+def scan_text(path: str, text: str) -> list[Finding]:
+    """Every rule hit in ``text``, one finding per (line, rule)."""
+    findings: list[Finding] = []
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        if _ESCAPE_RE.search(line):
+            continue
+        for rule in RULES:
+            if rule.pattern.search(line):
+                findings.append(Finding(path, lineno, rule, line.strip()))
+    return findings
+
+
+def scanned_files(root: Path) -> list[Path]:
+    """The NFL files under ``root``, sorted, deduplicated."""
+    found: set[Path] = set()
+    for tree in SCAN_TREES:
+        base = root / tree
+        if base.is_dir():
+            found.update(p for p in base.rglob("*") if p.is_file() and p.suffix in SUFFIXES)
+    for single in SCAN_FILES:
+        p = root / single
+        if p.is_file():
+            found.add(p)
+    for tree in NFL_NAMED_TREES:
+        base = root / tree
+        if base.is_dir():
+            found.update(
+                p
+                for p in base.rglob("*")
+                if p.is_file()
+                and p.suffix in SUFFIXES
+                and "nfl" in p.relative_to(root).as_posix().lower()
+            )
+    return sorted(found)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--root", type=Path, default=REPO, help="repository root to scan")
+    args = parser.parse_args(argv)
+    root: Path = args.root.resolve()
+
+    # A scan that finds no files reports clean for free; refuse instead.
+    if not (root / SCAN_TREES[0]).is_dir():
+        print(f"check_spread_sign_convention: BROKEN, {root / SCAN_TREES[0]} is missing")
+        return 1
+    files = scanned_files(root)
+
+    findings: list[Finding] = []
+    for path in files:
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            print(f"check_spread_sign_convention: BROKEN, cannot read {path}: {exc}")
+            return 1
+        findings.extend(scan_text(path.relative_to(root).as_posix(), text))
+
+    for f in findings:
+        print(f"{f.path}:{f.line}: [{f.rule.code}] {f.rule.why}\n    {f.text}")
+    if findings:
+        print(
+            f"\ncheck_spread_sign_convention: {len(findings)} finding(s) in {len(files)} NFL"
+            " files. games.spread_close is nflverse (positive = home favored): grade with"
+            " sibyl.domains.nfl.spread_convention, or mark a deliberate line"
+            f" '{ESCAPE}: <reason>'."
+        )
+        return 2
+    print(f"check_spread_sign_convention: clean ({len(files)} NFL files, {len(RULES)} rules)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

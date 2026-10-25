@@ -128,7 +128,10 @@ def contract_probability(parsed: ParsedContract, result: dict[str, Any]) -> floa
             return None
         spread = float(result.get("home_spread", 0.0))
         std = float(result.get("spread_std", 13.5))
-        prob = _normal_cdf(spread + parsed.line, loc=0, scale=std)
+        # parsed.line is the ticker's number read as the HOME book line (negative = home
+        # favored), as in domains/nfl/model.py's spread branch; never nflverse
+        # spread_close. Its venue meaning is unverified (docs/MODULE_NOTES.md, NFL row).
+        prob = _normal_cdf(spread + parsed.line, loc=0, scale=std)  # sign-ok: book line
         return max(0.01, min(0.99, prob))
 
     if parsed.contract_type == "total":

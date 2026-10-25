@@ -110,7 +110,7 @@ class TestModelWithMocks:
     def test_predict_spread_contract(self, model_with_mocks):
         meta = _make_metadata("spread", home_team="KC", away_team="BAL", line=-3.0)
         result = model_with_mocks.predict_full("KXNFL-26-SPREAD-KC", meta, week=5)
-        # home_spread=3.5, line=-3.0 → P(spread + line > 0) = P(0.5/13.5) ≈ 0.51
+        # home_spread=3.5, line=-3.0 (read as home -3, a book line) → Phi(0.5/13.5) ≈ 0.51
         assert 0.01 <= result["probability"] <= 0.99
 
     def test_predict_total_contract(self, model_with_mocks):

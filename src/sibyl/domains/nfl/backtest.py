@@ -2,7 +2,13 @@
 
 Trains on seasons 1..N, predicts season N+1, advances the window.
 Evaluates: accuracy, Brier score, log loss, calibration, ROI at
-various Kelly fractions, and closing-line value (CLV).
+various Kelly fractions, and the mean model edge against the closing line.
+
+Spreads are graded in the nflverse convention of ``games.spread_close`` (expected home
+margin, positive = home favored) through :mod:`sibyl.domains.nfl.spread_convention`.
+Until 2026-10-25 this module added the line instead (the sportsbook rule), which graded
+Game Outcome v2's 2025 regular season 73.9% against the spread; correctly graded it is
+131-140-1 (48.3%). Every ATS, edge and Kelly figure printed before that date is wrong.
 
 Usage:
     from sibyl.domains.nfl.backtest import NFLBacktester
@@ -30,6 +36,7 @@ import numpy as np
 import pandas as pd
 
 from sibyl.backtesting.winprob import WalkForwardDeadline
+from sibyl.domains.nfl import spread_convention
 
 logger = logging.getLogger(__name__)
 
@@ -96,21 +103,21 @@ class GamePrediction:
 
     @property
     def spread_prob(self) -> float | None:
-        """P(home covers closing spread)."""
+        """P(home covers the closing line); ``spread_close`` is nflverse (+ = home favored)."""
         if self.spread_close is None:
             return None
-        return _normal_cdf(
-            self.predicted_spread + self.spread_close,
-            loc=0,
-            scale=self.spread_std,
+        return spread_convention.home_cover_probability(
+            self.predicted_spread, self.spread_close, self.spread_std
         )
 
     @property
     def home_covered(self) -> bool | None:
-        """Did home team cover the closing spread?"""
-        if self.spread_close is None:
-            return None
-        return self.actual_spread + self.spread_close > 0
+        """Did home cover the closing line? None for a push or a missing line.
+
+        A push drops out of ATS accuracy, the edge average and the Kelly simulation
+        through their ``home_covered is not None`` / ``won is None`` filters.
+        """
+        return spread_convention.home_covered(self.actual_spread, self.spread_close)
 
     # --- Total betting ---
 
@@ -149,8 +156,11 @@ class SeasonReport:
     # Spread metrics
     spread_mae: float = 0.0
     spread_rmse: float = 0.0
-    spread_ats_accuracy: float = 0.0  # Against the spread
-    spread_clv: float = 0.0  # Closing line value
+    spread_ats_accuracy: float = 0.0  # Against the spread, pushes excluded
+    # Mean model edge against the close, predicted margin - spread_close, in points.
+    # The name is historical: this is not closing-line value (the backtest bets AT the
+    # close, so there is no earlier price to compare), and summary_line prints "edge".
+    spread_clv: float = 0.0
 
     # Total metrics
     total_mae: float = 0.0
@@ -174,7 +184,7 @@ class SeasonReport:
             f"{self.season}: {self.n_games}g | "
             f"win={self.win_accuracy:.1%} brier={self.win_brier:.4f} | "
             f"spread_mae={self.spread_mae:.1f} ATS={self.spread_ats_accuracy:.1%} "
-            f"CLV={self.spread_clv:+.1f} | "
+            f"edge={self.spread_clv:+.1f} | "
             f"ROI(½K)={self.roi_half_kelly:+.1%}"
         )
 
@@ -602,9 +612,9 @@ class NFLBacktester:
             )
             report.spread_ats_accuracy = ats_correct / len(ats_preds)
 
-            # CLV: average difference between model spread and closing spread
+            # Mean model edge against the closing line (see SeasonReport.spread_clv).
             clv_values = [
-                p.predicted_spread - (-p.spread_close)  # type: ignore[operator]
+                spread_convention.model_edge(p.predicted_spread, p.spread_close)
                 for p in ats_preds
                 if p.spread_close is not None
             ]

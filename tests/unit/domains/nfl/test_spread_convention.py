@@ -1,0 +1,195 @@
+"""Pin the nflverse spread sign convention to real games.
+
+``games.spread_close`` is nflverse ``spread_line``: the expected HOME margin, positive when
+home is favored. The sportsbook cover rule applied to those numbers is what
+``backtest.py`` used until 2026-10-25, so every game below whose two gradings differ is a
+case that rule got wrong. Values are nflverse's (``games.csv`` as downloaded 2026-10-24,
+sha256 5d882d05…, ``tests/fixtures/nfl_spread_convention/PROVENANCE.md``).
+"""
+
+from __future__ import annotations
+
+import csv
+import hashlib
+import math
+from pathlib import Path
+
+import pytest
+
+from sibyl.domains.nfl.spread_convention import (
+    MIN_DECIDED_GAMES,
+    book_home_line,
+    check_nflverse_convention,
+    home_cover_margin,
+    home_cover_probability,
+    home_covered,
+    model_edge,
+)
+
+FIXTURE = (
+    Path(__file__).resolve().parents[3]
+    / "fixtures"
+    / "nfl_spread_convention"
+    / "v2_2025_predictions.csv"
+)
+FIXTURE_SHA256 = "d797f6b9ae6af54cb3ecff93a358c878814093f45126525086dbe7806db6fff0"
+
+# (game_id, home_score, away_score, spread_close, home_moneyline, away_moneyline,
+#  home covered: True / False / None for a push)
+REAL_GAMES = [
+    # BAL -7.5 (moneyline -355), won 47-3. Both rules agree.
+    ("2018_01_BUF_BAL", 47, 3, 7.5, -355.0, 309.0, True),
+    # CHI -3.5, lost 3-10. Both rules agree.
+    ("2019_01_GB_CHI", 3, 10, 3.5, -178.0, 160.0, False),
+    # NO -10, won 21-18 by 3: no cover. The sportsbook rule says cover (3 + 10 > 0).
+    ("2018_02_CLE_NO", 21, 18, 10.0, -407.0, 351.0, False),
+    # KC -4, lost 20-21. The sportsbook rule says cover (-1 + 4 > 0).
+    ("2023_01_DET_KC", 20, 21, 4.0, -198.0, 164.0, False),
+    # CIN -8, lost 10-16. The sportsbook rule says cover (-6 + 8 > 0).
+    ("2024_01_NE_CIN", 10, 16, 8.0, -375.0, 295.0, False),
+    # IND +3 (HOU favored), lost 27-29 by 2: covered. The sportsbook rule says no.
+    ("2024_01_HOU_IND", 27, 29, -3.0, 130.0, -155.0, True),
+    # CHI -3, won 31-28 by exactly 3: a push. The sportsbook rule says cover.
+    ("2025_12_PIT_CHI", 31, 28, 3.0, -155.0, 130.0, None),
+]
+
+
+def load_v2_2025() -> list[dict[str, str]]:
+    """The 285 rows of the v2-2025 fixture, as strings (see its PROVENANCE.md)."""
+    with FIXTURE.open(newline="") as f:
+        return list(csv.DictReader(f))
+
+
+def _margin(row: dict[str, str]) -> int:
+    return int(row["home_score"]) - int(row["away_score"])
+
+
+class TestRealGames:
+    @pytest.mark.parametrize(
+        ("game_id", "home", "away", "line", "home_ml", "away_ml", "covered"), REAL_GAMES
+    )
+    def test_home_covered(self, game_id, home, away, line, home_ml, away_ml, covered):
+        assert home_covered(home - away, line) is covered, game_id
+
+    @pytest.mark.parametrize(
+        ("game_id", "home", "away", "line", "home_ml", "away_ml", "covered"), REAL_GAMES
+    )
+    def test_the_line_names_the_moneyline_favorite(
+        self, game_id, home, away, line, home_ml, away_ml, covered
+    ):
+        # nflverse: spread_close > 0 exactly when home is the moneyline favorite.
+        assert (line > 0) == (home_ml < away_ml), game_id
+        assert book_home_line(line) == -line
+
+    def test_four_of_the_pins_are_cases_the_sportsbook_rule_gets_wrong(self):
+        wrong = [
+            game_id
+            for game_id, home, away, line, _, _, covered in REAL_GAMES
+            if covered is not None
+            and ((home - away + line) > 0) != covered  # sign-ok: counterfactual
+        ]
+        assert wrong == ["2018_02_CLE_NO", "2023_01_DET_KC", "2024_01_NE_CIN", "2024_01_HOU_IND"]
+
+
+class TestHelpers:
+    def test_cover_margin_and_edge(self):
+        assert home_cover_margin(44, 7.5) == 36.5  # 2018_01_BUF_BAL
+        assert model_edge(6.9, 3.0) == pytest.approx(3.9)  # v2 on 2025_12_PIT_CHI
+
+    def test_push_and_missing_line_are_none(self):
+        assert home_covered(3, 3.0) is None
+        assert home_covered(7, None) is None
+        assert home_covered(7, float("nan")) is None
+
+    def test_cover_probability(self):
+        # No edge: a coin flip. Edge of one standard deviation: Phi(1).
+        assert home_cover_probability(3.0, 3.0, 13.5) == pytest.approx(0.5)
+        assert home_cover_probability(16.5, 3.0, 13.5) == pytest.approx(0.8413, abs=1e-4)
+        # The home side and the away side of one game sum to one.
+        p_home = home_cover_probability(-0.3, 8.5, 13.54)  # v2 on 2025_01_DAL_PHI
+        assert p_home < 0.5
+        assert p_home + home_cover_probability(0.3, -8.5, 13.54) == pytest.approx(1.0)
+
+    def test_convention_check_needs_enough_decided_games(self):
+        few = [(7.5, -355.0, 309.0)] * (MIN_DECIDED_GAMES - 1)
+        assert check_nflverse_convention(few).verdict == "insufficient"
+        # Pick'em lines, equal prices and missing prices decide nothing.
+        undecided = [(0.0, -110.0, -110.0), (2.5, -120.0, -120.0), (3.0, None, 130.0)] * 50
+        result = check_nflverse_convention(undecided)
+        assert (result.verdict, result.decided) == ("insufficient", 0)
+
+
+class TestV2Season2025:
+    """Population checks on the 285 games of the v2-2025 fixture."""
+
+    @pytest.fixture(scope="class")
+    def rows(self) -> list[dict[str, str]]:
+        return load_v2_2025()
+
+    def test_the_fixture_is_the_extracted_bytes(self):
+        assert hashlib.sha256(FIXTURE.read_bytes()).hexdigest() == FIXTURE_SHA256
+
+    def test_shape(self, rows):
+        assert len(rows) == 285
+        assert sum(r["game_type"] == "REG" for r in rows) == 272
+        assert {r["season"] for r in rows} == {"2025"}
+
+    def test_lines_follow_nflverse(self, rows):
+        lines = [
+            (float(r["spread_close"]), float(r["home_moneyline"]), float(r["away_moneyline"]))
+            for r in rows
+        ]
+        result = check_nflverse_convention(lines)
+        assert (result.verdict, result.agreeing, result.decided) == ("nflverse", 284, 284)
+
+    def test_flipped_lines_are_refused(self, rows):
+        flipped = [
+            (-float(r["spread_close"]), float(r["home_moneyline"]), float(r["away_moneyline"]))
+            for r in rows
+        ]
+        result = check_nflverse_convention(flipped)
+        assert (result.verdict, result.agreeing, result.decided) == ("not_nflverse", 0, 284)
+
+    def test_home_moneyline_sign_alone_would_misread_five_games(self, rows):
+        # Both prices negative: the favorite is the lower one, not "the negative one".
+        misread = sorted(
+            r["game_id"]
+            for r in rows
+            if float(r["home_moneyline"]) < 0 and float(r["spread_close"]) < 0
+        )
+        assert misread == [
+            "2025_01_MIN_CHI",
+            "2025_01_TB_ATL",
+            "2025_06_SEA_JAX",
+            "2025_10_JAX_HOU",
+            "2025_14_WAS_MIN",
+        ]
+
+    def test_home_cover_rate_is_near_half(self, rows):
+        outcomes = [home_covered(_margin(r), float(r["spread_close"])) for r in rows]
+        decided = [o for o in outcomes if o is not None]
+        assert (sum(decided), len(decided)) == (144, 284)
+
+    def test_the_sportsbook_rule_inflates_home_covers(self, rows):
+        book = [_margin(r) + float(r["spread_close"]) for r in rows]  # sign-ok: counterfactual
+        decided = [b for b in book if b != 0]
+        assert (sum(b > 0 for b in decided), len(decided)) == (156, 281)
+
+    def test_v2_is_no_better_than_a_coin_against_the_close(self, rows):
+        wins = losses = pushes = 0
+        for r in rows:
+            covered = home_covered(_margin(r), float(r["spread_close"]))
+            edge = model_edge(float(r["pred_home_spread"]), float(r["spread_close"]))
+            if covered is None:
+                pushes += 1
+            elif edge != 0:
+                wins += (edge > 0) == covered
+                losses += (edge > 0) != covered
+        assert (wins, losses, pushes) == (139, 145, 1)
+
+    def test_v2_predicts_the_home_margin(self, rows):
+        # MAE against the home margin, the market's for scale (nfl-analytics: 11.05 vs 9.67).
+        mae = sum(abs(float(r["pred_home_spread"]) - _margin(r)) for r in rows) / len(rows)
+        mae_line = sum(abs(float(r["spread_close"]) - _margin(r)) for r in rows) / len(rows)
+        assert math.isclose(mae, 11.052, abs_tol=5e-4)
+        assert math.isclose(mae_line, 9.670, abs_tol=5e-4)

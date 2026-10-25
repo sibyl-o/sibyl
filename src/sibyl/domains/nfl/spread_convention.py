@@ -1,0 +1,140 @@
+"""The NFL spread sign convention: every cover, edge and cover probability goes through here.
+
+``games.spread_close`` is nflverse ``spread_line`` copied verbatim. Its only writers are
+``ingestion/ingest_current_season.R`` and the CI seed ``scripts/ci_seed_nfl_minimal.R``
+(``spread_close = as.numeric(spread_line)`` in both). nflverse states the line as the
+expected HOME margin, positive when the home team is favored:
+
+* 2018_01_BUF_BAL is stored as ``7.5``. Baltimore (home) was the 7.5-point favorite
+  (sportsbook notation "BAL -7.5", home moneyline -355) and won 47-3, so home covered:
+  ``44 - 7.5 > 0``.
+* 2024_01_NE_CIN is stored as ``8``. Cincinnati (home) was the 8-point favorite and lost
+  10-16, so home did not cover: ``-6 - 8 < 0``.
+
+So the home team covers when ``(home_score - away_score) - spread_close > 0``, and a
+model's edge on the home side is ``predicted_home_margin - spread_close``.
+
+The sportsbook rule adds the line to the margin, because it takes the home team's BOOK
+line (favorite negative), the mirror image of ``spread_close``. Applied to
+``spread_close`` it grades every favorite as if it had received the points: it calls
+2024_01_NE_CIN a home cover (``-6 + 8 > 0``) although Cincinnati lost outright.
+``backtest.py`` used that rule until 2026-10-25. On Game Outcome v2's 2025
+regular-season predictions it graded 201 of 272 games as correct against the spread
+(73.9%); this module grades the same predictions 131-140-1 (48.3%), which nfl-analytics'
+independent ``market_benchmark`` also reports.
+``scripts/check_spread_sign_convention.py`` fails ``just pre-push`` and CI when the
+sportsbook form reappears in NFL code.
+
+Two spread conventions live in Sibyl's NFL tables, and only one of them is this one:
+
+* ``games.spread_close``: nflverse, positive = home favored (this module).
+* ``odds_history.home_spread``: The Odds API ``point`` of the home outcome in the
+  ``spreads`` market (``ingestion/odds_ingest.py``, ``ingestion/backfill_odds.py``), which
+  is sportsbook notation, negative = home favored (the shape the ingest tests' payloads
+  model; no captured payload in this repo pins it). It reaches the model only as the
+  ``opening_consensus`` feature; nothing grades a bet with it. Convert with
+  :func:`book_home_line` before comparing the two.
+
+A third number, the ``LINE`` in the legacy ``KXNFL-{YY}-SPREAD-{HOME}-{AWAY}-{LINE}``
+ticker, is read by ``model.py`` and ``trading/_legacy_parsing.py`` as the home team's book
+line. Its venue meaning is unverified; ``docs/MODULE_NOTES.md`` (NFL row) has the detail.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Iterable
+from dataclasses import dataclass
+from typing import Literal
+
+#: Fraction of moneyline-decided games whose ``spread_close`` sign must name the same
+#: favorite before :func:`check_nflverse_convention` accepts the nflverse convention.
+#: Every 2018-2025 season measures 264/265 or better on nflverse ``games.csv``.
+MIN_FAVORITE_AGREEMENT = 0.90
+
+#: Below this many moneyline-decided games the check reports ``insufficient``.
+MIN_DECIDED_GAMES = 20
+
+
+def home_cover_margin(home_margin: float, spread_close: float) -> float:
+    """Points by which the home team beat the closing line (negative = it did not cover)."""
+    return home_margin - spread_close
+
+
+def home_covered(home_margin: float, spread_close: float | None) -> bool | None:
+    """Home ATS result: True for a cover, False for a loss, None for a push or no line.
+
+    A push is neither a win nor a loss, so it is ``None`` rather than ``False``: grading
+    it as a loss lowers a backtest's ATS rate and turns a refunded bet into a lost stake.
+    """
+    if spread_close is None or math.isnan(spread_close):
+        return None
+    cover_margin = home_cover_margin(home_margin, spread_close)
+    if cover_margin == 0:
+        return None
+    return cover_margin > 0
+
+
+def model_edge(predicted_home_margin: float, spread_close: float) -> float:
+    """The model's edge on the HOME side in points (positive = it likes home vs the line)."""
+    return predicted_home_margin - spread_close
+
+
+def home_cover_probability(
+    predicted_home_margin: float, spread_close: float, spread_std: float
+) -> float:
+    """P(home covers): P(margin > spread_close) for margin ~ Normal(predicted, spread_std)."""
+    z = model_edge(predicted_home_margin, spread_close) / spread_std
+    return 0.5 * math.erfc(-z / math.sqrt(2.0))
+
+
+def book_home_line(spread_close: float) -> float:
+    """``spread_close`` in sportsbook notation for the home team (favorite negative)."""
+    return -spread_close
+
+
+@dataclass(frozen=True)
+class ConventionCheck:
+    """Outcome of :func:`check_nflverse_convention`, with the counts it rests on."""
+
+    verdict: Literal["nflverse", "not_nflverse", "insufficient"]
+    agreeing: int  # games whose spread_close sign names the moneyline favorite
+    decided: int  # games with both moneylines, unequal, and a nonzero spread_close
+
+    @property
+    def agreement(self) -> float | None:
+        return self.agreeing / self.decided if self.decided else None
+
+
+def check_nflverse_convention(
+    games: Iterable[tuple[float | None, float | None, float | None]],
+    *,
+    min_agreement: float = MIN_FAVORITE_AGREEMENT,
+    min_decided: int = MIN_DECIDED_GAMES,
+) -> ConventionCheck:
+    """Check that a set of lines follows the nflverse convention, against the moneylines.
+
+    ``games`` yields ``(spread_close, home_moneyline, away_moneyline)``. The moneyline
+    favorite is the side with the LOWER American price (-155 beats +130, and -115 beats
+    -105 when both are negative). Testing ``home_moneyline < 0`` instead misreads
+    near-pick'em games such as 2025_01_TB_ATL (-105 / -115, ``spread_close`` -1.5, the
+    away team favored). Under nflverse, ``spread_close > 0`` exactly when home is the
+    favorite. Games with a missing price, equal prices or a zero line decide nothing.
+
+    Reads only the moneylines, never the outcome, so it can run before kickoff.
+    """
+    agreeing = decided = 0
+    for spread_close, home_ml, away_ml in games:
+        if spread_close is None or home_ml is None or away_ml is None:
+            continue
+        if math.isnan(spread_close) or math.isnan(home_ml) or math.isnan(away_ml):
+            continue
+        if spread_close == 0 or home_ml == away_ml:
+            continue
+        decided += 1
+        agreeing += (home_ml < away_ml) == (spread_close > 0)
+    if decided < min_decided:
+        return ConventionCheck("insufficient", agreeing, decided)
+    if agreeing / decided >= min_agreement:
+        return ConventionCheck("nflverse", agreeing, decided)
+    return ConventionCheck("not_nflverse", agreeing, decided)
