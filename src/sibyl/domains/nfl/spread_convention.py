@@ -61,13 +61,17 @@ def home_cover_margin(home_margin: float, spread_close: float) -> float:
     return home_margin - spread_close
 
 
-def home_covered(home_margin: float, spread_close: float | None) -> bool | None:
-    """Home ATS result: True for a cover, False for a loss, None for a push or no line.
+def home_covered(home_margin: float | None, spread_close: float | None) -> bool | None:
+    """Home ATS result: True for a cover, False for a loss, None for a push or no result.
 
     A push is neither a win nor a loss, so it is ``None`` rather than ``False``: grading
     it as a loss lowers a backtest's ATS rate and turns a refunded bet into a lost stake.
+    A missing line or a missing (None or NaN) margin is ``None`` too: a game without a
+    final score has no ATS result.
     """
-    if spread_close is None or math.isnan(spread_close):
+    if home_margin is None or spread_close is None:
+        return None
+    if math.isnan(home_margin) or math.isnan(spread_close):
         return None
     cover_margin = home_cover_margin(home_margin, spread_close)
     if cover_margin == 0:
@@ -93,13 +97,23 @@ def book_home_line(spread_close: float) -> float:
     return -spread_close
 
 
+def implied_probability(american: float) -> float:
+    """The win probability an American moneyline price implies, vig included.
+
+    -355 implies 0.780 and +309 implies 0.245. -100 and +100 both imply exactly 0.5.
+    """
+    if american < 0:
+        return -american / (-american + 100.0)
+    return 100.0 / (american + 100.0)
+
+
 @dataclass(frozen=True)
 class ConventionCheck:
     """Outcome of :func:`check_nflverse_convention`, with the counts it rests on."""
 
     verdict: Literal["nflverse", "not_nflverse", "insufficient"]
     agreeing: int  # games whose spread_close sign names the moneyline favorite
-    decided: int  # games with both moneylines, unequal, and a nonzero spread_close
+    decided: int  # games with a nonzero spread_close and a moneyline favorite
 
     @property
     def agreement(self) -> float | None:
@@ -115,11 +129,13 @@ def check_nflverse_convention(
     """Check that a set of lines follows the nflverse convention, against the moneylines.
 
     ``games`` yields ``(spread_close, home_moneyline, away_moneyline)``. The moneyline
-    favorite is the side with the LOWER American price (-155 beats +130, and -115 beats
-    -105 when both are negative). Testing ``home_moneyline < 0`` instead misreads
-    near-pick'em games such as 2025_01_TB_ATL (-105 / -115, ``spread_close`` -1.5, the
-    away team favored). Under nflverse, ``spread_close > 0`` exactly when home is the
-    favorite. Games with a missing price, equal prices or a zero line decide nothing.
+    favorite is the side whose price implies the higher probability, which is the lower
+    American price (-155 beats +130, and -115 beats -105 when both are negative) except
+    for -100 against +100: both imply 50%, so neither side is favored. Testing
+    ``home_moneyline < 0`` instead misreads near-pick'em games such as 2025_01_TB_ATL
+    (-105 / -115, ``spread_close`` -1.5, the away team favored). Under nflverse,
+    ``spread_close > 0`` exactly when home is the favorite. Games with a missing price,
+    prices of equal implied probability or a zero line decide nothing.
 
     Reads only the moneylines, never the outcome, so it can run before kickoff.
     """
@@ -129,10 +145,11 @@ def check_nflverse_convention(
             continue
         if math.isnan(spread_close) or math.isnan(home_ml) or math.isnan(away_ml):
             continue
-        if spread_close == 0 or home_ml == away_ml:
+        p_home, p_away = implied_probability(home_ml), implied_probability(away_ml)
+        if spread_close == 0 or p_home == p_away:
             continue
         decided += 1
-        agreeing += (home_ml < away_ml) == (spread_close > 0)
+        agreeing += (p_home > p_away) == (spread_close > 0)
     if decided < min_decided:
         return ConventionCheck("insufficient", agreeing, decided)
     if agreeing / decided >= min_agreement:

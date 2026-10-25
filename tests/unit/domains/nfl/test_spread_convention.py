@@ -23,6 +23,7 @@ from sibyl.domains.nfl.spread_convention import (
     home_cover_margin,
     home_cover_probability,
     home_covered,
+    implied_probability,
     model_edge,
 )
 
@@ -100,6 +101,25 @@ class TestHelpers:
         assert home_covered(3, 3.0) is None
         assert home_covered(7, None) is None
         assert home_covered(7, float("nan")) is None
+
+    def test_missing_margin_is_none(self):
+        # A game without a final score has no ATS result; NaN used to grade as a non-cover.
+        assert home_covered(float("nan"), 3.0) is None
+        assert home_covered(None, 3.0) is None
+
+    def test_implied_probability(self):
+        # 2018_01_BUF_BAL's prices, and the even price on either side.
+        assert implied_probability(-355.0) == pytest.approx(355 / 455)
+        assert implied_probability(309.0) == pytest.approx(100 / 409)
+        assert implied_probability(-100.0) == implied_probability(100.0) == 0.5
+
+    def test_even_prices_name_no_favorite(self):
+        # Constructed: nflverse 1999-2026 has no -100/+100 game. Before, -100 counted as the
+        # favorite, so a +1 line "agreed" and a -1 line "disagreed".
+        for line in (1.0, -1.0):
+            for prices in ((-100.0, 100.0), (100.0, -100.0)):
+                result = check_nflverse_convention([(line, *prices)] * 25)
+                assert (result.verdict, result.decided) == ("insufficient", 0)
 
     def test_cover_probability(self):
         # No edge: a coin flip. Edge of one standard deviation: Phi(1).
