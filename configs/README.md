@@ -178,7 +178,7 @@ The VPIN (Volume-Synchronized Probability of Informed Trading) gate (`enforce_vp
 ## Production Configs
 
 Production config templates live in `deploy/`:
-- `deploy/config.prod.toml` -- live trading (NFL + crypto)
+- `deploy/config.prod.toml` -- live trading (crypto; its `[domains.nfl]` is disabled)
 - `deploy/config.paper-crypto.toml` -- production paper trading on mini PC
 - `deploy/config.paper-equities.toml` -- production paper trading for equities
 

@@ -32,8 +32,9 @@ Two spread conventions live in Sibyl's NFL tables, and only one of them is this 
 * ``odds_history.home_spread``: The Odds API ``point`` of the home outcome in the
   ``spreads`` market (``ingestion/odds_ingest.py``, ``ingestion/backfill_odds.py``), which
   is sportsbook notation, negative = home favored (the shape the ingest tests' payloads
-  model; no captured payload in this repo pins it). It reaches the model only as the
-  ``opening_consensus`` feature; nothing grades a bet with it. Convert with
+  model; no captured payload in this repo pins it). It reaches the model only through the
+  opening market features (consensus and dispersion); the only sign-dependent use is
+  ``opening_consensus``, and nothing grades a bet with it. Convert with
   :func:`book_home_line` before comparing the two.
 
 A third number, the ``LINE`` in the legacy ``KXNFL-{YY}-SPREAD-{HOME}-{AWAY}-{LINE}``
@@ -50,7 +51,7 @@ from typing import Literal
 
 #: Fraction of moneyline-decided games whose ``spread_close`` sign must name the same
 #: favorite before :func:`check_nflverse_convention` accepts the nflverse convention.
-#: Every 2018-2025 season measures 264/265 or better on nflverse ``games.csv``.
+#: Every 2018-2025 season measures 283/285 (2021) or better on nflverse ``games.csv``.
 MIN_FAVORITE_AGREEMENT = 0.90
 
 #: Below this many moneyline-decided games the check reports ``insufficient``.

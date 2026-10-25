@@ -53,10 +53,12 @@ mid-June" or "when did the equities rebaseline happen".
   - The backtest grades nflverse `games.spread_close` (positive = home favored) through the new `domains/nfl/spread_convention.py`, and a push is no longer a loss. On v2's 2025 regular season the old rule read 201/272 = 73.9% ATS; the correct grade is 131-140-1 = 48.3%.
   - `scripts/check_spread_sign_convention.py` runs in pre-commit, `just pre-push` and the test.yml `lint` job, with real-game and fixture tests and an integration check on CI's seeded 2024 lines.
   - News ingest stores an article under a week only if it was published by that week's last kickoff, and `backfill` no longer defaults to week 1. This changes what the 2-hourly `sibyl-ingest-news.timer` writes (TODOS NFL-NEWS-3); per-game look-ahead remains until `semantic_features` reads as of kickoff (NFL-NEWS-2).
+  - After the panel review of 2026-10-25: the backtest refuses a test season whose lines disagree with the moneyline favorite; `sibyl backtest nfl` and `sibyl calibrate nfl` run again (they imported a module that never existed, from 2026-04-11); the sign lint gains two rules for Sibyl-named rewrites and an anchored NFL path scope; the news window's boundary is pinned; the integration convention check fails when CI's seeded season is missing.
 
 **decisions:**
 - **The bundled `game_outcome_v2` is DO-NOT-DEPLOY** (2025: 48.9% ATS, MAE 11.05 vs 9.67 for the line), and `[domains.nfl]` stays disabled in `deploy/config.prod.toml`, now with that reason in place of "off-season".
 - **The legacy `KXNFL-*-SPREAD-*` Phi(home_spread + line) is recorded as latent, not changed.** No nflverse number reaches it, but no venue record pins its book-line reading either (TODOS NFL-SPREAD-MKT-1).
+- **On gmk, `models/game_outcome_v2` is the weekly `sibyl-train.service` retrain under the frozen model's name,** registered with any existing status kept; recorded, not changed (TODOS NFL-TRAIN-1).
 
 **incidents:**
 - **The NFL backtest added the line instead of subtracting it** (sportsbook rule on nflverse numbers), so every NFL ATS, CLV and Kelly figure it printed before 2026-10-25 was inflated. The autopilot canary reads only win-probability metrics, so promotion did not rest on them. Lesson, ported from nfl-analytics, where the same bug recurred three times: one helper, real-game pins, a commit-time guard.

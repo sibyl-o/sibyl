@@ -157,9 +157,11 @@ class SeasonReport:
     spread_mae: float = 0.0
     spread_rmse: float = 0.0
     spread_ats_accuracy: float = 0.0  # Against the spread, pushes excluded
-    # Mean model edge against the close, predicted margin - spread_close, in points.
-    # The name is historical: this is not closing-line value (the backtest bets AT the
-    # close, so there is no earlier price to compare), and summary_line prints "edge".
+    # Mean signed model edge against the close, predicted margin - spread_close, in points,
+    # over every graded game: the model's average home lean against the line, not the edge
+    # on the bets it takes (a model whose large leans cancel prints +0.0). The name is
+    # historical: this is not closing-line value either (the backtest bets AT the close, so
+    # there is no earlier price to compare). summary_line prints it as "edge".
     spread_clv: float = 0.0
 
     # Total metrics
