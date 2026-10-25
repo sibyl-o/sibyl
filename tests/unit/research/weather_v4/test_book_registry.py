@@ -184,7 +184,8 @@ def test_a_clean_registry_warns_nothing():
 def test_a_non_table_profile_is_ignored_by_the_others_and_never_a_crash(tmp_path):
     text = bk.REGISTRY_PATH.read_text()
     path = _write(
-        tmp_path, text.replace("[recorders.weather]", "[recorders]\nbroken = 5\n\n[recorders.weather]", 1)
+        tmp_path,
+        text.replace("[recorders.weather]", "[recorders]\nbroken = 5\n\n[recorders.weather]", 1),
     )
     warned: list[str] = []
     assert bk.load_profile("weather", path, warn=warned.append).name == "weather"
