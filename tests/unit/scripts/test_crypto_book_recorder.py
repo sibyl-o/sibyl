@@ -149,6 +149,7 @@ def test_the_crypto_unit_runs_the_crypto_profile_capped_and_cannot_be_auto_enabl
     assert (
         "ExecStart=/home/sibyl/sibyl/.venv/bin/python "
         "/home/sibyl/sibyl/scripts/weather_v4_book_recorder.py --profile crypto "
+        "--registry /home/sibyl/sibyl/configs/book_recorder_series.toml "
         "--max-runtime 3600 --max-bytes 200000000"
     ) in lines  # the bounded probe: one hour, 200 MB
     for want in ("Slice=sibyl-research.slice", "CPUQuota=100%", "MemoryMax=1G",

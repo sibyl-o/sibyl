@@ -51,7 +51,7 @@ WorkingDirectory=/home/sibyl/sibyl
 ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD: cwd=$$PWD != /home/sibyl/sibyl"; exit 1; }'
 Environment=SIBYL_KALSHI_RECORDER_KEY_PATH=%h/.config/sibyl/keys/kalshi_recorder_ed25519.pem
 Environment=SIBYL_KALSHI_RECORDER_KEY_ID_PATH=%h/.config/sibyl/keys/kalshi_recorder_key_id
-ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/weather_v4_book_recorder.py --profile crypto --max-runtime 3600 --max-bytes 200000000
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/weather_v4_book_recorder.py --profile crypto --registry /home/sibyl/sibyl/configs/book_recorder_series.toml --max-runtime 3600 --max-bytes 200000000
 # The probe runs once: never restarted (exit 0 = the probe ended, 2 = config, 3 = a tripwire).
 Restart=no
 # SIGTERM: the same bounded stop as the weather unit (35 s write deadline + 20 s journal read).
