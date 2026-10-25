@@ -15,6 +15,7 @@ from __future__ import annotations
 import os
 import stat
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -116,6 +117,24 @@ class TestSessionStartState:
         result = _run(repo, timeout=timeout, wait=40)
         assert result.returncode == 0
         assert result.stdout == BRIEF, f"timeout={timeout} removed the wait"
+
+    def test_a_fast_probe_keeps_its_output_through_the_watchdog_teardown(self, tmp_path):
+        """#2707. A TERM to a just-forked watchdog ran the script's inherited EXIT
+        trap there and deleted the probe's output, so a good brief became "empty
+        output". It is a race: under bash 5.2 the old teardown lost 2 to 9 of 300
+        runs at 8-way load, in each of 10 tries, and macOS's bash rarely loses
+        one, so this test can only catch it on Linux."""
+        repo = _fake_repo(tmp_path, 'cat "$BRIEF_FILE"\n')
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(lambda _: _run(repo), range(300)))
+        lost = [r.stdout for r in results if r.stdout != BRIEF]
+        assert not lost, f"{len(lost)} of 300 lost the brief: {lost[0]!r}"
+
+    def test_the_watchdog_is_torn_down_with_kill_which_no_trap_can_catch(self):
+        """The test above is a race and misses on macOS; this one pins the fix."""
+        text = SCRIPT.read_text()
+        assert 'kill -KILL -"$watchdog" || kill -KILL "$watchdog"' in text
+        assert 'kill -TERM -"$watchdog"' not in text
 
     def test_probe_failure_is_the_one_line_notice(self, tmp_path):
         repo = _fake_repo(tmp_path, "echo 'partial garbage'\nexit 3\n")
