@@ -1018,6 +1018,31 @@ class TestStrayDedupe:
         assert len(cd.market_sha256(m)) == 64
         assert cd.market_sha256(m) != cd.market_sha256(self._strays()[1])
 
+    def test_the_same_stray_with_moved_quotes_is_one_line(self):
+        """DERIVED: the same unkeyable market seen on two runs with its volume and bid moved
+        (quote fields the venue sends beside the evidence) is one anomaly line, not two."""
+        db = _Db()
+        for volume, bid in ((10, "0.0100"), (250, "0.0300")):
+            m = {**self._strays()[0], "volume": volume, "yes_bid_dollars": bid}
+            _capture([EVENT], _Venue({EVENT: _one_page([m])}), db)
+        assert len(self._attachment_lines(db)) == 1
+
+    def test_the_hash_is_over_the_evidence_keys_only(self):
+        m = self._strays()[0]
+        quoted = {**m, "volume": 999, "yes_bid_dollars": "0.4200", "rules_primary": "changed"}
+        assert cd.market_sha256(quoted) == cd.market_sha256(m)
+        evidence = {k: m[k] for k in cd.EVIDENCE_KEYS if k in m}
+        assert cd.market_sha256(m) == cd.market_sha256(evidence)
+        moved = {**m, "floor_strike": 1.0}  # a different evidence field: a different stray
+        assert cd.market_sha256(moved) != cd.market_sha256(m)
+
+    def test_different_evidence_is_two_lines(self):
+        db = _Db()
+        a = self._strays()[0]
+        b = {**a, "cap_strike": (a.get("cap_strike") or 0) + 100}
+        _capture([EVENT], _Venue({EVENT: _one_page([a, b])}), db)
+        assert len(self._attachment_lines(db)) == 2
+
     def test_partition_and_event_anomalies_keep_the_event_reason_key(self):
         log = cd.AnomalyLog(_TMP[0] / f"anomalies-{next(_SEQ)}.jsonl")
         a = cd.Anomaly(EVENT, "x", ({"floor_strike": 1},), kind=cd.KIND_PARTITION)

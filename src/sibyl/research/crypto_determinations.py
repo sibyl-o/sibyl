@@ -341,7 +341,13 @@ class Anomaly:
 
 
 def market_sha256(market: Any) -> str:
-    """sha256 of the market object's canonical JSON (sorted keys, no whitespace)."""
+    """sha256 of the market's IDENTITY: its :data:`EVIDENCE_KEYS` fields as canonical JSON
+    (sorted keys, no whitespace). A stray's identity is the fields that make it unkeyable or
+    unattached, never its quotes: hashing the whole object would mint a new anomaly line
+    every run its volume or prices moved (review 4 of PR #2704). A non-mapping is hashed
+    whole (it has no fields to select)."""
+    if isinstance(market, dict):
+        market = {k: market.get(k) for k in EVIDENCE_KEYS if k in market}
     canon = json.dumps(market, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(canon.encode()).hexdigest()
 
