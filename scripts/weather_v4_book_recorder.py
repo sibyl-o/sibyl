@@ -502,7 +502,8 @@ class Recorder:
                 self.total_relists += 1
             self.events_of[spec.series] = set(ladders)
             self.stats["discovery_changes"] += 1
-            if self.profile.max_rolls_per_series_hour:
+            # the first listing after a start is not a ladder CHANGE: never windowed
+            if old is not None and self.profile.max_rolls_per_series_hour:
                 window = self.rolls.setdefault(
                     spec.series, br.RateWindow(self.profile.max_rolls_per_series_hour)
                 )

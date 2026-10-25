@@ -277,15 +277,57 @@ def test_every_series_stopped_stops_the_recorder_for_good(tmp_path):
         asyncio.run(r.discover())
 
 
-def test_more_ladder_changes_than_the_hourly_budget_stop_for_good(tmp_path):
-    http = Pages({"KXBTC": _event("KXBTC", 15)})
-    r, _ = _make(tmp_path, http=http)
-    for h in range(CRYPTO.max_rolls_per_series_hour):
-        http.markets["KXBTC"] = _event("KXBTC", 15 + h)
-        asyncio.run(r.discover())
-    http.markets["KXBTC"] = _event("KXBTC", 20)
-    with pytest.raises(br.StopForGood, match="ladder changes"):
-        asyncio.run(r.discover())
+class _LoopDone(Exception):
+    pass
+
+
+def _run_discovery_schedule(tmp_path, changing: set[int]):
+    """Drive the REAL ``discovery_loop`` on a fake clock: checkpoint 0 is the start (18:10),
+    then 18:30:30, 19:00:30, 19:30:30 (the hourly_et schedule). At each checkpoint in
+    ``changing`` the venue's KXBTC ladder is a different one. Returns the checkpoints run and
+    the exception that ended the loop."""
+    now = [T0]
+    http = Pages({"KXBTC": _event("KXBTC", 15), "KXETH": _event("KXETH", 15, "eth")})
+    r, _ = _make(tmp_path, http=http, clock=now)
+    ticks = iter(range(0, 10**9, 1000))
+    r.monotonic = lambda: float(next(ticks))  # REST pacing never sleeps
+    real_discover = r.discover
+    at: list[str] = []
+
+    async def discover():
+        k = len(at)
+        at.append(now[0].strftime("%H:%M:%S"))
+        if k in changing:
+            http.markets["KXBTC"] = _event("KXBTC", 15 + k)
+        await real_discover()
+
+    async def sleep(s):
+        if len(at) == 4:
+            raise _LoopDone
+        now[0] += timedelta(seconds=s)
+
+    r.discover, r.sleep = discover, sleep
+    try:
+        asyncio.run(r.discovery_loop())
+    except (_LoopDone, br.StopForGood) as exc:
+        return at, exc, r
+    raise AssertionError("the loop ended without an exception")
+
+
+def test_two_ladder_changes_in_an_hour_keep_recording(tmp_path):
+    """Review 2, finding 2: a normal hour is one roll (+ maybe one relist). The tripwire must
+    be reachable under hourly_et, which has at most 3 checkpoints in any hour."""
+    assert CRYPTO.max_rolls_per_series_hour == 2
+    at, exc, r = _run_discovery_schedule(tmp_path, {1, 2})
+    assert at == ["18:10:00", "18:30:30", "19:00:30", "19:30:30"]
+    assert isinstance(exc, _LoopDone), exc
+    assert r.stats["discovery_changes"] == 4  # KXBTC and KXETH first listings + 2 KXBTC changes
+
+
+def test_three_ladder_changes_in_an_hour_stop_for_good(tmp_path):
+    at, exc, _r = _run_discovery_schedule(tmp_path, {1, 2, 3})
+    assert at == ["18:10:00", "18:30:30", "19:00:30", "19:30:30"]
+    assert isinstance(exc, br.StopForGood) and "more than 2 ladder changes of KXBTC" in str(exc)
 
 
 def test_a_mid_hour_change_inside_the_same_events_counts_as_a_relist(tmp_path):

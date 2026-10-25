@@ -228,11 +228,12 @@ flush_rows = 200000         # flush at 200k buffered rows as well as every 5 min
 # sid, not per ticker: 2 series x 2 channels = 4 sids against weather's 40, so weather's 20 an
 # hour is kept. The hourly ladder roll is NOT a re-request: it is windowed per series below.
 max_resubscribes_per_hour = 20
-# The roll at :00:30, a mid-hour refresh at :30:30, and slack for two intra-hour relists: more
-# than 4 ladder changes of one series in an hour stops for good. Each change is one
-# unsubscribe + two subscribes, so at most 12 WS commands per series per hour (about 3/hour
-# expected: one roll).
-max_rolls_per_series_hour = 4
+# hourly_et runs discovery at :00:30 and :30:30, so ANY hour holds at most 3 checkpoints (an
+# hour from one :30:30 to the next includes both ends). A normal hour is one roll (:00:30) plus
+# at most one relist (:30:30): more than 2 ladder changes of one series in an hour (all 3
+# checkpoints changed it) stops for good (review 2: the old 4 could never fire). The first
+# listing after a start is not a change. Each change is one unsubscribe + two subscribes.
+max_rolls_per_series_hour = 2
 user_agent = "sibyl-research crypto order-book recorder (github.com/sibyl-o)"
 
 [[recorders.crypto.series]]
