@@ -47,11 +47,12 @@ contract_ids = []                 # Populated per-season
 
 [domains.nfl]
 # Disabled because there is no validated NFL model, not because of the calendar.
-# game_outcome_v2 (the model_dir below) lost to the closing line in 2025: 48.9% ATS,
-# MAE 11.05 vs 9.67 (src/sibyl/domains/nfl/models/game_outcome_v2/DO_NOT_DEPLOY.md).
-# Every NFL ATS/edge/Kelly backtest figure before 2026-10-25 used the sportsbook
-# cover sign on nflverse lines and is invalid. Do not enable before a re-evaluation
-# graded with domains/nfl/spread_convention.py.
+# The model_dir below is named for game_outcome_v2, which lost to the closing line in
+# 2025: 48.9% ATS, MAE 11.05 vs 9.67 (src/sibyl/domains/nfl/models/game_outcome_v2/
+# DO_NOT_DEPLOY.md); what gmk holds at that path is unverified. Every NFL ATS/edge/Kelly
+# backtest figure before 2026-10-25 used the sportsbook cover sign on nflverse lines and
+# is invalid. Do not enable before a re-evaluation graded with
+# domains/nfl/spread_convention.py.
 enabled = false
 model_dir = "/opt/sibyl/shared/models/game_outcome_v2"
 

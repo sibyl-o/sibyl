@@ -59,7 +59,18 @@ Known defects:
 
 ## Where this is enforced, and where it is not
 
-- `deploy/config.prod.toml` keeps `[domains.nfl] enabled = false`, with this reason.
+- `deploy/config.prod.toml` keeps `[domains.nfl] enabled = false`, with this reason. Its
+  `model_dir`, `/opt/sibyl/shared/models/game_outcome_v2`, is a third directory:
+  `deploy/bootstrap.sh` only creates it, and what gmk holds there is unverified.
+- **On gmk, `models/game_outcome_v2` is a different model with the same name.**
+  `deploy/systemd/sibyl-train.service` runs
+  `sibyl train nfl --output /home/sibyl/sibyl/models/game_outcome_v2` every Tuesday at 04:00
+  ET (`sibyl-train.timer`, enabled by `deploy/bootstrap.sh:214`), and
+  `cli/training.py::_auto_register_model` registers the result as model_id `game_outcome_v2`,
+  keeping any status the row already has and repointing its path. That gitignored directory
+  (`.gitignore`, "the game_outcome_v2 strategy-fallback model dir") therefore holds a weekly
+  retrain, not these frozen bytes, and the hashes above do not describe it. Whether the timer
+  is enabled now and what the registry row says are [UNVERIFIED] (TODOS NFL-TRAIN-1).
 - Nothing in code refuses these files. `NFLPredictionModel` loads them as its default
   `model_dir` (`model.py::_default_model_dir`), and the registry scanner would register a copy
   if it found one. This note, `docs/MODULE_NOTES.md` (NFL row) and `models/README.md` are the
