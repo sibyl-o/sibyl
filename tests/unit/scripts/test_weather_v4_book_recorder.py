@@ -151,6 +151,7 @@ def _recorder(
         sleep=sleep,
         out=(lines.append if lines is not None else (lambda s: None)),
         monotonic=lambda: mono[0],
+        peer_trip_files=(tmp_path / "no-capture-trip-file",),  # hermetic: never the host's
     )
     return r, http, sleeps
 

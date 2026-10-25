@@ -17,6 +17,11 @@ ONE ENGINE, TWO PROFILES (``--profile``, from ``configs/book_recorder_series.tom
   401/403/429 (or WS 9/27). Crypto (``yield``) stops on ANY weather ``STOPPED FOR GOOD`` line,
   and holds its REST while weather's REST is suspended. An unreadable or absent peer journal
   never trips either.
+- Both read the crypto determination capture's 429 trip file (the profile's
+  ``peer_trip_files``; #2706) at startup, BEFORE any venue request, and on every peer check: a
+  readable file with an ``HTTP 429`` line stops either for good (exit 3) with ``PEER TRIP FILE
+  <path> (capture HTTP 429 at <ts>): remove it after review to resume``. Absent, unreadable,
+  empty or marker-less never trips (logged once per change). STICKY until a human removes it.
 
 WHAT RUNS, on one event loop that nothing blocks (the journal reads and the parquet writes run
 in worker threads):
@@ -136,6 +141,18 @@ def read_journal(unit: str, cursor: str | None, since_s: int) -> JournalRead | N
     return entries, (last if last is not None else cursor)
 
 
+def read_trip_file(path: Path) -> tuple[str, str | None]:
+    """A peer trip file: ``("absent", None)``, ``("unreadable (<why>)", None)`` (no permission,
+    a directory at the path, undecodable bytes) or ``("read", text)``. Never raises: an
+    unreadable file never trips a recorder. The recorder runs it in a worker thread."""
+    try:
+        return "read", path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return "absent", None
+    except (OSError, UnicodeDecodeError) as exc:
+        return f"unreadable ({type(exc).__name__})", None
+
+
 def _first_error(tasks: Iterable[asyncio.Task]) -> BaseException | None:
     """The exception to act on among finished tasks: a StopForGood always wins."""
     excs = [t.exception() for t in tasks if not t.cancelled() and t.exception() is not None]
@@ -161,6 +178,7 @@ class Recorder:
         peer_journal: Callable[[str, str | None, int], JournalRead | None] = read_journal,
         max_runtime_s: float | None = None,
         max_bytes: int | None = None,
+        peer_trip_files: Iterable[Path] | None = None,
     ) -> None:
         self.signer, self.http, self.connect, self.journal = signer, http, connect, journal
         self.now, self.sleep, self.out, self.monotonic = now, sleep, out, monotonic
@@ -221,6 +239,12 @@ class Recorder:
         self.peer_hold_until: datetime | None = None
         #: the hold state last LOGGED (a hold also ends by time alone, between two checks)
         self.peer_held_logged = False
+        # ── the peer trip files (#2706; default: the profile's) ──
+        self.peer_trip_files: tuple[Path, ...] = (
+            self.profile.peer_trip_files if peer_trip_files is None else tuple(peer_trip_files)
+        )
+        #: each file's state last LOGGED ("absent" is the quiet start)
+        self.trip_state: dict[Path, str] = dict.fromkeys(self.peer_trip_files, "absent")
         # ── probe mode and run totals (never reset at the ET day; not recorded) ──
         self.max_runtime_s, self.max_bytes = max_runtime_s, max_bytes
         self.probe = max_runtime_s is not None or max_bytes is not None
@@ -916,7 +940,9 @@ class Recorder:
         quiet window before the start (it holds only while its window is open). An unreadable
         journal, or a unit that does not exist yet (no entries), NEVER trips or holds: it is
         logged on each transition and counted (``peer_unreadable``, never a SUMMARY key: the
-        weather health line is unchanged), nothing more."""
+        weather health line is unchanged), nothing more. The peer trip files are read first
+        (``trip_file_check``)."""
+        await self.trip_file_check()
         since_s = self.start_us // 1_000_000
         if self.peer_yield:
             since_s -= int(br.SUSPEND_QUIET.total_seconds())
@@ -957,6 +983,25 @@ class Recorder:
                 )
             else:
                 self.event(f"REST released: peer {peers} REST no longer suspended")
+
+    async def trip_file_check(self) -> None:
+        """#2706: each peer trip file (the capture's 429 file). A readable file with an
+        ``HTTP 429`` line (``bk.trip_file_429``) STOPS FOR GOOD, under either policy, with a
+        reason naming the file, the 429 instant and how to clear it. Absent, unreadable, empty
+        or marker-less never trips; a change of that state is logged once (not per poll)."""
+        for path in self.peer_trip_files:
+            state, text = await asyncio.to_thread(read_trip_file, path)
+            if text is not None:
+                ts = bk.trip_file_429(text)
+                if ts is not None:
+                    raise br.StopForGood(bk.peer_trip_message(path, ts))
+                state = "present with no HTTP 429 line"
+            if state != self.trip_state.get(path, "absent"):
+                self.trip_state[path] = state
+                self.out(
+                    f"{self.label} recorder: peer trip file {path} {state}; "
+                    "that never stops this recorder"
+                )
 
     def _peer_rest_line(self, ts_us: int, msg: str) -> None:
         change = bk.peer_rest_change(msg)
@@ -1070,10 +1115,8 @@ class Recorder:
                 self.event(f"{path.name}: {note}")
         return True
 
-    async def run(self, stop: asyncio.Event) -> int:
-        self.event("starting")
-        self._stop = stop
-        self.t_start = self.monotonic()
+    def _tasks(self, stop: asyncio.Event) -> list[asyncio.Task]:
+        """The recorder's concurrent loops (started only after the startup trip-file check)."""
         hourly = self.profile.cadence == "hourly_et"
         discovery = (
             self.discovery_loop() if hourly else self.every(DISCOVERY_EVERY_S, self.discover)
@@ -1091,16 +1134,30 @@ class Recorder:
             asyncio.create_task(flusher, name="flush"),
             asyncio.create_task(stop.wait(), name="stop"),
         ]
-        if self.profile.peer_units:
+        if self.profile.peer_units or self.peer_trip_files:
             tasks.append(
                 asyncio.create_task(self.every(TRIP_EVERY_S, self.peer_check), name="peer")
             )
         if self.max_runtime_s is not None:
             tasks.append(asyncio.create_task(self.probe_timer(), name="probe"))
+        return tasks
+
+    async def run(self, stop: asyncio.Event) -> int:
+        self.event("starting")
+        self._stop = stop
+        self.t_start = self.monotonic()
         code = 0
+        tasks: list[asyncio.Task] = []
         try:
-            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-            err = _first_error(done)
+            try:  # #2706: never start against a tripped account (before ANY venue request)
+                await self.trip_file_check()
+            except br.StopForGood as exc:
+                done: set[asyncio.Task] = set()
+                err: BaseException | None = exc
+            else:
+                tasks = self._tasks(stop)
+                done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                err = _first_error(done)
             if isinstance(err, br.StopForGood):
                 code = 3
                 self.event(f"STOPPED FOR GOOD: {err}")

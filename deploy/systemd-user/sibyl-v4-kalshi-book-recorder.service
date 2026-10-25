@@ -38,6 +38,12 @@ StartLimitBurst=3
 #   a rejected subscribe), or more than 6 reconnects in an hour (30-480 s backoff: about 24
 #   minutes of continuous failure);
 # - the books' journals unreadable 3 checks in a row.
+# - #2706: the crypto determination capture's 429 trip file
+#   (data/crypto_forward/crypto_determinations.429-TRIPPED, configs/book_recorder_series.toml
+#   peer_trip_files) holding an "HTTP 429" line, at startup (before any venue request) and every
+#   60 s. The stop line reads "PEER TRIP FILE <path> (capture HTTP 429 at <ts>): remove it after
+#   review to resume". STICKY: remove the file, then start this unit. Absent, unreadable, empty
+#   or marker-less never trips (logged once).
 # Any other crash (exit 1) restarts after 120 s; see StartLimitBurst above.
 
 [Service]

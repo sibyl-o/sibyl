@@ -16,6 +16,11 @@ unit = "sibyl-v4-kalshi-book-recorder"
 # live data, so no other crypto line (a REST stop, a reconnect limit, a suspension) touches it.
 peer_units = ["sibyl-crypto-kalshi-book-recorder"]
 peer_policy = "auth_only"
+# #2706: the crypto determination capture's 429 trip file (its DEFAULT_TRIP_FILE; a test pins
+# the equality). Weather stops for good only when the file exists, is readable and holds a
+# line with "HTTP 429"; absent, unreadable, empty or marker-less never trips weather. STICKY:
+# one capture 429 stops weather until a human removes the file (as weather's own 429 does).
+peer_trip_files = ["/home/sibyl/sibyl/data/crypto_forward/crypto_determinations.429-TRIPPED"]
 discovery = "legacy"        # one GET of limit=200 per series, a tickers-only row (unchanged)
 qa = "rotation"             # one continuous rotation, 30 GETs an hour (unchanged)
 page_limit = 200
@@ -217,6 +222,9 @@ peer_units = ["sibyl-v4-kalshi-book-recorder"]
 # to), and crypto holds its REST while weather's REST is suspended (weather's own 30-min rule).
 # An absent or unreadable weather journal never trips crypto.
 peer_policy = "yield"
+# #2706: the capture's 429 trip file, read exactly as weather reads it (a 429 line stops; an
+# absent or unreadable file never trips, as an unreadable weather journal never does).
+peer_trip_files = ["/home/sibyl/sibyl/data/crypto_forward/crypto_determinations.429-TRIPPED"]
 discovery = "verified"      # paginated, raw market objects stored, partition-checked
 qa = "touch"                # per event and ET hour: the YES-bid touch rung + 2 neighbours
 page_limit = 200            # the page size the weather recorder already uses at this venue
