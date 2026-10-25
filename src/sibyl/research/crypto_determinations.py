@@ -24,20 +24,24 @@ default margin is 30 minutes. Whether the venue has settled is read off each mar
 ``status``, never assumed: an event not yet ``finalized`` is asked again on the next run.
 
 IDEMPOTENT. ``venue_determination`` is append-only and has no natural unique key (migration
-069, the store's docstring). An event is DONE only when the table holds its COMPLETION ROW
-(:func:`completion_row`): one row keyed by the EVENT ticker, ``fetch_error`` NULL,
-``venue_ticker`` NULL (so ``unverifiable``, never evidence) and ``source_url``
-``sibyl:crypto-event-complete:<verdict>``. It is appended only after the WHOLE listed
-partition was transcribed: the listing came back whole (no error, no truncation), every
-listed market is ``finalized`` on the venue, and ``record_many`` wrote every row it was
-handed (``n_failed == 0``). "Every row the table holds is final" is NOT the key (PR #2704
-review): a failed INSERT leaves a partition whose stored rows are all final and one market
-missing, and that event must be asked again. An event without the row is asked again; a
-re-asked event writes rows only for its markets not yet final, so a re-run over a finished
-window asks nothing and writes nothing. An ANOMALOUS finalized partition (say, a result
-``''``) is done too, its verdict in the completion row: re-asking cannot change what the venue
-finalized, and asking every run duplicated its rows and its anomaly line. No migration, no
-UPDATE, no DELETE: the completion row is one more INSERT through ``DeterminationStore``.
+069, the store's docstring). An event is DONE only when the capture's OWN completion log
+(:class:`CompletionLog`, an append-only JSONL under ``data/crypto_forward/`` beside the
+anomaly log) holds its line: ``{"event", "verdict", "completed_at"}``. The marker is NOT a
+``venue_determination`` row (PM ruling on PR #2704): settlers, the reality decode path,
+calibration and every ``domain='crypto'`` reader read that table, and a marker row reads as a
+market with a NULL result. Nor is it ``research_verdicts`` (the hunt ledger, allowlisted
+readers). The line is appended only after the WHOLE listed partition was transcribed: the
+listing came back whole (no error, no truncation), every listed market is ``finalized`` on
+the venue, and ``record_many`` wrote every row it was handed (``n_failed == 0``). "Every row
+the table holds is final" is NOT the key (PR #2704 review): a failed INSERT leaves a partition
+whose stored rows are all final and one market missing, and that event must be asked again. A
+failed append leaves the event open too (and the run BROKEN). An event without a line is
+asked again; a re-asked event writes rows only for its markets not yet final, so a re-run
+over a finished window asks nothing and writes nothing, and an event already marked is never
+marked twice. An ANOMALOUS finalized partition (say, a result ``''``) is done too, its verdict
+in its line: re-asking cannot change what the venue finalized, and asking every run duplicated
+its rows and its anomaly line. A torn last line (a write cut short) is ignored on read, so it
+can only leave an event OPEN, never mark one done. No migration, no UPDATE, no DELETE.
 
 THE PARTITION (scope §1b). Each event is a mutually exclusive ladder: exactly one market
 settles YES. Once every listed market is ``finalized`` the count is checked
@@ -58,15 +62,18 @@ never starts an event it could not finish inside ``cap``.
 
 from __future__ import annotations
 
+import json
+import os
 import re
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
-from sibyl.civil import Basis
+from sibyl.civil import Basis, civil_day
 from sibyl.reality.determination_store import (
     VENUE_TABLE,
     CaptureSummary,
@@ -99,7 +106,8 @@ DEFAULT_CAP = 600
 DEFAULT_MAX_CONSECUTIVE_FAILURES = 3
 DEFAULT_MARGIN = timedelta(minutes=30)
 
-_ET = Basis.KALSHI_ET.value.zone
+#: The calendar an event ticker's ``YYMONDDHH`` is written in (``domains/crypto/expiry.py``).
+_BASIS = Basis.KALSHI_ET
 _MONTHS = ("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
 _EVENT = re.compile(r"^[A-Z0-9]+-\d{2}[A-Z]{3}\d{4}$")
 
@@ -112,12 +120,6 @@ EVIDENCE_KEYS: tuple[str, ...] = (
 PARTITION_OK = "ok"
 PARTITION_PENDING = "pending"
 PARTITION_ANOMALOUS = "anomalous"
-
-#: ``source_url`` of an event's completion row, ``+ <partition verdict>``. Not a URL the
-#: module ever fetches: a label, LIKE-literal (checked below), that no venue URL starts with.
-COMPLETE_SOURCE_PREFIX = "sibyl:crypto-event-complete:"
-if set("%_\\'") & set(COMPLETE_SOURCE_PREFIX):
-    raise ValueError(f"COMPLETE_SOURCE_PREFIX must be LIKE-literal: {COMPLETE_SOURCE_PREFIX!r}")
 
 
 class ForbiddenRequest(Exception):
@@ -132,9 +134,16 @@ def series_for(*, include_sol: bool) -> tuple[str, ...]:
 
 
 def event_ticker(series: str, close_utc: datetime) -> str:
-    """``<SERIES>-<YY><MON><DD><HH>``, the ET wall-clock hour of the close."""
-    et = close_utc.astimezone(_ET)
-    return f"{series}-{et:%y}{_MONTHS[et.month - 1]}{et.day:02d}{et.hour:02d}"
+    """``<SERIES>-<YY><MON><DD><HH>``, the ET wall-clock hour of the close.
+
+    ONE reading of the instant in :attr:`Basis.KALSHI_ET`'s zone gives both parts: ``HH`` is
+    its wall-clock hour, and ``YYMONDD`` is its civil day, named through
+    :func:`sibyl.civil.civil_day` (KALSHI_ET's day starts at local midnight, so that is the
+    reading's own date). Never the UTC hour or the UTC day.
+    """
+    et = close_utc.astimezone(_BASIS.zone)
+    day = civil_day(et, _BASIS)
+    return f"{series}-{day.year % 100:02d}{_MONTHS[day.month - 1]}{day.day:02d}{et.hour:02d}"
 
 
 def planned_events(
@@ -336,18 +345,58 @@ def _determinations(f: EventFetch, final: frozenset[str] | set[str]) -> list[Ven
     return out
 
 
-def completion_row(event: str, verdict: str) -> VenueDetermination:
-    """The row that says ``event``'s whole listed partition was recorded (module docstring)."""
-    return VenueDetermination(
-        requested_ticker=event,
-        venue_ticker=None,
-        venue_result=None,
-        venue_status=None,
-        fetched_at=datetime.now(UTC),
-        source_url=COMPLETE_SOURCE_PREFIX + verdict,
-        http_status=None,
-        fetch_error=None,
-    )
+# ── the completion log: the capture's own file, never a table row ─────────────────────────
+
+
+class CompletionLog:
+    """One JSONL line per COMPLETED event (module docstring, IDEMPOTENT), append-only.
+
+    :meth:`read` raises ``OSError`` when the file exists but cannot be read; a missing file is
+    an empty log. A line that does not parse as ``{"event": str, "verdict": str}`` (a torn last
+    line) is ignored, which can only leave its event open."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path)
+
+    def read(self) -> dict[str, str]:
+        if not self.path.exists():
+            return {}
+        out: dict[str, str] = {}
+        for line in self.path.read_text().splitlines():
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if (
+                isinstance(rec, dict)
+                and isinstance(rec.get("event"), str)
+                and isinstance(rec.get("verdict"), str)
+            ):
+                out.setdefault(rec["event"], rec["verdict"])
+        return out
+
+    def mark(self, event: str, verdict: str) -> bool:
+        """Append ``event``'s line unless the log already holds one. True when the event is
+        marked (now or before); False when the log could not be read or appended to."""
+        try:
+            if event in self.read():
+                return True
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            rec = {"completed_at": datetime.now(UTC).isoformat(), "event": event,
+                   "verdict": verdict}  # fmt: skip
+            with open(self.path, "a+b") as fh:
+                fh.seek(0, os.SEEK_END)
+                torn = False
+                if fh.tell():
+                    fh.seek(-1, os.SEEK_END)
+                    torn = fh.read(1) != b"\n"
+                line = json.dumps(rec, sort_keys=True) + "\n"
+                fh.write((("\n" if torn else "") + line).encode())
+                fh.flush()
+                os.fsync(fh.fileno())
+        except OSError:
+            return False
+        return True
 
 
 # ── the store's state ──────────────────────────────────────────────────────────────────────
@@ -359,18 +408,6 @@ SELECT DISTINCT d.requested_ticker AS ticker
   FROM {VENUE_TABLE} d
  WHERE d.domain = %s
    AND d.requested_ticker LIKE ANY(%s)
-"""
-
-
-#: The events whose completion row the table holds, in one domain.
-_EVENT_COMPLETE_SQL = f"""
-SELECT DISTINCT d.requested_ticker AS ticker
-  FROM {VENUE_TABLE} d
- WHERE d.domain = %s
-   AND d.requested_ticker = ANY(%s)
-   AND d.fetch_error IS NULL
-   AND d.venue_ticker IS NULL
-   AND d.source_url LIKE %s
 """
 
 
@@ -387,34 +424,34 @@ def event_like_patterns(events: Iterable[str]) -> list[str]:
 
 @dataclass(frozen=True)
 class StoreState:
-    done: set[str]  # events whose completion row the table holds
+    done: set[str]  # events the completion log holds
     final: set[str]  # market tickers the store holds final
 
 
 def store_state(
-    events: Iterable[str], *, domain: str = DOMAIN, db: Any = None
+    events: Iterable[str], *, completions: CompletionLog, domain: str = DOMAIN, db: Any = None
 ) -> StoreState | None:
-    """Which events are finished, and which markets are final. None when a read FAILS:
-    unknown, never "nothing done"."""
+    """Which events are finished (the completion log), and which markets are final (the
+    table). None when either read FAILS: unknown, never "nothing done"."""
     events = list(events)
     patterns = event_like_patterns(events)
     if not patterns:
         return StoreState(set(), set())
     try:
+        marked = completions.read()
+    except OSError:
+        return None
+    try:
         handle = db if db is not None else DeterminationStore()._db
         if handle is None:
             return None
         rows = handle.fetch_all_dicts(_EVENT_TICKERS_SQL, (domain, patterns))
-        complete = handle.fetch_all_dicts(
-            _EVENT_COMPLETE_SQL, (domain, events, COMPLETE_SOURCE_PREFIX + "%")
-        )
     except Exception:  # noqa: BLE001 — a failed lookup is unknown, reported by the caller
         return None
     captured = {str(r["ticker"]) for r in rows if r.get("ticker")}
     timing = finalized_capture_timing(captured, domain=domain, db=handle)
     if timing is None:
         return None
-    marked = {str(r["ticker"]) for r in complete if r.get("ticker")}
     return StoreState(done={e for e in events if e in marked}, final=set(timing))
 
 
@@ -436,7 +473,7 @@ class RunResult:
     breaker_tripped: bool = False
     cap_reached: bool = False
     events_completed: int = 0
-    completion_failed: int = 0  # completion rows whose INSERT failed (the event stays open)
+    completion_failed: int = 0  # completion-log appends that failed (the event stays open)
     anomalies: list[Anomaly] = field(default_factory=list)
     summary: CaptureSummary = field(default_factory=lambda: CaptureSummary(domain=DOMAIN))
 
@@ -455,6 +492,7 @@ def capture(
     events: list[str],
     *,
     store: DeterminationStore,
+    completions: CompletionLog,
     final: frozenset[str] | set[str] = frozenset(),
     cap: int = DEFAULT_CAP,
     throttle_s: float = MIN_THROTTLE_S,
@@ -505,9 +543,9 @@ def capture(
                 if verdict == PARTITION_ANOMALOUS:
                     result.anomalies.append(Anomaly(event, reason or "", _evidence(f.markets)))
                 # Whole only if the venue finalized every listed market AND every row of
-                # this event reached the table; otherwise no completion row, asked again.
+                # this event reached the table; otherwise no completion line, asked again.
                 if verdict != PARTITION_PENDING and written.n_failed == 0:
-                    if store.record(completion_row(event, verdict), domain=DOMAIN):
+                    if completions.mark(event, verdict):
                         result.events_completed += 1
                     else:
                         result.completion_failed += 1

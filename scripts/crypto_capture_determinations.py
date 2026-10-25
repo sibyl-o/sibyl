@@ -19,9 +19,9 @@ REFUSES TO RUN (exit 8, asking nothing):
 SINGLE FLIGHT. A non-blocking ``fcntl.flock`` on ``--lock-path``: another run holding it makes
 this one exit 5 and ask nothing.
 
-CATCH-UP. Each run asks every event in the last ``--lookback-hours`` (default 48) that the
-table does not hold final, so a run after downtime fills the gap by itself; a longer gap takes
-``--since``. No scheduler is installed by this change.
+CATCH-UP. Each run asks every event in the last ``--lookback-hours`` (default 48) that
+``--complete-log`` does not mark complete, so a run after downtime fills the gap by itself;
+a longer gap takes ``--since``. No scheduler is installed by this change.
 
 Usage::
 
@@ -31,15 +31,15 @@ Usage::
 Exit codes::
 
     0  ran (or a dry run): every planned event asked, every answer recorded, no anomaly
-    1  BROKEN: the store lookup or a store write failed (a market row or an event's
-       completion row; the event is then asked again on the next run)
+    1  BROKEN: the store lookup, the completion-log read, a market-row write or a
+       completion-log append failed (the event is then asked again on the next run)
     2  REFUSED: more planned events than --cap, or a throttle below the floor; nothing asked
     3  the breaker stopped the run (consecutive transient event failures)
     4  the GET cap was reached before every planned event was asked
     5  LOCKED: another run holds --lock-path; nothing asked
     6  ANOMALY: an event's finalized partition did not have exactly one YES, or was truncated;
        its rows are recorded as the venue sent them and the event is in --anomaly-log. A
-       finalized anomalous event gets its completion row, so it is surfaced ONCE and the
+       finalized anomalous event gets its completion line, so it is surfaced ONCE and the
        next run neither asks it nor exits 6 for it again
     7  RATE LIMITED: the venue answered 429; the run stopped and wrote --trip-file
     8  TRIPWIRE: --trip-file exists, or a recorder is tripped (or unreadable); nothing asked
@@ -67,6 +67,8 @@ _DATA = Path("/home/sibyl/sibyl/data/crypto_forward")
 DEFAULT_LOCK_PATH = _DATA / "crypto_determinations.lock"
 DEFAULT_TRIP_FILE = _DATA / "crypto_determinations.429-TRIPPED"
 DEFAULT_ANOMALY_LOG = _DATA / "crypto_determination_anomalies.jsonl"
+#: The capture's OWN event-completion marker (``cd.CompletionLog``): never a table row.
+DEFAULT_COMPLETE_LOG = _DATA / "crypto_determination_complete.jsonl"
 #: The recorders whose tripwire stop blocks this capture. The crypto recorder (G1-G9) is not
 #: on main yet: name it with a second ``--tripwire-unit`` once it is.
 DEFAULT_TRIPWIRE_UNITS: tuple[str, ...] = ("sibyl-v4-kalshi-book-recorder.service",)
@@ -164,6 +166,7 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--lock-path", type=Path, default=DEFAULT_LOCK_PATH)
     p.add_argument("--trip-file", type=Path, default=DEFAULT_TRIP_FILE)
     p.add_argument("--anomaly-log", type=Path, default=DEFAULT_ANOMALY_LOG)
+    p.add_argument("--complete-log", type=Path, default=DEFAULT_COMPLETE_LOG)
     p.add_argument(
         "--tripwire-unit",
         action="append",
@@ -232,9 +235,10 @@ def _run(
     events = cd.planned_events(
         series, since=since, now=now, margin=timedelta(minutes=args.margin_min)
     )
-    state = cd.store_state(events, domain=cd.DOMAIN, db=db)
+    completions = cd.CompletionLog(args.complete_log)
+    state = cd.store_state(events, completions=completions, domain=cd.DOMAIN, db=db)
     if state is None:
-        print(f"{_TAG} BROKEN: the store lookup failed; asking nothing")
+        print(f"{_TAG} BROKEN: the store or completion-log lookup failed; asking nothing")
         return EXIT_BROKEN
     ask = cd.to_ask(events, state)
     print(
@@ -251,6 +255,7 @@ def _run(
     res = cd.capture(
         ask,
         store=DeterminationStore(db),
+        completions=completions,
         final=state.final,
         cap=args.cap,
         throttle_s=args.throttle_s,

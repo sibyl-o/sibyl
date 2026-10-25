@@ -16,6 +16,7 @@ call, no DB, no gmk.
 from __future__ import annotations
 
 import copy
+import itertools
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -106,6 +107,18 @@ def _one_page(markets: list[dict]) -> list[tuple[int, object]]:
     return [(200, {"cursor": "", "markets": markets})]
 
 
+_TMP: list[Path] = []
+_SEQ = itertools.count()
+
+
+@pytest.fixture(autouse=True)
+def _log_dir(tmp_path):
+    """Each ``_Db`` gets its own completion log under this test's ``tmp_path``."""
+    _TMP[:] = [tmp_path]
+    yield
+    _TMP.clear()
+
+
 class _Db:
     """An in-memory ``venue_determination``: INSERTs append; the two reads this capture makes
     (the event-prefix scan and ``finalized_capture_timing``) are answered from those rows with
@@ -115,6 +128,8 @@ class _Db:
     def __init__(self) -> None:
         self.rows: list[dict] = []
         self.queries: list[str] = []
+        #: The capture's OWN completion log (not a table): one per fake store.
+        self.log = cd.CompletionLog(_TMP[0] / f"complete-{next(_SEQ)}.jsonl")
 
     def execute(self, query: str, params: tuple | None = None) -> None:
         assert "INSERT INTO venue_determination" in query
@@ -137,23 +152,6 @@ class _Db:
     def fetch_all_dicts(self, query: str, params: tuple | None = None) -> list[dict]:
         self.queries.append(query)
         assert params is not None
-        if "source_url LIKE" in query:
-            domain, events, pattern = params
-            assert pattern.endswith("%") and "%" not in pattern[:-1]
-            return [
-                {"ticker": t}
-                for t in sorted(
-                    {
-                        r["requested_ticker"]
-                        for r in self.rows
-                        if r["domain"] == domain
-                        and r["requested_ticker"] in events
-                        and r["fetch_error"] is None
-                        and r["venue_ticker"] is None
-                        and r["source_url"].startswith(pattern[:-1])
-                    }
-                )
-            ]
         if "LIKE ANY" in query:
             domain, patterns = params
             prefixes = [p[:-1] for p in patterns]
@@ -185,23 +183,20 @@ class _Db:
         return out
 
 
-def _market_rows(db: _Db) -> list[dict]:
-    """The rows that transcribe a venue market or a failure: everything but completion rows."""
-    return [r for r in db.rows if not r["source_url"].startswith(cd.COMPLETE_SOURCE_PREFIX)]
-
-
-def _completion_rows(db: _Db) -> list[dict]:
-    return [r for r in db.rows if r["source_url"].startswith(cd.COMPLETE_SOURCE_PREFIX)]
-
-
 def _capture(events, venue, db, **kw):
     kw.setdefault("sleep", lambda s: None)
+    kw.setdefault("completions", db.log)
     return cd.capture(
         list(events),
         store=DeterminationStore(db),
         client_factory=venue,
         **kw,
     )
+
+
+def _log_lines(db: _Db) -> list[str]:
+    p = db.log.path
+    return p.read_text().splitlines() if p.exists() else []
 
 
 # ───────────────────────────────────────────────────────── the event calendar (ET hours)
@@ -212,6 +207,46 @@ class TestEventCalendar:
         # KXBTC-26AUG2909 carries close_time 2026-08-29T13:00:00Z = 09:00 EDT (the fixture).
         assert cd.event_ticker("KXBTC", CLOSE) == EVENT
         assert {m["close_time"] for m in _venue_markets()} == {"2026-08-29T13:00:00Z"}
+
+    @pytest.mark.parametrize(
+        ("close_utc", "expected"),
+        [
+            # spring-forward 2026-03-08: 06:59Z = 01:59 EST, 07:00Z = 03:00 EDT (02:xx never exists)
+            (datetime(2026, 3, 8, 6, 59, tzinfo=UTC), "KXBTC-26MAR0801"),
+            (datetime(2026, 3, 8, 7, 0, tzinfo=UTC), "KXBTC-26MAR0803"),
+            # fall-back 2026-11-01: 05:30Z = 01:30 EDT and 06:30Z = 01:30 EST share a wall hour
+            (datetime(2026, 11, 1, 5, 30, tzinfo=UTC), "KXBTC-26NOV0101"),
+            (datetime(2026, 11, 1, 6, 30, tzinfo=UTC), "KXBTC-26NOV0101"),
+            (datetime(2026, 11, 1, 7, 0, tzinfo=UTC), "KXBTC-26NOV0102"),
+            # the UTC day is already the next one; the ET day is not (month and year rollover)
+            (datetime(2026, 8, 30, 3, 0, tzinfo=UTC), "KXBTC-26AUG2923"),
+            (datetime(2027, 1, 1, 4, 0, tzinfo=UTC), "KXBTC-26DEC3123"),
+            (datetime(2027, 1, 1, 5, 0, tzinfo=UTC), "KXBTC-27JAN0100"),
+        ],
+    )
+    def test_the_event_ticker_day_and_hour_are_the_eastern_wall_clock(self, close_utc, expected):
+        assert cd.event_ticker("KXBTC", close_utc) == expected
+
+    def test_the_event_ticker_names_its_civil_day_basis(self):
+        # scripts/check_civil_day_basis.py: the YYMONDD is a civil day, so it must come from
+        # sibyl.civil (Basis.KALSHI_ET), not a bare date-only format spec on an ET datetime.
+        import ast
+        import importlib.util
+        import sys
+
+        root = Path(__file__).resolve().parents[3]
+        spec = importlib.util.spec_from_file_location(
+            "check_civil_day_basis", root / "scripts" / "check_civil_day_basis.py"
+        )
+        assert spec and spec.loader
+        gate = importlib.util.module_from_spec(spec)
+        sys.modules.setdefault(spec.name, gate)
+        spec.loader.exec_module(gate)
+        rel = "src/sibyl/research/crypto_determinations.py"
+        src = (root / rel).read_text()
+        v = gate._Visitor(rel, src.splitlines())
+        v.visit(ast.parse(src))
+        assert [(f.line, f.rule, f.snippet) for f in v.found] == []
 
     def test_plan_lists_each_closed_hour_once_and_none_inside_the_margin(self):
         now = datetime(2026, 10, 24, 22, 0, tzinfo=UTC)  # 18:00 EDT
@@ -346,7 +381,7 @@ class TestAllowlist:
         with pytest.raises(ValueError):
             cd.capture(
                 [EVENT], store=DeterminationStore(_Db(), table="weather_research_determination"),
-                client_factory=_Venue(), sleep=lambda s: None,
+                client_factory=_Venue(), sleep=lambda s: None, completions=_Db().log,
             )  # fmt: skip
 
 
@@ -454,11 +489,10 @@ class TestPartition:
         venue = _Venue({EVENT: _one_page(_zero_yes())})
         db = _Db()
         res = _capture([EVENT], venue, db)
-        rows = _market_rows(db)
+        rows = db.rows
         assert len(rows) == 4 and {r["venue_result"] for r in rows} == {"no"}
-        # finalized, so complete: the verdict is in its one completion row
-        (c,) = _completion_rows(db)
-        assert c["source_url"] == cd.COMPLETE_SOURCE_PREFIX + cd.PARTITION_ANOMALOUS
+        # finalized, so complete: the verdict is in the capture's own completion log
+        assert db.log.read() == {EVENT: cd.PARTITION_ANOMALOUS}
         (a,) = res.anomalies
         assert a.event == EVENT and "0 of 4" in a.reason
         # the evidence is the venue's strike fields, verbatim (ADR-031)
@@ -479,21 +513,17 @@ class TestRows:
     def test_each_market_is_one_row_in_venue_determination_domain_crypto(self):
         db = _Db()
         res = _capture([EVENT], _Venue({EVENT: _one_page(_venue_markets())}), db)
-        rows = _market_rows(db)
+        rows = db.rows
         assert sorted(r["requested_ticker"] for r in rows) == sorted(
             m["ticker"] for m in _venue_markets()
         )
         assert {r["domain"] for r in db.rows} == {"crypto"}
         assert {r["attachment"] for r in rows} == {"confirmed"}
-        # plus ONE completion row: keyed by the event, never evidence, no venue field
-        (c,) = _completion_rows(db)
-        assert c["requested_ticker"] == EVENT and c["source_url"].endswith(cd.PARTITION_OK)
-        assert (c["venue_ticker"], c["venue_result"], c["venue_status"], c["fetch_error"]) == (
-            None, None, None, None
-        )  # fmt: skip
-        assert c["attachment"] == ATTACHMENT_UNVERIFIABLE
-        assert c["requested_ticker"] not in {r["requested_ticker"] for r in rows}
-        assert db.rows[-1] is c and res.events_completed == 1
+        # every row is a market; the completion lives in the capture's own log, not the table
+        assert all(r["venue_ticker"] for r in rows) and EVENT not in {
+            r["requested_ticker"] for r in rows
+        }
+        assert db.log.read() == {EVENT: cd.PARTITION_OK} and res.events_completed == 1
         yes = next(r for r in rows if r["venue_result"] == "yes")
         assert yes["venue_ticker"] == "KXBTC-26AUG2909-B77550"
         assert yes["venue_status"] == "finalized"
@@ -504,7 +534,7 @@ class TestRows:
         _capture([EVENT], _Venue(), db)
         assert [r["requested_ticker"] for r in db.rows] == [EVENT]
         assert "no markets" in db.rows[0]["fetch_error"]
-        assert cd.store_state([EVENT], domain="crypto", db=db).done == set()
+        assert cd.store_state([EVENT], domain="crypto", db=db, completions=db.log).done == set()
 
     def test_decode_from_a_listing_keeps_the_venue_bytes(self):
         m = _venue_markets()[2]
@@ -547,7 +577,7 @@ class TestIdempotency:
         venue = _Venue({EVENT: _one_page(_venue_markets())})
         _capture([EVENT], venue, db)
         n_rows, n_urls = len(db.rows), len(venue.urls)
-        state = cd.store_state([EVENT], domain="crypto", db=db)
+        state = cd.store_state([EVENT], domain="crypto", db=db, completions=db.log)
         assert state is not None and state.done == {EVENT}
         res = _capture(cd.to_ask([EVENT], state), venue, db)
         assert (len(db.rows), len(venue.urls)) == (n_rows, n_urls)
@@ -559,7 +589,7 @@ class TestIdempotency:
         _capture([EVENT], venue, db)  # the failure row, keyed by the EVENT ticker
         _capture([EVENT], venue, db)  # the answer
         assert [r["requested_ticker"] for r in db.rows][0] == EVENT
-        state = cd.store_state([EVENT], domain="crypto", db=db)
+        state = cd.store_state([EVENT], domain="crypto", db=db, completions=db.log)
         assert state is not None and state.done == {EVENT}
 
     def test_a_partly_final_event_is_asked_again_and_writes_only_the_unfinished(self):
@@ -570,16 +600,16 @@ class TestIdempotency:
         db = _Db()
         venue = _Venue({EVENT: _one_page(first) + _one_page(_venue_markets())})
         _capture([EVENT], venue, db)
-        state = cd.store_state([EVENT], domain="crypto", db=db)
+        state = cd.store_state([EVENT], domain="crypto", db=db, completions=db.log)
         assert state is not None and state.done == set()
-        assert _completion_rows(db) == []  # not all finalized: no completion row
+        assert db.log.read() == {}  # not all finalized: no completion marker
         assert state.final == {"KXBTC-26AUG2909-B77550"}
         _capture(cd.to_ask([EVENT], state), venue, db, final=state.final)
-        second = [r["requested_ticker"] for r in _market_rows(db)[4:]]
+        second = [r["requested_ticker"] for r in db.rows[4:]]
         assert sorted(second) == sorted(
             m["ticker"] for m in first if m["ticker"] != "KXBTC-26AUG2909-B77550"
         )
-        assert cd.store_state([EVENT], domain="crypto", db=db).done == {EVENT}
+        assert cd.store_state([EVENT], domain="crypto", db=db, completions=db.log).done == {EVENT}
 
     def test_a_failed_market_insert_leaves_the_event_open_until_the_partition_is_whole(self):
         # Review finding 1 (PR #2704): the store held 3 of the 4 venue markets, all final,
@@ -598,10 +628,11 @@ class TestIdempotency:
 
         db = _Flaky()
         venue = _Venue({EVENT: _one_page(_venue_markets()) + _one_page(_venue_markets())})
-        state = cd.store_state([EVENT], domain="crypto", db=db)
+        state = cd.store_state([EVENT], domain="crypto", db=db, completions=db.log)
         res = _capture(cd.to_ask([EVENT], state), venue, db, final=state.final)
         assert res.summary.n_failed == 1
-        state = cd.store_state([EVENT], domain="crypto", db=db)
+        assert db.log.read() == {} and res.events_completed == 0  # n_failed > 0: no marker
+        state = cd.store_state([EVENT], domain="crypto", db=db, completions=db.log)
         assert state is not None and state.done == set()
         assert cd.to_ask([EVENT], state) == [EVENT]
         db.fail_at = set()
@@ -611,7 +642,7 @@ class TestIdempotency:
         assert markets == {m["ticker"] for m in _venue_markets()}
         # the re-ask wrote only the market that was missing (the three final are not repeated)
         assert sum(r["venue_ticker"] is not None for r in db.rows) == 4
-        assert cd.store_state([EVENT], domain="crypto", db=db).done == {EVENT}
+        assert cd.store_state([EVENT], domain="crypto", db=db, completions=db.log).done == {EVENT}
 
     def test_a_finalized_anomalous_partition_is_done_and_its_anomaly_surfaces_once(self):
         # Review finding 2 (PR #2704): a finalized market whose result is '' is never "final"
@@ -625,20 +656,21 @@ class TestIdempotency:
         db = _Db()
         seen = []
         for _ in range(3):
-            state = cd.store_state([EVENT], domain="crypto", db=db)
+            state = cd.store_state([EVENT], domain="crypto", db=db, completions=db.log)
             venue = _Venue({EVENT: _one_page(ms())})
             res = _capture(cd.to_ask([EVENT], state), venue, db, final=state.final)
             seen.append((len(venue.urls), len(db.rows), [a.event for a in res.anomalies]))
         n_rows = seen[0][1]
         assert seen[0][0] == 1 and seen[0][2] == [EVENT]
         assert seen[1:] == [(0, n_rows, []), (0, n_rows, [])]
+        assert len(_log_lines(db)) == 1 and db.log.read() == {EVENT: cd.PARTITION_ANOMALOUS}
 
     def test_an_unfinalized_partition_stays_open(self):
         first = _venue_markets()
         first[1]["status"] = "determined"  # DERIVED
         db = _Db()
         _capture([EVENT], _Venue({EVENT: _one_page(first)}), db)
-        assert cd.store_state([EVENT], domain="crypto", db=db).done == set()
+        assert cd.store_state([EVENT], domain="crypto", db=db, completions=db.log).done == set()
 
     def test_the_prefix_scan_is_scoped_to_the_domain_and_the_event_dash(self):
         db = _Db()
@@ -648,7 +680,7 @@ class TestIdempotency:
                  domain="weather", attachment="confirmed", venue_rules_primary=None,
                  source_url="u")
         )  # fmt: skip
-        state = cd.store_state([EVENT], domain="crypto", db=db)
+        state = cd.store_state([EVENT], domain="crypto", db=db, completions=db.log)
         assert state is not None and state.done == set()
         assert cd.event_like_patterns([EVENT]) == [EVENT + "-%"]
 
@@ -657,8 +689,95 @@ class TestIdempotency:
             def fetch_all_dicts(self, query, params=None):
                 raise RuntimeError("db down")
 
-        assert cd.store_state([EVENT], domain="crypto", db=_Broken()) is None
+        b = _Broken()
+        assert cd.store_state([EVENT], domain="crypto", db=b, completions=b.log) is None
 
     def test_an_event_ticker_with_a_like_wildcard_is_refused(self):
         with pytest.raises(ValueError):
             cd.event_like_patterns(["KXBTC-26AUG29_9"])
+
+
+# ──────────────────────── the completion marker: the capture's own JSONL, never a table row
+
+
+class TestCompletionLog:
+    """PM ruling (tau, PR #2704): the event-completion marker is NOT a ``venue_determination``
+    row (settlers, the reality decode, calibration and every domain='crypto' reader read that
+    table, and a marker row reads as a market with a NULL result). It is one line per completed
+    event in the capture's own append-only JSONL under ``data/crypto_forward/``."""
+
+    def test_after_a_full_run_every_stored_row_is_a_real_market_row(self):
+        tickers = {m["ticker"] for m in _venue_markets()}
+        pending = _venue_markets()
+        pending[1]["status"] = "determined"  # DERIVED: one market not yet final
+        for pages in (
+            _one_page(_venue_markets()),
+            _one_page(_zero_yes()),
+            _one_page(pending) + _one_page(_venue_markets()),
+        ):
+            db = _Db()
+            venue = _Venue({EVENT: list(pages)})
+            for _ in range(3):
+                state = cd.store_state([EVENT], domain="crypto", db=db, completions=db.log)
+                assert state is not None
+                _capture(cd.to_ask([EVENT], state), venue, db, final=state.final)
+            assert db.log.read().keys() == {EVENT}
+            assert db.rows and all(r["venue_ticker"] in tickers for r in db.rows)
+            assert all(r["requested_ticker"] in tickers for r in db.rows)
+            assert not any(str(r["source_url"]).startswith("sibyl:") for r in db.rows)
+
+    def test_no_code_path_can_write_a_marker_row_any_more(self):
+        repo = Path(__file__).resolve().parents[3]
+        for rel in (
+            "src/sibyl/research/crypto_determinations.py",
+            "scripts/crypto_capture_determinations.py",
+        ):
+            text = (repo / rel).read_text()
+            assert "sibyl:crypto-event-complete" not in text, rel
+            assert "_EVENT_COMPLETE_SQL" not in text, rel
+        for gone in ("completion_row", "COMPLETE_SOURCE_PREFIX", "_EVENT_COMPLETE_SQL"):
+            assert not hasattr(cd, gone), gone
+
+    def test_a_rerun_over_a_marked_event_appends_no_duplicate_marker(self):
+        db = _Db()
+        venue = _Venue({EVENT: _one_page(_venue_markets()) * 2})
+        _capture([EVENT], venue, db)
+        state = cd.store_state([EVENT], domain="crypto", db=db, completions=db.log)
+        assert state is not None and state.done == {EVENT}
+        # asked again regardless (a caller that ignored to_ask): still ONE marker line
+        res = _capture([EVENT], venue, db, final=state.final)
+        assert res.events_completed == 1 and res.completion_failed == 0
+        assert len(_log_lines(db)) == 1
+
+    def test_mark_is_idempotent(self):
+        log = _Db().log
+        assert log.mark(EVENT, cd.PARTITION_OK) and log.mark(EVENT, cd.PARTITION_OK)
+        assert len(log.path.read_text().splitlines()) == 1
+        rec = json.loads(log.path.read_text())
+        assert (rec["event"], rec["verdict"]) == (EVENT, cd.PARTITION_OK)
+
+    def test_a_torn_last_line_is_tolerated_and_the_next_append_is_its_own_line(self):
+        log = _Db().log
+        assert log.mark(EVENT, cd.PARTITION_OK)
+        with open(log.path, "a") as fh:
+            fh.write('{"event": "KXETH-26AUG29')  # a write cut short: no newline, no close
+        assert log.read() == {EVENT: cd.PARTITION_OK}
+        assert log.mark("KXETH-26AUG2909", cd.PARTITION_OK)
+        assert log.read() == {EVENT: cd.PARTITION_OK, "KXETH-26AUG2909": cd.PARTITION_OK}
+        assert json.loads(log.path.read_text().splitlines()[-1])["event"] == "KXETH-26AUG2909"
+
+    def test_a_failed_marker_append_keeps_the_event_open(self, tmp_path):
+        db = _Db()
+        (tmp_path / "a_file").write_text("")
+        db.log = cd.CompletionLog(tmp_path / "a_file" / "complete.jsonl")  # unwritable
+        res = _capture([EVENT], _Venue({EVENT: _one_page(_venue_markets())}), db)
+        assert res.summary.n_failed == 0 and len(db.rows) == 4
+        assert (res.events_completed, res.completion_failed) == (0, 1)
+        state = cd.store_state([EVENT], domain="crypto", db=db, completions=db.log)
+        assert state is not None and cd.to_ask([EVENT], state) == [EVENT]
+
+    def test_an_unreadable_log_is_unknown_never_nothing_done(self, tmp_path):
+        db = _Db()
+        (tmp_path / "a_dir").mkdir()
+        db.log = cd.CompletionLog(tmp_path / "a_dir")
+        assert cd.store_state([EVENT], domain="crypto", db=db, completions=db.log) is None

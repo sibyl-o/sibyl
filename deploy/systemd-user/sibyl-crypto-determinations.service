@@ -13,8 +13,9 @@ Wants=network-online.target
 # (exit 6, data/crypto_forward/crypto_determination_anomalies.jsonl), never fixed up.
 #
 # EACH RUN asks every event closed in the last 48 hours (--lookback-hours 48), 30 minutes
-# or more ago, that the table does not already hold final, so a run after downtime catches up
-# by itself. KXSOL is not asked (no --include-sol).
+# or more ago, that data/crypto_forward/crypto_determination_complete.jsonl (the capture's
+# own completion log, never a table row) does not mark complete, so a run after downtime
+# catches up by itself. KXSOL is not asked (no --include-sol).
 # Cost: 48 events a day (2 series x 24 hours) x 2-3 GETs, about 100-150 GETs a day, plus the
 # re-asks of events not yet finalized.
 #

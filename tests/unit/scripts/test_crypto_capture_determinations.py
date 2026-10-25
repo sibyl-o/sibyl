@@ -128,6 +128,7 @@ def _args(tmp_path: Path, *extra: str) -> list[str]:
         "--lock-path", str(tmp_path / "lock"),
         "--trip-file", str(tmp_path / "TRIPPED"),
         "--anomaly-log", str(tmp_path / "anomalies.jsonl"),
+        "--complete-log", str(tmp_path / "complete.jsonl"),
         *extra,
     ]  # fmt: skip
 
@@ -154,10 +155,13 @@ def test_a_clean_run_records_the_event_and_exits_ok(tmp_path, capsys):
     assert [parse_qs(urlsplit(u).query)["event_ticker"][0] for u in venue.urls] == [
         EVENT, "KXETH-26AUG2909"
     ]  # fmt: skip
-    # four BTC markets + the BTC event's completion row + the ETH event's "no markets" row
-    assert len(db.rows) == 4 + 1 + 1
-    done = cap_mod.cd.COMPLETE_SOURCE_PREFIX + cap_mod.cd.PARTITION_OK
-    assert [p[8] for p in db.rows].count(done) == 1
+    # four BTC markets + the ETH event's "no markets" row; NO completion row in the table
+    assert len(db.rows) == 4 + 1
+    assert not any(str(p[8]).startswith("sibyl:") for p in db.rows)
+    # the completion marker is the capture's own JSONL, one line for the one complete event
+    (line,) = (tmp_path / "complete.jsonl").read_text().splitlines()
+    rec = json.loads(line)
+    assert (rec["event"], rec["verdict"]) == (EVENT, cap_mod.cd.PARTITION_OK)
     out = capsys.readouterr().out
     assert "crypto-determinations PLAN" in out and "crypto-determinations SUMMARY" in out
 
@@ -252,18 +256,37 @@ def test_a_failed_store_lookup_is_broken_and_asks_nothing(tmp_path):
     assert venue.urls == []
 
 
-def test_a_failed_completion_row_is_broken(tmp_path):
-    # The event's market rows landed but its completion row did not: the event stays open
+def test_a_failed_completion_marker_is_broken_and_the_event_stays_open(tmp_path):
+    # The event's market rows landed but its marker append did not: the event stays open
     # (asked again next run) and the run says so, never a clean exit.
-    class _NoCompletion(_Db):
-        def execute(self, query, params=None):
-            if params is not None and str(params[8]).startswith(cap_mod.cd.COMPLETE_SOURCE_PREFIX):
-                raise RuntimeError("insert failed")
-            super().execute(query, params)
-
-    db = _NoCompletion()
-    assert _main(tmp_path, venue=_Venue(), db=db) == cap_mod.EXIT_BROKEN
+    (tmp_path / "a_file").write_text("")
+    bad = str(tmp_path / "a_file" / "complete.jsonl")
+    db = _Db()
+    assert _main(tmp_path, "--complete-log", bad, venue=_Venue(), db=db) == cap_mod.EXIT_BROKEN
     assert len(db.rows) == 4 + 1
+    again = _Venue()
+    _main(tmp_path, venue=again)
+    assert EVENT in {parse_qs(urlsplit(u).query)["event_ticker"][0] for u in again.urls}
+
+
+def test_a_second_run_does_not_ask_or_re_mark_a_completed_event(tmp_path):
+    assert _main(tmp_path, venue=_Venue()) == cap_mod.EXIT_OK
+    again = _Venue()
+    assert _main(tmp_path, venue=again) == cap_mod.EXIT_OK
+    assert EVENT not in {parse_qs(urlsplit(u).query)["event_ticker"][0] for u in again.urls}
+    assert len((tmp_path / "complete.jsonl").read_text().splitlines()) == 1
+
+
+def test_an_unreadable_completion_log_is_broken_and_asks_nothing(tmp_path):
+    (tmp_path / "a_dir").mkdir()
+    venue = _Venue()
+    rc = _main(tmp_path, "--complete-log", str(tmp_path / "a_dir"), venue=venue)
+    assert rc == cap_mod.EXIT_BROKEN and venue.urls == []
+
+
+def test_the_default_completion_log_sits_beside_the_anomaly_log():
+    assert cap_mod.DEFAULT_COMPLETE_LOG.parent == cap_mod.DEFAULT_ANOMALY_LOG.parent
+    assert cap_mod.DEFAULT_COMPLETE_LOG.name.endswith(".jsonl")
 
 
 def test_more_events_than_the_cap_is_refused(tmp_path):
