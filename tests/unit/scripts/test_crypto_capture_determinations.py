@@ -253,6 +253,59 @@ def test_the_recorder_state_parser():
     }  # fmt: skip
 
 
+# ── #2706: the crypto recorder is a tripwire unit too ─────────────────────────────────────
+
+_WEATHER_UNIT = "sibyl-v4-kalshi-book-recorder.service"
+_CRYPTO_UNIT = "sibyl-crypto-kalshi-book-recorder.service"
+
+
+def test_the_default_tripwire_units_are_both_recorders():
+    assert cap_mod.DEFAULT_TRIPWIRE_UNITS == (_WEATHER_UNIT, _CRYPTO_UNIT)
+    for unit in cap_mod.DEFAULT_TRIPWIRE_UNITS:
+        assert (_UNITS / unit).is_file(), unit  # a real unit file, the systemctl name
+
+
+def test_refuses_before_any_request_while_the_crypto_recorder_is_tripped(tmp_path, capsys):
+    venue, db = _Venue(), _Db()
+    show = _show({_WEATHER_UNIT: _HEALTHY,
+                  _CRYPTO_UNIT: {"LoadState": "loaded", "ActiveState": "inactive",
+                                 "ExecMainStatus": "3"}})  # fmt: skip
+    assert _main(tmp_path, venue=venue, db=db, show=show) == cap_mod.EXIT_TRIPWIRE
+    assert venue.urls == [] and venue.built == 0 and db.rows == []
+    assert f"{_CRYPTO_UNIT} is stopped by its tripwire" in capsys.readouterr().out
+    assert show.calls == [_WEATHER_UNIT, _CRYPTO_UNIT]
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        _HEALTHY,  # the crypto recorder running
+        # the crypto PROBE ended normally (--max-runtime/--max-bytes: exit 0, Restart=no)
+        {"LoadState": "loaded", "ActiveState": "inactive", "ExecMainStatus": "0"},
+        # a config error (exit 2) is not its tripwire
+        {"LoadState": "loaded", "ActiveState": "failed", "ExecMainStatus": "2"},
+        # never installed on this host
+        {"LoadState": "not-found", "ActiveState": "inactive", "ExecMainStatus": "0"},
+    ],
+)
+def test_a_running_or_normally_ended_crypto_recorder_does_not_block(tmp_path, state):
+    venue = _Venue()
+    show = _show({_WEATHER_UNIT: _HEALTHY, _CRYPTO_UNIT: state})
+    assert _main(tmp_path, venue=venue, show=show) == cap_mod.EXIT_OK
+    assert venue.urls  # it asked
+    assert show.calls == [_WEATHER_UNIT, _CRYPTO_UNIT]
+
+
+def test_an_unreadable_crypto_recorder_state_fails_closed(tmp_path):
+    venue = _Venue()
+
+    def show(unit):
+        return _HEALTHY if unit == _WEATHER_UNIT else None
+
+    assert _main(tmp_path, venue=venue, show=show) == cap_mod.EXIT_TRIPWIRE
+    assert venue.urls == []
+
+
 def test_a_failed_store_lookup_is_broken_and_asks_nothing(tmp_path):
     class _Broken(_Db):
         def fetch_all_dicts(self, query, params=None):
