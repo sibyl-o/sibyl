@@ -501,8 +501,9 @@ def test_E17_a_module_constant_edit_is_a_new_fingerprint(tmp_path) -> None:
 
 
 def test_a_module_helper_function_edit_is_a_new_fingerprint(tmp_path) -> None:
-    """A11 / F8: a module-level helper the rule calls is part of the identity through the
-    module's AST (the bound globals skip functions: their code is not a value)."""
+    """A11 / F8: a module-level helper the rule calls is part of the identity, through the
+    module's (docstring-blind) AST and, additively, by its own identity (tau ruling
+    2026-10-25: the whole-module text stays; the narrowing was reverted)."""
     src = textwrap.dedent("""
         def _cut():
             return {t}

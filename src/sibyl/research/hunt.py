@@ -98,6 +98,7 @@ import inspect
 import json
 import math
 import re
+import sys
 import textwrap
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -692,10 +693,35 @@ def rule_source(rule: Rule) -> str:
     return inspect.getsource(rule)
 
 
+#: The nodes whose body's LEADING string ``Expr`` is a docstring (the language's own
+#: definition: ``ast.get_docstring`` accepts exactly these four).
+_DOCSTRING_OWNERS = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+
+
+def _strip_docstrings(tree: ast.AST) -> ast.AST:
+    """``tree`` with every docstring removed, in place: the LEADING ``Expr(Constant(str))``
+    of a module, class or function body (tau ruling 2026-10-25: a doc edit is not a new
+    rule). Only the leading one: a bare string later in a body, or leading an ``if``/
+    ``for``/``with`` body, is code and stays. A body that was ONLY a docstring becomes
+    ``[Pass()]`` (the same tree as ``pass``; the identity hashes ``ast.dump`` text and never
+    compiles, but the tree stays a valid AST)."""
+    for node in ast.walk(tree):
+        if not isinstance(node, _DOCSTRING_OWNERS):
+            continue
+        body = node.body
+        if (
+            body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant)
+            and isinstance(body[0].value.value, str)
+        ):  # fmt: skip
+            node.body = body[1:] or [ast.Pass()]
+    return tree
+
+
 @functools.lru_cache(maxsize=256)
 def _ast_text(source: str) -> str:
-    """The AST of ``source`` with no line numbers, comments or formatting."""
-    return ast.dump(ast.parse(textwrap.dedent(source)), include_attributes=False)
+    """The AST of ``source`` with no line numbers, comments, formatting or docstrings."""
+    tree = _strip_docstrings(ast.parse(textwrap.dedent(source)))
+    return ast.dump(tree, include_attributes=False)
 
 
 def _rule_state(value: Any, seen: frozenset[int]) -> Any:
@@ -727,6 +753,8 @@ def _rule_state(value: Any, seen: frozenset[int]) -> Any:
                 f"rule state {tag} has a non-string key: the rule's identity cannot bind it"
             )
         return [tag, [[k, _rule_state(value[k], seen)] for k in sorted(value)]]
+    if isinstance(value, re.Pattern):  # a compiled regex a reached helper reads
+        return [tag, [_rule_state(value.pattern, seen), value.flags]]
     raise SpecRefused(
         f"rule state {type(value).__name__} is not JSON-serializable: the rule's identity"
         " cannot bind it"
@@ -745,10 +773,221 @@ def _global_names(code: Any) -> set[str]:
     return names
 
 
+#: The instructions that read an attribute by NAME (``x.__doc__``) or push a string constant
+#: (``getattr(x, "__doc__")``): either one naming ``__doc__`` reads a docstring as data.
+_ATTR_LOADS = frozenset({"LOAD_ATTR", "LOAD_METHOD", "LOAD_SUPER_ATTR", "LOAD_CONST"})
+
+
+def _refuse_docstring_reads(code: Any, where: str) -> None:
+    """Refuse when ``code`` (or a code object nested in it) reads a docstring AS DATA: the
+    attribute ``__doc__`` (``f.__doc__``, ``self.__doc__``, ``K.__doc__``) or the string
+    constant ``"__doc__"`` (``getattr(f, "__doc__")``). The identity is docstring-blind by
+    ruling, so a docstring the code reads would be behaviour no digest binds (review fold
+    F2). ``__doc__`` loaded as a GLOBAL is the module docstring, a str constant bound by
+    value, and is not refused. Residual (not detected): a name built at run time
+    (``getattr(f, "__" + "doc__")``), ``inspect.getdoc``/``pydoc``, ``vars(f)``/``__dict__``."""
+    for ins in dis.get_instructions(code):
+        if ins.opname in _ATTR_LOADS and ins.argval == "__doc__":
+            raise SpecRefused(
+                f"the rule reads a docstring (__doc__) as data in {where}: a docstring-blind"
+                " identity cannot bind it"
+            )
+    for const in code.co_consts:
+        if inspect.iscode(const):
+            _refuse_docstring_reads(const, where)
+
+
+_NO_WRAPPED = object()
+
+
+def _home(fn: Any) -> Any:
+    """The module whose TEXT a plain function's code is written in. Not ``__module__``:
+    ``functools.wraps`` copies the wrapped function's ``__module__`` onto the wrapper."""
+    return fn.__globals__.get("__name__")
+
+
+def _own_source(fn: Any) -> str:
+    """A plain function's OWN source text: read through its code object, because
+    ``inspect.getsource(fn)`` follows ``__wrapped__`` to the innermost function (so a
+    ``functools.wraps`` wrapper's body would be read as the wrapped one's). For a function
+    with no ``__wrapped__`` the two are the same lines."""
+    return inspect.getsource(fn.__code__)
+
+
+def _wrap_chain(value: Any) -> list[Any] | None:
+    """``value`` and each ``__wrapped__`` layer below it, outermost first; None on a cycle
+    (or a chain longer than the recursion limit, ``inspect.unwrap``'s own bound)."""
+    chain: list[Any] = []
+    ids: set[int] = set()
+    while True:
+        if id(value) in ids or len(chain) > sys.getrecursionlimit():
+            return None
+        ids.add(id(value))
+        chain.append(value)
+        value = getattr(value, "__wrapped__", _NO_WRAPPED)
+        if value is _NO_WRAPPED:
+            return chain
+
+
+def _is_own_code(value: Any, module: str) -> bool:
+    """A class defined in ``module``, or a plain function whose code is written in it."""
+    if inspect.isclass(value):
+        return bool(value.__module__ == module)
+    return inspect.isfunction(value) and _home(value) == module
+
+
+def _same_module_code(value: Any, module: str) -> Any:
+    """``value`` when it is, or WRAPS (through ``__wrapped__``: ``functools.wraps``,
+    ``lru_cache``), CODE defined in ``module`` (a plain function or a class), else None.
+    This only decides what is ADDITIONALLY bound by its own identity; the module's whole text
+    is bound regardless (:func:`rule_ast_digest`). Another module's function or class, a
+    module and a builtin get no identity of their own here (their code is not this
+    module's; the import statement naming them is in the module text)."""
+    if inspect.isclass(value):
+        return value if value.__module__ == module else None
+    if not callable(value):
+        return None
+    chain = _wrap_chain(value)
+    if chain is None:  # a __wrapped__ cycle
+        return None
+    return value if any(_is_own_code(layer, module) for layer in chain) else None
+
+
+def _code_state(code: Any, module: str, seen: frozenset[int]) -> Any:
+    """A reached same-module function or class by its OWN identity (cycle-guarded), or one
+    LAYER of a ``__wrapped__`` chain that is not ``module``'s code (review fold F1): an
+    ``lru_cache`` wrapper (a C object with no source) or another module's decorator is bound
+    by its TYPE NAME only (its code and cache parameters are not this module's code, the
+    boundary :func:`_same_module_code` keeps), plus the layer it wraps by its own state."""
+    own_class = inspect.isclass(code) and code.__module__ == module
+    own_function = not own_class and _is_own_code(code, module)
+    kind = "class" if own_class else "function" if own_function else "wrapper"
+    if id(code) in seen:
+        return {kind: getattr(code, "__qualname__", type(code).__qualname__), "recursive": True}
+    inner = seen | {id(code)}
+    if own_class:
+        return {kind: _class_identity(code, inner)}
+    if own_function:
+        return {kind: _rule_identity(code, inner)}
+    state: dict[str, Any] = {kind: f"{type(code).__module__}.{type(code).__qualname__}"}
+    wrapped = getattr(code, "__wrapped__", _NO_WRAPPED)
+    if wrapped is not _NO_WRAPPED:
+        state["wrapped"] = _code_state(wrapped, module, inner)
+    return state
+
+
+def _bind_globals(
+    names: Iterable[str], namespace: Mapping[str, Any], module: str, seen: frozenset[int]
+) -> list[list[Any]]:
+    """The globals ``names`` resolves to in ``namespace``, in sorted (canonical) order: a
+    same-module function or class by its identity (TRANSITIVELY; additive on top of the
+    whole-module text, which stays in the identity: tau ruling 2026-10-25), a constant by
+    its type-tagged VALUE (ADR-032 A17: an imported constant is in no AST). A name not in
+    ``namespace`` (a builtin), a module, and another module's function or class are skipped
+    here (their code is not a value and not this module's; the import naming them is in the
+    module text). A same-module helper hidden behind another module's non-wraps decorator
+    is skipped here too, and is covered by the module text."""
+    bound: list[list[Any]] = []
+    for name in sorted(set(names)):
+        if name not in namespace:
+            continue  # a builtin
+        value = namespace[name]
+        if inspect.ismodule(value):
+            continue
+        code = _same_module_code(value, module)
+        if code is not None:
+            bound.append([name, _code_state(code, module, seen)])
+            continue
+        if inspect.isclass(value) or inspect.isroutine(value):
+            continue  # another module's code
+        bound.append([name, _rule_state(value, seen)])
+    return bound
+
+
+class _ClassScopeNames(ast.NodeVisitor):
+    """The names a class body loads AT CLASS SCOPE (attribute values, bases, decorators,
+    method defaults): a method's body is skipped, its globals come from its code object."""
+
+    def __init__(self) -> None:
+        self.names: set[str] = set()
+        self.reads_doc = False  # ``x.__doc__`` or ``"__doc__"`` at class scope
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if isinstance(node.ctx, ast.Load):
+            self.names.add(node.id)
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        self.reads_doc |= node.attr == "__doc__"
+        self.generic_visit(node)
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        self.reads_doc |= node.value == "__doc__"
+
+    def _function(self, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda) -> None:
+        for d in getattr(node, "decorator_list", ()):
+            self.visit(d)
+        for default in (*node.args.defaults, *(d for d in node.args.kw_defaults if d)):
+            self.visit(default)
+
+    visit_FunctionDef = _function
+    visit_AsyncFunctionDef = _function
+    visit_Lambda = _function
+
+
+def _class_identity(cls: type, seen: frozenset[int]) -> str:
+    """A same-module class the rule reaches: its docstring-blind AST, the values of the
+    globals its body loads at class scope, and the identity of each method written in its
+    source (a plain function, staticmethod, classmethod or property accessor, and each
+    layer of a same-module wrapper around one; a method GENERATED from the class's own
+    text, e.g. a dataclass ``__init__``, has no file source and is covered by that text).
+    Nested classes by their own identity. A class body that reads a docstring as data
+    (``__doc__`` at class scope is the class's OWN docstring) refuses."""
+    module = inspect.getmodule(cls)
+    try:
+        source = inspect.getsource(cls)
+    except (OSError, TypeError) as exc:
+        raise SpecRefused(
+            f"the class {cls.__qualname__} the rule reaches has no source ({exc}): the rule's"
+            " identity cannot bind it"
+        ) from None
+    if module is None:
+        raise SpecRefused(f"the class {cls.__qualname__} the rule reaches has no module")
+    scope = _ClassScopeNames()
+    for stmt in ast.parse(textwrap.dedent(source)).body:
+        scope.visit(stmt)
+    if scope.reads_doc or "__doc__" in scope.names:
+        raise SpecRefused(
+            f"the rule reads a docstring (__doc__) as data in the class {cls.__qualname__}:"
+            " a docstring-blind identity cannot bind it"
+        )
+    members: list[list[Any]] = []
+    for attr in sorted(vars(cls)):
+        raw = vars(cls)[attr]
+        parts = [raw.fget, raw.fset, raw.fdel] if isinstance(raw, property) else [
+            raw.__func__ if isinstance(raw, staticmethod | classmethod) else raw
+        ]  # fmt: skip
+        for i, part in enumerate(parts):
+            if inspect.isclass(part) and part.__module__ == cls.__module__:
+                members.append([attr, i, _code_state(part, cls.__module__, seen)])
+            elif (
+                inspect.isfunction(part) and part.__module__ == cls.__module__
+                and not part.__code__.co_filename.startswith("<")
+            ):  # fmt: skip
+                members.append([attr, i, _code_state(part, cls.__module__, seen)])
+    blob = _canonical({
+        "class": _ast_text(source),
+        "globals": _bind_globals(scope.names, vars(module), cls.__module__, seen),
+        "members": members,
+    })  # fmt: skip
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
 def _rule_identity(rule: Rule, seen: frozenset[int] = frozenset()) -> str:
     if not inspect.isfunction(rule):
         raise SpecRefused(f"the rule {rule!r} is not a plain function")
-    module_lines, _ = inspect.findsource(rule)  # the whole file the function is defined in
+    _refuse_docstring_reads(rule.__code__, rule.__qualname__)
+    home = _home(rule)
+    inner = seen | {id(rule)}
     cells = []
     for name, cell in zip(rule.__code__.co_freevars, rule.__closure__ or (), strict=True):
         try:
@@ -756,45 +995,66 @@ def _rule_identity(rule: Rule, seen: frozenset[int] = frozenset()) -> str:
         except ValueError:  # an empty cell
             cells.append([name, None])
             continue
-        cells.append([name, _rule_state(content, seen | {id(rule)})])
-    # The VALUES of the globals the rule loads (ADR-032 A17): a constant imported from
-    # another module is in neither the module's AST nor the closure. Modules, classes and
-    # functions are skipped (their code is not a value).
-    bound = []
-    for name in sorted(_global_names(rule.__code__)):
-        if name not in rule.__globals__:
-            continue  # a builtin
-        value = rule.__globals__[name]
-        if inspect.ismodule(value) or inspect.isclass(value) or inspect.isroutine(value):
-            continue
-        bound.append([name, _rule_state(value, seen | {id(rule)})])
-    blob = _canonical({
-        "function": _ast_text(rule_source(rule)),
+        cells.append([name, _rule_state(content, inner)])
+    # the WHOLE file the function's code is written in, docstring-blind (tau ruling
+    # 2026-10-25: the narrowing to "only what the rule reaches" was reverted): every
+    # import, module-level write, decorator and helper in it is code the rule may run
+    module_lines, _ = inspect.findsource(rule)
+    fields: dict[str, Any] = {
+        # its OWN text: a wraps() wrapper's body, never the function it wraps (fold F1)
+        "function": _ast_text(_own_source(rule)),
         "module": _ast_text("".join(module_lines)),
         "defaults": _rule_state(list(rule.__defaults__ or ()), seen),
         "kwdefaults": _rule_state(dict(rule.__kwdefaults__ or {}), seen),
         "closure": cells,
-        "globals": bound,
-    })  # fmt: skip
-    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+        # the globals it loads, through its nested code objects: constants by value (A17),
+        # and, ADDITIVELY on top of the module text, same-module helpers and classes by
+        # their own identity, transitively (binds what they load: an imported constant)
+        "globals": _bind_globals(_global_names(rule.__code__), rule.__globals__, home, inner),
+    }
+    wrapped = getattr(rule, "__wrapped__", _NO_WRAPPED)
+    if wrapped is not _NO_WRAPPED:  # a wrapper: every layer below it, by its own state
+        fields["wrapped"] = _code_state(wrapped, home, inner)
+    return hashlib.sha256(_canonical(fields).encode("utf-8")).hexdigest()
 
 
 def rule_ast_digest(rule: Rule) -> str:
-    """The rule's identity, the fingerprint's rule part: sha256 over the AST of the rule
-    function AND of its whole source module (a module constant is part of the rule), plus
-    its ``__defaults__``, ``__kwdefaults__``, closure cells and the values of the globals it
-    loads (an imported constant), each type-tagged (a captured function by its own
-    identity; a value with no JSON form, or a dict with a non-string key, refuses). No line
-    numbers, comments or formatting, so a whitespace or comment edit is not a new
-    fingerprint (ADR-032 A17: over-coverage would turn formatting edits into a DoS on the
-    slots). What the rule READS at call time (a file, the environment, a database) is
-    outside the identity: a rule's inputs are its declared rows."""
+    """The rule's identity, the fingerprint's rule part: sha256 over the docstring-blind AST
+    of the rule function's OWN text AND of the WHOLE source module its code is written in
+    (every import, module constant, module-level write, decorator and helper is part of the
+    rule), plus its ``__defaults__``, ``__kwdefaults__`` and closure cells, and the globals
+    it loads: a constant (an imported one too) by its type-tagged VALUE, and, additively on
+    top of the module text, a function or class defined in the rule's own module by its
+    identity, TRANSITIVELY (so the values a helper loads, e.g. an imported constant, are
+    bound too; cycle-guarded). A decorated function (``functools.wraps``: a ``__wrapped__``
+    chain) binds EVERY layer: a same-module layer by its own identity, another module's
+    layer (``lru_cache``'s C wrapper, an imported decorator) by its type name. A captured
+    function is identified by its own identity; a value with no JSON form, a dict with a
+    non-string key, or code that reads a docstring as data (``__doc__``), refuses. The
+    whole module, not only what the rule reaches (tau ruling 2026-10-25: the narrowing was
+    reverted as under-coverage), so adding unrelated code to the module DOES re-key its
+    rules (over-coverage, the safe side; narrowing is #2716). No line numbers,
+    comments, formatting or docstrings anywhere in the module (tau ruling 2026-10-25), so
+    a whitespace, comment or doc edit is not a new fingerprint (ADR-032 A17: over-coverage
+    would turn formatting edits into a DoS on the slots). Another module's code, and what
+    the rule READS at call time (a file, the environment, a database), are outside the
+    identity: a rule's inputs are its declared rows."""
     return _rule_identity(rule)
 
 
 def rule_digest(rule: Rule) -> str:
-    """sha256 of the rule's source text, as a spec's ``signal.rule_digest`` declares it."""
-    return hashlib.sha256(rule_source(rule).encode("utf-8")).hexdigest()
+    """sha256 of the docstring-blind AST text (:func:`_ast_text`) of each Python-function
+    layer of the rule's ``__wrapped__`` chain, innermost first, newline-joined (an
+    undecorated rule: its one function, exactly the pre-fold value), as a spec's
+    ``signal.rule_digest`` declares it: a comment, formatting or docstring edit is the same
+    digest (tau ruling 2026-10-25), any code edit, a decorator's wrapper body included (fold
+    F1), a new one. A layer with no Python source (a C wrapper) contributes nothing."""
+    chain = _wrap_chain(rule)
+    if chain is None:
+        raise SpecRefused("the rule's __wrapped__ chain is a cycle")
+    layers = [layer for layer in reversed(chain) if inspect.isfunction(layer)]
+    texts = [_ast_text(_own_source(layer)) for layer in layers]
+    return hashlib.sha256("\n".join(texts).encode("utf-8")).hexdigest()
 
 
 def _canonical(obj: Any) -> str:

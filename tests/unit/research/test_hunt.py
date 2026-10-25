@@ -424,11 +424,22 @@ def _buy_yes_reformatted_inner(rows):
 #: The HARNESS fingerprint of the W43 attempt-3 specs (catalog rule) on one card, per kind,
 #: computed from origin/main's bytes (92ff82e94) before the generator fingerprint moved into
 #: hunt (audit gap 11): moving that code must not move this key.
+#:
+#: RE-PINNED (2026-10-25: whole-module docstring-blind identity after the narrowing was
+#: reverted, tau ruling). Versus b7776d164's code on the same specs, exactly two identity
+#: fields moved: "module" is the WHOLE hunt_rules module AST with its docstrings stripped
+#: (b7776d164 hashed it with its 7 docstrings), and "globals" ADDS the same-module helpers
+#: the rule reaches (two_sided, ttc_hours -> _close) by their own identity; "function",
+#: "closure", "defaults" and "kwdefaults" are byte-identical. Was G1 (3228f5ca...,
+#: c14d2a6b...), G2 (c5355fa7..., e764af0e...) at b7776d164; the interim narrow-identity pins
+#: (G1 5e5f96bf..., c3d48c5c...; G2 38eb85d4..., 41eb5ed4...) are void. From here on a
+#: docstring or comment edit anywhere in hunt_rules must NOT move these; an added catalog
+#: entry (module code) DOES, by ruling, until #2716 narrows it safely.
 _HARNESS_FP_PINS = {
-    "G1": ("3228f5ca751d5ac08aef88446f82aa537b0fd11bf7496c5f1c1b040f3701a830",
-           "c14d2a6bd8e825e60ecffa1ac379bbe33d3738848220f9bda019eb2e9d5a3002"),
-    "G2": ("c5355fa72c9037fbfaa9e5e51ed50103c084da3a1fb76babf24dce8053cc4301",
-           "e764af0ee0ec5f8c89598af072db89c4a210644e1e454232a837027d323a3ba5"),
+    "G1": ("dee2d52aaed03ef1cc7a15087d6cc1b47b31c40be5a3e185bf2b5676bba4e539",
+           "a4b62104bc7043e06fb0f187db0633f1631a652381bac6b383324723e28815ae"),
+    "G2": ("3bf70d46c0741a90acb5e8e179dd5ea7cd0df2c357a65a07651f8b8cdf0c6ef0",
+           "54958c67ccbdbb82bae9bce74d7ac04c612f2d58a0573a6bb123a6a7eb46feaf"),
 }  # fmt: skip
 
 
