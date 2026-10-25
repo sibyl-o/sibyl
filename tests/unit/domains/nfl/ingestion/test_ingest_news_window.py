@@ -11,7 +11,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -167,6 +167,80 @@ class TestTheWindow:
             week_for_publish_time(datetime.fromisoformat(EXHIBIT[0]["published_at"]), closes_2026)
             == 1
         )
+
+
+class TestTheBoundary:
+    """The window's edges, on the fixture's real closes.
+
+    The publish instants here are constructed: a real close, one second after it, or a real
+    weekday after a real Monday-night kickoff. Every other test uses the exhibit's February
+    2026 times, which sit more than 40 hours from any close, so without these pins a grace
+    period after the close (the old code's ``MAX(kickoff::date) + 1 day`` bound included)
+    would pass the whole module.
+    """
+
+    #: A real exhibit headline that names New England, so the matcher accepts it for NE.
+    HEADLINE = "Source: Patriots to move DC Williams to new role"
+
+    def _closes(self, season: int) -> list[tuple[int, datetime]]:
+        return [(week, close) for (s, week), (_, close) in CLOSES.items() if s == season]
+
+    def _feed(self, monkeypatch: pytest.MonkeyPatch, published_at: datetime) -> NewsIngester:
+        assert self.HEADLINE in {r["headline"] for r in EXHIBIT}
+        article = {
+            "headline": self.HEADLINE,
+            "body": "",
+            "published_at": published_at,
+            "source": "espn",
+            "link": "",
+        }
+
+        async def one_article(self: NewsIngester, url: str) -> list[dict[str, Any]]:
+            return [dict(article)] if url == ESPN_NFL_RSS else []
+
+        monkeypatch.setattr(NewsIngester, "_fetch_feed", one_article)
+        return NewsIngester(db=_ScheduleDB())
+
+    def test_a_close_is_its_own_week_and_one_second_later_is_the_next(self) -> None:
+        close = CLOSES[(2024, 1)][1]  # 2024_01_NYJ_SF, Mon 2024-09-09 20:15 ET
+        assert week_for_publish_time(close, self._closes(2024)) == 1
+        assert week_for_publish_time(close + timedelta(seconds=1), self._closes(2024)) == 2
+
+    def test_tuesday_after_monday_night_is_the_next_week(self) -> None:
+        # Noon ET the day after 2024 week 1's last kickoff. The old backfill window ran to
+        # midnight UTC after that kickoff's date and filed this under week 1.
+        tuesday = datetime(2024, 9, 10, 12, 0, tzinfo=_ET)
+        assert week_for_publish_time(tuesday, self._closes(2024)) == 2
+
+    def test_split_keeps_the_close_and_marks_one_second_later_late(self) -> None:
+        close = CLOSES[(2024, 1)][1]
+        at_close = {"published_at": close}
+        after = {"published_at": close + timedelta(seconds=1)}
+        assert split_at_close([at_close, after], close) == ([at_close], [after])
+
+    async def test_ingest_team_refuses_one_second_after_a_past_close(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 2026 week 1 closed at 2026_01_DEN_KC (Mon 2026-09-14 20:15 ET).
+        ing = self._feed(monkeypatch, CLOSES[(2026, 1)][1] + timedelta(seconds=1))
+        assert await ing.ingest_team("NE", 2026, 1) == 0
+        assert ing.db.inserted == []  # type: ignore[union-attr]
+
+    async def test_ingest_team_keeps_an_article_at_the_close(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ing = self._feed(monkeypatch, CLOSES[(2026, 1)][1])
+        assert await ing.ingest_team("NE", 2026, 1) == 1
+        rows = ing.db.inserted  # type: ignore[union-attr]
+        assert [(r["team"], r["season"], r["week"]) for r in rows] == [("NE", 2026, 1)]
+
+    async def test_backfill_files_one_second_after_a_close_under_the_next_week(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ing = self._feed(monkeypatch, CLOSES[(2026, 1)][1] + timedelta(seconds=1))
+        assert await ing.backfill(2026) == 1
+        rows = ing.db.inserted  # type: ignore[union-attr]
+        assert [(r["season"], r["week"]) for r in rows] == [(2026, 2)]
 
 
 class TestIngestTeam:
