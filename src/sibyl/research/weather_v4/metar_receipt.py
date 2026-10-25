@@ -42,6 +42,8 @@ from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Any
 
+from sibyl.civil import Basis, civil_day
+
 FEED = "awc"
 AWC_URL = "https://aviationweather.gov/api/data/metar"
 #: Identifies us to the feed; deliberately no personal contact.
@@ -318,7 +320,7 @@ def load_seen(root: Path, now: datetime) -> set[str]:
     """The keys already recorded today and yesterday (UTC): a restart records nothing twice."""
     seen = set()
     for day in (now - timedelta(days=1), now):
-        for row in read_rows(day_file(root, day.date().isoformat())):
+        for row in read_rows(day_file(root, civil_day(day, Basis.INTERNAL_UTC).isoformat())):
             if isinstance(row.get("station"), str) and isinstance(row.get("raw"), str):
                 seen.add(dedupe_key(row["station"], row["raw"]))
     return seen

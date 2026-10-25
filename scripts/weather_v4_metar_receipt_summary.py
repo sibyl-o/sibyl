@@ -21,6 +21,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from sibyl.civil import Basis, civil_day
 from sibyl.research.weather_v4 import metar_receipt as mr
 
 DEFAULT_ROOT = Path(__file__).resolve().parents[1] / "data" / "v4_forward" / "metar_receipt"
@@ -83,7 +84,7 @@ def _fmt(cell: dict[str, Any] | None) -> str:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--root", type=Path, default=DEFAULT_ROOT)
-    yesterday = datetime.now(UTC).date() - timedelta(days=1)
+    yesterday = civil_day(datetime.now(UTC), Basis.INTERNAL_UTC) - timedelta(days=1)
     ap.add_argument("--since", type=date.fromisoformat, default=yesterday)
     ap.add_argument("--until", type=date.fromisoformat, default=None)
     ap.add_argument("--json", action="store_true", help="print the summary as JSON")
