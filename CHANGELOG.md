@@ -371,15 +371,18 @@ cites the PRs it rests on.
 - NFL spread sign (PR pending): the backtest added nflverse `games.spread_close`
   (positive = home favored) to the margin, which is the sportsbook rule, so Game Outcome
   v2's 2025 regular season read 73.9% against the spread instead of 48.3% (131-140-1).
-  Every NFL ATS, edge and Kelly figure printed before the fix is void. Spreads are now
+  Every NFL ATS, edge and Kelly figure the backtest computed before the fix is void (the
+  autopilot's walk-forward discarded them, and the CLI that prints them had never run).
+  Spreads are now
   graded through `domains/nfl/spread_convention.py`, pinned to real games, and a push is
   no longer a loss. `scripts/check_spread_sign_convention.py` rejects the known spellings
   of the sportsbook rule in NFL code in pre-commit, `just pre-push` and CI. The backtest
   refuses to grade a test season whose lines disagree with the moneyline favorite. The
   bundled `game_outcome_v2` is marked do-not-deploy.
-- NFL CLI (PR pending): `sibyl backtest nfl` and `sibyl calibrate nfl` imported
-  `sibyl.domains.nfl.database`, which never existed, and failed with ModuleNotFoundError
-  from 2026-04-11; both now build the database from the environment.
+- NFL CLI (PR pending): `sibyl backtest nfl` and `sibyl calibrate nfl` never ran. Both
+  were added on 2026-02-21 importing `sibyl.domains.nfl.database`, which never existed, so
+  each failed with ModuleNotFoundError (the 2026-04-11 CLI split only moved them). Both now
+  import `sibyl.domains.nfl.db` and build the database from the environment.
 - NFL news (PR pending): an article is stored under a (season, week) only if it was
   published by that week's last kickoff, and `backfill` no longer files out-of-season
   articles under week 1. devdb01 held 66 rows stamped 2024 week 1 that were published in

@@ -34,9 +34,9 @@ grade of the same predictions (`docs/investigations/2026-10-final-evaluation/res
 | Win-probability log-loss, 284 games with no tie | 0.687 | 0.607 (moneyline, proportional de-vig) |
 
 On the regular season alone, which is the set Sibyl's backtest grades, it went 131-140-1
-against the spread (48.3%). Before 2026-10-25 Sibyl's backtest graded the same predictions
-73.9%, because it added the nflverse line instead of subtracting it (`spread_convention.py`).
-Any figure that backtest printed for this model is wrong.
+against the spread (48.3%). Sibyl's backtest as it was before 2026-10-25 grades the same
+predictions 73.9%, because it added the nflverse line instead of subtracting it
+(`spread_convention.py`). Every ATS, edge or Kelly figure it computed before then is wrong.
 
 Known defects:
 
