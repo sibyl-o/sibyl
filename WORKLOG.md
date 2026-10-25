@@ -52,7 +52,7 @@ mid-June" or "when did the equities rebaseline happen".
 - **NFL spread sign (PR pending, branch `claude/nfl-sign-convention-2026-10-25`):**
   - The backtest grades nflverse `games.spread_close` (positive = home favored) through the new `domains/nfl/spread_convention.py`, and a push is no longer a loss. On v2's 2025 regular season the old rule read 201/272 = 73.9% ATS; the correct grade is 131-140-1 = 48.3%.
   - `scripts/check_spread_sign_convention.py` runs in pre-commit, `just pre-push` and the test.yml `lint` job, with real-game and fixture tests and an integration check on CI's seeded 2024 lines.
-  - News ingest stores an article under a week only if it was published by that week's last kickoff, and `backfill` no longer defaults to week 1.
+  - News ingest stores an article under a week only if it was published by that week's last kickoff, and `backfill` no longer defaults to week 1. This changes what the 2-hourly `sibyl-ingest-news.timer` writes (TODOS NFL-NEWS-3); per-game look-ahead remains until `semantic_features` reads as of kickoff (NFL-NEWS-2).
 
 **decisions:**
 - **The bundled `game_outcome_v2` is DO-NOT-DEPLOY** (2025: 48.9% ATS, MAE 11.05 vs 9.67 for the line), and `[domains.nfl]` stays disabled in `deploy/config.prod.toml`, now with that reason in place of "off-season".

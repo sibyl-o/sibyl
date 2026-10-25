@@ -48,7 +48,9 @@ Known defects:
 - 38 of its 382 inputs are `sem_*` news features. Sibyl computes them as of the wall clock,
   not as of the game's kickoff (`features/semantic_features.py` filters `published_at < NOW()`
   and decays from now). The news table they read was also stamped with present-day articles
-  under past weeks (`ingestion/ingest_news.py`, fixed 2026-10-25).
+  under past weeks; since 2026-10-25 `ingestion/ingest_news.py` files no article under a week
+  it postdates, but an article can still postdate a team's own earlier kickoff in that week
+  (TODOS NFL-NEWS-2).
 - It was early-stopped on its validation season. `metadata.json` lists `training_seasons`
   2022-2024, but 2024 was the early-stopping set. Each booster holds best_iteration + 51 trees
   (88, 108 and 89 at 37, 57 and 38), and the "validation" `spread_mae` 10.4499 is the spread

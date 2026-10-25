@@ -379,7 +379,11 @@ cites the PRs it rests on.
 - NFL news (PR pending): an article is stored under a (season, week) only if it was
   published by that week's last kickoff, and `backfill` no longer files out-of-season
   articles under week 1. devdb01 held 66 rows stamped 2024 week 1 that were published in
-  February 2026.
+  February 2026. This changes what `sibyl-ingest-news.timer` (`--backfill`, every 2 h)
+  writes: in season, articles from a week's last kickoff to about Wednesday 00:00 UTC go
+  to the next week, and from the last regular-season kickoff until the next season's
+  schedule is loaded it stores nothing. The window bounds the week, not each team's game;
+  per-game look-ahead stays open until `semantic_features` reads as of kickoff.
 - Crypto: the trained feature vector keeps the ET expiry hour the parser resolved (#2243);
   the IV percent-vs-fraction bug (#1217).
 - Economics: a Fed "hold" must come from the Fed, not the publication lag (#2162), and

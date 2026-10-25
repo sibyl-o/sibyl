@@ -147,5 +147,5 @@ All scripts use delete-season-then-insert for idempotent loads.
 | `ingestion/qbr_ingest.py` | ESPN QBR data ingestion |
 | `ingestion/scores_ingest.py` | Score updates ingestion |
 | `ingestion/scrape_coaching.py` | Coaching staff scraper |
-| `ingestion/ingest_news.py` | ESPN RSS news into `semantic_news`. An article is stored under (season, week) only if it was published by that week's last kickoff (`backfill` picks the week from the schedule and skips the rest). Team matching is still a raw substring test (open, see `docs/MODULE_NOTES.md`) |
+| `ingestion/ingest_news.py` | ESPN RSS news into `semantic_news`, run every 2 h by `sibyl-ingest-news.timer` (`--backfill`). An article is stored under (season, week) only if it was published by that week's last kickoff (`backfill` picks the week from the schedule and skips the rest). The window bounds the week, not each team's game: news after an early-week kickoff still lands under that week until `semantic_features` reads as of kickoff. Team matching is still a raw substring test (both open, see `docs/MODULE_NOTES.md`) |
 | `models/` | Model artifact directory (game_outcome_v2 -- **do not deploy**, see its `DO_NOT_DEPLOY.md`: 48.9% ATS and MAE 11.05 vs 9.67 for the line on 2025) |

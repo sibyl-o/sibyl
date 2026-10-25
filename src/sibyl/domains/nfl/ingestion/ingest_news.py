@@ -24,10 +24,17 @@ Before 2026-10-25 neither checked: devdb01's ``semantic_news`` held 66 rows stam
 season 2024 week 1 that ESPN published 2026-02-10 to 2026-02-14, 17 months after that
 week's last game (``tests/fixtures/nfl_news_window/``).
 
+The window bounds the week, not the game. An article published before the week's last
+kickoff can still postdate the kickoff of a team that played earlier that week (in 2024,
+508 of 544 regular-season team-games kicked off before their week's close; median gap
+31.2 h), and it is stored under that week. Closing that gap needs the reader to filter on
+the featurized game's own kickoff (``features/semantic_features.py``, TODOS NFL-NEWS-2).
+
 Team matching (``_map_team_from_article``) is a raw substring test on the abbreviation
 (``"ne"`` is in "new", ``"car"`` in "Cards"), so most rows it stores do not name the team
-they are stored under: only 10 of those 66 name it by nickname or city. That is open
-(``docs/MODULE_NOTES.md``, NFL row), not fixed here.
+they are stored under. 10 of those 66 name it by nickname or city, a count made on the
+full article text, which the fixture omits. The Rams are stored as ``LAR`` while ``games``
+uses ``LA``. Both are open (TODOS NFL-NEWS-1), not fixed here.
 """
 
 from __future__ import annotations
