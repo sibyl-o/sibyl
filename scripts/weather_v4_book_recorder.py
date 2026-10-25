@@ -514,7 +514,9 @@ class Recorder:
             self.tickers[spec.series] = ticks
             self.mark_dirty(spec.series)
 
-    def windowed(self, windows: dict[str, br.RateWindow], series: str, limit: int, what: str):
+    def windowed(
+        self, windows: dict[str, br.RateWindow], series: str, limit: int, what: str
+    ) -> None:
         """One more ``what`` of ``series`` in its sliding hour; over ``limit`` stops for good.
         A limit of 0 is not windowed."""
         if limit and windows.setdefault(series, br.RateWindow(limit)).add(self.now()):
