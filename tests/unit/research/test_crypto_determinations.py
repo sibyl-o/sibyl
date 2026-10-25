@@ -130,6 +130,8 @@ class _Db:
         self.queries: list[str] = []
         #: The capture's OWN completion log (not a table): one per fake store.
         self.log = cd.CompletionLog(_TMP[0] / f"complete-{next(_SEQ)}.jsonl")
+        #: ...and its anomaly log, written per event BEFORE the completion line.
+        self.anomalies = cd.AnomalyLog(_TMP[0] / f"anomalies-{next(_SEQ)}.jsonl")
 
     def execute(self, query: str, params: tuple | None = None) -> None:
         assert "INSERT INTO venue_determination" in query
@@ -186,6 +188,7 @@ class _Db:
 def _capture(events, venue, db, **kw):
     kw.setdefault("sleep", lambda s: None)
     kw.setdefault("completions", db.log)
+    kw.setdefault("anomaly_log", db.anomalies)
     return cd.capture(
         list(events),
         store=DeterminationStore(db),
@@ -382,6 +385,7 @@ class TestAllowlist:
             cd.capture(
                 [EVENT], store=DeterminationStore(_Db(), table="weather_research_determination"),
                 client_factory=_Venue(), sleep=lambda s: None, completions=_Db().log,
+                anomaly_log=_Db().anomalies,
             )  # fmt: skip
 
 
@@ -904,3 +908,65 @@ class TestAnomalyLog:
         assert log.record([cd.Anomaly(EVENT, "y", kind=cd.KIND_EVENT)]) == 1
         assert [r["reason"] for r in log.read()] == ["x", "y"]
         assert len(log.path.read_text().splitlines()) == 2
+
+
+# ──────────── the ordering: an event's anomaly lines FIRST, its completion line after (B)
+
+
+def _emptied() -> list[dict]:
+    """DERIVED: the venue partition with one result emptied (a finalized anomaly)."""
+    ms = _venue_markets()
+    ms[0]["result"] = ""
+    return ms
+
+
+class TestAnomalyBeforeCompletion:
+    """Review 3 finding B (PR #2704): the completion line was written before the anomaly
+    line, so a failed anomaly append (or a kill in between) marked an anomalous partition
+    done and its anomaly was never recorded."""
+
+    def _run(self, db: _Db, **kw) -> cd.RunResult:
+        state = cd.store_state([EVENT], domain="crypto", db=db, completions=db.log)
+        assert state is not None
+        venue = _Venue({EVENT: _one_page(_emptied())})
+        return _capture(cd.to_ask([EVENT], state), venue, db, final=state.final, **kw)
+
+    def test_a_failed_anomaly_append_writes_no_completion_line(self, tmp_path):
+        db = _Db()
+        (tmp_path / "a_file").write_text("")
+        bad = cd.AnomalyLog(tmp_path / "a_file" / "anomalies.jsonl")  # unwritable
+        res = self._run(db, anomaly_log=bad)
+        assert (res.anomaly_log_failed, res.events_completed) == (1, 0)
+        assert db.log.read() == {} and _log_lines(db) == []
+        # the next run re-asks it, records the anomaly, THEN marks it
+        res = self._run(db)
+        assert res.events_asked == 1 and res.anomaly_lines_new == 1
+        assert [r["event"] for r in db.anomalies.read()] == [EVENT]
+        assert db.log.read() == {EVENT: cd.PARTITION_ANOMALOUS}
+
+    def test_a_kill_between_the_anomaly_line_and_the_mark_is_healed_without_a_duplicate(self):
+        class _Killed(BaseException):
+            pass
+
+        db = _Db()
+
+        def killed(event, verdict):
+            assert len(db.anomalies.read()) == 1  # the anomaly line landed FIRST
+            raise _Killed
+
+        real = db.log.mark
+        db.log.mark = killed  # type: ignore[method-assign]
+        with pytest.raises(_Killed):
+            self._run(db)
+        db.log.mark = real  # type: ignore[method-assign]
+        assert db.log.read() == {}
+        res = self._run(db)
+        assert res.events_asked == 1 and res.anomaly_lines_new == 0  # deduped, not doubled
+        assert len(db.anomalies.read()) == 1
+        assert db.log.read() == {EVENT: cd.PARTITION_ANOMALOUS}
+
+    def test_a_clean_partition_writes_no_anomaly_line_and_is_marked(self):
+        db = _Db()
+        res = _capture([EVENT], _Venue({EVENT: _one_page(_venue_markets())}), db)
+        assert (res.anomaly_lines_new, res.anomaly_log_failed, res.events_completed) == (0, 0, 1)
+        assert not db.anomalies.path.exists()

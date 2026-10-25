@@ -44,10 +44,16 @@ asked again; a re-asked event writes rows only for its markets not yet final, so
 over a finished window asks nothing and writes nothing, and an event already marked is never
 marked twice. An ANOMALOUS finalized partition (say, a result ``''``) is done too, its verdict
 in its line: re-asking cannot change what the venue finalized, and asking every run duplicated
-its rows and its anomaly line. Only the log's TAIL may be damaged (an fsync'd append-only file
-tears nowhere else, PM ruling 5): a torn last line is ignored on read, so it can only leave an
-event OPEN, never mark one done, and the next append drops it first; a damaged line anywhere
-else is :class:`CorruptLog` and the run is BROKEN. No migration, no UPDATE, no DELETE.
+its rows and its anomaly line. THE ORDERING, per event (review 3 of PR #2704): the event's
+anomaly lines are appended FIRST and its completion line AFTER, only once those lines are in
+the anomaly log. A failed anomaly append writes no completion line (the event is asked again
+and the run is BROKEN); a run killed between the two leaves the event open, and the re-ask
+finds its anomaly line already held (deduped, not doubled) and then marks it. So a completion
+line never stands for an anomaly the log does not hold. Only the log's TAIL may be damaged
+(an fsync'd append-only file tears nowhere else, PM ruling 5): a torn last line is ignored on
+read, so it can only leave an event OPEN, never mark one done, and the next append drops it
+first; a damaged line anywhere else is :class:`CorruptLog` and the run is BROKEN. No
+migration, no UPDATE, no DELETE.
 
 THE PARTITION (scope §1b). Each event is a mutually exclusive ladder: exactly one market
 settles YES. Once every listed market is ``finalized`` the count is checked
@@ -569,6 +575,9 @@ class RunResult:
     cap_reached: bool = False
     events_completed: int = 0
     completion_failed: int = 0  # completion-log appends that failed (the event stays open)
+    anomaly_lines_new: int = 0  # anomaly-log lines this run appended (deduped)
+    #: Anomaly-log appends that failed: that event gets no completion line (asked again).
+    anomaly_log_failed: int = 0
     #: Exit 6: a finalized partition not exactly one YES, a TRUNCATED listing, a listed
     #: market not keyed under its event.
     anomalies: list[Anomaly] = field(default_factory=list)
@@ -588,11 +597,26 @@ def _add(total: CaptureSummary, s: CaptureSummary) -> None:
     total.terminal_tickers |= s.terminal_tickers
 
 
+def _log_anomalies(log: AnomalyLog, found: list[Anomaly], result: RunResult) -> bool:
+    """Append ``found`` (one event's anomalies) to the anomaly log; True when every one of
+    them is in the log now (written, or held before). A failed append is counted on
+    ``result`` and returns False: the caller then writes no completion line."""
+    if not found:
+        return True
+    try:
+        result.anomaly_lines_new += log.record(found)
+    except (OSError, CorruptLog):
+        result.anomaly_log_failed += 1
+        return False
+    return True
+
+
 def capture(
     events: list[str],
     *,
     store: DeterminationStore,
     completions: CompletionLog,
+    anomaly_log: AnomalyLog,
     final: frozenset[str] | set[str] = frozenset(),
     cap: int = DEFAULT_CAP,
     throttle_s: float = MIN_THROTTLE_S,
@@ -637,17 +661,25 @@ def capture(
                 result.event_errors += 1
                 fail = Anomaly(event, f.error or NO_MARKETS, kind=KIND_EVENT)
                 (result.anomalies if f.truncated else result.event_failures).append(fail)
+                _log_anomalies(anomaly_log, [fail], result)
             else:
                 rows, stray = _determinations(f, final)
                 written = store.record_many(rows, domain=DOMAIN)
                 _add(result.summary, written)
-                result.anomalies.extend(stray)
+                found = list(stray)
                 verdict, reason = partition_verdict(f.markets)
                 if verdict == PARTITION_ANOMALOUS:
-                    result.anomalies.append(Anomaly(event, reason or "", _evidence(f.markets)))
+                    found.append(Anomaly(event, reason or "", _evidence(f.markets)))
+                result.anomalies.extend(found)
+                # THE ORDERING: the event's anomaly lines FIRST, its completion line after,
+                # and only when those lines landed. A completion line therefore never stands
+                # for an anomaly the log does not hold; a run killed between the two leaves
+                # the event open, and the re-ask dedupes the anomaly and marks it.
+                logged = _log_anomalies(anomaly_log, found, result)
                 # Whole only if the venue finalized every listed market AND every one of them
                 # is a row in the table; otherwise no completion line, asked again.
-                if verdict != PARTITION_PENDING and written.n_failed == 0 and not stray:
+                whole = verdict != PARTITION_PENDING and written.n_failed == 0 and not stray
+                if whole and logged:
                     if completions.mark(event, verdict):
                         result.events_completed += 1
                     else:

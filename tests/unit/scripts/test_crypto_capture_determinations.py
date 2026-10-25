@@ -314,6 +314,68 @@ def test_a_failed_anomaly_append_is_broken(tmp_path):
     assert _main(tmp_path, "--anomaly-log", bad, venue=_Venue()) == cap_mod.EXIT_BROKEN
 
 
+def _zero_yes() -> list[dict]:
+    """DERIVED: the venue partition with its one YES flipped to ``no`` (a finalized anomaly)."""
+    ms = _markets()
+    for m in ms:
+        m["result"] = "no"
+    return ms
+
+
+def _lines(path: Path, event: str = EVENT) -> list[dict]:
+    if not path.exists():
+        return []
+    return [r for r in map(json.loads, path.read_text().splitlines()) if r["event"] == event]
+
+
+def _asked(venue: _Venue) -> set[str]:
+    return {parse_qs(urlsplit(u).query)["event_ticker"][0] for u in venue.urls}
+
+
+def test_a_failed_anomaly_append_leaves_the_anomalous_event_unmarked(tmp_path):
+    # Review 3 finding B (PR #2704): the completion line was written BEFORE the anomaly line,
+    # so a failed anomaly append marked an anomalous partition done with its anomaly lost.
+    # The anomaly line comes first; when it cannot be written the event stays open.
+    (tmp_path / "a_file").write_text("")
+    bad = str(tmp_path / "a_file" / "anomalies.jsonl")
+    rc = _main(tmp_path, "--anomaly-log", bad, venue=_Venue(markets=_zero_yes()))
+    assert rc == cap_mod.EXIT_BROKEN
+    assert _lines(tmp_path / "complete.jsonl") == []
+    # the next run (the log writable again) asks it again, records the anomaly, then marks it
+    again = _Venue(markets=_zero_yes())
+    assert _main(tmp_path, venue=again) == cap_mod.EXIT_ANOMALY
+    assert EVENT in _asked(again)
+    (anomaly,) = _lines(tmp_path / "anomalies.jsonl")
+    assert anomaly["kind"] == cap_mod.cd.KIND_PARTITION and "0 of 4" in anomaly["reason"]
+    (done,) = _lines(tmp_path / "complete.jsonl")
+    assert done["verdict"] == cap_mod.cd.PARTITION_ANOMALOUS
+
+
+def test_a_kill_between_the_anomaly_line_and_the_mark_is_healed_by_the_next_run(
+    tmp_path, monkeypatch
+):
+    # The run dies after the anomaly line landed and before the completion line: the next
+    # run asks the event again, writes NO second anomaly line (deduped), and marks it.
+    class _Killed(BaseException):
+        pass
+
+    def killed(self, event, verdict):
+        raise _Killed
+
+    with monkeypatch.context() as m:
+        m.setattr(cap_mod.cd.CompletionLog, "mark", killed)
+        with pytest.raises(_Killed):
+            _main(tmp_path, venue=_Venue(markets=_zero_yes()))
+    assert len(_lines(tmp_path / "anomalies.jsonl")) == 1
+    assert _lines(tmp_path / "complete.jsonl") == []
+    again = _Venue(markets=_zero_yes())
+    assert _main(tmp_path, venue=again) == cap_mod.EXIT_ANOMALY
+    assert EVENT in _asked(again)
+    assert len(_lines(tmp_path / "anomalies.jsonl")) == 1
+    (done,) = _lines(tmp_path / "complete.jsonl")
+    assert done["verdict"] == cap_mod.cd.PARTITION_ANOMALOUS
+
+
 def test_an_unreadable_completion_log_is_broken_and_asks_nothing(tmp_path):
     (tmp_path / "a_dir").mkdir()
     venue = _Venue()
