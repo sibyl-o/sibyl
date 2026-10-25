@@ -335,6 +335,297 @@ def test_a_regex_without_a_text_pattern_refuses(tmp_path, monkeypatch) -> None:
         hunt.rule_ast_digest(_load(tmp_path, src, monkeypatch))
 
 
+# ── review fold F1: a same-module decorator's wrapper is code the rule runs ─────────
+# (the reviewer's probe cases A and A2: ``functools.wraps`` copies ``__wrapped__``, so
+# ``inspect.unwrap``/``inspect.getsource`` see only the innermost function and the
+# wrapper's body was bound by nothing)
+
+_TWICE = textwrap.dedent("""
+    import functools
+
+    def twice(f):
+        @functools.wraps(f)
+        def w(rows):
+            \"\"\"Wrapper docstring.\"\"\"
+            return f(rows) * 2
+        return w
+""")
+WRAPPED = {
+    # A: the decorator wraps a HELPER the rule reaches
+    "helper": _TWICE + textwrap.dedent("""
+        @twice
+        def helper(rows):
+            \"\"\"Helper docstring.\"\"\"
+            return [r for r in rows if r > 1]
+
+        def rule(rows):
+            return helper(rows)
+    """),
+    # A2: the decorator wraps the RULE itself
+    "rule": _TWICE + textwrap.dedent("""
+        @twice
+        def rule(rows):
+            \"\"\"Rule docstring.\"\"\"
+            return [r for r in rows if r > 1]
+    """),
+}
+
+
+@pytest.mark.parametrize("case", sorted(WRAPPED))
+def test_a_same_module_wrapper_edit_moves_the_identity(tmp_path, monkeypatch, case) -> None:
+    src = WRAPPED[case]
+    base = _load(tmp_path, src, monkeypatch)
+    edited = _load(tmp_path, src.replace("f(rows) * 2", "f(rows) * 3"), monkeypatch)
+    assert base([1, 2, 3]) != edited([1, 2, 3])  # the edit changes behaviour
+    assert hunt.rule_ast_digest(edited) != hunt.rule_ast_digest(base)
+    if case == "rule":  # the declared digest covers every Python layer of the rule
+        assert hunt.rule_digest(edited) != hunt.rule_digest(base)
+
+
+@pytest.mark.parametrize("case", sorted(WRAPPED))
+def test_a_wrapped_functions_body_edit_still_moves_the_identity(
+    tmp_path, monkeypatch, case
+) -> None:
+    src = WRAPPED[case]
+    base = _load(tmp_path, src, monkeypatch)
+    edited = _load(tmp_path, src.replace("if r > 1]", "if r > 2]"), monkeypatch)
+    assert hunt.rule_ast_digest(edited) != hunt.rule_ast_digest(base)
+    if case == "rule":
+        assert hunt.rule_digest(edited) != hunt.rule_digest(base)
+
+
+@pytest.mark.parametrize("case", sorted(WRAPPED))
+def test_a_wrapper_or_wrapped_docstring_edit_moves_nothing(tmp_path, monkeypatch, case) -> None:
+    src = WRAPPED[case]
+    base = _ids(_load(tmp_path, src, monkeypatch))
+    for old in ('"""Wrapper docstring."""', '"""Helper docstring."""', '"""Rule docstring."""'):
+        if old in src:
+            edited = src.replace(old, old[:-3] + ' edited\n    more"""')
+            assert _ids(_load(tmp_path, edited, monkeypatch)) == base, old
+
+
+def test_a_wrapped_rule_binds_its_layers_innermost_out(tmp_path, monkeypatch) -> None:
+    """``rule_digest`` of an undecorated rule is the one layer's AST digest (unchanged), and
+    a decorated rule's is over every Python layer, innermost first."""
+    import hashlib
+    import inspect
+
+    rule = _load(tmp_path, WRAPPED["rule"], monkeypatch)
+    inner = hunt._ast_text(inspect.getsource(rule.__wrapped__.__code__))
+    outer = hunt._ast_text(inspect.getsource(rule.__code__))
+    assert inner != outer
+    assert hunt.rule_digest(rule) == hashlib.sha256(f"{inner}\n{outer}".encode()).hexdigest()
+    plain = _load(tmp_path, "def rule(rows):\n    return rows\n", monkeypatch)
+    one = hunt._ast_text(inspect.getsource(plain))
+    assert hunt.rule_digest(plain) == hashlib.sha256(one.encode()).hexdigest()
+
+
+LRU = textwrap.dedent("""
+    import functools
+
+    @functools.lru_cache(maxsize=8)
+    def c(x):
+        \"\"\"Cached helper docstring.\"\"\"
+        return x + 1
+
+    def rule(rows):
+        return [r for r in rows if c(r) > 2]
+""")
+
+
+def test_an_lru_cache_helper_is_bound_through_its_library_wrapper(tmp_path, monkeypatch) -> None:
+    """``functools.lru_cache``'s wrapper is another module's (C) object with no source: it is
+    bound by its type name only (no cache parameters read off the object), and the function
+    it wraps by its identity, whose source text starts at its decorator line: so a doc edit
+    moves nothing, while a body edit or a decorator-argument edit moves the identity."""
+    base = _ids(_load(tmp_path, LRU, monkeypatch))
+    doc = LRU.replace('"""Cached helper docstring."""', '"""Edited."""')
+    assert _ids(_load(tmp_path, doc, monkeypatch)) == base
+    deco = _ids(_load(tmp_path, LRU.replace("maxsize=8", "maxsize=16"), monkeypatch))
+    assert deco[0] != base[0]
+    body = _ids(_load(tmp_path, LRU.replace("x + 1", "x + 2"), monkeypatch))
+    assert body[0] != base[0]
+
+
+def test_another_modules_python_wrapper_is_outside_the_identity(tmp_path, monkeypatch) -> None:
+    """A Python decorator imported from ANOTHER module that wraps a same-module helper keeps
+    today's boundary: the wrapper layer is bound by its type name, not its code, and the
+    same-module function it wraps by its identity."""
+    monkeypatch.syspath_prepend(str(tmp_path))
+    lib = "_rule_identity_wraplib"
+    src = textwrap.dedent(f"""
+        from {lib} import deco
+
+        @deco
+        def helper(rows):
+            return [r for r in rows if r > 1]
+
+        def rule(rows):
+            return helper(rows)
+    """)
+    lib_src = textwrap.dedent("""
+        import functools
+
+        def deco(f):
+            @functools.wraps(f)
+            def w(rows):
+                return f(rows) * {k}
+            return w
+    """)
+    digests = []
+    try:
+        for k in (2, 3):
+            (tmp_path / f"{lib}.py").write_text(lib_src.format(k=k))
+            sys.modules.pop(lib, None)
+            importlib.invalidate_caches()
+            digests.append(hunt.rule_ast_digest(_load(tmp_path, src, monkeypatch)))
+        edited = src.replace("if r > 1]", "if r > 2]")
+        moved = hunt.rule_ast_digest(_load(tmp_path, edited, monkeypatch))
+    finally:
+        sys.modules.pop(lib, None)
+    assert digests[0] == digests[1]
+    assert moved != digests[1]
+
+
+# ── review fold F2: a docstring READ AS DATA is behaviour the identity cannot see ──
+# (the reviewer's probe cases B and G). Fail closed: the identity is docstring-blind by
+# ruling, so a rule whose walked code loads ``__doc__`` as an attribute is refused.
+
+DOC_READS = {
+    # B: a helper reads its own docstring
+    "helper_attr": '''
+        def helper(rows):
+            """2"""
+            return [r * int(helper.__doc__) for r in rows]
+
+        def rule(rows):
+            return helper(rows)
+    ''',
+    # G: a method reads its class's docstring through self
+    "method_self": '''
+        class K:
+            """2"""
+            def m(self):
+                return int(self.__doc__)
+
+        def rule(rows):
+            return [r * K().m() for r in rows]
+    ''',
+    "method_class": '''
+        class K:
+            """2"""
+            def m(self):
+                return int(K.__doc__)
+
+        def rule(rows):
+            return [r * K().m() for r in rows]
+    ''',
+    "rule_getattr_literal": '''
+        def helper(rows):
+            """2"""
+            return rows
+
+        def rule(rows):
+            return [r * int(getattr(helper, "__doc__")) for r in rows]
+    ''',
+    "rule_nested_attr": '''
+        def helper(rows):
+            """2"""
+            return rows
+
+        def rule(rows):
+            def inner(r):
+                return r * int(helper.__doc__)
+            return [inner(r) for r in rows]
+    ''',
+    "class_scope_name": '''
+        class K:
+            """2"""
+            N = int(__doc__)
+
+        def rule(rows):
+            return [r * K.N for r in rows]
+    ''',
+    "wrapper_layer": '''
+        import functools
+
+        def deco(f):
+            @functools.wraps(f)
+            def w(rows):
+                return f(rows) * int(w.__doc__)
+            return w
+
+        @deco
+        def rule(rows):
+            """2"""
+            return rows
+    ''',
+}
+
+
+@pytest.mark.parametrize("case", sorted(DOC_READS))
+def test_a_docstring_read_as_data_refuses(tmp_path, monkeypatch, case) -> None:
+    rule = _load(tmp_path, textwrap.dedent(DOC_READS[case]), monkeypatch)
+    with pytest.raises(SpecRefused, match=r"reads a docstring \(__doc__\) as data"):
+        hunt.rule_ast_digest(rule)
+
+
+def test_the_module_docstring_read_through_a_global_is_bound_by_value(
+    tmp_path, monkeypatch
+) -> None:
+    """Probe case C: ``__doc__`` loaded as a GLOBAL is the module's docstring, a string
+    constant the identity binds by value (no refusal; an edit moves the identity)."""
+    src = '"""2"""\n\ndef rule(rows):\n    return [r * int(__doc__) for r in rows]\n'
+    base = hunt.rule_ast_digest(_load(tmp_path, src, monkeypatch))
+    edited = hunt.rule_ast_digest(_load(tmp_path, src.replace('"""2"""', '"""3"""'), monkeypatch))
+    assert base != edited
+
+
+#: Probe case H: every docstring kind at once, including a property, a staticmethod, a
+#: nested function and an lru_cache helper. A pure doc edit moves nothing.
+OVER = textwrap.dedent('''
+    """mod"""
+    import functools
+
+    class K:
+        """cls"""
+        @property
+        def p(self):
+            """prop"""
+            return 2
+
+        @staticmethod
+        def s():
+            """st"""
+            return 1
+
+    def h(x):
+        """h"""
+        def inner():
+            """inner"""
+            return x
+        return inner()
+
+    @functools.lru_cache
+    def c(x):
+        """c"""
+        return x
+
+    def rule(rows):
+        """rule"""
+        return [h(r) * K().p * K.s() + c(1) for r in rows]
+''')
+
+
+def test_every_docstring_kind_edited_at_once_moves_nothing(tmp_path, monkeypatch) -> None:
+    edited = OVER
+    for doc in ('"""mod"""', '"""cls"""', '"""prop"""', '"""st"""', '"""h"""', '"""inner"""',
+                '"""c"""', '"""rule"""'):  # fmt: skip
+        assert edited.count(doc) == 1, doc
+        edited = edited.replace(doc, doc[:-3] + ' edited\n    more"""')
+    assert _ids(_load(tmp_path, edited, monkeypatch)) == _ids(_load(tmp_path, OVER, monkeypatch))
+
+
 # ── SCOPE GUARD: the calibration key did not move ───────────────────────────────
 
 
