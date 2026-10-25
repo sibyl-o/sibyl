@@ -765,6 +765,44 @@ class TestCompletionLog:
         assert log.mark("KXETH-26AUG2909", cd.PARTITION_OK)
         assert log.read() == {EVENT: cd.PARTITION_OK, "KXETH-26AUG2909": cd.PARTITION_OK}
         assert json.loads(log.path.read_text().splitlines()[-1])["event"] == "KXETH-26AUG2909"
+        # the torn fragment is dropped, not left as a middle line that would read as BROKEN
+        assert len(log.path.read_text().splitlines()) == 2
+        assert log.mark("KXSOL-26AUG2909", cd.PARTITION_OK) and len(log.read()) == 3
+
+    def test_a_corrupt_middle_line_is_broken_never_skipped(self):
+        # PM ruling 5 (PR #2704): an fsync'd append-only log tears only at its TAIL; damage
+        # anywhere else is disk trouble or a hand edit, so the read is BROKEN, not "skip it".
+        db = _Db()
+        good = json.dumps({"completed_at": "t", "event": EVENT, "verdict": cd.PARTITION_OK})
+        other = json.dumps(
+            {"completed_at": "t", "event": "KXETH-26AUG2909", "verdict": cd.PARTITION_OK}
+        )
+        for bad in ("not json", '{"event": 7}', ""):
+            db.log.path.write_text(f"{good}\n{bad}\n{other}\n")
+            with pytest.raises(cd.CorruptLog):
+                db.log.read()
+            assert cd.store_state([EVENT], domain="crypto", db=db, completions=db.log) is None
+            assert db.log.mark("KXSOL-26AUG2909", cd.PARTITION_OK) is False
+            assert db.log.path.read_text() == f"{good}\n{bad}\n{other}\n"  # untouched
+
+    def test_an_unparseable_final_line_is_ignored_and_the_next_append_replaces_it(self):
+        log = _Db().log
+        assert log.mark(EVENT, cd.PARTITION_OK)
+        with open(log.path, "a") as fh:
+            fh.write("{garbled\n")  # the final line, newline-terminated but not a record
+        assert log.read() == {EVENT: cd.PARTITION_OK}
+        assert log.mark("KXETH-26AUG2909", cd.PARTITION_OK)
+        # the ignored fragment is gone, so it never becomes a corrupt MIDDLE line
+        assert log.read() == {EVENT: cd.PARTITION_OK, "KXETH-26AUG2909": cd.PARTITION_OK}
+        assert len(log.path.read_text().splitlines()) == 2
+
+    def test_a_torn_last_line_never_marks_its_event_done(self):
+        log = _Db().log
+        rec = {"completed_at": "t", "event": EVENT, "verdict": cd.PARTITION_OK}
+        log.path.write_text(json.dumps(rec))  # a whole record, but its newline never landed
+        assert log.read() == {}
+        assert log.mark(EVENT, cd.PARTITION_OK)
+        assert log.path.read_text().count("\n") == 1 and log.read() == {EVENT: cd.PARTITION_OK}
 
     def test_a_failed_marker_append_keeps_the_event_open(self, tmp_path):
         db = _Db()

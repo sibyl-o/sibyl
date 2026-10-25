@@ -40,8 +40,10 @@ asked again; a re-asked event writes rows only for its markets not yet final, so
 over a finished window asks nothing and writes nothing, and an event already marked is never
 marked twice. An ANOMALOUS finalized partition (say, a result ``''``) is done too, its verdict
 in its line: re-asking cannot change what the venue finalized, and asking every run duplicated
-its rows and its anomaly line. A torn last line (a write cut short) is ignored on read, so it
-can only leave an event OPEN, never mark one done. No migration, no UPDATE, no DELETE.
+its rows and its anomaly line. Only the log's TAIL may be damaged (an fsync'd append-only file
+tears nowhere else, PM ruling 5): a torn last line is ignored on read, so it can only leave an
+event OPEN, never mark one done, and the next append drops it first; a damaged line anywhere
+else is :class:`CorruptLog` and the run is BROKEN. No migration, no UPDATE, no DELETE.
 
 THE PARTITION (scope §1b). Each event is a mutually exclusive ladder: exactly one market
 settles YES. Once every listed market is ``finalized`` the count is checked
@@ -345,56 +347,113 @@ def _determinations(f: EventFetch, final: frozenset[str] | set[str]) -> list[Ven
     return out
 
 
-# ── the completion log: the capture's own file, never a table row ─────────────────────────
+# ── the capture's own JSONL logs: append-only, torn only at the tail ──────────────────────
 
 
-class CompletionLog:
-    """One JSONL line per COMPLETED event (module docstring, IDEMPOTENT), append-only.
+class CorruptLog(Exception):
+    """A line OTHER than the last is not a record (PM ruling 5, PR #2704). An fsync'd
+    append-only log can tear only at its tail; damage anywhere else is disk trouble or a hand
+    edit, so the reader refuses (the run is BROKEN) instead of skipping the line."""
 
-    :meth:`read` raises ``OSError`` when the file exists but cannot be read; a missing file is
-    an empty log. A line that does not parse as ``{"event": str, "verdict": str}`` (a torn last
-    line) is ignored, which can only leave its event open."""
+
+def _parse(raw: bytes, valid: Callable[[Any], bool]) -> dict[str, Any] | None:
+    try:
+        rec = json.loads(raw.decode())
+    except (ValueError, UnicodeDecodeError):
+        return None
+    return rec if isinstance(rec, dict) and valid(rec) else None
+
+
+def _scan(
+    data: bytes, valid: Callable[[Any], bool], *, where: object
+) -> tuple[list[dict[str, Any]], int]:
+    """``(records, end)``: every record, and the byte offset just past the last one.
+
+    The TAIL alone may be damaged: bytes after the last newline (a write cut short), or a
+    final newline-terminated line that is not a record. That tail is ignored (it can only
+    leave its event open) and ``end`` stops before it. Any OTHER line that is not a record
+    raises :class:`CorruptLog`."""
+    out: list[dict[str, Any]] = []
+    pos = 0
+    while pos < len(data):
+        nl = data.find(b"\n", pos)
+        if nl < 0:
+            break  # a torn tail: no newline
+        rec = _parse(data[pos:nl], valid)
+        if rec is None:
+            if nl + 1 == len(data):
+                break  # the final line, torn mid-record
+            raise CorruptLog(f"{where}: line {len(out) + 1} is not a record (not the tail)")
+        out.append(rec)
+        pos = nl + 1
+    return out, pos
+
+
+class _JsonlLog:
+    """An append-only JSONL file. :meth:`_records` raises ``OSError`` when the file exists
+    but cannot be read and :class:`CorruptLog` on a damaged middle line; a missing file is
+    empty. :meth:`_append_new` drops an ignored tail before it appends, so a torn tail never
+    becomes a middle line, and appends only records whose key the log does not hold."""
 
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
 
-    def read(self) -> dict[str, str]:
+    @staticmethod
+    def _valid(rec: dict[str, Any]) -> bool:
+        raise NotImplementedError
+
+    def _records(self) -> list[dict[str, Any]]:
         if not self.path.exists():
-            return {}
+            return []
+        return _scan(self.path.read_bytes(), self._valid, where=self.path)[0]
+
+    def _append_new(
+        self, recs: Iterable[dict[str, Any]], key: Callable[[dict[str, Any]], object]
+    ) -> int:
+        """Append each of ``recs`` whose key is new; how many were appended. Raises
+        ``OSError`` or :class:`CorruptLog` (nothing is then written)."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with open(self.path, "a+b") as fh:
+            fh.seek(0)
+            held, end = _scan(fh.read(), self._valid, where=self.path)
+            seen = {key(r) for r in held}
+            lines = []
+            for r in recs:
+                k = key(r)
+                if k not in seen:
+                    seen.add(k)
+                    lines.append(json.dumps(r, sort_keys=True, default=str) + "\n")
+            if not lines:
+                return 0
+            fh.truncate(end)
+            fh.write("".join(lines).encode())
+            fh.flush()
+            os.fsync(fh.fileno())
+        return len(lines)
+
+
+class CompletionLog(_JsonlLog):
+    """One JSONL line per COMPLETED event (module docstring, IDEMPOTENT): ``{"event": str,
+    "verdict": str, "completed_at"}``. Read by the tail-only rule of :func:`_scan`."""
+
+    @staticmethod
+    def _valid(rec: dict[str, Any]) -> bool:
+        return isinstance(rec.get("event"), str) and isinstance(rec.get("verdict"), str)
+
+    def read(self) -> dict[str, str]:
         out: dict[str, str] = {}
-        for line in self.path.read_text().splitlines():
-            try:
-                rec = json.loads(line)
-            except ValueError:
-                continue
-            if (
-                isinstance(rec, dict)
-                and isinstance(rec.get("event"), str)
-                and isinstance(rec.get("verdict"), str)
-            ):
-                out.setdefault(rec["event"], rec["verdict"])
+        for rec in self._records():
+            out.setdefault(rec["event"], rec["verdict"])
         return out
 
     def mark(self, event: str, verdict: str) -> bool:
         """Append ``event``'s line unless the log already holds one. True when the event is
         marked (now or before); False when the log could not be read or appended to."""
+        rec = {"completed_at": datetime.now(UTC).isoformat(), "event": event,
+               "verdict": verdict}  # fmt: skip
         try:
-            if event in self.read():
-                return True
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            rec = {"completed_at": datetime.now(UTC).isoformat(), "event": event,
-                   "verdict": verdict}  # fmt: skip
-            with open(self.path, "a+b") as fh:
-                fh.seek(0, os.SEEK_END)
-                torn = False
-                if fh.tell():
-                    fh.seek(-1, os.SEEK_END)
-                    torn = fh.read(1) != b"\n"
-                line = json.dumps(rec, sort_keys=True) + "\n"
-                fh.write((("\n" if torn else "") + line).encode())
-                fh.flush()
-                os.fsync(fh.fileno())
-        except OSError:
+            self._append_new([rec], key=lambda r: r["event"])
+        except (OSError, CorruptLog):
             return False
         return True
 
@@ -439,7 +498,7 @@ def store_state(
         return StoreState(set(), set())
     try:
         marked = completions.read()
-    except OSError:
+    except (OSError, CorruptLog):
         return None
     try:
         handle = db if db is not None else DeterminationStore()._db

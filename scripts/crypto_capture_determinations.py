@@ -32,7 +32,8 @@ Exit codes::
 
     0  ran (or a dry run): every planned event asked, every answer recorded, no anomaly
     1  BROKEN: the store lookup, the completion-log read, a market-row write or a
-       completion-log append failed (the event is then asked again on the next run)
+       completion-log append failed (the event is then asked again on the next run), or a
+       log line other than its last is damaged (only a torn tail is ignored)
     2  REFUSED: more planned events than --cap, or a throttle below the floor; nothing asked
     3  the breaker stopped the run (consecutive transient event failures)
     4  the GET cap was reached before every planned event was asked
@@ -236,6 +237,15 @@ def _run(
         series, since=since, now=now, margin=timedelta(minutes=args.margin_min)
     )
     completions = cd.CompletionLog(args.complete_log)
+    try:
+        completions.read()
+    except cd.CorruptLog as exc:
+        print(f"{_TAG} BROKEN: the completion log is damaged before its tail: {exc}; "
+              "asking nothing (disk trouble or a hand edit: inspect it)")  # fmt: skip
+        return EXIT_BROKEN
+    except OSError as exc:
+        print(f"{_TAG} BROKEN: cannot read the completion log {args.complete_log}: {exc}")
+        return EXIT_BROKEN
     state = cd.store_state(events, completions=completions, domain=cd.DOMAIN, db=db)
     if state is None:
         print(f"{_TAG} BROKEN: the store or completion-log lookup failed; asking nothing")

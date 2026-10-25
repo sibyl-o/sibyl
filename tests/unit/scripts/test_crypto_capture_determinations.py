@@ -284,6 +284,25 @@ def test_an_unreadable_completion_log_is_broken_and_asks_nothing(tmp_path):
     assert rc == cap_mod.EXIT_BROKEN and venue.urls == []
 
 
+def test_a_corrupt_middle_line_in_the_completion_log_is_broken_and_asks_nothing(tmp_path, capsys):
+    good = json.dumps({"completed_at": "t", "event": "KXSOL-26AUG2909", "verdict": "ok"})
+    (tmp_path / "complete.jsonl").write_text(f"{good}\nnot json\n{good}\n")
+    venue = _Venue()
+    assert _main(tmp_path, venue=venue) == cap_mod.EXIT_BROKEN
+    assert venue.urls == [] and venue.built == 0
+    out = capsys.readouterr().out
+    assert "BROKEN" in out and "line 2" in out
+
+
+def test_a_torn_last_line_in_the_completion_log_is_not_broken(tmp_path):
+    (tmp_path / "complete.jsonl").write_text('{"event": "KXBTC-26AUG29')
+    venue = _Venue()
+    assert _main(tmp_path, venue=venue) == cap_mod.EXIT_OK
+    assert EVENT in {parse_qs(urlsplit(u).query)["event_ticker"][0] for u in venue.urls}
+    (line,) = (tmp_path / "complete.jsonl").read_text().splitlines()
+    assert json.loads(line)["event"] == EVENT
+
+
 def test_the_default_completion_log_sits_beside_the_anomaly_log():
     assert cap_mod.DEFAULT_COMPLETE_LOG.parent == cap_mod.DEFAULT_ANOMALY_LOG.parent
     assert cap_mod.DEFAULT_COMPLETE_LOG.name.endswith(".jsonl")
