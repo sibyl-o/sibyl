@@ -150,7 +150,7 @@ def _backtest_nfl(
 ) -> None:
     """Run NFL walk-forward backtest."""
     from sibyl.domains.nfl.backtest import NFLBacktester
-    from sibyl.domains.nfl.database import NFLDatabase
+    from sibyl.domains.nfl.db import NFLDatabase, NFLDatabaseConfig
 
     console.print("[bold green]Sibyl Backtest[/] -- NFL domain")
     console.print(f"  Train start: [cyan]{train_start}[/]")
@@ -158,7 +158,7 @@ def _backtest_nfl(
     console.print()
 
     try:
-        db = NFLDatabase()
+        db = NFLDatabase(NFLDatabaseConfig.from_env())
     except Exception as e:
         console.print(f"[red]Cannot connect to NFL database: {e}[/]")
         raise typer.Exit(1) from e
