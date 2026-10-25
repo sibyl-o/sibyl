@@ -1,11 +1,13 @@
-"""The rule identity is docstring-blind and module-narrow (tau rulings, 2026-10-25).
+"""The rule identity is docstring-blind over the whole module (tau rulings, 2026-10-25).
 
 (i)/(ii): ``rule_ast_digest`` and ``rule_digest`` hash the AST with every docstring (the
 LEADING string ``Expr`` of a module, class or function body) stripped, so a doc edit is not
 a new fingerprint and does not strand a frozen forward test ("rule changed since freeze").
-(v): the identity is the rule's own code plus, TRANSITIVELY, the same-module code and
-constants it references, never the whole module text, so adding an unrelated rule (the
-catalog's growth path) re-keys nothing.
+The identity keeps the WHOLE module's (docstring-blind) text: the narrowing that replaced it
+with only the code the rule reaches was reverted (tau ruling 2026-10-25) after four
+under-coverage probes (ported below). The same-module helper and class identities stay as a
+purely ADDITIVE binding on top of the module text. Adding unrelated code to the module DOES
+re-key its rules: intended and pinned, until the follow-up issue rules otherwise.
 
 Every case writes a real ``.py`` into ``tmp_path`` and imports it, so ``inspect`` reads a
 real file, exactly as ``run_spec --rule <file.py>:<name>`` loads one.
@@ -232,30 +234,10 @@ def test_a_spec_frozen_before_a_doc_edit_still_freezes_after_it(tmp_path, monkey
     assert hunt.spec_fingerprint(spec, card, code, "forward") != fps["forward"]
 
 
-# ── (v): the identity is what the rule reaches, never the whole module ──────────
-
-UNRELATED_ADDITIONS = {
-    "a_new_rule": "\n\ndef other_rule(rows):\n    return [(r.ticker, 'NO', 2) for r in rows]\n",
-    "a_new_constant": "\n\nNEW_CONSTANT = 99\n",
-    "a_new_helper": "\n\ndef _new_helper(x):\n    return x * OTHER\n",
-    "a_new_class": "\n\nclass Other:\n    X = 1\n",
-}
-
-
-@pytest.mark.parametrize("case", sorted(UNRELATED_ADDITIONS))
-def test_adding_unrelated_code_re_keys_no_existing_rule(tmp_path, monkeypatch, case) -> None:
-    from unit.research.test_hunt import CARD
-    from unit.research.test_hunt import _spec as harness_spec
-
-    spec = harness_spec()
-    before = _load(tmp_path, BASE, monkeypatch)
-    after = _load(tmp_path, BASE + UNRELATED_ADDITIONS[case], monkeypatch)
-    assert _ids(after) == _ids(before)
-    for k in ("validate", "forward"):
-        assert hunt.spec_fingerprint(spec, CARD, after, k) == hunt.spec_fingerprint(
-            spec, CARD, before, k
-        )
-
+# ── what the rule reaches: ON TOP OF the whole-module text, a same-module helper or
+# class is also bound by its own identity (so the values it loads, e.g. an imported
+# constant or a regex, are bound), transitively. Purely additive since the narrowing was
+# reverted (tau ruling 2026-10-25).
 
 REACHED_EDITS = {
     "direct_helper": ("    return inner(x)", "    return not inner(x)"),
@@ -276,16 +258,24 @@ def test_editing_reached_code_moves_the_identity(tmp_path, monkeypatch, case) ->
     assert edited[1] == base[1]  # rule_digest is the rule FUNCTION's own text
 
 
-UNREACHED_EDITS = {
-    "unrelated_helper": ("    return x + OTHER", "    return x - OTHER"),
-    "unrelated_constant": ("OTHER = 7", "OTHER = 8"),
-}
+def test_a_helper_reading_an_imported_constant_is_bound(tmp_path, monkeypatch) -> None:
+    """What the helper recursion ADDS over the module text: a constant a reached helper
+    imports from another module is in no AST of this module (ADR-032 A17, for helpers)."""
+    _lib(tmp_path, monkeypatch, {"_probe_const": "CUT = 50\n"})
+    src = textwrap.dedent("""
+        from _probe_const import CUT
 
+        def _helper(x):
+            return x < CUT
 
-@pytest.mark.parametrize("case", sorted(UNREACHED_EDITS))
-def test_editing_unreached_code_does_not(tmp_path, monkeypatch, case) -> None:
-    base = _ids(_load(tmp_path, BASE, monkeypatch))
-    assert _ids(_load(tmp_path, _edit(*UNREACHED_EDITS[case]), monkeypatch)) == base
+        def rule(rows):
+            return [r for r in rows if _helper(r)]
+    """)
+    base = hunt.rule_ast_digest(_load(tmp_path, src, monkeypatch))
+    _lib(tmp_path, monkeypatch, {"_probe_const": "CUT = 90\n"})
+    edited = _load(tmp_path, src, monkeypatch)
+    assert edited([70]) == [70]  # the new value is live
+    assert hunt.rule_ast_digest(edited) != base
 
 
 def test_a_recursive_helper_pair_terminates_and_is_bound(tmp_path, monkeypatch) -> None:
@@ -333,6 +323,161 @@ def test_a_regex_without_a_text_pattern_refuses(tmp_path, monkeypatch) -> None:
     )
     with pytest.raises(SpecRefused, match="JSON"):
         hunt.rule_ast_digest(_load(tmp_path, src, monkeypatch))
+
+
+# ── the narrowing reverted (tau ruling 2026-10-25): the whole module's text is code ──
+# The reviewer's probes against the narrow identity. Each edit below changes what the rule
+# DOES and sits in the rule's own module, so the whole-module (docstring-blind) text binds
+# it. The narrow identity bound none of them (under-coverage, the dangerous side).
+
+_FOREIGN_DECO = "def deco(f):\n    def g(*a, **k):\n        return f(*a, **k)\n    return g\n"
+
+
+def _lib(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, files: dict[str, str]) -> None:
+    """Write other-module files on ``sys.path`` (each one imported fresh)."""
+    monkeypatch.syspath_prepend(str(tmp_path))
+    for name, text in files.items():
+        (tmp_path / f"{name}.py").write_text(text)
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    importlib.invalidate_caches()
+
+
+def _moves(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, a: str, b: str, rows: Any) -> None:
+    rule_a = _load(tmp_path, a, monkeypatch)
+    rule_b = _load(tmp_path, b, monkeypatch)
+    assert rule_a(rows) != rule_b(rows)  # the edit changes behaviour
+    assert hunt.rule_ast_digest(rule_a) != hunt.rule_ast_digest(rule_b)
+
+
+def test_probe1_a_helper_under_a_foreign_plain_decorator_is_bound(tmp_path, monkeypatch) -> None:
+    """Probe 1: another module's NON-wraps decorator hides a same-module helper (the global
+    is the foreign wrapper, so nothing reaches the helper's code but the module text)."""
+    _lib(tmp_path, monkeypatch, {"_probe_deco1": _FOREIGN_DECO})
+    src = textwrap.dedent("""
+        from _probe_deco1 import deco
+
+        @deco
+        def helper(x):
+            return x + 1
+
+        def rule(rows):
+            return [helper(r) for r in rows]
+    """)
+    _moves(tmp_path, monkeypatch, src, src.replace("x + 1", "x - 1000"), [1, 2])
+
+
+IMPORT_SWAPS = {
+    "from_import_as": ("from _probe_m1 import f as h", "from _probe_m2 import f as h"),
+    "module_alias": ("import math as m", "import _probe_m3 as m"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(IMPORT_SWAPS))
+def test_probe2_swapping_what_a_name_imports_moves_the_identity(
+    tmp_path, monkeypatch, case
+) -> None:
+    """Probe 2: the import statement is this module's code. Swapping which object a name is
+    bound to (``from m1 import f as h`` -> ``m2``; ``import math as m`` -> another module)
+    changes the rule; the narrow identity skipped modules and other modules' functions."""
+    _lib(tmp_path, monkeypatch, {
+        "_probe_m1": "def f(x):\n    return x + 1\n",
+        "_probe_m2": "def f(x):\n    return -x\n",
+        "_probe_m3": "def floor(x):\n    return x * 99\n",
+    })  # fmt: skip
+    src = textwrap.dedent("""
+        import math as m
+        from _probe_m1 import f as h
+
+        def rule(rows):
+            return [(h(r), m.floor(r)) for r in rows]
+    """)
+    old, new = IMPORT_SWAPS[case]
+    assert src.count(old) == 1
+    _moves(tmp_path, monkeypatch, src, src.replace(old, new), [1.5, 2.5])
+
+
+def test_probe3_a_method_under_a_foreign_plain_decorator_is_bound(tmp_path, monkeypatch) -> None:
+    """Probe 3: a same-module class's method wrapped by another module's non-wraps
+    decorator. The class member is the foreign wrapper, so the constant the method reads
+    was bound by nothing but the module text."""
+    _lib(tmp_path, monkeypatch, {"_probe_deco3": _FOREIGN_DECO})
+    src = textwrap.dedent("""
+        from _probe_deco3 import deco
+
+        LIMIT = 3
+
+        class K:
+            @deco
+            def ok(self, x):
+                return x > LIMIT
+
+        def rule(rows):
+            return [r for r in rows if K().ok(r)]
+    """)
+    _moves(tmp_path, monkeypatch, src, src.replace("LIMIT = 3", "LIMIT = 300"), [4, 400])
+
+
+POST_HOC_WRITES = {
+    "class_attribute": (
+        "class K:\n    T = 0\n\n    def ok(self, x):\n        return x > self.T\n\n\nK.T = {v}\n\n\n"
+        "def rule(rows):\n    return [r for r in rows if K().ok(r)]\n",
+        (5, 50), [10],
+    ),
+    "class_dict_item": (
+        "class K:\n    TABLE = {{}}\n\n\nK.TABLE['a'] = {v}\n\n\n"
+        "def rule(rows):\n    return [K.TABLE.get(r, 0) for r in rows]\n",
+        (1, 2), ["a"],
+    ),
+    "function_attribute": (
+        "def helper(x):\n    return helper.k * x\n\n\nhelper.k = {v}\n\n\n"
+        "def rule(rows):\n    return [helper(r) for r in rows]\n",
+        (1, -7), [1],
+    ),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("case", sorted(POST_HOC_WRITES))
+def test_probe4_a_module_level_write_after_a_definition_is_bound(
+    tmp_path, monkeypatch, case
+) -> None:
+    """Probe 4: a module-level attribute write AFTER a definition (``K.T = 5``,
+    ``K.TABLE['a'] = 1``, ``helper.k = 1``) is in no definition's text: it is module code."""
+    src, (a, b), rows = POST_HOC_WRITES[case]
+    _moves(tmp_path, monkeypatch, src.format(v=a), src.format(v=b), rows)
+
+
+def test_adding_unrelated_code_to_the_module_moves_the_identity(tmp_path, monkeypatch) -> None:
+    """INTENDED, pinned (tau ruling 2026-10-25, the narrowing reverted): the identity binds
+    the whole docstring-blind module text, so adding an unrelated rule, constant, helper or
+    class DOES re-key every rule in that module (over-coverage, the safe side). Narrowing
+    it again is the follow-up issue's work and needs its own ruling: do not re-narrow
+    silently by flipping this test."""
+    from unit.research.test_hunt import CARD
+    from unit.research.test_hunt import _spec as harness_spec
+
+    spec = harness_spec()
+    before = _load(tmp_path, BASE, monkeypatch)
+    for addition in (
+        "\n\ndef other_rule(rows):\n    return [(r.ticker, 'NO', 2) for r in rows]\n",
+        "\n\nNEW_CONSTANT = 99\n",
+        "\n\ndef _new_helper(x):\n    return x * OTHER\n",
+        "\n\nclass Other:\n    X = 1\n",
+    ):
+        after = _load(tmp_path, BASE + addition, monkeypatch)
+        assert hunt.rule_ast_digest(after) != hunt.rule_ast_digest(before), addition
+        assert hunt.rule_digest(after) == hunt.rule_digest(before)  # the rule FUNCTION's text
+        assert hunt.spec_fingerprint(spec, CARD, after, "forward") != hunt.spec_fingerprint(
+            spec, CARD, before, "forward"
+        )
+
+
+def test_editing_unreached_module_code_moves_the_identity(tmp_path, monkeypatch) -> None:
+    """INTENDED (the narrowing reverted): an edit to module code the rule never calls still
+    moves ``rule_ast_digest`` (over-coverage); ``rule_digest`` stays the rule's own text."""
+    base = _ids(_load(tmp_path, BASE, monkeypatch))
+    for old, new in (("    return x + OTHER", "    return x - OTHER"), ("OTHER = 7", "OTHER = 8")):
+        edited = _ids(_load(tmp_path, _edit(old, new), monkeypatch))
+        assert edited[0] != base[0] and edited[1] == base[1], old
 
 
 # ── review fold F1: a same-module decorator's wrapper is code the rule runs ─────────
