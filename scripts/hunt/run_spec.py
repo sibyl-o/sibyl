@@ -37,17 +37,24 @@ a recorded window whose holdout is the card's, and n may not exceed its units.
 card's season (``hunt.freeze(kind="forward")``, every freeze guard applied; the card may
 name no window) and reads nothing.
 
-``--forward-look FP --spec S --card C --rule R --ledger {gmk,dev} [--wx-quotes-v4 X]`` is the
+``--forward-look FP --spec S --card C --rule R --ledger {gmk,dev} [--wx-quotes-v4 X]
+[--data-ssh-host H]`` is the
 fingerprint's ONE forward look (PR B2): the committed charge (``hunt.receipt_for``; FP must be
 the spec/card/rule's), the look reader's bounds, partition and source checks (a refusal
 writes nothing), then ``hunt.forward_look`` reads the rows (``look_reader.read_look_rows``:
-gmk's read-only ssh path; a v4 charge's quotes from the extract ``X``) INSIDE the look,
+the read-only psql path; a v4 charge's quotes from the extract ``X``) INSIDE the look,
 builds the book through TRAIN's view builder and writes the one verdict row to the ledger.
 It prints the identity and the result only (and what was read: the source kind and a v4
 extract's file and sha256). ``--dry-run`` is OUTCOME-BLIND: the same reads, the book
 built with no verdicts, the rule run, and a readiness census (decisions the look would
 count, clusters filled, clusters with a settled fill, vs n); no result, P&L, bound or
-pass bit, and nothing written.
+pass bit, and nothing written. The look's reads are routed by query name
+(``build_packets.LEDGER_SQL_NAMES``, the one list): the ledger read on the ``--ledger``
+target, the exports (DATA) on ``--data-ssh-host``'s ``sibyl-db-1`` when given, else on the
+ledger's target (``--ledger gmk`` alone is unchanged; ``--ledger dev`` alone still reads the
+dev copy's data: pass ``--data-ssh-host gmk`` for gmk's current rows). An unknown name runs
+nowhere. Both outputs carry ``routing``: the ledger's and the data's host, container and
+database.
 
 Every write names its ledger, ``--ledger {dev,gmk}``, with no default (a preflight writes
 nothing and takes none). ``dev``: the copy the environment names (``DB_NAME``/``DB_PORT``,
@@ -77,7 +84,9 @@ from sibyl.research import hunt, hunt_ledger, hunt_rules, hunt_weather
 from sibyl.research import hunt_forward as hf
 
 #: The only databases ``--validate`` may write to: the Mac dev copies (gmk's is ``sibyl``).
-DEV_DATABASES = frozenset({"sibyl_gmk", "sibyl_gmk_test"})
+#: ``sibyl_gmk_canary`` is the disposable copy the dev canary runs on (tau 2026-10-24: its
+#: append-only rows are permanent, so a rerun drops and recreates it, never sibyl_gmk_test).
+DEV_DATABASES = frozenset({"sibyl_gmk", "sibyl_gmk_test", "sibyl_gmk_canary"})
 DEFAULT_CACHE = Path("data/hunt/calibration_cache.json")
 LEDGERS = ("dev", "gmk")
 
@@ -319,14 +328,23 @@ def _look_reader() -> Any:
     return sys.modules[name]
 
 
+def look_targets(args: argparse.Namespace) -> tuple[Any, Any]:
+    """(the ledger's target, the data's target), ``build_packets.route_targets``: the
+    ledger read on ``--ledger`` (gmk at ``--ssh-host``, ``local`` on gmk itself; or the Mac
+    dev container's ``--dev-database``), the data on ``--data-ssh-host`` when given, else
+    on the ledger's target (one copy for both, the look before the routing)."""
+    targets: tuple[Any, Any] = _look_reader().bp.route_targets(
+        args.ledger, ssh_host=args.ssh_host, dev_database=args.dev_database,
+        data_ssh_host=args.data_ssh_host,
+    )  # fmt: skip
+    return targets
+
+
 def look_runner(args: argparse.Namespace) -> Any:
-    """The look's READ path: gmk over the read-only ssh runner, or the Mac dev container."""
-    bp = _look_reader().bp
-    if args.ledger == "gmk":
-        if args.ssh_host == LOCAL_HOST:
-            return bp.psql_runner([])  # on gmk: docker exec sibyl-db-1, no ssh
-        return bp.ssh_runner(args.ssh_host)
-    return bp.psql_runner([], container="sibyl-mac-db-1", database=args.dev_database)
+    """The look's READ path: the read-only psql runner of each target, routed by query name
+    (``build_packets.RoutedRunner``: the ledger read to the ledger, the exports to the data
+    host, an unknown name nowhere)."""
+    return _look_reader().bp.routed_runner(*look_targets(args))
 
 
 def forward_look_main(
@@ -349,9 +367,14 @@ def forward_look_main(
     p.add_argument("--dry-run", action="store_true",
                    help="outcome-blind readiness only: no result, nothing written")  # fmt: skip
     p.add_argument("--dev-database", default="sibyl_gmk", help="--ledger dev: the copy read")
+    p.add_argument("--data-ssh-host", default=None,
+                   help="where the look's DATA (the exports) is read: gmk's ssh alias"
+                   " (default: the ledger's target)")  # fmt: skip
     _ledger_args(p)
     args = p.parse_args(argv)
     mode = "forward_look_dry_run" if args.dry_run else "forward_look"
+    # which database serves the ledger read and which host the data (both outputs)
+    routing = _look_reader().bp.routing_record(*look_targets(args))
     spec: Mapping[str, Any] = json.loads(args.spec.read_text())
     card: Mapping[str, Any] = json.loads(args.card.read_text())
     lr = _look_reader()
@@ -366,6 +389,13 @@ def forward_look_main(
                     f"DEV_COPY_MISMATCH: the ledger is {name!r}, the look reads"
                     f" --dev-database {args.dev_database!r}"
                 )
+            # the data reads run INSIDE hunt.forward_look, where any exception is the one
+            # non-PASS bit: a name with no route is refused here, before the look spends
+            for q in lr.look_query_names():
+                try:
+                    lr.bp.route_class(q)
+                except lr.bp.UnroutedQuery as exc:
+                    raise hunt.SpecRefused(f"UNROUTED_QUERY: {exc}") from None
             rule = load_rule(args.rule, spec)
             receipt = hunt.receipt_for(db, spec, card, rule, "forward")
             if receipt.fingerprint != args.fingerprint:
@@ -406,7 +436,7 @@ def forward_look_main(
                 return 2
             print(json.dumps({"mode": mode, "ledger": args.ledger,
                               "fingerprint": receipt.fingerprint, "readiness": readiness,
-                              "read": read}, indent=1))  # fmt: skip
+                              "read": read, "routing": routing}, indent=1))  # fmt: skip
             return 0
         views: list[Any] = []
 
@@ -420,6 +450,7 @@ def forward_look_main(
             verdict = hunt.forward_look(
                 spec, card, rule, receipt, book=book,
                 read_outcomes=lambda: views[-1].outcomes, db=db,
+                read_source=lambda: dict(read),  # the v4 extract's sha256, stored with the P&L
             )  # fmt: skip
         except hunt.SpecRefused as exc:
             print(json.dumps({"mode": mode, "refused": exc.reason, "result": None}, indent=1))
@@ -429,7 +460,7 @@ def forward_look_main(
     print(json.dumps({
         "mode": mode, "ledger": args.ledger, "digest": receipt.digest,
         "fingerprint": receipt.fingerprint, **_unverified(spec), "result": verdict.public(),
-        "read": read,
+        "read": read, "routing": routing,
     }, indent=1, default=str))  # fmt: skip
     return 0
 

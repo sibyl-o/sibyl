@@ -23,6 +23,13 @@ plus its serial test time, which the job runs on one worker. ``--build-map`` reb
 map from two ``--durations=0`` logs. A file missing from the map, such as a new test file,
 weighs the map's median.
 
+Measure on the runners, not on a Mac: per-test cost on gmk does not track a Mac's (on
+2026-10-24 a Mac-built map ranked the parts in the wrong order). ci.yml does not print
+durations, so the 2026-10-24 map came from one ``workflow_dispatch`` run of a branch whose
+two test passes carried ``--durations=0 --durations-min=0``. Each part's job log holds the
+non-serial pass, its summary line, then the serial pass: split there, concatenate the
+parts, and feed the two logs to ``--build-map``.
+
 **The partition** is a deterministic greedy (LPT) bin-pack: files by descending weight,
 then by path; each to the currently lightest shard, ties to the lowest index. Every file
 lands in exactly one shard, by construction, and ``--check`` asserts it.

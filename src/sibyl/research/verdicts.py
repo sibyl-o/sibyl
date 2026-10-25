@@ -28,7 +28,8 @@ import hashlib
 import json
 import logging
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import date
 from typing import Any
 
 from sibyl.research.regime_label import RegimeVerdict
@@ -45,6 +46,38 @@ HUNT_SUBJECT_KIND = "hunt_spec"
 #: The hunt stages :func:`recent_failures` may return: the one-bit verdicts and the
 #: TRAIN-only freeze graveyard (``UNDECIDABLE_AT_FREEZE``).
 HUNT_VISIBLE_STAGES = ("validate", "forward", "freeze")
+
+# ── forward P&L: stored, hidden from the generator (ADR-032 Amendment 2026-10-24) ──
+#: The forward look's own accounting, written into a forward verdict row's
+#: ``reason_detail`` when the look COMPLETED (PASS, FAIL or a shortfall): exact integer
+#: cents (``gross - fee - slippage == net``), the trade / cluster / contract counts, the
+#: mean net per contract as an exact ``Fraction`` string, and the v4 extract's sha256.
+FORWARD_PNL_FIELDS = (
+    "gross_cents", "fee_cents", "slippage_cents", "net_cents", "n_trades", "n_clusters",
+    "n_contracts", "mean_net_per_contract", "extract_sha256",
+)  # fmt: skip
+#: True on a forward row whose look completed its computation, False on a crash (which
+#: carries no :data:`FORWARD_PNL_FIELDS`). Hidden with them: it tells a crash from a FAIL.
+PNL_COMPUTED = "pnl_computed"
+#: The ONLY ``reason_detail`` keys a generator-facing reader may project from a hunt row
+#: before its season clock has passed (dro 2026-10-24, "Store it, hide from generator").
+#: Each is a property of the SPEC or of an operator record, the same whatever a look did:
+#: ``generator_fingerprint`` (the packet's charged-idea list, hunt_charges.sql) and
+#: ``window`` / ``holdout`` (the packet's window check, hunt_windows.sql). No P&L field,
+#: and not :data:`PNL_COMPUTED`, is ever in it (pinned by test).
+GENERATOR_REASON_DETAIL_FIELDS = ("generator_fingerprint", "window", "holdout")
+
+
+def generator_reason_detail(detail: Mapping[str, Any], *, released: bool) -> dict[str, Any]:
+    """``detail`` projected to what a generator-facing reader may pass on: the allowlist
+    (:data:`GENERATOR_REASON_DETAIL_FIELDS`), plus the forward P&L fields and
+    :data:`PNL_COMPUTED` only when ``released`` (``hunt.pnl_released`` of the row's season).
+    Never ``detail`` whole."""
+    keys: tuple[str, ...] = GENERATOR_REASON_DETAIL_FIELDS
+    if released:
+        keys = (*keys, *FORWARD_PNL_FIELDS, PNL_COMPUTED)
+    return {k: detail[k] for k in keys if k in detail}
+
 
 # ``decided_at`` is intentionally ABSENT from this statement: it is the database
 # DEFAULT now(). A writer able to supply it could choose which regime cell its
@@ -372,6 +405,10 @@ class FailureSummary:
     regime_label: str | None
     n_seen: int
     last_decided_at: Any
+    #: The row's ``reason_detail`` as a generator may see it (:func:`generator_reason_detail`):
+    #: empty for every row but a hunt FORWARD verdict, whose P&L appears only once its
+    #: season's clock has passed (ADR-032 Amendment 2026-10-24).
+    reason_detail: Mapping[str, Any] = field(default_factory=dict)
 
 
 # DISTINCT ON, not GROUP BY + per-column MAX(). A per-column MAX() assembles a
@@ -402,6 +439,7 @@ _SELECT_FAILURES = """
                subject_fingerprint,
                verdict_id,
                subject_id,
+               subject_kind,
                domain,
                outcome,
                reason_code,
@@ -432,9 +470,84 @@ _SELECT_FAILURES = """
 """
 
 
+# The release read (ADR-032 Amendment 2026-10-24): for the hunt FORWARD verdicts the
+# failure read returned, their own rows, the charges they bind to (``charge_verdict_id``,
+# which names the season) and the domains' season records. Read-only; its
+# ``reason_detail`` is projected by :func:`_released_details` before anything leaves it.
+_SELECT_HUNT_RELEASE = """
+    SELECT verdict_id, domain, stage, reason_detail
+    FROM research_verdicts
+    WHERE subject_kind = %s
+      AND domain = ANY(%s)
+      AND (verdict_id = ANY(%s) OR stage = ANY(%s))
+"""
+
+
+def _detail_of(raw: Any) -> dict[str, Any]:
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return {}
+    return dict(raw) if isinstance(raw, Mapping) else {}
+
+
+def _released_details(
+    db: Any, rows: list[dict[str, Any]], today: date | None
+) -> dict[Any, dict[str, Any]]:
+    """Each hunt forward verdict's generator view, by verdict id (fail closed: a failed
+    read, a missing charge or a season that is not recorded exactly once releases
+    nothing). One extra READ: the verdict, its charge (``charge_verdict_id``) and the
+    season record the charge names; ``hunt.pnl_released`` decides."""
+    fwd = [
+        r
+        for r in rows
+        if r.get("subject_kind") == HUNT_SUBJECT_KIND and r.get("stage") == "forward"
+    ]
+    if not fwd:
+        return {}
+    from sibyl.research import hunt  # lazy: hunt imports this module
+
+    day = hunt.hunt_today() if today is None else today
+    ids = sorted({int(r["verdict_id"]) for r in fwd if r.get("verdict_id") is not None})
+    domains = sorted({str(r.get("domain")) for r in fwd})
+    try:
+        ledger = db.fetch_all_dicts(
+            _SELECT_HUNT_RELEASE,
+            (HUNT_SUBJECT_KIND, domains, ids, [hunt.STAGE_FWD_CHARGE, hunt.STAGE_SEASON]),
+        )
+    except Exception:  # noqa: BLE001 — fail-soft reader, fail-closed release
+        logger.warning("research_verdicts: forward release read failed", exc_info=True)
+        return {}
+    by_id = {r.get("verdict_id"): r for r in ledger or []}
+    out: dict[Any, dict[str, Any]] = {}
+    for vid in ids:
+        verdict = by_id.get(vid)
+        if verdict is None or verdict.get("stage") != hunt.STAGE_FORWARD:
+            continue
+        detail = _detail_of(verdict.get("reason_detail"))
+        charge = by_id.get(detail.get("charge_verdict_id"))
+        released = False
+        if (charge is not None and charge.get("stage") == hunt.STAGE_FWD_CHARGE
+                and charge.get("domain") == verdict.get("domain")):  # fmt: skip
+            season = _detail_of(charge.get("reason_detail")).get("season")
+            records = [
+                r
+                for r in ledger or []
+                if season is not None
+                and r.get("stage") == hunt.STAGE_SEASON
+                and r.get("domain") == verdict.get("domain")
+                and _detail_of(r.get("reason_detail")).get("season") == season
+            ]
+            released = len(records) == 1 and hunt.pnl_released(records[0], day)
+        out[vid] = generator_reason_detail(detail, released=released)
+    return out
+
+
 def recent_failures(
-    db: Any, *, domain: str | None = None, days: int = 180, limit: int = 40
-) -> tuple[list[FailureSummary], dict[str, int]]:
+    db: Any, *, domain: str | None = None, days: int = 180, limit: int = 40,
+    today: date | None = None,
+) -> tuple[list[FailureSummary], dict[str, int]]:  # fmt: skip
     """Ideas already tried and failed, newest first, grouped by DEFINITION.
 
     Returns ``(summaries, stats)``. ``stats`` carries ``no_regime`` — the count
@@ -446,6 +559,12 @@ def recent_failures(
     Fail-soft: an unreachable archive yields empty results so the caller proceeds
     exactly as it did before this existed. A reader that could break the weekly
     synthesis would be worse than no reader.
+
+    Generator-facing (ADR-032 Amendment 2026-10-24): the failure read selects named
+    columns and no ``reason_detail``; a hunt FORWARD row's detail comes from one extra
+    read (:func:`_released_details`) and reaches the summary only through the allowlist,
+    its P&L only once its season's clock has passed before ``today`` (ET; default the
+    hunt's day), never for a forward-only season.
     """
     try:
         rows = db.fetch_all_dicts(
@@ -456,6 +575,11 @@ def recent_failures(
         logger.warning("research_verdicts: failure read failed", exc_info=True)
         return [], {"rows": 0, "no_regime": 0, "distinct_subjects": 0}
 
+    try:
+        details = _released_details(db, list(rows or []), today)
+    except Exception:  # noqa: BLE001 — a malformed ledger row releases nothing, never breaks
+        logger.warning("research_verdicts: forward release failed", exc_info=True)
+        details = {}
     out = [
         FailureSummary(
             subject_fingerprint=str(r.get("subject_fingerprint") or ""),
@@ -467,6 +591,7 @@ def recent_failures(
             regime_label=r.get("regime_label"),
             n_seen=int(r.get("n_seen") or 0),
             last_decided_at=r.get("last_decided_at"),
+            reason_detail=details.get(r.get("verdict_id"), {}),
         )
         for r in (rows or [])
     ]

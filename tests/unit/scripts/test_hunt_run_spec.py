@@ -297,7 +297,14 @@ class _NamedDb:
 
 
 @pytest.mark.parametrize(
-    ("name", "ok"), [("sibyl_gmk_test", True), ("sibyl_gmk", True), ("sibyl", False), ("", False)]
+    ("name", "ok"),
+    [
+        ("sibyl_gmk_test", True),
+        ("sibyl_gmk", True),
+        ("sibyl_gmk_canary", True),
+        ("sibyl", False),
+        ("", False),
+    ],  # fmt: skip
 )
 def test_validate_writes_only_to_a_dev_database(monkeypatch, name, ok) -> None:
     import sibyl.db as sdb
@@ -742,7 +749,7 @@ def test_the_gmk_ledger_is_the_hunt_ledger_over_ssh() -> None:
 
 
 def test_the_dev_ledger_is_unchanged() -> None:
-    assert cli.DEV_DATABASES == frozenset({"sibyl_gmk", "sibyl_gmk_test"})
+    assert cli.DEV_DATABASES == frozenset({"sibyl_gmk", "sibyl_gmk_test", "sibyl_gmk_canary"})
 
 
 def test_an_open_season_with_no_clock_is_forward_only(capsys) -> None:
@@ -935,7 +942,7 @@ def test_a_forward_look_reads_inside_the_look_and_writes_one_verdict(
     assert out["result"] == {"pass": False}  # 1 cluster of the charged n: a shortfall
     assert out["read"] == {"kind": "ledger_export", "verdicts_sql": "wx_export_verdicts.sql"}
     assert set(out) == {"mode", "ledger", "digest", "fingerprint", "size_unverified", "result",
-                        "read"}  # fmt: skip
+                        "read", "routing"}  # fmt: skip
     assert [r["stage"] for r in db.hunt] == ["forward_charge", "forward"]
     assert db.hunt[-1]["reason_code"] == "HUNT_NON_PASS"
     lr = cli._look_reader()
@@ -1040,8 +1047,12 @@ def test_the_look_runner_is_gmks_read_only_ssh_path(monkeypatch) -> None:
     monkeypatch.setattr(bp, "psql_runner", lambda prefix, **kw: seen.append((prefix, kw)) or "L")
     import argparse
 
-    assert cli.look_runner(argparse.Namespace(ledger="gmk", ssh_host="gmk-ts")) == "R"
-    assert cli.look_runner(argparse.Namespace(ledger="dev", dev_database="sibyl_gmk")) == "L"
+    gmk = cli.look_runner(argparse.Namespace(ledger="gmk", ssh_host="gmk-ts", data_ssh_host=None,
+                                             dev_database="sibyl_gmk"))  # fmt: skip
+    assert (gmk.ledger, gmk.data) == ("R", "R")  # one runner serves both, as before
+    dev = cli.look_runner(argparse.Namespace(ledger="dev", dev_database="sibyl_gmk",
+                                             ssh_host="gmk", data_ssh_host=None))  # fmt: skip
+    assert (dev.ledger, dev.data) == ("L", "L")
     assert seen == [("ssh", "gmk-ts"),
                     ([], {"container": "sibyl-mac-db-1", "database": "sibyl_gmk"})]  # fmt: skip
 
@@ -1118,7 +1129,7 @@ def test_a_dry_run_is_outcome_blind_and_writes_nothing(
     before = list(db.rows)
     assert _look(wx_files, fp, db, _LookRunner(db, *_look_rows()), "--dry-run") == 0
     out = json.loads(capsys.readouterr().out)
-    assert set(out) == {"mode", "ledger", "fingerprint", "readiness", "read"}
+    assert set(out) == {"mode", "ledger", "fingerprint", "readiness", "read", "routing"}
     assert out["mode"] == "forward_look_dry_run"
     n = json.loads(db.hunt[0]["reason_detail"])["n"]
     assert out["readiness"] == {"n": n, "decisions": 2, "clusters_filled": 1,
@@ -1321,5 +1332,156 @@ def test_the_local_look_runner_is_the_containers_psql(monkeypatch) -> None:
     seen: list[Any] = []
     monkeypatch.setattr(bp, "ssh_runner", lambda h: pytest.fail("no ssh on gmk"))
     monkeypatch.setattr(bp, "psql_runner", lambda prefix, **kw: seen.append((prefix, kw)) or "L")
-    assert cli.look_runner(argparse.Namespace(ledger="gmk", ssh_host="local")) == "L"
+    got = cli.look_runner(argparse.Namespace(ledger="gmk", ssh_host="local", data_ssh_host=None,
+                                             dev_database="sibyl_gmk"))  # fmt: skip
+    assert (got.ledger, got.data) == ("L", "L")
     assert seen == [([], {})]  # the defaults: container sibyl-db-1, database sibyl
+
+
+# -- the ledger and the data are two targets (--data-ssh-host): a dev look reads its
+# ledger from the dev copy and its rows from gmk, never a stale copy's --
+
+_GMK_TARGET = {"host": "gmk", "container": "sibyl-db-1", "database": "sibyl"}
+_DEV_TARGET = {"host": "local", "container": "sibyl-mac-db-1", "database": "sibyl_gmk"}
+
+
+def _look_targets(monkeypatch: pytest.MonkeyPatch, db: Any) -> dict[Any, Any]:
+    """A recording look runner per target, made by run_spec's own look_runner (the
+    default runner_factory): ``("psql", container, database)`` or ``("ssh", host)``."""
+    bp = cli._look_reader().bp
+    made: dict[Any, Any] = {}
+
+    def psql(prefix: Any, **kw: Any) -> Any:
+        key = ("psql", kw.get("container", "sibyl-db-1"), kw.get("database", "sibyl"))
+        assert list(prefix) == [] and key not in made
+        made[key] = _LookRunner(db, *_look_rows())
+        return made[key]
+
+    def ssh(host: str) -> Any:
+        assert ("ssh", host) not in made
+        made[("ssh", host)] = _LookRunner(db, *_look_rows())
+        return made[("ssh", host)]
+
+    monkeypatch.setattr(bp, "psql_runner", psql)
+    monkeypatch.setattr(bp, "ssh_runner", ssh)
+    return made
+
+
+@pytest.mark.parametrize("dry", [False, True])
+def test_a_dev_look_with_a_data_host_reads_the_ledger_from_the_copy_and_the_rows_from_gmk(
+    wx_files, capsys, calibrated, on_reg, monkeypatch, dry: bool
+) -> None:
+    db, fp = _registered(wx_files, monkeypatch)
+    capsys.readouterr()
+    made = _look_targets(monkeypatch, db)
+    extra = ("--data-ssh-host", "gmk-ts", *(("--dry-run",) if dry else ()))
+    assert cli.forward_look_main(_look_argv(wx_files, fp, *extra), db_factory=lambda: db) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert list(made) == [("psql", "sibyl-mac-db-1", "sibyl_gmk"), ("ssh", "gmk-ts")]
+    ledger, data = made.values()
+    lr = cli._look_reader()
+    assert ledger.names == [lr.LEDGER_QUERY, lr.LEDGER_QUERY]  # the pre-check, then the look
+    assert data.names == ["wx_export_quotes.sql", "wx_export_verdicts.sql"]
+    assert out["routing"] == {"ledger": _DEV_TARGET, "data": {**_GMK_TARGET, "host": "gmk-ts"}}
+    stages = ["forward_charge"] if dry else ["forward_charge", "forward"]
+    assert [r["stage"] for r in db.hunt] == stages  # the verdict went to the dev ledger
+
+
+def test_a_dev_look_without_a_data_host_reads_everything_from_the_copy(
+    wx_files, capsys, calibrated, on_reg, monkeypatch
+) -> None:
+    """Backward compatible (the choice, documented in run_spec): no --data-ssh-host, the
+    dev copy serves the rows too."""
+    db, fp = _registered(wx_files, monkeypatch)
+    capsys.readouterr()
+    made = _look_targets(monkeypatch, db)
+    assert cli.forward_look_main(_look_argv(wx_files, fp, "--dry-run"), db_factory=lambda: db) == 0
+    assert list(made) == [("psql", "sibyl-mac-db-1", "sibyl_gmk")]
+    lr = cli._look_reader()
+    (dev,) = made.values()
+    assert dev.names == [lr.LEDGER_QUERY, lr.LEDGER_QUERY, "wx_export_quotes.sql",
+                         "wx_export_verdicts.sql"]  # fmt: skip
+    out = json.loads(capsys.readouterr().out)
+    assert out["routing"] == {"ledger": _DEV_TARGET, "data": _DEV_TARGET}
+
+
+@pytest.mark.parametrize("dry", [False, True])
+def test_a_gmk_look_without_a_data_host_is_unchanged(
+    wx_files, capsys, calibrated, on_reg, monkeypatch, dry: bool
+) -> None:
+    """--ledger gmk, no --data-ssh-host: ONE ssh_runner(--ssh-host), made once, reads the
+    ledger and the rows in the order it did before; the output gains only ``routing``."""
+    db, fp = _registered(wx_files, monkeypatch)
+    db.fetch_one_dict = lambda *a, **k: pytest.fail("gmk is not a dev copy")  # type: ignore[method-assign]
+    capsys.readouterr()
+    made = _look_targets(monkeypatch, db)
+    argv = [*_look_argv(wx_files, fp)[:-2], "--ledger", "gmk", "--ssh-host", "gmk-ts",
+            *(("--dry-run",) if dry else ())]  # fmt: skip
+    assert cli.forward_look_main(argv, db_factory=lambda: db) == 0
+    assert list(made) == [("ssh", "gmk-ts")]
+    lr = cli._look_reader()
+    (gmk,) = made.values()
+    assert gmk.names == [lr.LEDGER_QUERY, lr.LEDGER_QUERY, "wx_export_quotes.sql",
+                         "wx_export_verdicts.sql"]  # fmt: skip
+    out = json.loads(capsys.readouterr().out)
+    target = {**_GMK_TARGET, "host": "gmk-ts"}
+    assert out.pop("routing") == {"ledger": target, "data": target}
+    keys = ({"mode", "ledger", "fingerprint", "readiness", "read"} if dry else
+            {"mode", "ledger", "digest", "fingerprint", "size_unverified", "result", "read"})  # fmt: skip
+    assert set(out) == keys  # the pre-routing output, key for key
+
+
+def test_a_look_query_on_neither_list_is_refused_before_any_read(
+    wx_files, capsys, calibrated, on_reg, monkeypatch
+) -> None:
+    """Fail closed: a query name neither list holds runs on no target."""
+    db, fp = _registered(wx_files, monkeypatch)
+    capsys.readouterr()
+    made = _look_targets(monkeypatch, db)
+    lr = cli._look_reader()
+    monkeypatch.setattr(lr, "LEDGER_QUERY", "look_mystery")
+    before = list(db.rows)
+    rc = cli.forward_look_main(_look_argv(wx_files, fp, "--data-ssh-host", "gmk-ts"),
+                               db_factory=lambda: db)  # fmt: skip
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 2 and out["result"] is None
+    assert out["refused"].startswith("UNROUTED_QUERY: UNROUTED look_mystery")
+    assert all(r.names == [] for r in made.values())
+    assert db.rows == before
+
+
+@pytest.mark.parametrize("dry", [False, True])
+@pytest.mark.parametrize(
+    "dropped", ["wx_export_quotes.sql", "wx_export_verdicts.sql", "wx20_export_verdicts.sql",
+                "wx20_verdict_table.sql"],
+)  # fmt: skip
+def test_a_data_query_on_neither_list_refuses_before_the_look_never_spends_it(
+    wx_files, capsys, calibrated, on_reg, monkeypatch, dropped: str, dry: bool
+) -> None:
+    """The data reads run INSIDE hunt.forward_look, where any exception is the one non-PASS
+    bit (ADR-032 A12): an unroutable data name found there would SPEND the look. So every
+    name the look can send is routed before the look, and a gap refuses (exit 2)."""
+    db, fp = _registered(wx_files, monkeypatch)
+    capsys.readouterr()
+    made = _look_targets(monkeypatch, db)
+    bp = cli._look_reader().bp
+    monkeypatch.setattr(bp, "DATA_SQL_NAMES", bp.DATA_SQL_NAMES - {dropped})
+    before = list(db.rows)
+    extra = ("--dry-run",) if dry else ()
+    rc = cli.forward_look_main(_look_argv(wx_files, fp, "--data-ssh-host", "gmk-ts", *extra),
+                               db_factory=lambda: db)  # fmt: skip
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 2 and out["refused"].startswith(f"UNROUTED_QUERY: UNROUTED {dropped}")
+    assert all(r.names == [] for r in made.values())  # nothing read
+    assert db.rows == before  # and the look is unspent
+
+
+def test_the_look_routes_every_name_its_reader_can_send() -> None:
+    """The pre-look check covers what read_look_rows sends: the ledger read, every weather
+    export, the wx20 verdict export and its table probe."""
+    lr = cli._look_reader()
+    assert set(lr.look_query_names()) == {
+        lr.LEDGER_QUERY, *(s.sql for s in lr.WEATHER_EXPORTS), hunt.VERDICT_SQL_WX20,
+        lr.bp.WX20_VERDICT_TABLE_SQL,
+    }  # fmt: skip
+    assert {lr.bp.route_class(n) for n in lr.look_query_names()} == {"ledger", "data"}
