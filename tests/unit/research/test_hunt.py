@@ -424,11 +424,18 @@ def _buy_yes_reformatted_inner(rows):
 #: The HARNESS fingerprint of the W43 attempt-3 specs (catalog rule) on one card, per kind,
 #: computed from origin/main's bytes (92ff82e94) before the generator fingerprint moved into
 #: hunt (audit gap 11): moving that code must not move this key.
+#:
+#: RE-PINNED ONCE (tau ruling 2026-10-25, the docstring-blind narrow rule identity PR): the
+#: rule identity no longer hashes the whole hunt_rules module text (which carried 7
+#: docstrings) and instead binds the same-module helpers the rule reaches (two_sided,
+#: ttc_hours -> _close) by their docstring-blind identity; the rule function's own text,
+#: closure and defaults are unchanged. Was G1 (3228f5ca..., c14d2a6b...), G2 (c5355fa7...,
+#: e764af0e...). From here on a docstring or an added catalog entry must NOT move these.
 _HARNESS_FP_PINS = {
-    "G1": ("3228f5ca751d5ac08aef88446f82aa537b0fd11bf7496c5f1c1b040f3701a830",
-           "c14d2a6bd8e825e60ecffa1ac379bbe33d3738848220f9bda019eb2e9d5a3002"),
-    "G2": ("c5355fa72c9037fbfaa9e5e51ed50103c084da3a1fb76babf24dce8053cc4301",
-           "e764af0ee0ec5f8c89598af072db89c4a210644e1e454232a837027d323a3ba5"),
+    "G1": ("5e5f96bfb9c5116459e75f3470137a8d0c45d53b9427a260bb67b00c52b9e15c",
+           "c3d48c5c810681c4bc54b01dbd56ee74ebe3e1a92268d0898bee118283b18650"),
+    "G2": ("38eb85d46a70bc7e01425f89485bb6ffc0ac0e0ef154e2afc8f6f0bc11e422f3",
+           "41eb5ed4323f22433fe7650d9448d0f1c8ecbaf0d87c4b338bfda38400b43934"),
 }  # fmt: skip
 
 

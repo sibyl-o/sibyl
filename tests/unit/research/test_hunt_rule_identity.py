@@ -1,0 +1,346 @@
+"""The rule identity is docstring-blind and module-narrow (tau rulings, 2026-10-25).
+
+(i)/(ii): ``rule_ast_digest`` and ``rule_digest`` hash the AST with every docstring (the
+LEADING string ``Expr`` of a module, class or function body) stripped, so a doc edit is not
+a new fingerprint and does not strand a frozen forward test ("rule changed since freeze").
+(v): the identity is the rule's own code plus, TRANSITIVELY, the same-module code and
+constants it references, never the whole module text, so adding an unrelated rule (the
+catalog's growth path) re-keys nothing.
+
+Every case writes a real ``.py`` into ``tmp_path`` and imports it, so ``inspect`` reads a
+real file, exactly as ``run_spec --rule <file.py>:<name>`` loads one.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+import textwrap
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from sibyl.research import hunt
+from sibyl.research.hunt import SpecRefused
+
+#: The base rule module. ``rule`` reaches ``_helper`` (directly), ``_deep`` (through
+#: ``_helper``), ``CUT`` (read by ``_deep``), ``Box`` (a same-module class whose method reads
+#: ``LIMIT``) and ``_PAT`` (a compiled regex read by ``_tick``). ``_unrelated`` and
+#: ``OTHER`` are never reached.
+BASE = textwrap.dedent('''
+    """Module docstring."""
+    import re
+
+    CUT = 50
+    LIMIT = 3
+    OTHER = 7
+    _PAT = re.compile(r"T\\d+")
+
+
+    class Box:
+        """Class docstring."""
+
+        def size(self):
+            """Method docstring."""
+            return LIMIT
+
+
+    def _deep(x):
+        """Deep helper docstring."""
+        return x < CUT
+
+
+    def _helper(x):
+        """Helper docstring."""
+
+        def inner(y):
+            """Inner docstring."""
+            return _deep(y)
+
+        return inner(x)
+
+
+    def _tick(t):
+        return _PAT.fullmatch(t) is not None
+
+
+    def _unrelated(x):
+        """Never called by rule."""
+        return x + OTHER
+
+
+    def rule(rows):
+        """Rule docstring."""
+        # a comment
+
+        def nested(r):
+            """Nested docstring."""
+            return _helper(r.quote.yes_ask) and _tick(r.ticker)
+
+        return [(r.ticker, "YES", Box().size()) for r in rows if nested(r)]
+''')
+
+_COUNTER = [0]
+
+
+def _load(tmp_path: Path, src: str, monkeypatch: pytest.MonkeyPatch, attr: str = "rule") -> Any:
+    _COUNTER[0] += 1
+    name = f"_rule_identity_mod_{_COUNTER[0]}"
+    d = tmp_path / name
+    d.mkdir()
+    path = d / f"{name}.py"
+    path.write_text(src)
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, name, mod)
+    monkeypatch.setattr(sys, "dont_write_bytecode", True)
+    spec.loader.exec_module(mod)
+    return getattr(mod, attr)
+
+
+def _ids(rule: Any) -> tuple[str, str]:
+    return hunt.rule_ast_digest(rule), hunt.rule_digest(rule)
+
+
+def _edit(old: str, new: str) -> str:
+    assert BASE.count(old) == 1, old
+    return BASE.replace(old, new)
+
+
+# ── (i)/(ii): docstrings and comments are not the rule ──────────────────────────
+
+DOC_EDITS = {
+    "module_doc_changed": ('"""Module docstring."""', '"""Another module docstring."""'),
+    "module_doc_removed": ('"""Module docstring."""\n', ""),
+    "class_doc_changed": ('"""Class docstring."""', '"""Edited class docstring."""'),
+    "class_doc_removed": ('    """Class docstring."""\n', ""),
+    "method_doc_changed": ('"""Method docstring."""', '"""Edited method doc."""'),
+    "rule_doc_changed": ('"""Rule docstring."""', '"""An edited rule docstring."""'),
+    "rule_doc_removed": ('    """Rule docstring."""\n', ""),
+    "reached_helper_doc_added": (
+        "def _tick(t):\n", 'def _tick(t):\n    """A new docstring."""\n'
+    ),
+    "nested_doc_changed": ('"""Nested docstring."""', '"""Edited nested docstring."""'),
+    "nested_doc_removed": ('        """Nested docstring."""\n', ""),
+    "helper_doc_changed": ('"""Helper docstring."""', '"""Edited helper docstring."""'),
+    "inner_doc_changed": ('"""Inner docstring."""', '"""Edited inner docstring."""'),
+    "deep_doc_changed": ('"""Deep helper docstring."""', '"""Edited deep docstring."""'),
+    "comment_changed": ("# a comment", "# a different comment, longer"),
+    "comment_added_in_helper": ("    return inner(x)", "    # why\n    return inner(x)"),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("case", sorted(DOC_EDITS))
+def test_a_docstring_or_comment_edit_is_not_a_new_identity(tmp_path, monkeypatch, case) -> None:
+    base = _ids(_load(tmp_path, BASE, monkeypatch))
+    edited = _ids(_load(tmp_path, _edit(*DOC_EDITS[case]), monkeypatch))
+    assert edited == base
+
+
+#: Code edits INSIDE the rule function: both digests move.
+RULE_CODE_EDITS = {
+    "string_constant": ('"YES", Box()', '"NO", Box()'),
+    "operator": ("if nested(r)]", "if not nested(r)]"),
+    "nested_code": ("_helper(r.quote.yes_ask) and", "_helper(r.quote.yes_bid) and"),
+    "later_bare_string_in_rule": (
+        "    return [(r.ticker,", '    "a bare string, not leading: code"\n    return [(r.ticker,'
+    ),
+    "later_bare_string_in_nested": (
+        "        return _helper(",
+        '        "bare, after the docstring: code"\n        return _helper(',
+    ),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("case", sorted(RULE_CODE_EDITS))
+def test_a_code_edit_in_the_rule_moves_both_digests(tmp_path, monkeypatch, case) -> None:
+    base = _ids(_load(tmp_path, BASE, monkeypatch))
+    edited = _ids(_load(tmp_path, _edit(*RULE_CODE_EDITS[case]), monkeypatch))
+    assert edited[0] != base[0] and edited[1] != base[1]
+
+
+def test_only_the_leading_string_is_a_docstring(tmp_path, monkeypatch) -> None:
+    """A string that LEADS an ``if``/``for`` body, or follows another statement, is code;
+    a function whose body is ONLY a docstring hashes as ``pass`` (the stripped body is
+    replaced by ``Pass``: the hash is over ``ast.dump`` text, nothing is compiled)."""
+    src = textwrap.dedent('''
+        def a(rows):
+            """doc"""
+
+        def b(rows):
+            """another doc"""
+
+        def c(rows):
+            pass
+
+        def d(rows):
+            return None
+
+        def e(rows):
+            if rows:
+                "leads an if body: code"
+            return []
+
+        def f(rows):
+            if rows:
+                "a different if-body string"
+            return []
+    ''')
+    rules = {k: _load(tmp_path, src, monkeypatch, k) for k in "abcdef"}
+    digest = {k: hunt.rule_digest(v) for k, v in rules.items()}
+    # the name is part of the AST, so compare bodies via a renamed twin
+    renamed = {k: _load(tmp_path, src.replace(f"def {k}(", "def z("), monkeypatch, "z")
+               for k in "abcdef"}  # fmt: skip
+    body = {k: _ids(v) for k, v in renamed.items()}
+    assert body["a"] == body["b"] == body["c"]  # docstring-only == pass
+    assert body["c"] != body["d"]  # pass vs return None: different code
+    assert body["e"] != body["f"]  # a string leading an if body is code
+    assert len(set(digest.values())) == 6
+
+
+# ── end to end: freeze_problems and spec_fingerprint ────────────────────────────
+
+
+def _frozen(rule: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    from unit.research.test_hunt import CARD
+    from unit.research.test_hunt import _spec as harness_spec
+
+    spec = harness_spec()
+    spec["signal"] = {**spec["signal"], "rule_digest": hunt.rule_digest(rule)}
+    return spec, CARD
+
+
+def _digest_problems(spec: Any, card: Any, rule: Any) -> list[str]:
+    return [p for p in hunt.freeze_problems(spec, card, rule) if "rule_digest" in p]
+
+
+def test_a_spec_frozen_before_a_doc_edit_still_freezes_after_it(tmp_path, monkeypatch) -> None:
+    before = _load(tmp_path, BASE, monkeypatch)
+    spec, card = _frozen(before)
+    assert _digest_problems(spec, card, before) == []
+    fps = {k: hunt.spec_fingerprint(spec, card, before, k) for k in ("validate", "forward")}
+    for old, new in DOC_EDITS.values():
+        after = _load(tmp_path, _edit(old, new), monkeypatch)
+        assert _digest_problems(spec, card, after) == [], (old, new)
+        assert {k: hunt.spec_fingerprint(spec, card, after, k) for k in fps} == fps, (old, new)
+    code = _load(tmp_path, _edit(*RULE_CODE_EDITS["string_constant"]), monkeypatch)
+    assert _digest_problems(spec, card, code) == [
+        "signal.rule_digest is not the rule's source digest"
+    ]
+    assert hunt.spec_fingerprint(spec, card, code, "forward") != fps["forward"]
+
+
+# ── (v): the identity is what the rule reaches, never the whole module ──────────
+
+UNRELATED_ADDITIONS = {
+    "a_new_rule": "\n\ndef other_rule(rows):\n    return [(r.ticker, 'NO', 2) for r in rows]\n",
+    "a_new_constant": "\n\nNEW_CONSTANT = 99\n",
+    "a_new_helper": "\n\ndef _new_helper(x):\n    return x * OTHER\n",
+    "a_new_class": "\n\nclass Other:\n    X = 1\n",
+}
+
+
+@pytest.mark.parametrize("case", sorted(UNRELATED_ADDITIONS))
+def test_adding_unrelated_code_re_keys_no_existing_rule(tmp_path, monkeypatch, case) -> None:
+    from unit.research.test_hunt import CARD
+    from unit.research.test_hunt import _spec as harness_spec
+
+    spec = harness_spec()
+    before = _load(tmp_path, BASE, monkeypatch)
+    after = _load(tmp_path, BASE + UNRELATED_ADDITIONS[case], monkeypatch)
+    assert _ids(after) == _ids(before)
+    for k in ("validate", "forward"):
+        assert hunt.spec_fingerprint(spec, CARD, after, k) == hunt.spec_fingerprint(
+            spec, CARD, before, k
+        )
+
+
+REACHED_EDITS = {
+    "direct_helper": ("    return inner(x)", "    return not inner(x)"),
+    "nested_fn_in_helper": ("        return _deep(y)", "        return _deep(y + 1)"),
+    "transitive_helper": ("    return x < CUT", "    return x <= CUT"),
+    "constant_a_helper_reads": ("CUT = 50", "CUT = 51"),
+    "class_method_body": ("        return LIMIT", "        return LIMIT + 1"),
+    "constant_a_method_reads": ("LIMIT = 3", "LIMIT = 4"),
+    "regex_a_helper_reads": ('_PAT = re.compile(r"T\\d+")', '_PAT = re.compile(r"B\\d+")'),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("case", sorted(REACHED_EDITS))
+def test_editing_reached_code_moves_the_identity(tmp_path, monkeypatch, case) -> None:
+    base = _ids(_load(tmp_path, BASE, monkeypatch))
+    edited = _ids(_load(tmp_path, _edit(*REACHED_EDITS[case]), monkeypatch))
+    assert edited[0] != base[0]
+    assert edited[1] == base[1]  # rule_digest is the rule FUNCTION's own text
+
+
+UNREACHED_EDITS = {
+    "unrelated_helper": ("    return x + OTHER", "    return x - OTHER"),
+    "unrelated_constant": ("OTHER = 7", "OTHER = 8"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(UNREACHED_EDITS))
+def test_editing_unreached_code_does_not(tmp_path, monkeypatch, case) -> None:
+    base = _ids(_load(tmp_path, BASE, monkeypatch))
+    assert _ids(_load(tmp_path, _edit(*UNREACHED_EDITS[case]), monkeypatch)) == base
+
+
+def test_a_recursive_helper_pair_terminates_and_is_bound(tmp_path, monkeypatch) -> None:
+    src = textwrap.dedent("""
+        LIMIT = {n}
+
+        def _even(n):
+            return n <= 0 or _odd(n - 1)
+
+        def _odd(n):
+            return n > 0 and _even(n - 1) and n < LIMIT
+
+        def rule(rows):
+            return [(r.ticker, "YES", 1) for r in rows if _even(r.quote.yes_ask)]
+    """)
+    a = hunt.rule_ast_digest(_load(tmp_path, src.format(n=5), monkeypatch))
+    assert a == hunt.rule_ast_digest(_load(tmp_path, src.format(n=5), monkeypatch))
+    assert a != hunt.rule_ast_digest(_load(tmp_path, src.format(n=6), monkeypatch))
+
+
+def test_another_modules_function_is_outside_the_identity(tmp_path, monkeypatch) -> None:
+    """The coverage boundary is the rule's own module, as the old whole-module text was:
+    a function imported from another module is skipped (its code is not a value), so an
+    edit to it is not a new identity. Pinned: widening it is a ruling, not a refactor."""
+    monkeypatch.syspath_prepend(str(tmp_path))
+    lib = "_rule_identity_lib"
+    src = f"from {lib} import cut\n\ndef rule(rows):\n    return [r for r in rows if cut(r)]\n"
+    digests = []
+    try:
+        for cut in (50, 90):
+            (tmp_path / f"{lib}.py").write_text(f"def cut(x):\n    return x < {cut}\n")
+            sys.modules.pop(lib, None)
+            importlib.invalidate_caches()
+            rule = _load(tmp_path, src, monkeypatch)
+            assert rule.__globals__["cut"](70) is (70 < cut)  # the edit is live
+            digests.append(hunt.rule_ast_digest(rule))
+    finally:
+        sys.modules.pop(lib, None)
+    assert digests[0] == digests[1]
+
+
+def test_a_regex_without_a_text_pattern_refuses(tmp_path, monkeypatch) -> None:
+    src = (
+        "import re\n_P = re.compile(rb'x')\n\ndef rule(rows):\n    return [r for r in rows if _P]\n"
+    )
+    with pytest.raises(SpecRefused, match="JSON"):
+        hunt.rule_ast_digest(_load(tmp_path, src, monkeypatch))
+
+
+# ── SCOPE GUARD: the calibration key did not move ───────────────────────────────
+
+
+def test_the_statistic_code_digest_did_not_move() -> None:
+    # pinned so an accidental touch of the calibration key fails loudly (tau/0c 2026-10-25);
+    # the docstring-blind cache key is a separate later PR
+    assert hunt.statistic_code_digest() == (
+        "8a3ba5aa1a901ebfa961ef45f681e6cfa1a9fe0e821f9704ff809f8c6dc4040c"
+    )
