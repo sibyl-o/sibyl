@@ -64,7 +64,7 @@ fi
 case "$prop" in
   Type) echo simple ;;
   MainPID) echo 4242 ;;
-  ExecStart) echo "{ path=/x/py ; argv[]=/x/py -m sibyl ${STUB_EXECSTART_CONFIG:+--config ${STUB_EXECSTART_CONFIG}} ; ignore_errors=no }" ;;
+  ExecStart) echo "{ path=/x/py ; argv[]=/x/py -m sibyl ${STUB_EXECSTART_CONFIG:+--config ${STUB_EXECSTART_CONFIG}} ${STUB_EXECSTART_ARGS:-} ; ignore_errors=no }" ;;
   KillSignal) echo SIGTERM ;;
 esac
 exit 0
@@ -359,6 +359,65 @@ class TestRelevanceGateSeesUnitFilesAndOcaml:
             "a daemon that does not read the changed config must still get its "
             "CODE restart — otherwise one config touch strands the whole fleet"
         )
+
+    # ── review 2 (PR #2705), finding 1b: the recorder REGISTRY is a config too ──────────
+    # Both book recorders read configs/book_recorder_series.toml through `--registry <path>`,
+    # not `--config`: a gate that matched only `--config` restarted the live weather recorder
+    # straight into an edited registry, undeferred.
+
+    def _registry_run(self, root, stub_bin, changed: str, args: str):
+        self._git_with_diff(stub_bin, root, changed)
+        log = root / "stub.log"
+        r = _run(
+            root, stub_bin, "--since", "OLDSHA",
+            extra_env={"STUB_LOG": str(log), "STUB_EXECSTART_ARGS": args},
+        )  # fmt: skip
+        return r, (log.read_text() if log.exists() else "")
+
+    @staticmethod
+    def _real_execstart_args(unit: str) -> str:
+        """The argv after the interpreter and script, from the REAL unit file's ExecStart."""
+        text = (REPO / "deploy" / "systemd-user" / unit).read_text()
+        (line,) = [ln for ln in text.splitlines() if ln.startswith("ExecStart=")]
+        return line.split("weather_v4_book_recorder.py", 1)[1].strip()
+
+    @pytest.mark.parametrize(
+        "unit",
+        ["sibyl-v4-kalshi-book-recorder.service", "sibyl-crypto-kalshi-book-recorder.service"],
+    )
+    def test_a_registry_change_defers_each_real_recorder_unit(self, root, stub_bin, unit):
+        args = self._real_execstart_args(unit)
+        assert "--registry /home/sibyl/sibyl/configs/book_recorder_series.toml" in args, args
+        r, recorded = self._registry_run(root, stub_bin, "configs/book_recorder_series.toml", args)
+        assert "configs/ changed" in r.stdout
+        assert "RESTARTED" not in recorded, "a unit reading the changed registry was restarted"
+        assert "deferred 1" in r.stdout, r.stdout
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            "--registry /home/sibyl/sibyl/configs/book_recorder_series.toml",
+            "--registry=/home/sibyl/sibyl/configs/book_recorder_series.toml",
+            "--registry '/home/sibyl/sibyl/configs/book_recorder_series.toml'",
+            # a unit with BOTH flags: the registry is not the first match
+            "--config configs/paper_mlb.toml --registry configs/book_recorder_series.toml",
+        ],
+    )
+    def test_the_registry_flag_is_matched_in_each_form(self, root, stub_bin, args):
+        r, recorded = self._registry_run(root, stub_bin, "configs/book_recorder_series.toml", args)
+        assert "RESTARTED" not in recorded and "deferred 1" in r.stdout, r.stdout
+
+    def test_a_both_flags_unit_still_defers_on_its_config(self, root, stub_bin):
+        args = "--config configs/paper_mlb.toml --registry configs/book_recorder_series.toml"
+        r, recorded = self._registry_run(root, stub_bin, "configs/paper_mlb.toml", args)
+        assert "RESTARTED" not in recorded and "deferred 1" in r.stdout, r.stdout
+
+    def test_a_unit_reading_another_registry_still_restarts(self, root, stub_bin):
+        r, recorded = self._registry_run(
+            root, stub_bin, "configs/book_recorder_series.toml", "--registry configs/other.toml"
+        )
+        assert "configs/ changed" in r.stdout
+        assert "RESTARTED" in recorded, "the gate stays per unit: another registry restarts"
 
     def test_a_code_change_still_restarts(self, root, stub_bin):
         """The gate must stay narrow. Deferring on configs/ must not defer on
