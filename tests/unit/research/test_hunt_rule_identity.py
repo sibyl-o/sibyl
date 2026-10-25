@@ -7,7 +7,7 @@ The identity keeps the WHOLE module's (docstring-blind) text: the narrowing that
 with only the code the rule reaches was reverted (tau ruling 2026-10-25) after four
 under-coverage probes (ported below). The same-module helper and class identities stay as a
 purely ADDITIVE binding on top of the module text. Adding unrelated code to the module DOES
-re-key its rules: intended and pinned, until the follow-up issue rules otherwise.
+re-key its rules: intended and pinned, until #2716 rules otherwise.
 
 Every case writes a real ``.py`` into ``tmp_path`` and imports it, so ``inspect`` reads a
 real file, exactly as ``run_spec --rule <file.py>:<name>`` loads one.
@@ -452,7 +452,7 @@ def test_adding_unrelated_code_to_the_module_moves_the_identity(tmp_path, monkey
     """INTENDED, pinned (tau ruling 2026-10-25, the narrowing reverted): the identity binds
     the whole docstring-blind module text, so adding an unrelated rule, constant, helper or
     class DOES re-key every rule in that module (over-coverage, the safe side). Narrowing
-    it again is the follow-up issue's work and needs its own ruling: do not re-narrow
+    it again is #2716's work and needs its own ruling: do not re-narrow
     silently by flipping this test."""
     from unit.research.test_hunt import CARD
     from unit.research.test_hunt import _spec as harness_spec

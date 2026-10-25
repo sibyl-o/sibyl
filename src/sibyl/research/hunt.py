@@ -1033,7 +1033,7 @@ def rule_ast_digest(rule: Rule) -> str:
     non-string key, or code that reads a docstring as data (``__doc__``), refuses. The
     whole module, not only what the rule reaches (tau ruling 2026-10-25: the narrowing was
     reverted as under-coverage), so adding unrelated code to the module DOES re-key its
-    rules (over-coverage, the safe side; narrowing is a follow-up issue). No line numbers,
+    rules (over-coverage, the safe side; narrowing is #2716). No line numbers,
     comments, formatting or docstrings anywhere in the module (tau ruling 2026-10-25), so
     a whitespace, comment or doc edit is not a new fingerprint (ADR-032 A17: over-coverage
     would turn formatting edits into a DoS on the slots). Another module's code, and what

@@ -434,7 +434,7 @@ def _buy_yes_reformatted_inner(rows):
 #: c14d2a6b...), G2 (c5355fa7..., e764af0e...) at b7776d164; the interim narrow-identity pins
 #: (G1 5e5f96bf..., c3d48c5c...; G2 38eb85d4..., 41eb5ed4...) are void. From here on a
 #: docstring or comment edit anywhere in hunt_rules must NOT move these; an added catalog
-#: entry (module code) DOES, by ruling, until the follow-up issue narrows it safely.
+#: entry (module code) DOES, by ruling, until #2716 narrows it safely.
 _HARNESS_FP_PINS = {
     "G1": ("dee2d52aaed03ef1cc7a15087d6cc1b47b31c40be5a3e185bf2b5676bba4e539",
            "a4b62104bc7043e06fb0f187db0633f1631a652381bac6b383324723e28815ae"),
