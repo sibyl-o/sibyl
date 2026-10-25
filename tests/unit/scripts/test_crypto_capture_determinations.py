@@ -297,6 +297,10 @@ def test_refuses_before_any_request_while_the_crypto_recorder_is_tripped(tmp_pat
         {"LoadState": "loaded", "ActiveState": "failed", "ExecMainStatus": "2"},
         # never installed on this host
         {"LoadState": "not-found", "ActiveState": "inactive", "ExecMainStatus": "0"},
+        # the daily byte cap (exit 4): a volume limit, not a venue tripwire
+        {"LoadState": "loaded", "ActiveState": "failed", "ExecMainStatus": "4"},
+        # a YIELD to a weather stop (exit 5), with weather since fixed (e2's flag 2, #2712)
+        {"LoadState": "loaded", "ActiveState": "failed", "ExecMainStatus": "5"},
     ],
 )
 def test_a_running_or_normally_ended_crypto_recorder_does_not_block(tmp_path, state):
@@ -305,6 +309,30 @@ def test_a_running_or_normally_ended_crypto_recorder_does_not_block(tmp_path, st
     assert _main(tmp_path, venue=venue, show=show) == cap_mod.EXIT_OK
     assert venue.urls  # it asked
     assert show.calls == [_WEATHER_UNIT, _CRYPTO_UNIT]
+
+
+def test_a_yielded_crypto_recorder_still_leaves_the_capture_blocked_by_weathers_own_stop(
+    tmp_path, capsys
+):
+    """While weather is down at its own 3 the capture refuses, and it names weather."""
+    venue = _Venue()
+    show = _show({_WEATHER_UNIT: _TRIPPED,
+                  _CRYPTO_UNIT: {"LoadState": "loaded", "ActiveState": "failed",
+                                 "ExecMainStatus": "5"}})  # fmt: skip
+    assert _main(tmp_path, venue=venue, show=show) == cap_mod.EXIT_TRIPWIRE
+    assert venue.urls == []
+    out = capsys.readouterr().out
+    assert f"{_WEATHER_UNIT} is stopped by its tripwire" in out
+    assert f"{_CRYPTO_UNIT} is stopped" not in out
+
+
+def test_the_blocking_status_is_the_recorders_own_stop_and_no_other_stop_code():
+    from sibyl.research.weather_v4 import book_recorder as br
+
+    assert cap_mod.RECORDER_TRIPPED_STATUS == str(br.StopForGood.exit_code) == "3"
+    for code in sorted(br.STOP_EXIT_CODES - {br.StopForGood.exit_code}):
+        state = {"LoadState": "loaded", "ActiveState": "failed", "ExecMainStatus": str(code)}
+        assert cap_mod.recorder_tripped(state) is False, code
 
 
 def test_an_unreadable_crypto_recorder_state_fails_closed(tmp_path):

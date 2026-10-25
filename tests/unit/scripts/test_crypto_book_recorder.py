@@ -146,22 +146,65 @@ def test_a_recorder_built_without_a_profile_is_the_weather_recorder(tmp_path):
     assert r.profile == WEATHER
 
 
-def test_the_crypto_unit_runs_the_crypto_profile_capped_and_cannot_be_auto_enabled():
-    unit = (_ROOT / "deploy/systemd-user/sibyl-crypto-kalshi-book-recorder.service").read_text()
-    lines = unit.splitlines()
+_UNITS = _ROOT / "deploy" / "systemd-user"
+_DAYROLL = "sibyl-crypto-kalshi-book-recorder-dayroll"
+
+
+def _unit_lines(name):
+    return (_UNITS / name).read_text().splitlines()
+
+
+def test_the_crypto_unit_runs_the_crypto_profile_always_on():
+    lines = _unit_lines("sibyl-crypto-kalshi-book-recorder.service")
     assert (
         "ExecStart=/home/sibyl/sibyl/.venv/bin/python "
         "/home/sibyl/sibyl/scripts/weather_v4_book_recorder.py --profile crypto "
-        "--registry /home/sibyl/sibyl/configs/book_recorder_series.toml "
-        "--max-runtime 3600 --max-bytes 200000000"
-    ) in lines  # the bounded probe: one hour, 200 MB
+        "--registry /home/sibyl/sibyl/configs/book_recorder_series.toml"
+    ) in lines  # no probe flags: --max-runtime and --max-bytes are gone
+    directives = [ln for ln in lines if not ln.startswith("#")]
+    assert not any("--max-runtime" in ln or "--max-bytes" in ln for ln in directives)
     for want in ("Slice=sibyl-research.slice", "CPUQuota=100%", "MemoryMax=1G",
-                 "Restart=no", "TimeoutStopSec=60"):  # fmt: skip
+                 "Restart=always", "RestartSec=120", "TimeoutStopSec=60",
+                 "StartLimitIntervalSec=3600", "StartLimitBurst=3",
+                 "[Install]", "WantedBy=default.target"):  # fmt: skip
         assert want in lines, want
-    # sync_user_units.sh auto-enables a NEW service with WantedBy=default.target
-    assert not any(ln.startswith(("WantedBy=", "[Install]")) for ln in lines)
     assert not any(ln.startswith("EnvironmentFile") for ln in lines)  # never the prod key
     assert f"SyslogIdentifier={CRYPTO.unit}" in lines
+
+
+@pytest.mark.parametrize(
+    "unit", ["sibyl-crypto-kalshi-book-recorder.service", "sibyl-v4-kalshi-book-recorder.service"]
+)
+def test_each_recorder_unit_keeps_every_stop_code_down(unit):
+    """Restart=always would restart a stop for good (3), the byte cap (4: straight into the
+    same day's cap) or a yield (5). Each unit's list is exactly the config error plus the
+    engine's StopForGood codes."""
+    (line,) = [ln for ln in _unit_lines(unit) if ln.startswith("RestartPreventExitStatus=")]
+    codes = {int(c) for c in line.split("=", 1)[1].split()}
+    assert codes == {2} | set(br.STOP_EXIT_CODES) == {2, 3, 4, 5}
+
+
+def test_the_stop_codes_are_distinct_and_the_cap_line_is_not_a_stop_for_good():
+    assert (br.StopForGood.exit_code, br.ByteCapReached.exit_code, br.PeerYield.exit_code) == (
+        3, 4, 5
+    )  # fmt: skip
+    assert br.PeerYield.headline == "STOPPED FOR GOOD"  # the yield line reads as before
+    cap_line = f"{WEATHER.label} recorder: {br.ByteCapReached.headline}: daily byte cap 1"
+    assert bk.peer_any_stop(cap_line) is None  # a yield peer never stops on a byte cap
+    assert bk.peer_stop(cap_line) is None
+
+
+def test_the_dayroll_timer_starts_only_the_crypto_recorder_at_et_midnight():
+    timer = _unit_lines(f"{_DAYROLL}.timer")
+    assert "OnCalendar=*-*-* 00:02:00 America/New_York" in timer  # the cap is per ET day
+    assert f"Unit={_DAYROLL}.service" in timer and "WantedBy=timers.target" in timer
+    service = _unit_lines(f"{_DAYROLL}.service")
+    assert (
+        "ExecStart=/home/sibyl/sibyl/scripts/book_recorder_dayroll.sh "
+        "sibyl-crypto-kalshi-book-recorder.service"
+    ) in service
+    assert "Type=oneshot" in service
+    assert not any(ln.startswith(("WantedBy=", "[Install]")) for ln in service)  # timer-only
 
 
 # ── G2: paginated discovery; a partial ladder is never subscribed ────────────────────────
@@ -1125,3 +1168,95 @@ def test_an_unreadable_peer_never_changes_the_weather_summary_keys(tmp_path):
     blind.append(w1.summary())
     assert _summary_keys(blind) == _summary_keys(base)
     assert w1.peer_unreadable == 3
+
+
+# ── always-on: distinct exits for the byte cap (4) and the yield (5) ──────────────────────
+
+
+def test_a_run_without_probe_flags_exits_4_at_the_byte_cap_and_says_so(tmp_path):
+    """The registry's 3 GB/day cap applies with no --max-bytes; it exits 4 (not 3), its line
+    is a BYTE CAP line (never STOPPED FOR GOOD) and the final SUMMARY carries byte_cap=1."""
+    lines: list[str] = []
+    r, _ = _make(tmp_path, lines=lines)
+    assert r.max_bytes is None and r.max_runtime_s is None and not r.probe
+    _sized(r, CRYPTO.daily_byte_cap)
+    r.event("x")
+    r.flush_now.set()  # the first flush runs at once
+    assert asyncio.run(r.run(asyncio.Event())) == 4
+    assert any(
+        ln.startswith(f"{CRYPTO.label} recorder: BYTE CAP (down until the ET day rolls): "
+                      f"daily byte cap {CRYPTO.daily_byte_cap} reached")
+        for ln in lines
+    )  # fmt: skip
+    assert not any("STOPPED FOR GOOD" in ln for ln in lines)
+    (final,) = [ln for ln in lines if "SUMMARY recorder final" in ln]
+    assert " byte_cap=1" in final
+
+
+def test_just_under_the_cap_the_summary_has_no_byte_cap_key(tmp_path):
+    lines: list[str] = []
+    r, _ = _make(tmp_path, lines=lines)
+    _sized(r, CRYPTO.daily_byte_cap - 1)
+    r.event("x")
+    asyncio.run(r.flush())
+    assert "byte_cap" not in r.summary()
+
+
+def test_a_crypto_yield_to_a_weather_stop_exits_5_and_a_weather_cross_stop_stays_3(tmp_path):
+    weather_stop = f"{WEATHER.label} recorder: STOPPED FOR GOOD: own REST 429 on /x"
+    lines: list[str] = []
+    c, _ = _make(tmp_path / "c", profile=CRYPTO, peer=_peer([weather_stop]), lines=lines)
+    assert asyncio.run(c.run(asyncio.Event())) == 5
+    assert any("STOPPED FOR GOOD: peer recorder sibyl-v4-kalshi-book-recorder" in ln
+               for ln in lines)  # fmt: skip
+    # must-survive control: weather's own cross-stop on crypto's 429 is still exit 3
+    crypto_stop = f"{CRYPTO.label} recorder: STOPPED FOR GOOD: own REST 429 on /x"
+    w, _ = _make(tmp_path / "w", profile=WEATHER, peer=_peer([crypto_stop]))
+    assert asyncio.run(w.run(asyncio.Event())) == 3
+
+
+def test_a_crypto_peer_check_stop_is_a_peer_yield_and_weathers_is_not(tmp_path):
+    weather_stop = f"{WEATHER.label} recorder: STOPPED FOR GOOD: own REST 429 on /x"
+    c, _ = _make(tmp_path / "c", profile=CRYPTO, peer=_peer([weather_stop]))
+    with pytest.raises(br.PeerYield):
+        asyncio.run(c.peer_check())
+    crypto_stop = f"{CRYPTO.label} recorder: STOPPED FOR GOOD: own REST 429 on /x"
+    w, _ = _make(tmp_path / "w", profile=WEATHER, peer=_peer([crypto_stop]))
+    with pytest.raises(br.StopForGood) as exc:
+        asyncio.run(w.peer_check())
+    assert type(exc.value) is br.StopForGood
+
+
+@pytest.mark.parametrize("code", [3, 4, 5])
+def test_the_shutdown_deadline_keeps_each_stop_code(tmp_path, code):
+    """Past the write deadline the hard exit keeps the stop's own code, not 1."""
+    seen: list[int] = []
+    r, _ = _make(tmp_path, hard_exit=seen.append)
+
+    async def never():
+        await asyncio.Event().wait()
+
+    r._final_writes = never
+
+    async def go():
+        loop = asyncio.get_running_loop()
+        return await r._bounded_final_writes(code, loop.time())
+
+    assert asyncio.run(go()) is False
+    assert seen == [code]
+
+
+def test_the_shutdown_deadline_maps_a_non_stop_code_to_1(tmp_path):
+    seen: list[int] = []
+    r, _ = _make(tmp_path, hard_exit=seen.append)
+
+    async def never():
+        await asyncio.Event().wait()
+
+    r._final_writes = never
+
+    async def go():
+        return await r._bounded_final_writes(0, asyncio.get_running_loop().time())
+
+    asyncio.run(go())
+    assert seen == [1]

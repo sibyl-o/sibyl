@@ -12,12 +12,13 @@ REFUSES TO RUN (exit 8, asking nothing):
   stays until the operator reads the journal and removes it.
 - while any ``--tripwire-unit`` (default: BOTH order-book recorders, weather and crypto) is
   STOPPED BY ITS TRIPWIRE: ``systemctl --user show`` reports it loaded, not active, with
-  ``ExecMainStatus=3`` (the recorder's "stopped for good" exit; weather is kept down by its
-  ``RestartPreventExitStatus``, the crypto probe by ``Restart=no``). One account and one IP: a
-  recorder that tripped on a 429 must not have this capture keep asking. A crypto recorder
-  that YIELDED to weather also exits 3 and so also blocks (weather is then down too). A probe
-  that ended normally (exit 0) or a config error (exit 2) does not block. An unreadable state
-  fails closed. The recorders in turn read ``--trip-file`` (#2706).
+  ``ExecMainStatus=3`` (the recorder's own "stopped for good" exit, kept down by each unit's
+  ``RestartPreventExitStatus``). One account and one IP: a recorder that tripped on a 429 must
+  not have this capture keep asking. ONLY 3 blocks. A crypto recorder that YIELDED to weather
+  exits 5 and does not block: weather's own 3 blocks while weather is down, and once weather
+  is fixed the yielded crypto unit no longer holds this capture back. The daily byte cap
+  (exit 4, a volume limit) does not block either, nor does exit 0 or a config error (2). An
+  unreadable state fails closed. The recorders in turn read ``--trip-file`` (#2706).
 
 SINGLE FLIGHT. A non-blocking ``fcntl.flock`` on ``--lock-path``: another run holding it makes
 this one exit 5 and ask nothing.
@@ -85,14 +86,14 @@ DEFAULT_ANOMALY_LOG = _DATA / "crypto_determination_anomalies.jsonl"
 #: The capture's OWN event-completion marker (``cd.CompletionLog``): never a table row.
 DEFAULT_COMPLETE_LOG = _DATA / "crypto_determination_complete.jsonl"
 #: The recorders whose tripwire stop blocks this capture: the weather recorder and the crypto
-#: recorder (#2705, #2706). Both run scripts/weather_v4_book_recorder.py, so both exit 3 on a
-#: tripwire. A ``--tripwire-unit`` replaces this whole list.
+#: recorder (#2705, #2706). Both run scripts/weather_v4_book_recorder.py, so both exit 3 on
+#: their own tripwire. A ``--tripwire-unit`` replaces this whole list.
 DEFAULT_TRIPWIRE_UNITS: tuple[str, ...] = (
     "sibyl-v4-kalshi-book-recorder.service",
     "sibyl-crypto-kalshi-book-recorder.service",
 )
-#: The recorders' "stopped for good" exit status (scripts/weather_v4_book_recorder.py, every
-#: profile: ``Recorder.run`` returns 3 on a StopForGood).
+#: The recorders' OWN "stopped for good" exit status (``br.StopForGood.exit_code``). The byte
+#: cap (4) and a crypto yield to weather (5) have their own codes and never block this capture.
 RECORDER_TRIPPED_STATUS = "3"
 DEFAULT_LOOKBACK_HOURS = 48
 DEFAULT_MARGIN_MIN = int(cd.DEFAULT_MARGIN.total_seconds() // 60)
