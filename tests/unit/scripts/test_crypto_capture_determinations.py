@@ -155,15 +155,22 @@ def test_a_clean_run_records_the_event_and_exits_ok(tmp_path, capsys):
     assert [parse_qs(urlsplit(u).query)["event_ticker"][0] for u in venue.urls] == [
         EVENT, "KXETH-26AUG2909"
     ]  # fmt: skip
-    # four BTC markets + the ETH event's "no markets" row; NO completion row in the table
-    assert len(db.rows) == 4 + 1
-    assert not any(str(p[8]).startswith("sibyl:") for p in db.rows)
+    # four BTC markets and nothing else: NO completion row, NO event-failure row (the ETH
+    # event listed no markets: that is one line in the anomaly log, PM ruling 4)
+    assert len(db.rows) == 4
+    assert all(str(p[10]).startswith(EVENT + "-") for p in db.rows)
+    (fail,) = (tmp_path / "anomalies.jsonl").read_text().splitlines()
+    rec = json.loads(fail)
+    assert (rec["event"], rec["reason"], rec["kind"]) == (
+        "KXETH-26AUG2909", cap_mod.cd.NO_MARKETS, cap_mod.cd.KIND_EVENT
+    )  # fmt: skip
     # the completion marker is the capture's own JSONL, one line for the one complete event
     (line,) = (tmp_path / "complete.jsonl").read_text().splitlines()
     rec = json.loads(line)
     assert (rec["event"], rec["verdict"]) == (EVENT, cap_mod.cd.PARTITION_OK)
     out = capsys.readouterr().out
     assert "crypto-determinations PLAN" in out and "crypto-determinations SUMMARY" in out
+    assert "crypto-determinations EVENT-FAILURE event=KXETH-26AUG2909" in out
 
 
 def test_dry_run_asks_nothing(tmp_path):
@@ -263,7 +270,7 @@ def test_a_failed_completion_marker_is_broken_and_the_event_stays_open(tmp_path)
     bad = str(tmp_path / "a_file" / "complete.jsonl")
     db = _Db()
     assert _main(tmp_path, "--complete-log", bad, venue=_Venue(), db=db) == cap_mod.EXIT_BROKEN
-    assert len(db.rows) == 4 + 1
+    assert len(db.rows) == 4
     again = _Venue()
     _main(tmp_path, venue=again)
     assert EVENT in {parse_qs(urlsplit(u).query)["event_ticker"][0] for u in again.urls}
@@ -275,6 +282,36 @@ def test_a_second_run_does_not_ask_or_re_mark_a_completed_event(tmp_path):
     assert _main(tmp_path, venue=again) == cap_mod.EXIT_OK
     assert EVENT not in {parse_qs(urlsplit(u).query)["event_ticker"][0] for u in again.urls}
     assert len((tmp_path / "complete.jsonl").read_text().splitlines()) == 1
+    # the unlisted ETH event is asked again but its anomaly line is not written again
+    assert len((tmp_path / "anomalies.jsonl").read_text().splitlines()) == 1
+
+
+def test_a_truncated_event_is_an_anomaly_every_run_but_logged_once(tmp_path, capsys):
+    class _Endless(_Venue):
+        def get(self, url):
+            self.urls.append(url)
+            return _Resp(200, {"cursor": f"c{len(self.urls)}", "markets": _markets()[:1]})
+
+    db = _Db()
+    for _ in range(2):
+        assert _main(tmp_path, venue=_Endless(), db=db) == cap_mod.EXIT_ANOMALY
+    assert db.rows == []
+    lines = (tmp_path / "anomalies.jsonl").read_text().splitlines()
+    assert sorted(json.loads(x)["event"] for x in lines) == [EVENT, "KXETH-26AUG2909"]
+
+
+def test_a_corrupt_middle_line_in_the_anomaly_log_is_broken_and_asks_nothing(tmp_path, capsys):
+    good = json.dumps({"event": "KXSOL-26AUG2909", "reason": "x", "kind": "event"})
+    (tmp_path / "anomalies.jsonl").write_text(f"{good}\n{{oops\n{good}\n")
+    venue = _Venue()
+    assert _main(tmp_path, venue=venue) == cap_mod.EXIT_BROKEN
+    assert venue.urls == [] and "BROKEN" in capsys.readouterr().out
+
+
+def test_a_failed_anomaly_append_is_broken(tmp_path):
+    (tmp_path / "a_file").write_text("")
+    bad = str(tmp_path / "a_file" / "anomalies.jsonl")
+    assert _main(tmp_path, "--anomaly-log", bad, venue=_Venue()) == cap_mod.EXIT_BROKEN
 
 
 def test_an_unreadable_completion_log_is_broken_and_asks_nothing(tmp_path):

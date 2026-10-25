@@ -74,7 +74,10 @@ file-backed RAG index over Sibyl's decision history.
   allowlist, no key), and appends each market through
   `reality.kalshi_determination.determination_from_listing` +
   `DeterminationStore.record_many` into `venue_determination`, domain `crypto`. An event whose
-  finalized ladder does not settle exactly one YES is surfaced, never fixed up. An event is
+  finalized ladder does not settle exactly one YES is surfaced, never fixed up. Only market
+  rows reach the table: an event-level failure (unlisted, truncated, an HTTP error, a listed
+  market not keyed under the event) is one line in
+  `data/crypto_forward/crypto_determination_anomalies.jsonl` per (event, reason). An event is
   done only once its line is appended to the capture's own completion log
   (`data/crypto_forward/crypto_determination_complete.jsonl`, never a `venue_determination`
   row), after the whole listed partition was finalized and recorded with no failed INSERT;

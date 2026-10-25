@@ -423,14 +423,15 @@ class TestPagination:
         got = cd.fetch_event(cd.GetOnlyClient(venue), EVENT, sleep=lambda s: None)
         assert got.pages == cd.MAX_PAGES and not got.truncated
 
-    def test_a_truncated_event_writes_no_market_row_only_its_failure(self):
+    def test_a_truncated_event_writes_no_row_and_is_an_anomaly(self):
         m = _venue_markets()[0]
         venue = _Venue({EVENT: [(200, {"cursor": f"c{i}", "markets": [m]}) for i in range(50)]})
         db = _Db()
         res = _capture([EVENT], venue, db)
-        assert [r["requested_ticker"] for r in db.rows] == [EVENT]
-        assert "truncated" in db.rows[0]["fetch_error"]
-        assert res.anomalies and res.anomalies[0].reason.startswith("truncated")
+        assert db.rows == []  # never a partial ladder, and never an event-keyed failure row
+        (a,) = res.anomalies
+        assert (a.event, a.kind) == (EVENT, cd.KIND_EVENT) and a.reason.startswith("truncated")
+        assert res.event_failures == [] and db.log.read() == {}
 
     def test_429_stops_the_run_at_once_with_no_retry(self):
         venue = _Venue({EVENT: [(429, None)], "KXETH-26AUG2909": _one_page(_venue_markets())})
@@ -438,7 +439,8 @@ class TestPagination:
         res = _capture([EVENT, "KXETH-26AUG2909"], venue, db)
         assert res.rate_limited
         assert len(venue.urls) == 1
-        assert [r["fetch_error"] for r in db.rows] == ["HTTP 429"]
+        assert db.rows == []
+        assert res.event_failures == [cd.Anomaly(EVENT, "HTTP 429", kind=cd.KIND_EVENT)]
 
     def test_the_breaker_stops_after_consecutive_transient_failures(self):
         events = [f"KXBTC-26AUG29{h:02d}" for h in range(5)]
@@ -529,12 +531,27 @@ class TestRows:
         assert yes["venue_status"] == "finalized"
         assert yes["venue_rules_primary"].startswith("If the simple average of the sixty")
 
-    def test_an_event_listing_no_market_is_a_recorded_failure_and_stays_open(self):
+    def test_an_unlisted_event_writes_no_row_is_surfaced_and_stays_open(self):
         db = _Db()
-        _capture([EVENT], _Venue(), db)
-        assert [r["requested_ticker"] for r in db.rows] == [EVENT]
-        assert "no markets" in db.rows[0]["fetch_error"]
+        res = _capture([EVENT], _Venue(), db)
+        assert db.rows == []
+        assert res.event_failures == [cd.Anomaly(EVENT, cd.NO_MARKETS, kind=cd.KIND_EVENT)]
+        assert res.event_errors == 1 and res.anomalies == []
         assert cd.store_state([EVENT], domain="crypto", db=db, completions=db.log).done == set()
+
+    def test_a_listed_market_with_no_ticker_writes_no_event_keyed_row(self):
+        # an attachment failure keyed on the EVENT is not a market: the anomaly log, not
+        # venue_determination; the other markets are rows; the event stays open
+        ms = _venue_markets()
+        del ms[0]["ticker"]  # DERIVED
+        db = _Db()
+        res = _capture([EVENT], _Venue({EVENT: _one_page(ms)}), db)
+        assert len(db.rows) == 3 and all(r["requested_ticker"].startswith(EVENT + "-")
+                                         for r in db.rows)  # fmt: skip
+        (a,) = res.anomalies
+        assert (a.event, a.kind) == (EVENT, cd.KIND_ATTACHMENT)
+        assert a.evidence and a.evidence[0]["event_ticker"] == EVENT
+        assert db.log.read() == {} and res.events_completed == 0
 
     def test_decode_from_a_listing_keeps_the_venue_bytes(self):
         m = _venue_markets()[2]
@@ -583,12 +600,13 @@ class TestIdempotency:
         assert (len(db.rows), len(venue.urls)) == (n_rows, n_urls)
         assert res.planned == 0
 
-    def test_an_event_failure_row_does_not_keep_a_finished_event_open(self):
+    def test_a_failed_ask_writes_no_row_and_the_next_answer_completes_the_event(self):
         db = _Db()
         venue = _Venue({EVENT: [(503, None)] + _one_page(_venue_markets())})
-        _capture([EVENT], venue, db)  # the failure row, keyed by the EVENT ticker
+        res = _capture([EVENT], venue, db)  # the failure: an event-level anomaly, no row
+        assert db.rows == [] and [a.reason for a in res.event_failures] == ["HTTP 503"]
         _capture([EVENT], venue, db)  # the answer
-        assert [r["requested_ticker"] for r in db.rows][0] == EVENT
+        assert len(db.rows) == 4
         state = cd.store_state([EVENT], domain="crypto", db=db, completions=db.log)
         assert state is not None and state.done == {EVENT}
 
@@ -707,13 +725,25 @@ class TestCompletionLog:
     event in the capture's own append-only JSONL under ``data/crypto_forward/``."""
 
     def test_after_a_full_run_every_stored_row_is_a_real_market_row(self):
+        # PM ruling 4 (PR #2704): nothing non-market goes into venue_determination: not a
+        # marker, and not an EVENT-level failure (unlisted, truncated, failed, attachment)
         tickers = {m["ticker"] for m in _venue_markets()}
         pending = _venue_markets()
         pending[1]["status"] = "determined"  # DERIVED: one market not yet final
-        for pages in (
-            _one_page(_venue_markets()),
-            _one_page(_zero_yes()),
-            _one_page(pending) + _one_page(_venue_markets()),
+        no_ticker = _venue_markets()
+        del no_ticker[0]["ticker"]  # DERIVED
+        endless = [(200, {"cursor": f"c{i}", "markets": [_venue_markets()[0]]})
+                   for i in range(50)]  # fmt: skip
+        for pages, done, n_rows in (
+            (_one_page(_venue_markets()), True, 4),
+            (_one_page(_zero_yes()), True, 4),
+            (_one_page(pending) + _one_page(_venue_markets()), True, 5),
+            ([], False, 0),  # the venue lists no market for the event, every run
+            ([(503, None)] * 3, False, 0),
+            ([(404, None)] * 3, False, 0),
+            ([(200, "not an envelope")] * 3, False, 0),
+            (endless, False, 0),
+            (_one_page(no_ticker) * 3, False, 3),  # the 3 with a ticker, final, once
         ):
             db = _Db()
             venue = _Venue({EVENT: list(pages)})
@@ -721,8 +751,9 @@ class TestCompletionLog:
                 state = cd.store_state([EVENT], domain="crypto", db=db, completions=db.log)
                 assert state is not None
                 _capture(cd.to_ask([EVENT], state), venue, db, final=state.final)
-            assert db.log.read().keys() == {EVENT}
-            assert db.rows and all(r["venue_ticker"] in tickers for r in db.rows)
+            assert db.log.read().keys() == ({EVENT} if done else set())
+            assert len(db.rows) == n_rows, pages[:1]
+            assert all(r["venue_ticker"] in tickers for r in db.rows)
             assert all(r["requested_ticker"] in tickers for r in db.rows)
             assert not any(str(r["source_url"]).startswith("sibyl:") for r in db.rows)
 
@@ -819,3 +850,57 @@ class TestCompletionLog:
         (tmp_path / "a_dir").mkdir()
         db.log = cd.CompletionLog(tmp_path / "a_dir")
         assert cd.store_state([EVENT], domain="crypto", db=db, completions=db.log) is None
+
+
+# ─────────────── the anomaly log: every non-market finding, each (event, reason) ONCE
+
+
+class TestAnomalyLog:
+    """PM ruling 4 (PR #2704): event-level failures live in the anomaly JSONL, deduped on
+    ``(event, reason)``, so a re-run over the same failure writes nothing new."""
+
+    def _log(self) -> cd.AnomalyLog:
+        return cd.AnomalyLog(_TMP[0] / f"anomalies-{next(_SEQ)}.jsonl")
+
+    def test_each_event_and_reason_is_recorded_once(self):
+        log = self._log()
+        a = cd.Anomaly(EVENT, cd.NO_MARKETS, kind=cd.KIND_EVENT)
+        b = cd.Anomaly(EVENT, "HTTP 503", kind=cd.KIND_EVENT)
+        assert log.record([a, a]) == 1
+        assert log.record([a]) == 0  # a re-run: nothing new
+        assert log.record([a, b]) == 1
+        lines = log.path.read_text().splitlines()
+        assert [(json.loads(x)["event"], json.loads(x)["reason"]) for x in lines] == [
+            (EVENT, cd.NO_MARKETS), (EVENT, "HTTP 503")
+        ]  # fmt: skip
+        assert json.loads(lines[0])["kind"] == cd.KIND_EVENT and "observed_at" in lines[0]
+
+    def test_a_rerun_over_an_unlisted_event_writes_no_new_line(self):
+        db, log = _Db(), self._log()
+        for _ in range(3):
+            res = _capture([EVENT], _Venue(), db)
+            log.record(res.anomalies + res.event_failures)
+        assert len(log.path.read_text().splitlines()) == 1 and db.rows == []
+
+    def test_a_corrupt_middle_line_is_broken_and_writes_nothing(self):
+        log = self._log()
+        log.record([cd.Anomaly(EVENT, "x", kind=cd.KIND_EVENT)])
+        log.record([cd.Anomaly(EVENT, "y", kind=cd.KIND_EVENT)])
+        lines = log.path.read_text().splitlines()
+        log.path.write_text(f"{lines[0]}\nnot json\n{lines[1]}\n")
+        before = log.path.read_text()
+        with pytest.raises(cd.CorruptLog):
+            log.read()
+        with pytest.raises(cd.CorruptLog):
+            log.record([cd.Anomaly(EVENT, "z", kind=cd.KIND_EVENT)])
+        assert log.path.read_text() == before
+
+    def test_a_torn_last_line_is_ignored_and_the_next_append_is_its_own_line(self):
+        log = self._log()
+        log.record([cd.Anomaly(EVENT, "x", kind=cd.KIND_EVENT)])
+        with open(log.path, "a") as fh:
+            fh.write('{"event": "KXBTC-26AUG29')
+        assert [r["reason"] for r in log.read()] == ["x"]
+        assert log.record([cd.Anomaly(EVENT, "y", kind=cd.KIND_EVENT)]) == 1
+        assert [r["reason"] for r in log.read()] == ["x", "y"]
+        assert len(log.path.read_text().splitlines()) == 2

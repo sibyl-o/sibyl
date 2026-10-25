@@ -10,8 +10,12 @@ WHAT IT REUSES (no fork). The decode is ``kalshi_determination.determination_fro
 the same ``_transcribe`` as the single-market fetch: the venue's bytes, untransformed, the
 same fatal/non-fatal field split. The write is the existing ``DeterminationStore.record_many``
 into ``venue_determination`` with domain ``crypto``: ``venue_result``, ``venue_status``,
-``venue_expiration_value``, ``venue_settlement_value`` and ``venue_rules_primary``, every
-failure recorded as a row too. "Already final" is the store's own
+``venue_expiration_value``, ``venue_settlement_value`` and ``venue_rules_primary``, one row per
+listed MARKET and nothing else (PM ruling 4 on PR #2704): an EVENT-level failure (an unlisted
+event, a truncated listing, an HTTP or network error, a listed market with no ticker under
+the event) is never a row, because a row keyed on the event reads as a market with a NULL
+result. It is a line in the anomaly log (:class:`AnomalyLog`), once per ``(event, reason)``,
+so a failure met on every hourly run is written once. "Already final" is the store's own
 ``finalized_capture_timing``. The weather paths are not touched.
 
 THE CALENDAR. One event per series per Eastern wall-clock hour: the ticker is
@@ -69,7 +73,7 @@ import os
 import re
 import time
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -101,7 +105,7 @@ _ALLOWED_PARAMS: frozenset[str] = frozenset({"event_ticker", "limit", "cursor"})
 #: returns a cursor on the last page (it does: the captured KXHIGHNY listing), one empty page.
 PAGE_LIMIT = 200
 #: 4 x 200 = 800 markets. A cursor still open after this many non-empty pages is TRUNCATED: no
-#: market row is written for the event (never a partial ladder), only its failure.
+#: row is written for the event (never a partial ladder), only an anomaly-log line.
 MAX_PAGES = 4
 MIN_THROTTLE_S = 0.15
 DEFAULT_CAP = 600
@@ -118,6 +122,14 @@ EVIDENCE_KEYS: tuple[str, ...] = (
     "ticker", "event_ticker", "strike_type", "floor_strike", "cap_strike", "result", "status",
     "expiration_value", "close_time", "expected_expiration_time",
 )  # fmt: skip
+
+#: An anomaly's kind: a finalized partition that is not exactly one YES; an EVENT-level
+#: failure (the listing never came back whole: unlisted, truncated, an HTTP or network error);
+#: a listed market that cannot be keyed under the event (no ``ticker``, or one not under it).
+KIND_PARTITION = "partition"
+KIND_EVENT = "event"
+KIND_ATTACHMENT = "attachment"
+NO_MARKETS = "the event listed no markets"
 
 PARTITION_OK = "ok"
 PARTITION_PENDING = "pending"
@@ -308,9 +320,13 @@ def partition_verdict(markets: list[Any]) -> tuple[str, str | None]:
 
 @dataclass(frozen=True)
 class Anomaly:
+    """One finding that is NOT a market row: it goes to the anomaly log (:class:`AnomalyLog`,
+    once per ``(event, reason)``), never into ``venue_determination`` (PM ruling 4)."""
+
     event: str
     reason: str
     evidence: tuple[dict[str, Any], ...] = ()
+    kind: str = KIND_PARTITION
 
 
 def _evidence(markets: list[Any]) -> tuple[dict[str, Any], ...]:
@@ -319,32 +335,31 @@ def _evidence(markets: list[Any]) -> tuple[dict[str, Any], ...]:
     )
 
 
-def _determinations(f: EventFetch, final: frozenset[str] | set[str]) -> list[VenueDetermination]:
+def _determinations(
+    f: EventFetch, final: frozenset[str] | set[str]
+) -> tuple[list[VenueDetermination], list[Anomaly]]:
+    """A WHOLE listing (no error, at least one market) → ``(rows, stray)``: one row per
+    listed market keyed ``<event>-…`` and not already final, and one ATTACHMENT anomaly per
+    listed market that cannot be keyed under the event. Only market rows reach the store
+    (PM ruling 4): an event-keyed row reads as a market with a NULL result."""
     now = datetime.now(UTC)
-    if f.error is not None or not f.markets:
-        return [
-            VenueDetermination(
-                requested_ticker=f.event,
-                venue_ticker=None,
-                venue_result=None,
-                venue_status=None,
-                venue_expiration_value=None,
-                fetched_at=now,
-                source_url=f.source_url,
-                http_status=f.http_status,
-                fetch_error=f.error or "the event listed no markets",
-            )
-        ]
-    out = []
+    rows: list[VenueDetermination] = []
+    stray: list[Anomaly] = []
     for m in f.markets:
         d = determination_from_listing(
             m, requested_event=f.event, source_url=f.source_url,
             http_status=f.http_status, fetched_at=now,
         )  # fmt: skip
+        if not d.requested_ticker.startswith(f.event + "-"):
+            why = f"listed market not keyed under the event: ticker {d.venue_ticker!r}"
+            if d.fetch_error:
+                why += f"; {d.fetch_error}"
+            stray.append(Anomaly(f.event, why, _evidence([m]), kind=KIND_ATTACHMENT))
+            continue
         if d.requested_ticker in final:
             continue
-        out.append(d)
-    return out
+        rows.append(d)
+    return rows, stray
 
 
 # ── the capture's own JSONL logs: append-only, torn only at the tail ──────────────────────
@@ -458,6 +473,27 @@ class CompletionLog(_JsonlLog):
         return True
 
 
+class AnomalyLog(_JsonlLog):
+    """Every finding that is not a market row (:class:`Anomaly`), one JSONL line per
+    ``(event, reason)``: a re-run that meets the same failure writes nothing new (PM ruling
+    4). Read by the same tail-only rule as the completion log."""
+
+    @staticmethod
+    def _valid(rec: dict[str, Any]) -> bool:
+        return isinstance(rec.get("event"), str) and isinstance(rec.get("reason"), str)
+
+    def read(self) -> list[dict[str, Any]]:
+        """Raises ``OSError`` or :class:`CorruptLog`, as :meth:`_JsonlLog._records`."""
+        return self._records()
+
+    def record(self, anomalies: Iterable[Anomaly]) -> int:
+        """Append each anomaly whose ``(event, reason)`` is new; how many lines were written.
+        Raises ``OSError`` or :class:`CorruptLog` (then nothing is written)."""
+        at = datetime.now(UTC).isoformat()
+        recs = [{"observed_at": at, **asdict(a)} for a in anomalies]
+        return self._append_new(recs, key=lambda r: (r["event"], r["reason"]))
+
+
 # ── the store's state ──────────────────────────────────────────────────────────────────────
 
 #: Every ticker the table holds for these events in one domain. A FETCH bound: rows are
@@ -533,7 +569,12 @@ class RunResult:
     cap_reached: bool = False
     events_completed: int = 0
     completion_failed: int = 0  # completion-log appends that failed (the event stays open)
+    #: Exit 6: a finalized partition not exactly one YES, a TRUNCATED listing, a listed
+    #: market not keyed under its event.
     anomalies: list[Anomaly] = field(default_factory=list)
+    #: The other event-level failures (unlisted, HTTP/network error, 429, undecodable body):
+    #: surfaced in the anomaly log and the journal, not an exit-6 anomaly by themselves.
+    event_failures: list[Anomaly] = field(default_factory=list)
     summary: CaptureSummary = field(default_factory=lambda: CaptureSummary(domain=DOMAIN))
 
 
@@ -592,18 +633,21 @@ def capture(
             result.requests += f.pages
             result.events_asked += 1
             if f.error is not None or not f.markets:
+                # An EVENT-level failure: no row at all (PM ruling 4), one anomaly-log line.
                 result.event_errors += 1
-            written = store.record_many(_determinations(f, final), domain=DOMAIN)
-            _add(result.summary, written)
-            if f.truncated:
-                result.anomalies.append(Anomaly(event, f.error or "truncated"))
-            elif f.error is None and f.markets:
+                fail = Anomaly(event, f.error or NO_MARKETS, kind=KIND_EVENT)
+                (result.anomalies if f.truncated else result.event_failures).append(fail)
+            else:
+                rows, stray = _determinations(f, final)
+                written = store.record_many(rows, domain=DOMAIN)
+                _add(result.summary, written)
+                result.anomalies.extend(stray)
                 verdict, reason = partition_verdict(f.markets)
                 if verdict == PARTITION_ANOMALOUS:
                     result.anomalies.append(Anomaly(event, reason or "", _evidence(f.markets)))
-                # Whole only if the venue finalized every listed market AND every row of
-                # this event reached the table; otherwise no completion line, asked again.
-                if verdict != PARTITION_PENDING and written.n_failed == 0:
+                # Whole only if the venue finalized every listed market AND every one of them
+                # is a row in the table; otherwise no completion line, asked again.
+                if verdict != PARTITION_PENDING and written.n_failed == 0 and not stray:
                     if completions.mark(event, verdict):
                         result.events_completed += 1
                     else:

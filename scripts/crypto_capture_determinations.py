@@ -31,17 +31,24 @@ Usage::
 Exit codes::
 
     0  ran (or a dry run): every planned event asked, every answer recorded, no anomaly
-    1  BROKEN: the store lookup, the completion-log read, a market-row write or a
-       completion-log append failed (the event is then asked again on the next run), or a
-       log line other than its last is damaged (only a torn tail is ignored)
+    1  BROKEN: the store lookup, a log read, a market-row write, a completion-log append
+       or an anomaly-log append failed (the event is then asked again on the next run), or
+       a line of either log other than its last is damaged (only a torn tail is ignored)
     2  REFUSED: more planned events than --cap, or a throttle below the floor; nothing asked
     3  the breaker stopped the run (consecutive transient event failures)
     4  the GET cap was reached before every planned event was asked
     5  LOCKED: another run holds --lock-path; nothing asked
-    6  ANOMALY: an event's finalized partition did not have exactly one YES, or was truncated;
-       its rows are recorded as the venue sent them and the event is in --anomaly-log. A
-       finalized anomalous event gets its completion line, so it is surfaced ONCE and the
-       next run neither asks it nor exits 6 for it again
+    6  ANOMALY: an event's finalized partition did not have exactly one YES (its rows are
+       recorded as the venue sent them), its listing was truncated, or a listed market
+       could not be keyed under it. A finalized anomalous event gets its completion line,
+       so it is surfaced ONCE and the next run neither asks it nor exits 6 for it again; a
+       truncated or unkeyable event stays open and exits 6 on every run that asks it
+
+ANOMALY LOG (--anomaly-log). Every finding that is NOT a market row, one line per (event,
+reason), so a re-run writes nothing new: the anomalies above, and every other event-level
+failure (an unlisted event, an HTTP or network error, a 429). Those last are printed as
+EVENT-FAILURE on every run and do not change the exit code by themselves (the breaker, the
+429 and the cap have their own). None is ever a venue_determination row (PM ruling 4).
     7  RATE LIMITED: the venue answered 429; the run stopped and wrote --trip-file
     8  TRIPWIRE: --trip-file exists, or a recorder is tripped (or unreadable); nothing asked
 """
@@ -50,13 +57,11 @@ from __future__ import annotations
 
 import argparse
 import fcntl
-import json
 import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
-from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -237,15 +242,17 @@ def _run(
         series, since=since, now=now, margin=timedelta(minutes=args.margin_min)
     )
     completions = cd.CompletionLog(args.complete_log)
-    try:
-        completions.read()
-    except cd.CorruptLog as exc:
-        print(f"{_TAG} BROKEN: the completion log is damaged before its tail: {exc}; "
-              "asking nothing (disk trouble or a hand edit: inspect it)")  # fmt: skip
-        return EXIT_BROKEN
-    except OSError as exc:
-        print(f"{_TAG} BROKEN: cannot read the completion log {args.complete_log}: {exc}")
-        return EXIT_BROKEN
+    anomaly_log = cd.AnomalyLog(args.anomaly_log)
+    for name, log in (("completion", completions), ("anomaly", anomaly_log)):
+        try:
+            log.read()
+        except cd.CorruptLog as exc:
+            print(f"{_TAG} BROKEN: the {name} log is damaged before its tail: {exc}; "
+                  "asking nothing (disk trouble or a hand edit: inspect it)")  # fmt: skip
+            return EXIT_BROKEN
+        except OSError as exc:
+            print(f"{_TAG} BROKEN: cannot read the {name} log {log.path}: {exc}")
+            return EXIT_BROKEN
     state = cd.store_state(events, completions=completions, domain=cd.DOMAIN, db=db)
     if state is None:
         print(f"{_TAG} BROKEN: the store or completion-log lookup failed; asking nothing")
@@ -277,13 +284,16 @@ def _run(
         args.trip_file.parent.mkdir(parents=True, exist_ok=True)
         args.trip_file.write_text(f"{datetime.now(UTC).isoformat()} HTTP 429 from the venue\n")
     for a in res.anomalies:
-        print(f"{_TAG} ANOMALY event={a.event} reason={a.reason}")
-    if res.anomalies:
-        args.anomaly_log.parent.mkdir(parents=True, exist_ok=True)
-        with open(args.anomaly_log, "a") as fh:
-            for a in res.anomalies:
-                rec = {"observed_at": datetime.now(UTC).isoformat(), **asdict(a)}
-                fh.write(json.dumps(rec, sort_keys=True, default=str) + "\n")
+        print(f"{_TAG} ANOMALY event={a.event} kind={a.kind} reason={a.reason}")
+    for a in res.event_failures:
+        print(f"{_TAG} EVENT-FAILURE event={a.event} reason={a.reason}")
+    # Every non-market finding, once per (event, reason): never a venue_determination row.
+    log_failed = False
+    try:
+        n_logged = anomaly_log.record(res.anomalies + res.event_failures)
+    except (OSError, cd.CorruptLog) as exc:
+        print(f"{_TAG} BROKEN: cannot append to the anomaly log {args.anomaly_log}: {exc}")
+        n_logged, log_failed = 0, True
     s = res.summary
     print(
         f"{_TAG} SUMMARY planned_events={len(ask)} asked={res.events_asked} "
@@ -292,10 +302,11 @@ def _run(
         f"fetch_error={s.n_fetch_error} unverifiable={s.n_unverifiable} "
         f"store_failed={s.n_failed} completed={res.events_completed} "
         f"completion_failed={res.completion_failed} anomalies={len(res.anomalies)} "
+        f"event_failures={len(res.event_failures)} anomaly_lines_new={n_logged} "
         f"rate_limited={res.rate_limited} breaker={'TRIPPED' if res.breaker_tripped else 'ok'} "
         f"cap_reached={res.cap_reached}"
     )
-    if s.n_failed or res.completion_failed:
+    if s.n_failed or res.completion_failed or log_failed:
         return EXIT_BROKEN
     if res.rate_limited:
         return EXIT_RATE_LIMITED
