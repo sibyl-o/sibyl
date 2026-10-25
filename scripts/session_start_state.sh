@@ -143,8 +143,17 @@ set +m
 
 wait "$pid"
 rc=$?
-kill -TERM -"$watchdog" 2>/dev/null || kill -TERM "$watchdog" 2>/dev/null
-wait "$watchdog" 2>/dev/null
+# KILL, not TERM (#2707). A forked subshell carries this script's EXIT trap until
+# it resets its signal state, and bash runs the EXIT trap on a fatal TERM. When
+# the probe finished before the watchdog got that far, a TERM here ran
+# `rm -f "$tmp"` inside the watchdog and deleted the probe's output, so a good
+# brief came out as "empty output": 41 of 2000 fast runs under bash 5.2 at
+# 32-way load, 0 of 6000 with KILL, which no trap can catch. The group redirect
+# also silences bash's "Killed" job notice, which a KILL draws and a TERM did not.
+{
+    kill -KILL -"$watchdog" || kill -KILL "$watchdog"
+    wait "$watchdog"
+} 2>/dev/null
 
 if ((rc == 143 || rc == 137)); then
     unavailable "timed out after ${TIMEOUT}s"
