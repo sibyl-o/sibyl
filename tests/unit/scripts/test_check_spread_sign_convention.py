@@ -43,6 +43,16 @@ SIBYL_WRONG = [
     'prob = _normal_cdf(home_spread + float(metadata.extra["line"]), scale=std)',
     'book = [_margin(r) + float(r["spread_close"]) for r in rows]',
     "covered = actual_spread(p) + p.spread_close > 0",
+    # Sibyl-named rewrites the 2026-10-25 review found passing the nine original rules
+    # (R3c: a comparison with the negated line; R1c: operands reversed).
+    "        return self.actual_spread > -self.spread_close",
+    "        covered = p.actual_spread >= -p.spread_close",
+    "        return -self.spread_close < self.actual_spread",
+    "        return self.predicted_spread > -self.spread_close",
+    "    pick_home = pred > -spread_close",
+    "        return _normal_cdf(self.spread_close + self.predicted_spread, loc=0, scale=self.spread_std)",
+    "        edge = p.spread_close + p.predicted_spread",
+    "            self.spread_close + self.predicted_spread,",
 ]
 
 SIBYL_RIGHT = [
@@ -62,6 +72,10 @@ SIBYL_RIGHT = [
     "        z = model_edge(predicted_home_margin, spread_close) / spread_std",
     "    return -spread_close",
     "        prob = _normal_cdf(spread + parsed.line, scale=std)  # sign-ok: book line",
+    # the correct comparisons next to R3c's shapes
+    "away_covers = -spread_close < away_margin",
+    "    return home_margin > spread_close",
+    "    covered = actual_spread > spread_close",
 ]
 
 # nfl-analytics scripts/dev/check_spread_sign_hook.py WRONG, verbatim.
@@ -163,6 +177,10 @@ def test_the_live_tree_is_clean_and_the_scan_is_not_vacuous() -> None:
         "src/sibyl/trading/_legacy_parsing.py",
         "tests/unit/domains/nfl/test_backtest.py",
         "scripts/ci_seed_nfl_minimal.R",
+        # NFL-named files outside the two NFL trees
+        "src/sibyl/monitoring/opportunities/nfl.py",
+        "src/sibyl/research/hunt_nfl_props.py",
+        "migrations/versions/064_nfl_prop_observer.py",
     ):
         assert path in files, path
     # Other domains' bid-ask "spreads" are out of scope by path.
@@ -197,3 +215,20 @@ def test_cli_exit_codes(tmp_path: Path) -> None:
     # No NFL tree at all is BROKEN (exit 1), never a clean pass over nothing.
     (tmp_path / "empty").mkdir()
     assert run(tmp_path / "empty").returncode == 1
+
+
+def test_nfl_must_start_a_path_word(tmp_path: Path) -> None:
+    """NFL must start a path word: "inflation" and "conflict" are not NFL code."""
+    root = _tree(tmp_path / "scope", "x = home_covered(self.actual_spread, self.spread_close)\n")
+    wrong = "x = self.actual_spread + self.spread_close > 0\n"
+    for name in ("scripts/inflation_report.py", "tests/unit/test_conflict_rules.py"):
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(wrong)
+    scanned = {p.relative_to(root).as_posix() for p in gate.scanned_files(root)}
+    assert scanned == {"src/sibyl/domains/nfl/backtest.py"}
+    (root / "scripts" / "report_nfl_week.py").write_text(wrong)
+    (root / "migrations" / "versions").mkdir(parents=True)
+    (root / "migrations" / "versions" / "099_nfl_thing.py").write_text(wrong)
+    scanned = {p.relative_to(root).as_posix() for p in gate.scanned_files(root)}
+    assert {"scripts/report_nfl_week.py", "migrations/versions/099_nfl_thing.py"} <= scanned
+    assert gate.main(["--root", str(root)]) == 2

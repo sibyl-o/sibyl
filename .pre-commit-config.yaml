@@ -70,7 +70,7 @@ repos:
         name: NFL spread sign convention lint
         entry: uv run python scripts/check_spread_sign_convention.py
         language: system
-        files: '(nfl|_legacy_parsing\.py$|scripts/check_spread_sign_convention\.py$)'
+        files: '((^|[/_.-])nfl|_legacy_parsing\.py$|scripts/check_spread_sign_convention\.py$)'
         pass_filenames: false
       # Deploy smoke-path existence lint (DEP-2). Reds the commit if a
       # deploy script references a test path that no longer resolves.

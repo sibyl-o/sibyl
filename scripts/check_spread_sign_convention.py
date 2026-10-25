@@ -17,16 +17,21 @@ On Game Outcome v2's 2025 regular season that rule graded 201 of 272 games corre
 against the spread (73.9%); the nflverse rule grades the same predictions 131-140-1
 (48.3%). nfl-analytics re-derived the same rule three times before it put one helper,
 one pinned test and one commit hook in place, and the hook here is the port of that
-hook: its alternatives are rules R1a, R3, R3b, R4, R5 and R6 below, and R1b, R2 and R7
-are the shapes Sibyl's own code used, which its pattern does not see (its operands are
-named margin/score/diff/actual; Sibyl calls a margin ``predicted_spread``).
+hook: its alternatives are rules R1a, R3, R3b, R4, R5 and R6 below. Its operands are named
+margin/score/diff/actual, and Sibyl calls a margin ``predicted_spread`` or
+``actual_spread``, so the other five rules cover Sibyl's spellings: R1b, R2 and R7 are the
+shapes Sibyl's code shipped, and R1c and R3c the same rule with its operands reversed or
+written as a comparison (``self.spread_close + self.predicted_spread``,
+``self.actual_spread > -self.spread_close``), which the 2026-10-25 review found passing.
 
 WHAT IS SCANNED. NFL code only, by path: ``src/sibyl/domains/nfl/``,
 ``src/sibyl/domains/nfl_props/``, ``src/sibyl/trading/_legacy_parsing.py``, and every
-``.py``/``.R``/``.sql`` file under ``scripts/`` and ``tests/`` whose path contains
-``nfl``. Other domains say "spread" for a bid-ask spread (``vpin + spread_blow`` in the
-flash-crash tests), so a repo-wide scan would cry wolf, and a lint that cries wolf
-gets deleted.
+``.py``/``.R``/``.sql`` file under ``scripts/``, ``tests/``, ``src/`` and ``migrations/``
+whose repo-relative path has ``nfl`` at the start of a word (``(^|[/_.-])nfl``:
+``ci_seed_nfl_minimal.R`` and ``hunt_nfl_props.py`` are in, ``inflation.py`` and
+``conflict`` are out). Other domains say "spread" for a bid-ask spread
+(``vpin + spread_blow`` in the flash-crash tests), so a repo-wide scan would cry wolf, and
+a lint that cries wolf gets deleted.
 
 THE ESCAPE. A line that must say the wrong thing on purpose (a test that computes the
 old rule as a counterfactual, a docstring quoting it, or code whose line is genuinely
@@ -55,8 +60,10 @@ REPO = Path(__file__).resolve().parents[1]
 #: Directory trees scanned in full, and single files, relative to the repo root.
 SCAN_TREES = ("src/sibyl/domains/nfl", "src/sibyl/domains/nfl_props")
 SCAN_FILES = ("src/sibyl/trading/_legacy_parsing.py",)
-#: Trees in which only files whose repo-relative path contains "nfl" are scanned.
-NFL_NAMED_TREES = ("scripts", "tests")
+#: Trees in which only files whose repo-relative path names NFL are scanned.
+NFL_NAMED_TREES = ("scripts", "tests", "src", "migrations")
+#: "nfl" at the start of a path word, so a substring such as "inflation" does not count.
+_NFL_IN_PATH = re.compile(r"(^|[/_.-])nfl")
 SUFFIXES = frozenset({".py", ".R", ".r", ".sql"})
 
 ESCAPE = "sign-ok"
@@ -96,6 +103,13 @@ RULES: tuple[Rule, ...] = (
         " sportsbook cover probability; use home_cover_probability()",
     ),
     _rule(
+        "R1c",
+        rf"""^(?!.*-\s*{_OPERAND}{_LINE})(?!.*cover_margin).*{_LINE}\W*\s*\+\s*{_OPERAND}
+             (?:pred\w*|actual\w*|\w*_spread{_NOT_DISPERSION}\b|\w*margin\b)""",
+        "an nflverse line plus a predicted or actual margin, operands reversed"
+        " (spread_close + predicted_spread): the sportsbook cover probability or edge",
+    ),
+    _rule(
         "R2",
         rf"""-\s*\(\s*-\s*{_OPERAND}{_LINE}|-\s+-\s*{_OPERAND}{_LINE}""",
         "a doubly negated nflverse line, x - (-spread_close) = x + spread_close;"
@@ -111,6 +125,14 @@ RULES: tuple[Rule, ...] = (
         "R3b",
         r"""home_score\s*-\s*\S*away_score\W*\s*(?:>=?|<=|<(?!-)|==)\s*-\s*\S*spread""",
         "(home_score - away_score) compared with a negated line (sportsbook rule)",
+    ),
+    _rule(
+        "R3c",
+        rf"""(?:actual|pred)\w*\W*\s*(?:>=?|<=|<(?!-)|==)\s*-\s*{_OPERAND}{_LINE}
+             |-\s*{_OPERAND}{_LINE}\W*\s*(?:<=?|>=?|==)\s*(?!\S*away)
+             \S*(?:actual|pred|margin|diff)""",
+        "a predicted or actual margin compared with a negated nflverse line"
+        " (actual_spread > -spread_close): the sportsbook rule as a comparison",
     ),
     _rule(
         "R4",
@@ -179,7 +201,7 @@ def scanned_files(root: Path) -> list[Path]:
                 for p in base.rglob("*")
                 if p.is_file()
                 and p.suffix in SUFFIXES
-                and "nfl" in p.relative_to(root).as_posix().lower()
+                and _NFL_IN_PATH.search(p.relative_to(root).as_posix().lower())
             )
     return sorted(found)
 

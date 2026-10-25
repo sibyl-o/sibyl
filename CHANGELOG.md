@@ -373,9 +373,9 @@ cites the PRs it rests on.
   v2's 2025 regular season read 73.9% against the spread instead of 48.3% (131-140-1).
   Every NFL ATS, edge and Kelly figure printed before the fix is void. Spreads are now
   graded through `domains/nfl/spread_convention.py`, pinned to real games, and a push is
-  no longer a loss. `scripts/check_spread_sign_convention.py` rejects the sportsbook form
-  in NFL code in pre-commit, `just pre-push` and CI. The bundled `game_outcome_v2` is
-  marked do-not-deploy.
+  no longer a loss. `scripts/check_spread_sign_convention.py` rejects the known spellings
+  of the sportsbook rule in NFL code in pre-commit, `just pre-push` and CI. The bundled
+  `game_outcome_v2` is marked do-not-deploy.
 - NFL news (PR pending): an article is stored under a (season, week) only if it was
   published by that week's last kickoff, and `backfill` no longer files out-of-season
   articles under week 1. devdb01 held 66 rows stamped 2024 week 1 that were published in
