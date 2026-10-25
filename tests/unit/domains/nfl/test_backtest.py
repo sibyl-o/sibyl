@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from sibyl.backtesting.winprob import WalkForwardDeadline
 from sibyl.domains.nfl.backtest import (
     BacktestReport,
     GamePrediction,
@@ -785,6 +786,22 @@ class TestLineConventionGuard:
             )
         mock_trainer_cls.assert_not_called()
 
+    @patch("sibyl.domains.nfl.trainer.NFLModelTrainer")
+    def test_an_earlier_bad_season_is_refused_too(
+        self, mock_trainer_cls: MagicMock, mock_db: MagicMock
+    ):
+        # The reverse order: the negated lines (constructed) as the FIRST fold, the real
+        # 2025 lines as the second. A check of only the last fold's season would pass it.
+        real, negated = self._season(), self._season(negate=True)
+        mock_db.fetch_dataframe = MagicMock(
+            side_effect=lambda query, params: negated if params == (2025,) else real
+        )
+        with pytest.raises(SpreadConventionError, match="season 2025: .* only 0 of 271 games"):
+            NFLBacktester(mock_db).run(
+                train_start=2022, test_seasons=[2025, 2026], min_train_seasons=2
+            )
+        mock_trainer_cls.assert_not_called()
+
     def test_the_query_reads_both_moneylines(self, mock_db: MagicMock):
         mock_db.fetch_dataframe = MagicMock(return_value=self._season())
         NFLBacktester(mock_db)._fetch_test_games(2025)
@@ -831,4 +848,45 @@ class TestEmptyTestSeason:
             train_start=2022, test_seasons=[2025, 2026], min_train_seasons=2
         )
         assert [(r.season, r.n_games) for r in report.season_reports] == [(2025, 272), (2026, 0)]
+        assert mock_trainer_cls.call_count == 1
+
+
+class TestDeadline:
+    """The per-fold wall-clock budget (OPS #2306), as tests/unit/domains/mlb pins it for MLB.
+
+    A sweep that outruns ``max_runtime_seconds`` raises TimeoutError between folds, so the
+    autopilot records ``backtest_timeout`` instead of being killed mid-sweep.
+    """
+
+    @patch("sibyl.domains.nfl.model.NFLPredictionModel")
+    @patch("sibyl.domains.nfl.trainer.NFLModelTrainer")
+    def test_run_raises_timeout_between_folds(
+        self, mock_trainer_cls: MagicMock, mock_model_cls: MagicMock, mock_db: MagicMock
+    ):
+        mock_model = MagicMock()
+        mock_model._loaded = True
+        mock_model.predict_full.return_value = {
+            "home_spread": 3.0,
+            "total_points": 48.0,
+            "home_win_probability": 0.6,
+            "spread_std": 13.5,
+            "total_std": 13.1,
+        }
+        mock_model_cls.return_value = mock_model
+        mock_db.fetch_dataframe = MagicMock(return_value=TestLineConventionGuard._season())
+        # The injected clock's ticks: construction (0), the first fold's check (0, within the
+        # 1800 s budget, so the fold runs), the second fold's check (10_000: over, raise).
+        ticks = iter([0.0, 0.0, 10_000.0])
+
+        def deadline(budget: float | None) -> WalkForwardDeadline:
+            return WalkForwardDeadline(budget, clock=lambda: next(ticks, 10_000.0))
+
+        with patch("sibyl.domains.nfl.backtest.WalkForwardDeadline", deadline):
+            with pytest.raises(TimeoutError, match="exceeded its 1800s .* after 1 completed fold"):
+                NFLBacktester(mock_db).run(
+                    train_start=2022,
+                    test_seasons=[2024, 2025],
+                    min_train_seasons=2,
+                    max_runtime_seconds=1800,
+                )
         assert mock_trainer_cls.call_count == 1

@@ -88,3 +88,6 @@ def test_calibrate_nfl_audits_the_backtest_predictions(
     audit = json.loads(out.read_text())
     # Every prediction of both seasons reaches the real auditor.
     assert (audit["domain"], audit["n_total"]) == ("nfl", 2 * len(PER_SEASON))
+    # As P(home win) against home_won: |0.6 - 1| and |0.3 - 0| average 0.35. Inverted
+    # outcomes, or P(away) = 1 - p, would give 0.65.
+    assert audit["ece"] == pytest.approx(0.35)
