@@ -113,6 +113,17 @@ class TestHelpers:
         assert implied_probability(309.0) == pytest.approx(100 / 409)
         assert implied_probability(-100.0) == implied_probability(100.0) == 0.5
 
+    @pytest.mark.parametrize("price", [-99.5, -50.0, 0.0, 1.0, 99.5])
+    def test_a_price_between_minus_and_plus_100_is_not_american(self, price):
+        # Constructed: nflverse 1999-2026 has no such price. Before, 0 implied 1.0.
+        with pytest.raises(ValueError, match="not an American moneyline price"):
+            implied_probability(price)
+
+    def test_a_game_with_such_a_price_decides_nothing(self):
+        for game in ((7.5, 0.0, 309.0), (7.5, -355.0, 50.0), (-3.0, -99.5, -155.0)):
+            result = check_nflverse_convention([game] * 25)
+            assert (result.verdict, result.decided) == ("insufficient", 0), game
+
     def test_even_prices_name_no_favorite(self):
         # Constructed: nflverse 1999-2026 has no -100/+100 game. Before, -100 counted as the
         # favorite, so a +1 line "agreed" and a -1 line "disagreed".
