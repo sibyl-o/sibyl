@@ -1,15 +1,19 @@
 """`sibyl backtest nfl` and `sibyl calibrate nfl` reach the backtester.
 
-Both imported `sibyl.domains.nfl.database`, a module that never existed (the import came
-with the 2026-04-11 CLI split), so both commands died with ModuleNotFoundError before
-touching a database. These tests run the two CLI functions with the database and the
-backtester replaced, which proves the import path and the wiring without a database.
+Both commands were added on 2026-02-21 (2bb5182e, b3924c67) importing
+`sibyl.domains.nfl.database`, a module that never existed; 5f287d42 (2026-04-11) only moved
+them into `cli/backtest_cli.py` and `cli/training.py`. So neither ever ran: each died with
+ModuleNotFoundError before touching a database. These tests run the two CLI functions with
+the database and the backtester replaced, which proves the import path and the wiring
+without a database. They check what the CLI passes on and prints, not how the backtest
+grades (`tests/unit/domains/nfl/test_backtest.py` pins that).
 """
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -17,35 +21,26 @@ import pytest
 from sibyl.cli import backtest_cli, training
 from sibyl.domains.nfl import backtest as nfl_backtest
 from sibyl.domains.nfl import db as nfl_db
-from sibyl.domains.nfl.backtest import BacktestReport, GamePrediction
-from sibyl.domains.nfl.backtest import NFLBacktester as RealBacktester
 from sibyl.monitoring.calibration_audit import CalibrationAuditor
-from unit.domains.nfl.test_spread_convention import load_v2_2025
+
+#: What the fake report's summary() returns; the backtest CLI must print it as given.
+SUMMARY = "fake-nfl-backtest-summary"
+
+#: Predictions per season in the fake report (made up: the tests check wiring, not grades).
+PER_SEASON = [
+    SimpleNamespace(predicted_win_prob=0.6, home_won=True),
+    SimpleNamespace(predicted_win_prob=0.3, home_won=False),
+]
 
 
-def _v2_report() -> BacktestReport:
-    """v2's 285 real 2025 predictions, graded by the real backtester as one season."""
-    preds = [
-        GamePrediction(
-            game_id=r["game_id"],
-            season=int(r["season"]),
-            week=int(r["week"]),
-            home_team=r["home_team"],
-            away_team=r["away_team"],
-            predicted_spread=float(r["pred_home_spread"]),
-            predicted_total=float(r["pred_total"]),
-            predicted_win_prob=float(r["pred_home_win_prob"]),
-            spread_std=float(r["spread_std"]),
-            total_std=float(r["total_std"]),
-            home_score=int(r["home_score"]),
-            away_score=int(r["away_score"]),
-            spread_close=float(r["spread_close"]),
-            total_close=float(r["total_close"]),
-        )
-        for r in load_v2_2025()
-    ]
-    season = RealBacktester(db=None)._compute_metrics(2025, preds)
-    return BacktestReport(season_reports=[season], train_start=2023, min_train_seasons=2)
+class _FakeReport:
+    """The two things the CLIs read from a BacktestReport: summary() and the predictions."""
+
+    def __init__(self, test_seasons: list[int]) -> None:
+        self.season_reports = [SimpleNamespace(predictions=PER_SEASON) for _ in test_seasons]
+
+    def summary(self) -> str:
+        return SUMMARY
 
 
 @pytest.fixture
@@ -62,9 +57,9 @@ def wiring(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         def __init__(self, db: object) -> None:
             seen["backtester_db"] = db
 
-        def run(self, *, train_start: int, test_seasons: list[int]) -> BacktestReport:
+        def run(self, *, train_start: int, test_seasons: list[int]) -> _FakeReport:
             seen["run"] = (train_start, test_seasons)
-            return _v2_report()
+            return _FakeReport(test_seasons)
 
     monkeypatch.setattr(nfl_db.NFLDatabaseConfig, "from_env", classmethod(lambda cls: config))
     monkeypatch.setattr(nfl_db, "NFLDatabase", FakeDatabase)
@@ -76,19 +71,20 @@ def wiring(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 def test_backtest_nfl_builds_the_database_from_the_environment(
     wiring: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    backtest_cli._backtest_nfl(train_start=2022, start_year=2025, end_year=2025)
+    backtest_cli._backtest_nfl(train_start=2022, start_year=2023, end_year=2025)
     assert wiring["db_config"] is wiring["config"]
     assert type(wiring["backtester_db"]).__name__ == "FakeDatabase"
-    assert wiring["run"] == (2022, [2025])
-    assert "ATS=48.9%" in capsys.readouterr().out  # the fixture graded the nflverse way
+    assert wiring["run"] == (2022, [2023, 2024, 2025])
+    assert SUMMARY in capsys.readouterr().out
 
 
 def test_calibrate_nfl_audits_the_backtest_predictions(
     wiring: dict[str, Any], tmp_path: Path
 ) -> None:
     out = tmp_path / "audit.json"
-    training._calibrate_nfl(CalibrationAuditor(), 2025, 2025, 10, str(out))
+    training._calibrate_nfl(CalibrationAuditor(), 2024, 2025, 10, str(out))
     assert wiring["db_config"] is wiring["config"]
-    assert wiring["run"] == (2023, [2025])
+    assert wiring["run"] == (2022, [2024, 2025])
     audit = json.loads(out.read_text())
-    assert (audit["domain"], audit["n_total"]) == ("nfl", 285)
+    # Every prediction of both seasons reaches the real auditor.
+    assert (audit["domain"], audit["n_total"]) == ("nfl", 2 * len(PER_SEASON))
