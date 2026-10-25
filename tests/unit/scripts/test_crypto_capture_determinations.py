@@ -209,6 +209,17 @@ def test_a_429_writes_the_trip_file_and_every_later_run_refuses(tmp_path):
     assert again.urls == [] and again.built == 0
 
 
+def test_the_trip_file_the_capture_writes_is_the_one_the_recorders_stop_on(tmp_path):
+    """Round trip (#2706): the bytes the capture writes on a 429 are what both recorders'
+    predicate stops on, with the 429 instant parsed (not ``<unparsed: …>``)."""
+    from sibyl.research.weather_v4 import book_registry as bk
+
+    assert _main(tmp_path, venue=_Venue(fail={EVENT: 429})) == cap_mod.EXIT_RATE_LIMITED
+    ts = bk.trip_file_429((tmp_path / "TRIPPED").read_text(encoding="utf-8"))
+    assert ts is not None and not ts.startswith("<unparsed")
+    assert datetime.fromisoformat(ts).tzinfo is not None
+
+
 def test_refuses_while_a_recorder_is_tripped(tmp_path):
     unit = cap_mod.DEFAULT_TRIPWIRE_UNITS[0]
     venue, db = _Venue(), _Db()
