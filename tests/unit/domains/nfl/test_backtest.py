@@ -107,11 +107,14 @@ class TestSafeFloat:
 def _make_prediction(**overrides) -> GamePrediction:
     """Create a GamePrediction with sensible defaults.
 
+    The default game is made up, and its id says so: a real-looking nflverse id
+    (``{season}_{week}_{away}_{home}``) would name a game that never happened. Tests that
+    pin the convention use real games (``REAL_GAMES``, the v2-2025 fixture).
     ``spread_close`` is nflverse (expected home margin, + = home favored), so the default
     3.0 is "KC -3".
     """
     defaults = {
-        "game_id": "2025_01_KC_BUF",
+        "game_id": "toy-KC-home-BUF-away",
         "season": 2025,
         "week": 1,
         "home_team": "KC",
@@ -590,7 +593,7 @@ class TestRunIntegration:
         test_df = pd.DataFrame(
             [
                 {
-                    "game_id": "2025_01_KC_BUF",
+                    "game_id": "toy-KC-home-BUF-away",
                     "season": 2025,
                     "week": 1,
                     "home_team": "KC",
@@ -601,7 +604,7 @@ class TestRunIntegration:
                     "total_close": 47.5,
                 },
                 {
-                    "game_id": "2025_01_DET_SF",
+                    "game_id": "toy-DET-home-SF-away",
                     "season": 2025,
                     "week": 1,
                     "home_team": "DET",
