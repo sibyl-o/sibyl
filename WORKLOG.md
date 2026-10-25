@@ -40,6 +40,30 @@ Purpose: a solo operator's cross-area timeline (infra ⇄ ops ⇄ models ⇄ mat
 be pasted into LLM conversations as context. Ask it questions like "what was I doing in
 mid-June" or "when did the equities rebaseline happen".
 
+## 2026-10-19 → 2026-10-25
+
+> Partial: written on branch `claude/nfl-sign-convention-2026-10-25` before it had a PR, and
+> covering only that branch. The next /sync completes the week from git history, fills in the
+> PR number, and moves the `shipped` bullet if the PR merges after 2026-10-25.
+
+**areas:** models, research, ci, docs
+
+**shipped:**
+- **NFL spread sign (PR pending, branch `claude/nfl-sign-convention-2026-10-25`):**
+  - The backtest grades nflverse `games.spread_close` (positive = home favored) through the new `domains/nfl/spread_convention.py`, and a push is no longer a loss. On v2's 2025 regular season the old rule read 201/272 = 73.9% ATS; the correct grade is 131-140-1 = 48.3%.
+  - `scripts/check_spread_sign_convention.py` runs in pre-commit, `just pre-push` and the test.yml `lint` job, with real-game and fixture tests and an integration check on CI's seeded 2024 lines.
+  - News ingest stores an article under a week only if it was published by that week's last kickoff, and `backfill` no longer defaults to week 1.
+
+**decisions:**
+- **The bundled `game_outcome_v2` is DO-NOT-DEPLOY** (2025: 48.9% ATS, MAE 11.05 vs 9.67 for the line), and `[domains.nfl]` stays disabled in `deploy/config.prod.toml`, now with that reason in place of "off-season".
+- **The legacy `KXNFL-*-SPREAD-*` Phi(home_spread + line) is recorded as latent, not changed.** No nflverse number reaches it, but no venue record pins its book-line reading either (TODOS NFL-SPREAD-MKT-1).
+
+**incidents:**
+- **The NFL backtest added the line instead of subtracting it** (sportsbook rule on nflverse numbers), so every NFL ATS, CLV and Kelly figure it printed before 2026-10-25 was inflated. The autopilot canary reads only win-probability metrics, so promotion did not rest on them. Lesson, ported from nfl-analytics, where the same bug recurred three times: one helper, real-game pins, a commit-time guard.
+- **devdb01's `semantic_news` held 66 rows stamped 2024 week 1 that were published 2026-02-10..14,** written by Sibyl's per-team news ingest from the then-current feed.
+
+**state:** not recorded on this branch; gmk was not read.
+
 ## 2026-09-28 → 2026-10-04
 
 **areas:** research (weather RSI), reality (venue settlement), release (v1.1.1), exchanges (Kalshi), ledger, ci, ops, docs

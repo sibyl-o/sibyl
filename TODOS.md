@@ -8,6 +8,25 @@ Operator-visible todo list. Update by checking off items as they ship, not by de
 
 ---
 
+## Open — Session 2026-10-25 (NFL spread sign convention: the nfl-analytics salvage handoff)
+
+Provenance: the nfl-analytics salvage's handoff of 2026-10-24 (items re-checked against this
+tree at `58743651`) and the branch `claude/nfl-sign-convention-2026-10-25`, which fixed the
+backtest's spread sign, added `domains/nfl/spread_convention.py` and
+`scripts/check_spread_sign_convention.py`, put the news ingest behind a week window, and marked
+the bundled `game_outcome_v2` do-not-deploy. Detail: `docs/MODULE_NOTES.md` (NFL and MLB rows).
+
+- [ ] **ODDS-KEY-1 (P1, operator) — the `ODDS_API_KEY` in `.env` no longer works.** The Odds API answered "API key is not valid" on 2026-10-25 (observed by the nfl-analytics salvage session; not re-run here, and the key was never printed). Every Odds API consumer needs a new key: `cli/ingest_cli.py`, `domains/nfl/ingestion/{odds_ingest,backfill_odds}.py`, `domains/mlb/ingestion/odds_backfill.py`, `monitoring/opportunities/odds_client.py`, `scripts/backfill_mlb_odds.py`, `scripts/oneoff/pull_2025_passyds_anchored.py`. Put the new key in `.env` and in gmk's `/etc/sibyl/env` (`deploy/bootstrap.sh` creates the slot). What gmk holds today is unverified. The old value was also public in nfl-analytics' GitHub history, so confirm in the Odds API dashboard that it is revoked rather than only expired. (handoff, 2026-10-25)
+- [ ] **NFL-SIGN-1 (P1) — re-evaluate NFL before `[domains.nfl]` is enabled anywhere.** Every NFL ATS, edge ("CLV") or Kelly figure `sibyl backtest nfl` printed before 2026-10-25 used the sportsbook sign and is void. Re-run the walk-forward with the fixed grader (it retrains each fold, so its numbers are not the fixture's), grade any candidate against the closing line on games it never saw, and only then reconsider the disabled `[domains.nfl]` in `deploy/config.prod.toml`. Never on `game_outcome_v2` (its `DO_NOT_DEPLOY.md`). (handoff item a, 2026-10-25)
+- [ ] **NFL-SPREAD-MKT-1 (P2) — pin a spread market's sign to the venue before trading one.** `model.py::_contract_probability` and `trading/_legacy_parsing.py` compute Phi(home_spread + line) and read the legacy `KXNFL-*-SPREAD-*-{LINE}` number as the home book line, which no venue record confirms (nfl-analytics read the same ticker the other way). Before parsing `KXNFLSPREAD` or trading any spread contract, take the strike N and the YES team from a captured market (none in `tests/fixtures/kalshi` today); if YES means "TEAM wins by more than N", P(YES) = Phi((s * home_spread - N) / sigma) with s = +1 when YES is home and -1 when away. Pin it with a test on that fixture, not by reusing the `home_spread + line` form. (handoff item g, 2026-10-25)
+- [ ] **NFL-NEWS-1 (P2) — news team matching is a raw substring test.** `ingest_news._map_team_from_article` accepts a team when its 2-3 letter abbreviation appears anywhere (`"ne"` in "new", `"car"` in "Cards"), so most rows name another team: only 10 of the 66 devdb01 exhibit rows name their stored team by nickname or city. Match whole team names, cities and nicknames, then re-measure on that exhibit (`tests/fixtures/nfl_news_window/`). (handoff item b, 2026-10-25)
+- [ ] **NFL-NEWS-2 (P2) — semantic features are computed as of now.** `features/semantic_features.py` selects `published_at < NOW()` and measures decay from `now`, so a backfilled or retrained feature sees news published after the game. Pass the featurized game's kickoff as `as_of`, filter on it and decay from it. The bundled v2 has 38 `sem_*` inputs. (handoff item b, 2026-10-25)
+- [ ] **NFL-NEWS-3 (P2, operator) — audit gmk's `semantic_news` for rows stamped under weeks they postdate.** The ingest fix stops new ones only. Read-only first: `SELECT season, week, count(*), min(published_at), max(published_at) FROM semantic_news GROUP BY 1, 2 ORDER BY 1, 2;` (gmk was not read for this). Delete or re-stamp the out-of-window rows after review. (handoff item b, 2026-10-25)
+- [ ] **NFL-TOTALS-1 (P3) — the NFL backtest grades a totals push as an under.** `GamePrediction.total_went_over` returns `actual_total > total_close`, so a push counts against an "over" pick. Return None on a push, as spreads now do. (handoff item a, minor, 2026-10-25)
+- [ ] **MLB-DEVDB-1 (P2) — MLB still defaults to nfl-analytics' devdb01.** Eight MLB R scripts default to `localhost:5544/devdb01`, and so does the gitignored `.mcp.json` (`postgres-devdb01`). devdb01 is being kept by its owner, so nothing is broken today. Restore nfl-analytics `backups/local/sibyl_mlb_nhl_20261024.dump` (13 `mlb_*`/`nhl_*` tables) into a Sibyl database, then repoint the defaults and the MCP entry. Restore notes: `docs/MODULE_NOTES.md`, MLB row. (handoff item d, 2026-10-25)
+
+---
+
 ## Open — Session 2026-09-21 (dx accounting audit: the risk/return dials)
 
 Provenance: PR #2210 round-1 panel (1 BLOCK / 5 HOLD, 2026-09-21) and the operator decision on
