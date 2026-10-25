@@ -864,17 +864,20 @@ LATER = REG + _td(days=3)  # 2026-10-22: the look instant, after the registratio
 
 
 class _LookRunner:
-    """The look's read path: the ledger is ``db``'s committed rows (as gmk would print
-    them), each export its canned rows; ``fail`` makes the exports raise."""
+    """The look's read path, printing what psql would: the ledger is ``db``'s committed
+    rows (as gmk would print them), each export its canned rows, the wx20 table probe one
+    present row; ``fail`` makes the exports raise."""
 
     def __init__(self, db: Any, quotes: list[list[Any]], verdicts: list[list[Any]],
                  fail: bool = False) -> None:  # fmt: skip
         self.db, self.quotes, self.verdicts, self.fail = db, quotes, verdicts, fail
         self.names: list[str] = []
+        self.sqls: list[str] = []
 
     def __call__(self, *, name: str, sql: str, variables: Any, timeout_s: int) -> str:
         lr = cli._look_reader()
         self.names.append(name)
+        self.sqls.append(sql)
         if name == lr.LEDGER_QUERY:
             rows = []
             for r in self.db.rows:
@@ -885,11 +888,35 @@ class _LookRunner:
                         "reason_detail": json.loads(r["reason_detail"] or "{}"),
                         "bar": json.loads(r["bar"] or "{}"),
                     })  # fmt: skip
-            return "".join(json.dumps(r) + "\n" for r in rows)
+            return _psql(sql, rows)
         if self.fail:
             raise lr.bp.BuildError(f"{name}: ssh: connection reset")
-        out = self.quotes if "quotes" in name else self.verdicts
-        return "".join(json.dumps(r) + "\n" for r in out)
+        if name == lr.bp.WX20_VERDICT_TABLE_SQL:
+            return _psql(sql, [{"present": True, "train_end_bound": variables["train_end"],
+                                "as_of_bound": variables["as_of"]}])  # fmt: skip
+        out = self.verdicts if "verdicts" in name else self.quotes
+        return _psql(sql, out)
+
+
+#: The json projections a look's query must arrive in (build_packets.Session's and
+#: look_reader's): only these make psql print one JSON text per row.
+_JSON_PROJECTIONS = ("SELECT row_to_json(z)::text FROM (", "SELECT json_build_array(")
+
+
+def _cell(v: Any) -> str:
+    if isinstance(v, bool):
+        return "t" if v else "f"
+    return "" if v is None else str(v)
+
+
+def _psql(sql: str, rows: list[Any]) -> str:
+    """What ``psql -X -q -A -t`` prints for ``rows``: one JSON text per row when the query
+    is wrapped in a json projection; a bare SELECT prints its columns '|'-separated, a bool
+    as t/f (the canary's 10-25 dry run read 't|2029-01-22|2026-10-25 12:34:27+00')."""
+    if sql.lstrip().startswith(_JSON_PROJECTIONS):
+        return "".join(json.dumps(r) + "\n" for r in rows)
+    return "".join("|".join(_cell(v) for v in (r.values() if isinstance(r, dict) else r)) + "\n"
+                   for r in rows)  # fmt: skip
 
 
 def _look_rows() -> tuple[list[list[Any]], list[list[Any]]]:
@@ -1486,3 +1513,76 @@ def test_the_look_routes_every_name_its_reader_can_send() -> None:
         lr.bp.WX20_VERDICT_TABLE_SQL,
     }  # fmt: skip
     assert {lr.bp.route_class(n) for n in lr.look_query_names()} == {"ledger", "data"}
+
+
+# ── PR (C) (the dev canary, tau 2026-10-25): a v4 look's queries reach psql wrapped ──
+
+
+def _registered_v4(files: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[
+    Any, str, Path
+]:  # fmt: skip
+    """A forward charge whose card declares the v4 book and the wx20 verdict union (as the
+    canary's does), committed through the CLI, and a v4 extract over its look."""
+    from sibyl.research.weather_v4 import hunt_quotes as hq
+    from unit.scripts.test_hunt_look_reader_v4 import _extract
+
+    lr = cli._look_reader()
+    _fwd_files(files)
+    card = json.loads((files / "card.json").read_text())
+    card["wx_quotes_source"] = {
+        "kind": hunt.QUOTE_SOURCE_V4, "extract_file": "train.csv.gz",
+        "extract_sha256": "a" * 64, "cadence_s": 3600, "max_ttc_h": hq.MAX_TTC_H,
+        "clock_source_sha256": lr.clock_source_sha256(),
+    }  # fmt: skip
+    card["wx_verdicts_source"] = {"sql": hunt.VERDICT_SQL_WX20,
+                                  "research_table": lr.bp.WX20_VERDICT_TABLE}  # fmt: skip
+    (files / "card.json").write_text(json.dumps(card))
+    db = _DevDb(window=None)
+    assert cli.main(_args(files, "buy_yes", "--forward-register"), db_factory=lambda: db) == 0
+    (charge,) = db.hunt
+    assert json.loads(charge["reason_detail"])["wx_quotes_source"]["kind"] == "v4_book_replay"
+    _set_clock(monkeypatch, LATER)
+    ex = _extract(tmp_path / "look.csv.gz",
+                  [("KXHIGHNY-26OCT21-B70.5", "2026-10-21T15:00:00+00:00", 300_000, 500_000)])  # fmt: skip
+    return db, charge["subject_fingerprint"], ex
+
+
+@pytest.mark.parametrize("dry", [True, False])
+def test_a_v4_look_reads_past_its_table_probe_through_the_routed_runner(
+    wx_files, capsys, calibrated, on_reg, monkeypatch, tmp_path, dry: bool
+) -> None:
+    """The canary's 10-25 dry run: the wx20 table probe went to psql BARE, psql printed
+    't|…|…', and the look died parsing it. Inside the real look that crash is the one
+    non-PASS bit (hunt.forward_look), so the look is SPENT without reading a verdict: the
+    real look must reach the union export, not just return {pass: false}."""
+    db, fp, ex = _registered_v4(wx_files, monkeypatch, tmp_path)
+    capsys.readouterr()
+    made = _look_targets(monkeypatch, db)
+    extra = ("--dry-run",) if dry else ()
+    rc = cli.forward_look_main(
+        _look_argv(wx_files, fp, "--data-ssh-host", "gmk-ts", "--wx-quotes-v4", str(ex), *extra),
+        db_factory=lambda: db,
+    )  # fmt: skip
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 0, out
+    bp = cli._look_reader().bp
+    data = made[("ssh", "gmk-ts")]
+    assert data.names == [bp.WX20_VERDICT_TABLE_SQL, hunt.VERDICT_SQL_WX20]  # past the probe
+    assert all(s.lstrip().startswith(_JSON_PROJECTIONS) for r in made.values() for s in r.sqls)
+    assert out["read"]["verdicts_sql"] == hunt.VERDICT_SQL_WX20
+    if dry:
+        assert out["mode"] == "forward_look_dry_run" and [r["stage"] for r in db.hunt] == [
+            "forward_charge"
+        ]
+    else:
+        assert out["mode"] == "forward_look" and [r["stage"] for r in db.hunt] == [
+            "forward_charge", "forward"
+        ]  # fmt: skip
+
+
+def test_the_psql_model_prints_a_bare_select_as_pipe_text() -> None:
+    """The fake above is only a guard while it prints what psql prints."""
+    row = {"present": True, "train_end_bound": "2029-01-22", "as_of_bound": "x"}
+    assert _psql("SELECT to_regclass('x') IS NOT NULL AS present", [row]) == "t|2029-01-22|x\n"
+    wrapped = "SELECT row_to_json(z)::text FROM (\nSELECT 1\n) z"
+    assert json.loads(_psql(wrapped, [row])) == row

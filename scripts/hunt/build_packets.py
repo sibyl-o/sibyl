@@ -306,11 +306,29 @@ def route_class(name: str) -> str:
     )
 
 
+#: The json projections every query is sent in: psql prints one JSON text per row only
+#: for these (:func:`_parse_lines` reads nothing else). A bare SELECT prints '|'-separated
+#: columns (the dev canary's 10-25 dry run: ``t|2029-01-22|…`` from the wx20 table probe).
+JSON_OBJECT_PREFIX = "SELECT row_to_json(z)::text FROM (\n"
+JSON_ARRAY_PREFIX = "SELECT json_build_array("
+JSON_PROJECTIONS = (JSON_OBJECT_PREFIX, JSON_ARRAY_PREFIX)
+
+
+class BareQuery(BuildError):
+    """A query sent without a json projection: refused by the runner, never sent."""
+
+
+def json_objects_sql(body: str) -> str:
+    """``body`` projected to one JSON object text per row."""
+    return f"{JSON_OBJECT_PREFIX}{body}\n) z"
+
+
 @dataclass(frozen=True)
 class RoutedRunner:
     """A Runner that sends each query by its NAME: a :data:`LEDGER_SQL_NAMES` read to
     ``ledger``, a :data:`DATA_SQL_NAMES` query to ``data``, any other name nowhere
-    (:class:`UnroutedQuery`)."""
+    (:class:`UnroutedQuery`); a query not in a json projection is sent nowhere
+    (:class:`BareQuery`)."""
 
     ledger: Runner
     data: Runner
@@ -319,6 +337,11 @@ class RoutedRunner:
         return self.ledger if route_class(name) == "ledger" else self.data
 
     def __call__(self, *, name: str, sql: str, variables: Mapping[str, str], timeout_s: int) -> str:
+        if not sql.startswith(JSON_PROJECTIONS):
+            raise BareQuery(
+                f"BARE_QUERY {name}: not wrapped in a json projection {JSON_PROJECTIONS!r}"
+                " (psql -A -t would print '|'-separated columns, which no reader parses)"
+            )
         return self.route(name)(name=name, sql=sql, variables=variables, timeout_s=timeout_s)
 
 
@@ -383,7 +406,7 @@ class Session:
         return out
 
     def objects(self, name: str) -> list[dict[str, Any]]:
-        body = f"SELECT row_to_json(z)::text FROM (\n{load_sql(name)}\n) z"
+        body = json_objects_sql(load_sql(name))
         rows = _parse_lines(name, self._exec(name, body), dict)
         self.meta["queries"][name]["rows"] = len(rows)
         return rows

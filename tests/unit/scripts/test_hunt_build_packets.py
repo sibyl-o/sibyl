@@ -1258,8 +1258,45 @@ def test_a_query_reads_the_hunt_ledger_exactly_when_it_is_on_the_ledger_list(nam
 def test_the_router_refuses_a_name_on_neither_list() -> None:
     ledger, data = FakeRunner({"x.sql": []}), FakeRunner({"x.sql": []})
     with pytest.raises(bp.UnroutedQuery, match="x.sql"):
-        bp.RoutedRunner(ledger, data)(name="x.sql", sql="SELECT 1", variables={}, timeout_s=1)
+        bp.RoutedRunner(ledger, data)(name="x.sql", sql=bp.json_objects_sql("SELECT 1"),
+                                      variables={}, timeout_s=1)  # fmt: skip
     assert ledger.calls == [] and data.calls == []
+
+
+@pytest.mark.parametrize("name", ["look_ledger", "wx20_verdict_table.sql", "wx_export_quotes.sql"])
+def test_the_router_refuses_a_bare_query_before_either_target(name: str) -> None:
+    """psql -A -t prints a bare SELECT '|'-separated, which no reader parses: the dev
+    canary's 10-25 dry run died on the wx20 table probe's ``t|2029-01-22|…``. The router
+    sends only a query in a json projection, to either target."""
+    ledger, data = FakeRunner({name: []}), FakeRunner({name: []})
+    router = bp.RoutedRunner(ledger, data)
+    for bare in (
+        "SELECT 1",
+        " SELECT row_to_json(z)::text FROM (\nSELECT 1\n) z",
+        "WITH a AS (SELECT 1) SELECT * FROM a",
+    ):
+        with pytest.raises(bp.BareQuery, match=f"BARE_QUERY {name}"):
+            router(name=name, sql=bare, variables={}, timeout_s=1)
+    assert ledger.calls == [] and data.calls == []
+    for wrapped in (
+        bp.json_objects_sql("SELECT 1"),
+        "SELECT json_build_array(z.a)::text FROM (\nSELECT 1 AS a\n) z",
+    ):
+        router(name=name, sql=wrapped, variables={}, timeout_s=1)
+    assert len(ledger.calls) + len(data.calls) == 2
+
+
+def test_every_query_the_builder_sends_is_in_a_json_projection() -> None:
+    sent: list[str] = []
+
+    def runner(*, name: str, sql: str, variables: Any, timeout_s: int) -> str:
+        sent.append(sql)
+        return ""
+
+    s = bp.Session(runner, {}, 1, {})
+    s.objects("hunt_charges.sql")
+    s.arrays("wx_export_quotes.sql", ["ticker"])
+    assert len(sent) == 2 and all(q.startswith(bp.JSON_PROJECTIONS) for q in sent)
 
 
 def test_the_ledger_is_named_never_defaulted(tmp_path: Path) -> None:
