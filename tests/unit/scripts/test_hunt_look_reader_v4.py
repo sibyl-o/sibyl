@@ -214,12 +214,15 @@ class _NoSession:
 def test_a_v4_extract_that_did_not_finish_is_a_transport_error(tmp_path: Path) -> None:
     bad = _extract(tmp_path / "x.csv.gz", [(TICKER, "2026-11-02T16:00:00+00:00", 1, 2)],
                    stats=False)  # fmt: skip
-    with pytest.raises(bp.BuildError, match="no S"):
+    # lr.bp, not bp: the class look_reader raises. Another test file can swap
+    # sys.modules["hunt_build_packets"] after look_reader bound its copy, and then the two
+    # differ (test_hunt_module_order.py runs that order).
+    with pytest.raises(lr.bp.BuildError, match="no S"):
         _read(Wx20Runner([_forward_charge(source=V4_SRC)]), "forward", wx_quotes_v4=bad)
 
 
 def test_a_missing_extract_is_a_transport_error(tmp_path: Path) -> None:
-    with pytest.raises(bp.BuildError):
+    with pytest.raises(lr.bp.BuildError):
         _read(Wx20Runner([_forward_charge(source=V4_SRC)]), "forward",
               wx_quotes_v4=tmp_path / "absent.csv.gz")  # fmt: skip
 

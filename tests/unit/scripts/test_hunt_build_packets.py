@@ -296,7 +296,7 @@ class FakeRunner:
 def _argv(out: Path, domain: str = "weather", **over: str | None) -> list[str]:
     args: dict[str, str | None] = {
         "--domain": domain, "--week": "2026-W43", "--train-end": TE, "--as-of": AS_OF,
-        "--out": str(out),
+        "--out": str(out), "--ledger": "gmk",
     }  # fmt: skip
     if domain == "weather":
         args["--cluster-partition"] = "nws"
@@ -1200,3 +1200,180 @@ def test_an_nfl_card_has_no_cluster_rate(tmp_path: Path) -> None:
     assert bp.main(_argv(tmp_path, "nfl"), runner=FakeRunner(_canned("nfl"))) == 0
     card = json.loads((tmp_path / "2026-W43" / "nfl" / "data_card.json").read_text())
     assert "cluster_rate" not in card and "calendar_budget" not in card
+
+
+# ---- ledger / data routing (the dev ledger beside gmk's data) ---------------------------
+# The ledger reads (hunt_windows, hunt_charges) go to the --ledger target; every other
+# committed query is DATA and goes to --data-ssh-host when it is given. A dev charge then
+# reaches charged_fingerprints while the facts and exports are gmk's, not a stale copy's.
+
+LEDGER_FILES = ["hunt_windows.sql", "hunt_charges.sql"]
+GMK = {"host": "gmk", "container": "sibyl-db-1", "database": "sibyl"}
+
+
+def _targets(monkeypatch: pytest.MonkeyPatch, data: dict[str, list[Any]]) -> dict[Any, FakeRunner]:
+    """A recording fake per target, keyed as the builder makes them: ``("psql", container,
+    database)`` for a runner with no ssh (the Mac dev copy, or gmk itself) and ``("ssh",
+    host)``. A target made twice fails; ``made`` is in the order the runners were made."""
+    made: dict[Any, FakeRunner] = {}
+
+    def psql(prefix: Any, **kw: Any) -> FakeRunner:
+        assert list(prefix) == []
+        key = ("psql", kw.get("container", "sibyl-db-1"), kw.get("database", "sibyl"))
+        assert key not in made
+        made[key] = FakeRunner(data)
+        return made[key]
+
+    def ssh(host: str) -> FakeRunner:
+        assert ("ssh", host) not in made
+        made[("ssh", host)] = FakeRunner(data)
+        return made[("ssh", host)]
+
+    monkeypatch.setattr(bp, "psql_runner", psql)
+    monkeypatch.setattr(bp, "ssh_runner", ssh)
+    return made
+
+
+def _card(out: Path, domain: str = "weather") -> dict[str, Any]:
+    return json.loads((out / "2026-W43" / domain / "data_card.json").read_text())
+
+
+def _names(fake: FakeRunner) -> list[str]:
+    return [c["name"] for c in fake.calls]
+
+
+def test_the_ledger_and_data_lists_partition_every_query() -> None:
+    assert bp.LEDGER_SQL_NAMES == frozenset({"hunt_windows.sql", "hunt_charges.sql", "look_ledger"})
+    assert not bp.LEDGER_SQL_NAMES & bp.DATA_SQL_NAMES
+    assert bp.LEDGER_SQL_NAMES | bp.DATA_SQL_NAMES == {*SQL_FILES, "look_ledger"}
+
+
+@pytest.mark.parametrize("name", SQL_FILES)
+def test_a_query_reads_the_hunt_ledger_exactly_when_it_is_on_the_ledger_list(name: str) -> None:
+    # the tripwire for a new ledger read: committed without a ledger route, it would run on
+    # the data host
+    assert ("research_verdicts" in bp.load_sql(name)) == (name in bp.LEDGER_SQL_NAMES)
+
+
+def test_the_router_refuses_a_name_on_neither_list() -> None:
+    ledger, data = FakeRunner({"x.sql": []}), FakeRunner({"x.sql": []})
+    with pytest.raises(bp.UnroutedQuery, match="x.sql"):
+        bp.RoutedRunner(ledger, data)(name="x.sql", sql="SELECT 1", variables={}, timeout_s=1)
+    assert ledger.calls == [] and data.calls == []
+
+
+def test_the_ledger_is_named_never_defaulted(tmp_path: Path) -> None:
+    with pytest.raises(SystemExit) as exc:
+        bp.main(_argv(tmp_path, **{"--ledger": None}), runner=FakeRunner(_canned("weather")))
+    assert exc.value.code == 2
+    assert not (tmp_path / "2026-W43").exists()
+
+
+@pytest.mark.parametrize("domain", ["weather", "nfl"])
+def test_a_dev_ledger_with_a_data_host_reads_the_ledger_from_the_copy_and_the_data_from_gmk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, domain: str
+) -> None:
+    whole = FakeRunner(_canned(domain))  # the same packet through one runner: the reference
+    assert bp.main(_argv(tmp_path / "one", domain), runner=whole) == 0
+    data = _canned(domain)
+    data["hunt_charges.sql"] = [{"verdict_id": 9, "stage": "validate_charge",
+                                 "generator_fingerprint": "e" * 64}]  # a DEV charge  # fmt: skip
+    made = _targets(monkeypatch, data)
+    argv = _argv(tmp_path / "two", domain, **{"--ledger": "dev", "--dev-database": "sibyl_gmk_test",
+                                             "--data-ssh-host": "gmk-ts"})  # fmt: skip
+    assert bp.main(argv) == 0
+    assert list(made) == [("psql", "sibyl-mac-db-1", "sibyl_gmk_test"), ("ssh", "gmk-ts")]
+    ledger, gmk = made.values()
+    assert _names(ledger) == LEDGER_FILES
+    assert _names(gmk) == [n for n in _names(whole) if n not in LEDGER_FILES]
+    graveyard = json.loads((tmp_path / "two" / "2026-W43" / domain / "graveyard.json").read_text())
+    assert graveyard["charged_fingerprints"] == ["e" * 64]  # the dev charge reached V2
+    assert _card(tmp_path / "two", domain)["routing"] == {
+        "ledger": {"host": "local", "container": "sibyl-mac-db-1", "database": "sibyl_gmk_test"},
+        "data": {"host": "gmk-ts", "container": "sibyl-db-1", "database": "sibyl"},
+    }  # fmt: skip
+
+
+def test_a_dev_ledger_without_a_data_host_reads_everything_from_the_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Backward compatible: with no --data-ssh-host the dev copy serves the data too."""
+    made = _targets(monkeypatch, _canned("weather"))
+    assert bp.main(_argv(tmp_path, **{"--ledger": "dev"})) == 0
+    assert list(made) == [("psql", "sibyl-mac-db-1", "sibyl_gmk")]  # one runner, made once
+    dev = {"host": "local", "container": "sibyl-mac-db-1", "database": "sibyl_gmk"}
+    assert _card(tmp_path)["routing"] == {"ledger": dev, "data": dev}
+
+
+def test_a_gmk_ledger_with_a_data_host_splits_the_two(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made = _targets(monkeypatch, _canned("weather"))
+    assert bp.main(_argv(tmp_path, **{"--data-ssh-host": "gmk-ts"})) == 0
+    assert list(made) == [("ssh", "gmk"), ("ssh", "gmk-ts")]
+    assert _names(made[("ssh", "gmk")]) == LEDGER_FILES
+    assert not set(_names(made[("ssh", "gmk-ts")])) & set(LEDGER_FILES)
+    assert _card(tmp_path)["routing"] == {"ledger": GMK, "data": {**GMK, "host": "gmk-ts"}}
+
+
+@pytest.mark.parametrize("domain", ["weather", "nfl"])
+def test_a_gmk_ledger_without_a_data_host_is_unchanged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, domain: str
+) -> None:
+    """--ledger gmk with no --data-ssh-host: ONE ssh_runner(--ssh-host), made once, serves
+    every query in the order and with the bytes it did before the routing existed; the
+    cards differ only by the routing record."""
+    made = _targets(monkeypatch, _canned(domain))
+    assert bp.main(_argv(tmp_path / "a", domain, **{"--ssh-host": "gmk-ts"})) == 0
+    assert list(made) == [("ssh", "gmk-ts")]
+    (fake,) = made.values()
+    want = {
+        "weather": ["hunt_windows.sql", "hunt_charges.sql", "wx_facts.sql", "wx_terms.sql",
+                    "wx_coverage.sql", "wx_inputs.sql", "anomalies_slc.sql", "anomalies_adc.sql",
+                    "wx_export_quotes.sql", "wx_export_verdicts.sql"],
+        "nfl": ["hunt_windows.sql", "hunt_charges.sql", "nfl_facts.sql", "nfl_terms.sql",
+                "nfl_coverage.sql", "nfl_inputs.sql", "anomalies_slc.sql", "anomalies_adc.sql",
+                "nfl_export_games.sql", "nfl_export_snapshots.sql", "nfl_export_results.sql"],
+    }  # fmt: skip
+    assert _names(fake) == want[domain]
+    ref = FakeRunner(_canned(domain))  # the injected single runner (every older test's path)
+    assert bp.main(_argv(tmp_path / "b", domain, **{"--ssh-host": "gmk-ts"}), runner=ref) == 0
+    assert fake.calls == ref.calls  # same names, SQL, variables, timeouts
+    card = _card(tmp_path / "a", domain)
+    target = {**GMK, "host": "gmk-ts"}
+    assert card.pop("routing") == {"ledger": target, "data": target}
+    keys = {
+        "weather": ["as_of", "cluster_partition", "cluster_rate", "coverage", "domain",
+                    "export_window_h", "facts", "holdout_rule", "inputs", "max_quote_age_s",
+                    "notes", "o_columns", "quote_exclusions", "schema", "suppression",
+                    "train_end", "week"],
+        "nfl": ["as_of", "coverage", "domain", "export_window_h", "fact_exclusions", "facts",
+                "holdout_rule", "inputs", "notes", "o_columns", "schema", "suppression",
+                "train_end", "week"],
+    }  # fmt: skip
+    assert sorted(card) == keys[domain]  # the pre-routing card, key for key
+    other = _card(tmp_path / "b", domain)
+    other.pop("routing")
+    assert card == other
+
+
+def test_a_query_on_neither_list_is_refused_not_guessed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fail closed: a query name the router has never heard of runs nowhere (exit 1, no
+    packet), never on a default target."""
+    import dataclasses
+
+    q = bp.DOMAIN_QUERIES["weather"]
+    monkeypatch.setitem(
+        bp.DOMAIN_QUERIES, "weather", dataclasses.replace(q, facts="wx_mystery.sql")
+    )
+    real = bp.load_sql
+    monkeypatch.setattr(bp, "load_sql", lambda n: "SELECT 1" if n == "wx_mystery.sql" else real(n))
+    data = {**_canned("weather"), "wx_mystery.sql": []}
+    made = _targets(monkeypatch, data)
+    argv = _argv(tmp_path, **{"--ledger": "dev", "--data-ssh-host": "gmk-ts"})
+    assert bp.main(argv) == 1
+    assert "UNROUTED" in capsys.readouterr().err
+    assert all("wx_mystery.sql" not in _names(f) for f in made.values())
+    assert not (tmp_path / "2026-W43").exists()

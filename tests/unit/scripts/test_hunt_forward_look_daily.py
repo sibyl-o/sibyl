@@ -384,7 +384,8 @@ def test_the_ledger_is_read_from_the_copy_run_spec_reads(tmp_path, monkeypatch, 
     flags = dict(zip(argv[::2], argv[1::2], strict=True))
     rs.look_runner(argparse.Namespace(ledger=flags["--ledger"],
                                       dev_database=flags.get("--dev-database", "sibyl_gmk"),
-                                      ssh_host=flags.get("--ssh-host", "local")))  # fmt: skip
+                                      ssh_host=flags.get("--ssh-host", "local"),
+                                      data_ssh_host=None))  # fmt: skip
     assert seen == [want]
 
 
@@ -404,3 +405,74 @@ def test_extract_local_is_the_ssh_programs_command_without_ssh() -> None:
     local = ex.remote_argv("2026-11-02", TODAY, 3600, None)
     assert remote[:4] == ["ssh", "-o", "BatchMode=yes", "gmk"]
     assert shlex.split(remote[4]) == local and local[:3] == ["nice", "-n", "19"]
+
+
+# ── the data host (--data-ssh-host): run_spec reads the rows there; the daily look's own
+# read is the LEDGER, and stays on the --ledger target ──────────────────────────────
+
+
+def _split_targets(monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]]) -> list[Any]:
+    seen: list[Any] = []
+
+    def psql(prefix: Any, **kw: Any) -> Any:
+        seen.append(("psql", tuple(prefix), kw))
+        return Ledger(rows)
+
+    def ssh(host: str) -> Any:
+        seen.append(("ssh", host))
+        return lambda **k: pytest.fail(f"{k['name']} ran on the data host")
+
+    monkeypatch.setattr(lr.bp, "psql_runner", psql)
+    monkeypatch.setattr(lr.bp, "ssh_runner", ssh)
+    return seen
+
+
+def test_the_data_host_reaches_run_spec_and_the_ledger_read_stays_on_the_ledger(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    sha = _bundle(tmp_path / "b")
+    seen = _split_targets(monkeypatch, [_charge(sha)])
+    steps = Steps(dry=_census(50))
+    rc = daily.main(["--bundle-dir", str(tmp_path / "b"), "--lock", str(tmp_path / "lock"),
+                     "--ledger", "dev", "--ssh-host", "gmk", "--data-ssh-host", "gmk-ts"],
+                    run=steps)  # fmt: skip
+    assert rc == 0 and steps.kinds() == ["dry", "look"]
+    # the ledger read: the dev copy (a call on the data host fails the test)
+    assert seen == [("psql", (), {"container": "sibyl-mac-db-1", "database": "sibyl_gmk"}),
+                    ("ssh", "gmk-ts")]  # fmt: skip
+    for argv in steps.calls:
+        tail = [a for a in argv[argv.index("--ledger") :] if a != "--dry-run"]
+        assert tail == ["--ledger", "dev", "--ssh-host", "gmk", "--dev-database", "sibyl_gmk",
+                        "--data-ssh-host", "gmk-ts"]  # fmt: skip
+
+
+def test_a_v4_extract_reads_the_data_host(tmp_path, monkeypatch, capsys) -> None:
+    """The v4 book is gmk's data too: with a data host the extract reads it there."""
+    sha = _bundle(tmp_path / "b")
+    _split_targets(monkeypatch, [_charge(sha, source=V4)])
+    steps = Steps(dry=_census(50))
+    rc = daily.main(["--bundle-dir", str(tmp_path / "b"), "--lock", str(tmp_path / "lock"),
+                     "--ledger", "dev", "--data-ssh-host", "gmk-ts"], run=steps)  # fmt: skip
+    assert rc == 0 and steps.kinds() == ["extract", "dry", "look"]
+    ex = steps.calls[0]
+    assert ex[ex.index("--ssh-host") + 1] == "gmk-ts" and "--local" not in ex
+
+
+def test_without_a_data_host_run_spec_gets_no_data_host_flag(tmp_path, capsys) -> None:
+    sha = _bundle(tmp_path / "b")
+    steps = Steps(dry=_census(50))
+    rc, _ = _main(tmp_path, [_charge(sha)], steps, capsys)
+    assert rc == 0 and all("--data-ssh-host" not in a for a in steps.calls)
+
+
+def test_a_daily_ledger_query_on_neither_list_is_refused(tmp_path, monkeypatch, capsys) -> None:
+    """The daily look's ledger read goes through the same router: an unknown name runs
+    nowhere and the run fails (exit 1), with no step run."""
+    seen = _split_targets(monkeypatch, [])
+    monkeypatch.setattr(lr, "LEDGER_QUERY", "look_mystery")
+    rc = daily.main(["--bundle-dir", str(tmp_path / "b"), "--lock", str(tmp_path / "lock"),
+                     "--ledger", "dev", "--data-ssh-host", "gmk-ts"],
+                    run=lambda a: pytest.fail("no step"))  # fmt: skip
+    line = json.loads(capsys.readouterr().out.splitlines()[0])
+    assert rc == 1 and line["status"] == "ERROR" and "UNROUTED" in line["why"]
+    assert len(seen) == 2  # both runners made, neither called (Ledger asserts its name)
