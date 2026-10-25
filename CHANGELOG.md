@@ -391,9 +391,9 @@ cites the PRs it rests on.
   2024 week 1 that were published in February 2026. This changes what
   `sibyl-ingest-news.timer` (`--backfill`, every 2 h) writes: in season, articles from a
   week's last kickoff to about Wednesday 00:00 UTC go to the next week, and from the last
-  regular-season kickoff until the next season's schedule is loaded it stores nothing.
-  From 1 September until that schedule loads, that refuses pre-season articles the old code
-  filed under the new season's week 1. The NFL training jobs read `semantic_news`, so their
+  regular-season kickoff until 1 September or the next season's schedule load, whichever
+  is later, it stores nothing. From 1 September until that schedule loads, that refuses
+  pre-season articles the old code filed under the new season's week 1. The NFL training jobs read `semantic_news`, so their
   `sem_*` inputs change with it. The window bounds the week, not each team's game;
   per-game look-ahead stays open until `semantic_features` reads as of kickoff.
 - Crypto: the trained feature vector keeps the ET expiry hour the parser resolved (#2243);

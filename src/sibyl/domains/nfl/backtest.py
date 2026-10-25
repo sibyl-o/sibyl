@@ -8,7 +8,7 @@ Spreads are graded in the nflverse convention of ``games.spread_close`` (expecte
 margin, positive = home favored) through :mod:`sibyl.domains.nfl.spread_convention`.
 Until 2026-10-25 this module added the line instead (the sportsbook rule), which graded
 Game Outcome v2's 2025 regular season 73.9% against the spread; correctly graded it is
-131-140-1 (48.3%). Every ATS, edge and Kelly figure printed before that date is wrong.
+131-140-1 (48.3%). Every ATS, edge and Kelly figure computed before that date is wrong.
 
 Usage:
     from sibyl.domains.nfl.backtest import NFLBacktester

@@ -9,9 +9,10 @@ to grade a test season whose lines are not nflverse
 (``NFLBacktester._check_line_convention``). For 2024, nflverse's own numbers
 (games.csv as downloaded 2026-10-24) are: 283 of 284 moneyline-decided games have
 ``spread_close > 0`` exactly when home is the moneyline favorite, and home covered 146 of
-281 decided games. The moneyline check and the cover band hold for any nflverse season;
-the pinned games are per season (``KNOWN_GAMES``), so seeding a season without pins fails
-``test_known_games`` until real games of that season are added.
+281 decided games. The moneyline check and the cover band hold for any complete nflverse
+season from 2006 on (1999-2005 have no moneylines); the pinned games are per season
+(``KNOWN_GAMES``), so seeding a season without pins fails ``test_known_games`` until real
+games of that season are added.
 """
 
 from __future__ import annotations
