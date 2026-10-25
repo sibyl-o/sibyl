@@ -2,7 +2,8 @@
 
 A gate that cannot be shown to FIRE reports clean for free, so every shape the checker
 claims to catch is below as a line that must produce a finding, and every correct
-shape it must leave alone is a line that must not. The nfl-analytics lists are copied
+shape it must leave alone is a line that must not. The correct lines it flags anyway are
+listed with the rule that flags them, as its docstring says. The nfl-analytics lists are copied
 from its hook self-test (``scripts/dev/check_spread_sign_hook.py``, last changed in nfl-analytics
 ``e0df438``, 37 wrong and 25 right lines, mostly from its 2026-10 sign survey); the
 Sibyl lists are Sibyl's own shipped lines.
@@ -53,6 +54,10 @@ SIBYL_WRONG = [
     "        return _normal_cdf(self.spread_close + self.predicted_spread, loc=0, scale=self.spread_std)",
     "        edge = p.spread_close + p.predicted_spread",
     "            self.spread_close + self.predicted_spread,",
+    # The reversed cover rule assigned to a name with "cover_margin" in it, which R1c
+    # exempted until its guard was narrowed to a line PLUS a cover margin (second review).
+    "        cover_margin = self.spread_close + self.actual_spread",
+    "    home_cover_margin = spread_close + actual_spread",
 ]
 
 SIBYL_RIGHT = [
@@ -72,10 +77,23 @@ SIBYL_RIGHT = [
     "        z = model_edge(predicted_home_margin, spread_close) / spread_std",
     "    return -spread_close",
     "        prob = _normal_cdf(spread + parsed.line, scale=std)  # sign-ok: book line",
-    # the correct comparisons next to R3c's shapes
+    # the correct comparisons next to R3c's shapes; the away side covers when
+    # away_margin > -spread_close
     "away_covers = -spread_close < away_margin",
     "    return home_margin > spread_close",
     "    covered = actual_spread > spread_close",
+    "away_covers = away_actual_margin > -spread_close",
+    "pick_away = away_pred_margin > -spread_close",
+]
+
+# Correct nflverse lines that are flagged anyway, with the rule that flags each (the
+# script docstring's FALSE POSITIVES): a line plus a total, an edge or a cover margin.
+# Each needs the escape.
+KNOWN_FALSE_POSITIVES = [
+    ("home_mean = (predicted_total + spread_close) / 2", "R1b"),
+    ("home_mean = (spread_close + predicted_total) / 2", "R1c"),
+    ("predicted = spread_close + pred_edge", "R1c"),
+    ("margin = cover_margin + spread_close", "R1a"),
 ]
 
 # nfl-analytics scripts/dev/check_spread_sign_hook.py WRONG, verbatim.
@@ -158,6 +176,14 @@ def test_flags_the_sportsbook_form(line: str) -> None:
 def test_passes_the_nflverse_form(line: str) -> None:
     hits = gate.scan_text("x.py", line)
     assert not hits, f"flagged by {[h.rule.code for h in hits]}: {line}"
+
+
+@pytest.mark.parametrize(("line", "rule"), KNOWN_FALSE_POSITIVES)
+def test_known_false_positives_need_the_escape(line: str, rule: str) -> None:
+    """The docstring names these and their rules; if that stops being true, say so there."""
+    codes = [h.rule.code for h in gate.scan_text("x.py", line)]
+    assert codes == [rule], f"update the docstring's FALSE POSITIVES: {codes} for {line}"
+    assert not gate.scan_text("x.py", f"{line}  # sign-ok: a correct nflverse sum")
 
 
 def test_the_corpus_sizes_are_the_ones_copied() -> None:

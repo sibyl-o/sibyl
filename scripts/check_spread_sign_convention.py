@@ -42,11 +42,24 @@ WHAT IS HONESTLY OUT OF REACH. Data flow. A line passed through a variable named
 ``x`` and added three calls later is invisible, and so are a negated line handed to a
 helper (``home_covered(m, -spread_close)``), a negation inside an ingest
 (``spread_close = -as.numeric(spread_line)``) and a sign flipped inside SQL built by
-concatenation. This lint stops the spellings that have shipped and their reversed and
-comparison forms. The data-level checks catch what reaches the numbers: the pinned
-real-game tests (``tests/unit/domains/nfl/test_spread_convention.py``), the integration
-check on the CI season's lines, and the backtest, which refuses to grade a test season
-whose lines disagree with the moneyline favorite.
+concatenation. Matching is one physical line at a time, so an expression the formatter
+splits (``p.actual_spread`` on one line, ``+ p.spread_close`` on the next) is out of
+reach too. This lint stops the spellings that have shipped and their reversed and
+comparison forms. What it misses is caught, if at all, by checks on the numbers. A
+negation inside an ingest changes the data, so the backtest refuses to grade the season
+(its lines disagree with the moneyline favorite), and the integration test runs the same
+check on the season the CI seed writes. A negated line handed to a helper leaves the data
+alone: only a pinned real-game test of the code that does it catches it
+(``tests/unit/domains/nfl/test_backtest.py`` for the backtest's grading,
+``test_spread_convention.py`` for the helpers). In NFL code without such a test, nothing
+does.
+
+FALSE POSITIVES. Some correct nflverse sums are flagged. R1b and R1c flag a line plus a
+total or an edge: R1b the home mean ``(predicted_total + spread_close) / 2``, R1c the same
+mean reversed, ``(spread_close + predicted_total) / 2``, and ``spread_close + pred_edge``.
+R1a, ported from nfl-analytics, flags a cover margin plus the line,
+``margin = cover_margin + spread_close``. None is in the tree today; such a line needs
+``sign-ok: <reason>``.
 
 Exit codes follow the project vocabulary: 0 clean, 2 findings, 1 broken.
 """
@@ -108,7 +121,8 @@ RULES: tuple[Rule, ...] = (
     ),
     _rule(
         "R1c",
-        rf"""^(?!.*-\s*{_OPERAND}{_LINE})(?!.*cover_margin).*{_LINE}\W*\s*\+\s*{_OPERAND}
+        rf"""^(?!.*-\s*{_OPERAND}{_LINE})(?!.*{_LINE}\W*\s*\+\s*\S*cover_margin)
+             .*{_LINE}\W*\s*\+\s*{_OPERAND}
              (?:pred\w*|actual\w*|\w*_spread{_NOT_DISPERSION}\b|\w*margin\b)""",
         "an nflverse line plus a predicted or actual margin, operands reversed"
         " (spread_close + predicted_spread): the sportsbook cover probability or edge",
@@ -132,7 +146,8 @@ RULES: tuple[Rule, ...] = (
     ),
     _rule(
         "R3c",
-        rf"""(?:actual|pred)\w*\W*\s*(?:>=?|<=|<(?!-)|==)\s*-\s*{_OPERAND}{_LINE}
+        rf"""\b(?!\w*away)\w*?(?:actual|pred)\w*\W*\s*(?:>=?|<=|<(?!-)|==)\s*-\s*
+             {_OPERAND}{_LINE}
              |-\s*{_OPERAND}{_LINE}\W*\s*(?:<=?|>=?|==)\s*(?!\S*away)
              \S*(?:actual|pred|margin|diff)""",
         "a predicted or actual margin compared with a negated nflverse line"
