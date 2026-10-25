@@ -154,9 +154,12 @@ class TestHelpers:
             (0.0, -355.0, 309.0),  # a pick'em line, though the prices name a favorite
             (0.0, -110.0, -110.0),  # a pick'em line and equal prices
             (2.5, -120.0, -120.0),  # equal prices
-            (3.0, None, 130.0),  # a missing price
+            (3.0, None, 130.0),  # a missing home price
+            (7.5, -355.0, None),  # a missing away price
+            (None, -355.0, 309.0),  # a missing line
             (7.5, float("nan"), 309.0),  # a NaN price
             (float("nan"), -355.0, 309.0),  # a NaN line
+            (float("inf"), -355.0, 309.0),  # an infinite line
             (7.5, float("inf"), -150.0),  # an infinite price is not American odds
             (-7.5, -355.0, float("-inf")),
         ],

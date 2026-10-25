@@ -26,10 +26,18 @@ from sibyl.monitoring.calibration_audit import CalibrationAuditor
 #: What the fake report's summary() returns; the backtest CLI must print it as given.
 SUMMARY = "fake-nfl-backtest-summary"
 
-#: Predictions per season in the fake report (made up: the tests check wiring, not grades).
-PER_SEASON = [
-    SimpleNamespace(predicted_win_prob=0.6, home_won=True),
-    SimpleNamespace(predicted_win_prob=0.3, home_won=False),
+#: Predictions for each season of the fake report, in turn (made up: the tests check
+#: wiring, not grades). The two seasons differ, so dropping or repeating one changes the
+#: audit.
+SEASON_PREDICTIONS = [
+    [
+        SimpleNamespace(predicted_win_prob=0.6, home_won=True),
+        SimpleNamespace(predicted_win_prob=0.3, home_won=False),
+    ],
+    [
+        SimpleNamespace(predicted_win_prob=0.8, home_won=True),
+        SimpleNamespace(predicted_win_prob=0.1, home_won=False),
+    ],
 ]
 
 
@@ -37,7 +45,10 @@ class _FakeReport:
     """The two things the CLIs read from a BacktestReport: summary() and the predictions."""
 
     def __init__(self, test_seasons: list[int]) -> None:
-        self.season_reports = [SimpleNamespace(predictions=PER_SEASON) for _ in test_seasons]
+        self.season_reports = [
+            SimpleNamespace(predictions=SEASON_PREDICTIONS[i % len(SEASON_PREDICTIONS)])
+            for i, _ in enumerate(test_seasons)
+        ]
 
     def summary(self) -> str:
         return SUMMARY
@@ -87,7 +98,8 @@ def test_calibrate_nfl_audits_the_backtest_predictions(
     assert wiring["run"] == (2022, [2024, 2025])
     audit = json.loads(out.read_text())
     # Every prediction of both seasons reaches the real auditor.
-    assert (audit["domain"], audit["n_total"]) == ("nfl", 2 * len(PER_SEASON))
-    # As P(home win) against home_won: |0.6 - 1| and |0.3 - 0| average 0.35. Inverted
-    # outcomes, or P(away) = 1 - p, would give 0.65.
-    assert audit["ece"] == pytest.approx(0.35)
+    assert (audit["domain"], audit["n_total"]) == ("nfl", 4)
+    # As P(home win) against home_won, each in its own bin: |0.6 - 1|, |0.3 - 0|, |0.8 - 1|
+    # and |0.1 - 0| average 0.25. Inverted outcomes or 1 - p give 0.75; auditing one season
+    # twice gives 0.35 (the first) or 0.15 (the second).
+    assert audit["ece"] == pytest.approx(0.25)

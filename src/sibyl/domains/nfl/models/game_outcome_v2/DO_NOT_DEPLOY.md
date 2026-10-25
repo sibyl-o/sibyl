@@ -74,7 +74,7 @@ Known defects:
   2026-06-09 audits found that the unit failed every offseason week and had never written
   the directory (`docs/audits/flywheel_audit_2026-06-09.txt`; the fixes are in
   `deploy/SYSTEM_UNITS_TRIAGE.md`). Comparing that directory's sha256 with the table above
-  tells which it holds (TODOS NFL-TRAIN-1).
+  tells whether it holds these bytes (TODOS NFL-TRAIN-1).
 - Nothing in code refuses these files. `NFLPredictionModel` loads them as its default
   `model_dir` (`model.py::_default_model_dir`), and the registry scanner would register a copy
   if it found one. This note, `docs/MODULE_NOTES.md` (NFL row) and `models/README.md` are the
