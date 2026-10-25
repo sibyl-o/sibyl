@@ -71,3 +71,19 @@ file-backed RAG index over Sibyl's decision history.
   `auto_promote_eligible` promotes a challenger that clears the strict gates into
   `shadow_production` without operator approval. Shadow → live still needs the human
   `/promote_from_shadow` sign-off.
+
+- `crypto_determinations.py` (RECORDER_SCOPE G10) asks the venue, per settled KXBTC/KXETH
+  hourly event (KXSOL behind a flag), for the whole event in one event-filtered
+  `GET /markets?event_ticker=…` (paginated on `cursor`, at most 4 pages, a `GET /markets`
+  allowlist, no key), and appends each market through
+  `reality.kalshi_determination.determination_from_listing` +
+  `DeterminationStore.record_many` into `venue_determination`, domain `crypto`. An event whose
+  finalized ladder does not settle exactly one YES is surfaced, never fixed up. Only market
+  rows reach the table: an event-level failure (unlisted, truncated, an HTTP error, a listed
+  market not keyed under the event) is one line in
+  `data/crypto_forward/crypto_determination_anomalies.jsonl` per (event, reason). An event is
+  done only once its line is appended to the capture's own completion log
+  (`data/crypto_forward/crypto_determination_complete.jsonl`, never a `venue_determination`
+  row), after the whole listed partition was finalized and recorded with no failed INSERT;
+  until then it is asked again. Driven by
+  `scripts/crypto_capture_determinations.py` (unit `sibyl-crypto-determinations`, not enabled).

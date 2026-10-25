@@ -410,6 +410,54 @@ def _fetch_one(
     )
 
 
+def determination_from_listing(
+    market: object,
+    *,
+    requested_event: str,
+    source_url: str,
+    http_status: int | None,
+    fetched_at: datetime,
+) -> VenueDetermination:
+    """One market object out of an EVENT-FILTERED listing (``GET /markets?event_ticker=…``)
+    → one :class:`VenueDetermination`, by the same transcription as a single-market fetch
+    (:func:`_transcribe`: the same fields, untransformed, and the same fatal/non-fatal
+    split). Never raises. Used by ``sibyl.research.crypto_determinations`` (G10).
+
+    ATTACHMENT, FOR A LISTING. The key we asked with is the EVENT, so the falsifiable echo is
+    the market's own ``event_ticker``: it must equal ``requested_event`` byte-identically,
+    and the market's ``ticker`` must sit under it (``<event>-…``). Either failing sets
+    ``fetch_error`` (never usable evidence). ``requested_ticker`` is the venue's ``ticker``,
+    because that is the key every reader joins on; with no string ``ticker`` it is the event
+    and ``venue_ticker`` is None, so the row is ``unverifiable``.
+    """
+    fields, anomaly, scalar_anomaly = _transcribe({"market": market})
+    ticker = fields["ticker"]
+    echo = market.get("event_ticker") if isinstance(market, dict) else None
+    errors = [anomaly] if anomaly else []
+    if echo != requested_event:
+        errors.append(
+            f"listed market's event_ticker {echo!r} is not the requested event {requested_event!r}"
+        )
+    elif ticker is not None and not ticker.startswith(requested_event + "-"):
+        errors.append(f"listed ticker {ticker!r} is not under the event {requested_event!r}")
+    if scalar_anomaly is not None:
+        logger.warning("venue determination scalar anomaly for %s: %s", ticker, scalar_anomaly)
+    return VenueDetermination(
+        requested_ticker=ticker if ticker is not None else requested_event,
+        venue_ticker=ticker,
+        venue_result=fields["result"],
+        venue_status=fields["status"],
+        venue_expiration_value=fields["expiration_value"],
+        venue_settlement_value=fields["settlement_value_dollars"],
+        venue_rules_primary=fields["rules_primary"],
+        scalar_anomaly=scalar_anomaly,
+        fetched_at=fetched_at,
+        source_url=source_url,
+        http_status=http_status,
+        fetch_error="; ".join(errors) or None,
+    )
+
+
 def fetch_determinations(
     requested_tickers: Iterable[str],
     *,

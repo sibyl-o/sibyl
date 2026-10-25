@@ -1,0 +1,52 @@
+[Unit]
+Description=Sibyl crypto venue-determination capture: the venue's own verdict for every settled KXBTC/KXETH hourly event (research coverage, public GETs, never an order)
+After=network-online.target
+Wants=network-online.target
+
+# WHAT. scripts/crypto_capture_determinations.py (RECORDER_SCOPE G10). venue_determination
+# held 0 crypto rows; a crypto score needs the venue's verdict and settlement scalar (ADR-031).
+# Per settled event, ONE event-filtered GET /markets?event_ticker=... (paginated on cursor,
+# at most 4 pages), transcribed by kalshi_determination.determination_from_listing and
+# appended by DeterminationStore.record_many into venue_determination, domain 'crypto'. Every
+# reader of that table is keyed on a KXHIGH ticker or on domain, so no weather reader sees
+# these rows. An event whose finalized ladder does not settle exactly one YES is SURFACED
+# (exit 6, data/crypto_forward/crypto_determination_anomalies.jsonl), never fixed up. Only
+# market rows reach the table: an event-level failure (unlisted, truncated, an HTTP error) is
+# one line in that anomaly log per (event, reason), written once however many runs meet it.
+#
+# EACH RUN asks every event closed in the last 48 hours (--lookback-hours 48), 30 minutes
+# or more ago, that data/crypto_forward/crypto_determination_complete.jsonl (the capture's
+# own completion log, never a table row) does not mark complete, so a run after downtime
+# catches up by itself. KXSOL is not asked (no --include-sol).
+# Cost: 48 events a day (2 series x 24 hours) x 2-3 GETs, about 100-150 GETs a day, plus the
+# re-asks of events not yet finalized.
+#
+# NETWORK. Kalshi's public, unauthenticated listing endpoint only (an allowlist refuses every
+# other URL; no key, no signer). >= 0.15 s between requests. A 429 stops the run at once and
+# writes data/crypto_forward/crypto_determinations.429-TRIPPED; every later run refuses
+# (exit 8) until the operator removes it. A run also refuses while the weather order-book
+# recorder is stopped by its tripwire (ExecMainStatus=3). Refuses before any request when it
+# plans more than 600 events (exit 2); never starts an event it could not finish inside 600
+# GETs (exit 4); a breaker stops it after 3 consecutive 5xx/network event failures (exit 3).
+# A non-blocking flock on data/crypto_forward/crypto_determinations.lock makes a run exit 5
+# when another holds it. No Restart=: a failed run waits for the next hour.
+#
+# Timer-activated only, and NOT ENABLED by this change: no [Install] here, so
+# scripts/sync_user_units.sh does not auto-enable it; the timer must be enabled by hand.
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/sibyl/sibyl
+# Zombie guard (postmortem 2026-05-13 #14): refuse to run from a stale cwd.
+ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD: cwd=$$PWD != /home/sibyl/sibyl"; exit 1; }'
+# DB credentials for the venue_determination read and INSERT.
+EnvironmentFile=/etc/sibyl/env
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/crypto_capture_determinations.py --lookback-hours 48
+# WORST CASE: 600 GETs x (0.15 s + up to the 10 s timeout) is about 100 min; a normal hour is
+# 2 events x 2-3 GETs, a few seconds. Bounded at 30 min: a run that slow is a venue problem.
+TimeoutStartSec=1800
+MemoryMax=512M
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-crypto-determinations
