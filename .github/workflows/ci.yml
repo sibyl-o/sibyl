@@ -345,10 +345,10 @@ jobs:
           else
             read -r -a targets <<< "${{ matrix.paths }}"
           fi
-          uv run pytest "${targets[@]}" -q -n 2 -p no:randomly -m 'not integration and not serial' --durations=0 --durations-min=0
+          uv run pytest "${targets[@]}" -q -n 2 -p no:randomly -m 'not integration and not serial'
           # Serial pass — single worker. Exit-code 5 (no tests collected
           # for this shard) is benign; any other failure propagates.
-          uv run pytest "${targets[@]}" -q -n 0 -p no:randomly -m 'not integration and serial' --durations=0 --durations-min=0 || \
+          uv run pytest "${targets[@]}" -q -n 0 -p no:randomly -m 'not integration and serial' || \
               test "$?" = 5
 
   # The SECOND clock (ADR-029, 2026-09-11) — and it is UTC, not Eastern.
