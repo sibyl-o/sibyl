@@ -1,0 +1,38 @@
+[Unit]
+Description=Sibyl v4 METAR receipt logger: our first-seen time for each new METAR/SPECI at the 20 KXHIGH stations (aviationweather.gov, one request per 30 s), research only
+After=network-online.target
+Wants=network-online.target
+# At most 5 starts an hour; past that the unit is left failed for tau to read.
+StartLimitIntervalSec=3600
+StartLimitBurst=5
+
+# WHAT. scripts/weather_v4_metar_receipt.py; rules in sibyl.research.weather_v4.metar_receipt.
+# It measures the dead-bracket lens's precondition: our receipt latency for a new report
+# (the lens needs about 90-120 s after the valid time).
+# - ONE GET per 30 s to aviationweather.gov's METAR API naming all 20 stations; backoff
+#   60-900 s (or a longer Retry-After) on a 429, a 5xx or a network error.
+# - Append-only jsonl under data/v4_forward/metar_receipt/<UTC date>/ (gitignored). No table.
+# - One "metar-receipt SUMMARY" line an hour in this unit's journal.
+# - Per-station lag: scripts/weather_v4_metar_receipt_summary.py (median and p90).
+# No Kalshi, no sibyl.exchanges, no DB, no credentials: deliberately no EnvironmentFile.
+
+[Service]
+Type=simple
+WorkingDirectory=/home/sibyl/sibyl
+# Zombie guard (postmortem 2026-05-13 #14): refuse to run from a stale cwd.
+ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD: cwd=$$PWD != /home/sibyl/sibyl"; exit 1; }'
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/weather_v4_metar_receipt.py
+# always, not on-failure (check_restart_policy.py): an exit 0 is restarted too.
+Restart=always
+RestartSec=60
+# SIGTERM sets a stop event; the loop leaves within one wait and exits 0.
+KillSignal=SIGTERM
+TimeoutStopSec=30
+MemoryMax=256M
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-v4-metar-receipt
+
+[Install]
+WantedBy=default.target
