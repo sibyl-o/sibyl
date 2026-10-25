@@ -12,10 +12,12 @@ A spec names a catalog entry and supplies its parameters in ``signal``::
     }
 
 :func:`rule_for` is the ONE binding: it reads ``signal.rule_ref`` and ``signal.params``
-(plus ``trade_rule.size``), validates them against :data:`CATALOG` and returns a plain
+(plus ``trade_rule.size``), validates them against the catalog (``_ENTRIES``, read through
+:func:`catalog` / :func:`lookup`) and returns a plain
 harness :data:`~sibyl.research.hunt.Rule` (``rows -> [(ticker, side, size)]``) whose
 closure holds the validated values, so the harness's rule identity
-(:func:`~sibyl.research.hunt.rule_ast_digest`: AST + closure cells) fingerprints the
+(:func:`~sibyl.research.hunt.rule_ast_digest`: docstring-blind AST + closure cells + the
+same-module helpers it reaches) fingerprints the
 parameters. Anything it cannot bind (an unknown name, a missing, extra or ill-typed
 parameter, an inverted band) is refused with :class:`~sibyl.research.hunt.SpecRefused`;
 nothing is defaulted or ignored. It is pure: no I/O, no clock, no database.
