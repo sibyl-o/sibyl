@@ -126,7 +126,8 @@ def _make(tmp_path, profile=CRYPTO, http=None, peer=None, lines=None, clock=None
         journal=fresh, peer_journal=peer or (lambda u, c, s: ([], c)),
         now=lambda: now[0], sleep=sleep,
         out=(lines.append if lines is not None else (lambda s: None)),
-        monotonic=lambda: 1000.0, **kw,
+        monotonic=lambda: 1000.0,
+        peer_trip_files=kw.pop("peer_trip_files", (tmp_path / "no-capture-trip-file",)), **kw,
     )  # fmt: skip
     return r, http
 

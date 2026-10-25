@@ -10,11 +10,14 @@ Never an order.
 REFUSES TO RUN (exit 8, asking nothing):
 - while ``--trip-file`` exists. A 429 on any run writes it (the run stops at once, exit 7); it
   stays until the operator reads the journal and removes it.
-- while any ``--tripwire-unit`` (default: the weather order-book recorder) is STOPPED BY ITS
-  TRIPWIRE: ``systemctl --user show`` reports it loaded, not active, with ``ExecMainStatus=3``
-  (the recorder's "stopped for good" exit, kept down by its ``RestartPreventExitStatus``). One
-  account and one IP: a recorder that tripped on a 429 must not have this capture keep
-  asking. An unreadable state fails closed.
+- while any ``--tripwire-unit`` (default: BOTH order-book recorders, weather and crypto) is
+  STOPPED BY ITS TRIPWIRE: ``systemctl --user show`` reports it loaded, not active, with
+  ``ExecMainStatus=3`` (the recorder's "stopped for good" exit; weather is kept down by its
+  ``RestartPreventExitStatus``, the crypto probe by ``Restart=no``). One account and one IP: a
+  recorder that tripped on a 429 must not have this capture keep asking. A crypto recorder
+  that YIELDED to weather also exits 3 and so also blocks (weather is then down too). A probe
+  that ended normally (exit 0) or a config error (exit 2) does not block. An unreadable state
+  fails closed. The recorders in turn read ``--trip-file`` (#2706).
 
 SINGLE FLIGHT. A non-blocking ``fcntl.flock`` on ``--lock-path``: another run holding it makes
 this one exit 5 and ask nothing.
@@ -74,14 +77,22 @@ from sibyl.research import crypto_determinations as cd
 
 _DATA = Path("/home/sibyl/sibyl/data/crypto_forward")
 DEFAULT_LOCK_PATH = _DATA / "crypto_determinations.lock"
+#: Written ONLY on a venue 429 (one line, ``<iso> HTTP 429 from the venue``). Both order-book
+#: recorders read it as a peer 429 (configs/book_recorder_series.toml ``peer_trip_files``; a
+#: test pins that path == this constant).
 DEFAULT_TRIP_FILE = _DATA / "crypto_determinations.429-TRIPPED"
 DEFAULT_ANOMALY_LOG = _DATA / "crypto_determination_anomalies.jsonl"
 #: The capture's OWN event-completion marker (``cd.CompletionLog``): never a table row.
 DEFAULT_COMPLETE_LOG = _DATA / "crypto_determination_complete.jsonl"
-#: The recorders whose tripwire stop blocks this capture. The crypto recorder (G1-G9) is not
-#: on main yet: name it with a second ``--tripwire-unit`` once it is.
-DEFAULT_TRIPWIRE_UNITS: tuple[str, ...] = ("sibyl-v4-kalshi-book-recorder.service",)
-#: The recorder's "stopped for good" exit status (scripts/weather_v4_book_recorder.py).
+#: The recorders whose tripwire stop blocks this capture: the weather recorder and the crypto
+#: recorder (#2705, #2706). Both run scripts/weather_v4_book_recorder.py, so both exit 3 on a
+#: tripwire. A ``--tripwire-unit`` replaces this whole list.
+DEFAULT_TRIPWIRE_UNITS: tuple[str, ...] = (
+    "sibyl-v4-kalshi-book-recorder.service",
+    "sibyl-crypto-kalshi-book-recorder.service",
+)
+#: The recorders' "stopped for good" exit status (scripts/weather_v4_book_recorder.py, every
+#: profile: ``Recorder.run`` returns 3 on a StopForGood).
 RECORDER_TRIPPED_STATUS = "3"
 DEFAULT_LOOKBACK_HOURS = 48
 DEFAULT_MARGIN_MIN = int(cd.DEFAULT_MARGIN.total_seconds() // 60)

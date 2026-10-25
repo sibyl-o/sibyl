@@ -237,8 +237,10 @@ def test_a_trip_file_without_the_429_marker_never_trips(tmp_path, profile, text)
         (f"first line\n{TS} HTTP 429 from the venue", TS),  # a later line, no newline
         ("2026-10-25T13:00:00+00:00 HTTP 429 from the venue\n" + LINE_429, TS),  # the latest
         ("garbage HTTP 429 from the venue\n", "<unparsed: garbage HTTP 429 from the venue>"),
-        ("2026-10-25T13:00:00 HTTP 429 from the venue\n",  # no offset: not a UTC instant
-         "<unparsed: 2026-10-25T13:00:00 HTTP 429 from the venue>"),
+        (
+            "2026-10-25T13:00:00 HTTP 429 from the venue\n",  # no offset: not a UTC instant
+            "<unparsed: 2026-10-25T13:00:00 HTTP 429 from the venue>",
+        ),
     ],
 )
 @pytest.mark.parametrize("profile", [WEATHER, CRYPTO], ids=["weather", "crypto"])

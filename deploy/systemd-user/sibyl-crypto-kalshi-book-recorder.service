@@ -46,6 +46,9 @@ StartLimitBurst=3
 #   disk for that day (a restart does not reset it). The always-on PR must also set
 #   RestartPreventExitStatus=3, or Restart=always restarts it into the cap again;
 # - every series stopped on a failed partition check.
+# - #2706: the crypto determination capture's 429 trip file, exactly as the weather unit reads
+#   it (a readable "HTTP 429" line stops, at startup and every 60 s; absent or unreadable never
+#   does). The capture in turn refuses while this unit is stopped by its tripwire (exit 3).
 
 [Service]
 Type=simple

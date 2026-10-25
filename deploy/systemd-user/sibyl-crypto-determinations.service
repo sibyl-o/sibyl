@@ -24,8 +24,11 @@ Wants=network-online.target
 # NETWORK. Kalshi's public, unauthenticated listing endpoint only (an allowlist refuses every
 # other URL; no key, no signer). >= 0.15 s between requests. A 429 stops the run at once and
 # writes data/crypto_forward/crypto_determinations.429-TRIPPED; every later run refuses
-# (exit 8) until the operator removes it. A run also refuses while the weather order-book
-# recorder is stopped by its tripwire (ExecMainStatus=3). Refuses before any request when it
+# (exit 8) until the operator removes it; both order-book recorders read that file too and
+# stop for good on its 429 line (#2706). A run also refuses while EITHER order-book recorder
+# (sibyl-v4-kalshi-book-recorder.service, sibyl-crypto-kalshi-book-recorder.service) is
+# stopped by its tripwire (ExecMainStatus=3); an unreadable state fails closed, a recorder
+# that ended normally (0) does not block. Refuses before any request when it
 # plans more than 600 events (exit 2); never starts an event it could not finish inside 600
 # GETs (exit 4); a breaker stops it after 3 consecutive 5xx/network event failures (exit 3).
 # A non-blocking flock on data/crypto_forward/crypto_determinations.lock makes a run exit 5

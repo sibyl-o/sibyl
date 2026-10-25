@@ -44,6 +44,17 @@ is our only live data and crypto adds IP load:
   other crypto line (a REST stop, a reconnect limit, a suspension, a 5xx) touches weather.
 A journal a recorder cannot read, or a unit that does not exist yet, NEVER trips or holds it
 (the crypto unit is absent on gmk until enabled).
+
+PEER TRIP FILES (#2706). One account, one IP, and a third reader: the crypto determination
+capture (``scripts/crypto_capture_determinations.py``) writes its trip file ONLY on a venue
+429, one line ``<iso> HTTP 429 from the venue``. Each profile lists such files in
+``peer_trip_files`` (absolute paths; the capture's ``DEFAULT_TRIP_FILE``, a test pins the
+equality), and the recorder reads them at startup, before any venue request, and on every
+peer check. ``trip_file_429`` is the predicate: a line holding the whole token ``HTTP 429``
+stops the recorder for good, under EITHER policy (a venue 429 is a stop for ``auth_only`` and
+``yield`` alike). An absent, unreadable, empty or marker-less file never trips (weather's
+asymmetry, tau 10-25; crypto keeps its unreadable-peer rule above). The file is STICKY: it
+stops the recorders until a human removes it.
 """
 
 from __future__ import annotations
@@ -74,7 +85,8 @@ STRIKE_TYPES = frozenset({"less", "between", "greater"})
 PEER_POLICIES = frozenset({"auth_only", "yield"})
 
 _PROFILE_KEYS = frozenset({
-    "label", "root", "unit", "peer_units", "peer_policy", "discovery", "qa", "page_limit",
+    "label", "root", "unit", "peer_units", "peer_policy", "peer_trip_files", "discovery", "qa",
+    "page_limit",
     "max_pages", "daily_byte_cap", "flush_rows", "max_resubscribes_per_hour",
     "max_rolls_per_series_hour", "max_relists_per_series_hour", "user_agent", "series",
 })  # fmt: skip
@@ -102,6 +114,7 @@ class RecorderProfile:
     unit: str
     peer_units: tuple[str, ...]
     peer_policy: str  # PEER_POLICIES
+    peer_trip_files: tuple[Path, ...]  # a venue-429 line in any of them stops this recorder
     discovery: str
     qa: str
     page_limit: int
@@ -175,6 +188,11 @@ def _profile(name: str, table: object) -> RecorderProfile:
     peers = _need(table, "peer_units", list, where)
     if not all(isinstance(u, str) and u for u in peers):
         raise ConfigError(f"{where}: peer_units are unit names")
+    trips = _need(table, "peer_trip_files", list, where)
+    if not all(isinstance(t, str) and t and Path(t).is_absolute() for t in trips):
+        raise ConfigError(f"{where}: peer_trip_files are absolute paths")
+    if len(set(trips)) != len(trips):
+        raise ConfigError(f"{where}: peer_trip_files lists a file twice")
     ints = {
         k: int(_need(table, k, int, where))
         for k in ("page_limit", "max_pages", "daily_byte_cap", "flush_rows",
@@ -188,6 +206,7 @@ def _profile(name: str, table: object) -> RecorderProfile:
         unit=str(_need(table, "unit", str, where)),
         peer_units=tuple(peers),
         peer_policy=str(_need(table, "peer_policy", str, where)),
+        peer_trip_files=tuple(Path(t) for t in trips),
         discovery=str(_need(table, "discovery", str, where)),
         qa=str(_need(table, "qa", str, where)),
         user_agent=str(_need(table, "user_agent", str, where)),
@@ -449,6 +468,36 @@ def peer_rest_change(message: str) -> str | None:
     one, else None. Anchored at the line's start."""
     m = _PEER_REST.match(message)
     return m.group(1) if m else None
+
+
+#: The capture's trip-file marker: the WHOLE token ``HTTP 429`` (not ``HTTP 4290``, not
+#: ``XHTTP 429``, case as the capture writes it), anywhere in a line.
+_TRIP_429 = re.compile(r"(?<![\w])HTTP 429(?!\w)")
+#: How much of an unparsable 429 line the stop message quotes.
+TRIP_LINE_QUOTE = 80
+
+
+def trip_file_429(text: str) -> str | None:
+    """The capture's 429 instant when ``text`` (a peer trip file's contents) holds a line with
+    the token ``HTTP 429``, else None. The LAST such line wins (the newest). Its instant is the
+    line's first word when that is an ISO timestamp WITH an offset; otherwise the line itself,
+    truncated, as ``<unparsed: …>`` (still a stop: the message is never dropped)."""
+    hits = [ln.strip() for ln in text.splitlines() if _TRIP_429.search(ln)]
+    if not hits:
+        return None
+    line = hits[-1]
+    head = line.split(maxsplit=1)[0]
+    try:
+        stamped = datetime.fromisoformat(head).tzinfo is not None
+    except ValueError:
+        stamped = False
+    return head if stamped else f"<unparsed: {line[:TRIP_LINE_QUOTE]}>"
+
+
+def peer_trip_message(path: Path, ts: str) -> str:
+    """The stop line's reason for a peer trip file: names the file, the 429 instant and how to
+    clear it (tau 10-25: a silent stop of our only live feed is the failure to avoid)."""
+    return f"PEER TRIP FILE {path} (capture HTTP 429 at {ts}): remove it after review to resume"
 
 
 # ── byte cap (G8) ────────────────────────────────────────────────────────────────────────
