@@ -61,11 +61,16 @@ QA_MODES = frozenset({"rotation", "touch"})
 #: The journal-line labels the engine prints (``<label> recorder: …``).
 LOG_LABELS = ("v4-forward", "crypto-forward")
 STRIKE_TYPES = frozenset({"less", "between", "greater"})
+#: How a recorder reads its PEER's journal (tau, 2026-10-24: deliberately ASYMMETRIC, weather
+#: is the only live data and crypto adds IP load). ``auth_only``: stop only on the peer's own
+#: 401/403/429 or WS 9/27 (``peer_stop``). ``yield``: stop on ANY peer stop for good
+#: (``peer_any_stop``), and hold REST while the peer's REST is suspended (``peer_rest_change``).
+PEER_POLICIES = frozenset({"auth_only", "yield"})
 
 _PROFILE_KEYS = frozenset({
-    "label", "root", "unit", "peer_units", "discovery", "qa", "page_limit", "max_pages",
-    "daily_byte_cap", "flush_rows", "max_resubscribes_per_hour", "max_rolls_per_series_hour",
-    "user_agent", "series",
+    "label", "root", "unit", "peer_units", "peer_policy", "discovery", "qa", "page_limit",
+    "max_pages", "daily_byte_cap", "flush_rows", "max_resubscribes_per_hour",
+    "max_rolls_per_series_hour", "user_agent", "series",
 })  # fmt: skip
 _SERIES_KEYS = frozenset(
     {"series", "domain", "geometry", "cadence", "max_open_events", "strike_tick", "enabled"}
@@ -90,6 +95,7 @@ class RecorderProfile:
     root: Path
     unit: str
     peer_units: tuple[str, ...]
+    peer_policy: str  # PEER_POLICIES
     discovery: str
     qa: str
     page_limit: int
@@ -171,6 +177,7 @@ def _profile(name: str, table: Mapping) -> RecorderProfile:
         root=Path(str(_need(table, "root", str, where))),
         unit=str(_need(table, "unit", str, where)),
         peer_units=tuple(peers),
+        peer_policy=str(_need(table, "peer_policy", str, where)),
         discovery=str(_need(table, "discovery", str, where)),
         qa=str(_need(table, "qa", str, where)),
         user_agent=str(_need(table, "user_agent", str, where)),
@@ -179,6 +186,10 @@ def _profile(name: str, table: Mapping) -> RecorderProfile:
     )
     if prof.label not in LOG_LABELS:
         raise ConfigError(f"{where}: label {prof.label!r} not in {LOG_LABELS}")
+    if prof.peer_policy not in PEER_POLICIES:
+        raise ConfigError(
+            f"{where}: peer_policy {prof.peer_policy!r} not in {sorted(PEER_POLICIES)}"
+        )
     if prof.discovery not in DISCOVERY_MODES:
         raise ConfigError(f"{where}: discovery {prof.discovery!r} not in {sorted(DISCOVERY_MODES)}")
     if prof.qa not in QA_MODES:
@@ -378,6 +389,30 @@ def peer_stop(message: str) -> str | None:
     if m and int(m.group(1)) in PEER_STOP_WS_CODES:
         return f"WS error code {m.group(1)}"
     return None
+
+
+#: The engine's ``run`` logs every stop for good as ``<label> recorder: STOPPED FOR GOOD: <why>``
+#: (a REST stop after >3 suspensions, the reconnect or re-request limit, unreadable journals,
+#: the byte cap, its own 401/403/429, a peer's stop).
+_PEER_ANY = re.compile(rf"(?:{_LABELS}) recorder: STOPPED FOR GOOD: (.+)")
+#: ``Recorder.transition`` logs ``<label> recorder: REST <change> (<why>); suspensions today <n>``.
+_PEER_REST = re.compile(rf"(?:{_LABELS}) recorder: REST (suspend|extend|resume|stop) \(")
+
+
+def peer_any_stop(message: str) -> str | None:
+    """The ``yield`` policy's stop rule: the reason when a PEER logged ANY stop for good, else
+    None. Anchored at the line's start, like ``peer_stop``."""
+    m = _PEER_ANY.match(message)
+    if m is None:
+        return None
+    return peer_stop(message) or f"stop for good ({m.group(1)})"
+
+
+def peer_rest_change(message: str) -> str | None:
+    """The peer's REST transition ('suspend', 'extend', 'resume' or 'stop') when ``message`` is
+    one, else None. Anchored at the line's start."""
+    m = _PEER_REST.match(message)
+    return m.group(1) if m else None
 
 
 # ── byte cap (G8) ────────────────────────────────────────────────────────────────────────

@@ -12,9 +12,11 @@ ONE ENGINE, TWO PROFILES (``--profile``, from ``configs/book_recorder_series.tom
   never subscribed, raw pages stored, a per-event partition check that stops the series) at
   each ET :00:30 and :30:30; touch-rung QA; a daily byte cap that stops for good; a row-count
   flush. Probe mode (``--max-runtime``, ``--max-bytes``) prints a PROBE SUMMARY at exit.
-- Both read each other's journal (``peer_check``): the other recorder's stop on its own venue
-  401/403/429 (or WS 9/27) stops this one too (one account, one IP). An unreadable or absent
-  peer journal never does.
+- Both read each other's journal (``peer_check``), ASYMMETRICALLY (tau 2026-10-24; the
+  profile's ``peer_policy``). Weather (``auth_only``) stops only on crypto's own venue
+  401/403/429 (or WS 9/27). Crypto (``yield``) stops on ANY weather ``STOPPED FOR GOOD`` line,
+  and holds its REST while weather's REST is suspended. An unreadable or absent peer journal
+  never trips either.
 
 WHAT RUNS, on one event loop that nothing blocks (the journal reads and the parquet writes run
 in worker threads):
@@ -209,6 +211,12 @@ class Recorder:
         self.peer_cursor: dict[str, str | None] = dict.fromkeys(self.profile.peer_units)
         self.peer_blind: set[str] = set()
         self.peer_unreadable = 0  # run total; logged on transitions, not in the SUMMARY
+        self.peer_yield = self.profile.peer_policy == "yield"
+        #: ``yield`` only: REST is held until this instant (the peer's last suspend/extend line
+        #: plus the peer's own 30-min quiet), or until the peer logs its resume.
+        self.peer_hold_until: datetime | None = None
+        #: the hold state last LOGGED (a hold also ends by time alone, between two checks)
+        self.peer_held_logged = False
         # ── probe mode and run totals (never reset at the ET day; not recorded) ──
         self.max_runtime_s, self.max_bytes = max_runtime_s, max_bytes
         self.probe = max_runtime_s is not None or max_bytes is not None
@@ -261,7 +269,9 @@ class Recorder:
         s.update(self.stats)  # files and bytes are this ET day's
         s.update(
             tickers=sum(len(v) for v in self.tickers.values()),
-            rest_state="suspended" if self.susp.suspended else "active",
+            rest_state="suspended"
+            if self.susp.suspended
+            else ("peer_held" if self.peer_held else "active"),
         )
         return br.summary_line(self.stats_day, s, final=final, label=self.label)
 
@@ -277,6 +287,15 @@ class Recorder:
 
     # ── REST (GET only, allowlisted, paced, suspendable) ─────────────────────────────
 
+    @property
+    def peer_held(self) -> bool:
+        """``yield`` only: the peer's REST is suspended, so this recorder's REST waits too."""
+        return self.peer_hold_until is not None and self.now() < self.peer_hold_until
+
+    @property
+    def rest_allowed(self) -> bool:
+        return self.susp.rest_allowed and not self.peer_held
+
     async def rest_get(
         self, path: str, params: dict[str, Any] | None = None
     ) -> tuple[bytes, Any] | None:
@@ -284,14 +303,14 @@ class Recorder:
         not a stop (logged)."""
         br.check_request("GET", path)
         async with self._lock("rest"):  # ONE admission: discovery and QA never interleave
-            if not self.susp.rest_allowed:
+            if not self.rest_allowed:
                 self.stats["rest_skipped"] += 1
                 return None
             if self._last_rest is not None:
                 gap = REST_GAP_S - (self.monotonic() - self._last_rest)
                 if gap > 0:
                     await self.sleep(gap)
-                if not self.susp.rest_allowed:  # a suspension may have begun during the wait
+                if not self.rest_allowed:  # a suspension may have begun during the wait
                     self.stats["rest_skipped"] += 1
                     return None
             self._last_rest = self.monotonic()
@@ -863,12 +882,20 @@ class Recorder:
         self.transition(self.susp.observe(now, total), why)
 
     async def peer_check(self) -> None:
-        """The cross-tripwire (G7): the OTHER recorder's journal, by journald cursor. Only a
-        peer's own stop on a venue 401/403/429 (or WS code 9/27) stops this recorder. An
-        unreadable journal, or a unit that does not exist yet (no entries), NEVER does: it is
+        """The cross-tripwire (G7): the OTHER recorder's journal, by journald cursor. Under
+        ``auth_only`` (weather) only a peer's own stop on a venue 401/403/429 (or WS code 9/27)
+        stops this recorder. Under ``yield`` (crypto) ANY peer stop for good does, and a peer
+        REST suspend/extend line holds this recorder's REST for the peer's own quiet window
+        (``SUSPEND_QUIET`` after that line) or until the peer's resume line. A stop line from
+        before this recorder started never stops it; a suspension line is read from up to one
+        quiet window before the start (it holds only while its window is open). An unreadable
+        journal, or a unit that does not exist yet (no entries), NEVER trips or holds: it is
         logged on each transition and counted (``peer_unreadable``, never a SUMMARY key: the
         weather health line is unchanged), nothing more."""
         since_s = self.start_us // 1_000_000
+        if self.peer_yield:
+            since_s -= int(br.SUSPEND_QUIET.total_seconds())
+        stop_rule = bk.peer_any_stop if self.peer_yield else bk.peer_stop
         for unit in self.profile.peer_units:
             got = await asyncio.to_thread(
                 self.peer_journal, unit, self.peer_cursor.get(unit), since_s
@@ -887,11 +914,32 @@ class Recorder:
                 self.out(f"{self.label} recorder: peer journal {unit} readable again")
             entries, self.peer_cursor[unit] = got
             for ts, msg in entries:
-                why = bk.peer_stop(msg) if ts > self.start_us else None
+                why = stop_rule(msg) if ts > self.start_us else None
                 if why is not None:
                     raise br.StopForGood(
                         f"peer recorder {unit} logged its own {why} (one account, one IP)"
                     )
+                if self.peer_yield:
+                    self._peer_rest_line(ts, msg)
+        if self.peer_yield and self.peer_held_logged != self.peer_held:
+            self.peer_held_logged = self.peer_held
+            peers = list(self.profile.peer_units)
+            if self.peer_held_logged:
+                self.stats["rest_peer_held"] += 1
+                self.event(
+                    f"REST held: peer {peers} REST suspended "
+                    f"(until {self.peer_hold_until:%H:%M:%S}Z or its resume)"
+                )
+            else:
+                self.event(f"REST released: peer {peers} REST no longer suspended")
+
+    def _peer_rest_line(self, ts_us: int, msg: str) -> None:
+        change = bk.peer_rest_change(msg)
+        if change in ("suspend", "extend"):
+            until = datetime.fromtimestamp(ts_us / 1_000_000, UTC) + br.SUSPEND_QUIET
+            self.peer_hold_until = max(self.peer_hold_until or until, until)
+        elif change == "resume":
+            self.peer_hold_until = None
 
     async def every(self, seconds: float, fn: Callable[[], Any], first: bool = True) -> None:
         if not first:

@@ -12,8 +12,10 @@ label = "v4-forward"
 root = "/home/sibyl/sibyl/data/v4_forward/kalshi_book"
 unit = "sibyl-v4-kalshi-book-recorder"
 # G7: stop for good when the crypto recorder logs its own 401/403/429 (or WS 9/27). An absent
-# or unreadable crypto journal never trips weather.
+# or unreadable crypto journal never trips weather. ASYMMETRIC (tau 10-24): weather is the only
+# live data, so no other crypto line (a REST stop, a reconnect limit, a suspension) touches it.
 peer_units = ["sibyl-crypto-kalshi-book-recorder"]
+peer_policy = "auth_only"
 discovery = "legacy"        # one GET of limit=200 per series, a tickers-only row (unchanged)
 qa = "rotation"             # one continuous rotation, 30 GETs an hour (unchanged)
 page_limit = 200
@@ -209,6 +211,11 @@ label = "crypto-forward"
 root = "/home/sibyl/sibyl/data/crypto_forward/kalshi_book"
 unit = "sibyl-crypto-kalshi-book-recorder"
 peer_units = ["sibyl-v4-kalshi-book-recorder"]
+# G7, ASYMMETRIC (tau 10-24): crypto YIELDS to weather. ANY weather "STOPPED FOR GOOD" line stops
+# crypto for good (a weather REST stop after >3 suspensions is often IP load, which crypto adds
+# to), and crypto holds its REST while weather's REST is suspended (weather's own 30-min rule).
+# An absent or unreadable weather journal never trips crypto.
+peer_policy = "yield"
 discovery = "verified"      # paginated, raw market objects stored, partition-checked
 qa = "touch"                # per event and ET hour: the YES-bid touch rung + 2 neighbours
 page_limit = 200            # the page size the weather recorder already uses at this venue

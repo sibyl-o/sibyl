@@ -104,6 +104,9 @@ def test_the_registry_holds_the_weather_and_crypto_recorders():
     assert c.cadence == "hourly_et" and c.discovery == "verified" and c.qa == "touch"
     assert c.daily_byte_cap == 3_000_000_000 and c.flush_rows > 0
     assert w.peer_units == (c.unit,) and c.peer_units == (w.unit,)  # each reads the other
+    # tau 10-24: ASYMMETRIC. Weather (the only live data) stops only on crypto's auth/limit;
+    # crypto yields to ANY weather stop and holds its REST while weather's is suspended.
+    assert (w.peer_policy, c.peer_policy) == ("auth_only", "yield")
     assert all(s.geometry == "partition" for s in (*w.series, *c.series))
 
 
@@ -134,6 +137,8 @@ def _write(tmp_path, text):
         (('strike_tick = "0.01"', 'strike_tick = "-1"'), "strike_tick"),
         (("enabled = true", "enabled = 1"), "enabled"),
         (("flush_rows = 200000", "flush_rows = 200000\nsurprise = 1"), "unknown keys"),
+        (('peer_policy = "yield"', 'peer_policy = "symmetric"'), "peer_policy"),
+        (('peer_policy = "yield"\n', ""), "peer_policy"),
     ],
 )
 def test_a_bad_registry_fails_closed(tmp_path, edit, match):
@@ -361,6 +366,67 @@ def test_only_a_peers_own_limit_or_auth_stop_trips(label, line, trips):
 def test_a_line_without_a_recorder_label_never_trips():
     assert bk.peer_stop("STOPPED FOR GOOD: own REST 429 on /x") is None
     assert bk.peer_stop("x v4-forward recorder: STOPPED FOR GOOD: own REST 429 on /x") is None
+
+
+# the yield policy (tau 10-24): the crypto recorder yields to ANY weather stop for good, and
+# holds its REST while weather's REST is suspended. Line formats: the engine's ``run`` logs
+# ``<label> recorder: STOPPED FOR GOOD: <why>``; ``transition`` logs
+# ``<label> recorder: REST <suspend|extend|resume|stop> (<why>); suspensions today <n>``.
+
+
+@pytest.mark.parametrize("label", bk.LOG_LABELS)
+@pytest.mark.parametrize(
+    "line",
+    [
+        "STOPPED FOR GOOD: own REST 429 on /trade-api/v2/markets",
+        "STOPPED FOR GOOD: more than 3 REST suspensions today",
+        "STOPPED FOR GOOD: more than 6 reconnects in an hour",
+        "STOPPED FOR GOOD: more than 20 resubscribes or snapshot requests in an hour (gap)",
+        "STOPPED FOR GOOD: weather-book journals unreadable 3 checks in a row",
+        "STOPPED FOR GOOD: own REST 500 on /trade-api/v2/markets",
+    ],
+)
+def test_any_peer_stop_for_good_trips_the_yield_policy(label, line):
+    assert bk.peer_any_stop(f"{label} recorder: {line}") is not None
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "REST suspend (own REST 503); suspensions today 1",
+        "REST network error ConnectError on /trade-api/v2/markets",
+        "WS dropped: ConnectionClosedError",
+        "SERIES STOPPED: KXBTC partition check failed",
+        "the final write failed; 3 rows were not written",
+        "WS error frame code=5 msg='x recorder: STOPPED FOR GOOD: own REST 500' sid=1",
+    ],
+)
+def test_a_non_stop_line_never_trips_the_yield_policy(line):
+    assert bk.peer_any_stop(f"v4-forward recorder: {line}") is None
+
+
+def test_the_any_stop_rule_is_anchored_too():
+    assert bk.peer_any_stop("STOPPED FOR GOOD: more than 6 reconnects in an hour") is None
+    assert bk.peer_any_stop("x v4-forward recorder: STOPPED FOR GOOD: own REST 500") is None
+
+
+@pytest.mark.parametrize(
+    "line, change",
+    [
+        ("REST suspend (1 new book error line(s)); suspensions today 1", "suspend"),
+        ("REST extend (2 new book error line(s)); suspensions today 1", "extend"),
+        ("REST resume (0 new book error line(s)); suspensions today 1", "resume"),
+        ("REST stop (1 new book error line(s)); suspensions today 4", "stop"),
+        ("REST suspend (own REST 503); suspensions today 2", "suspend"),
+        ("REST network error ConnectError on /trade-api/v2/markets", None),
+        ("REST 404 on /trade-api/v2/markets", None),
+        ("STOPPED FOR GOOD: more than 3 REST suspensions today", None),
+        ("WS error frame code=5 msg='v4-forward recorder: REST suspend (x)' sid=1", None),
+    ],
+)
+def test_a_peer_rest_transition_line(line, change):
+    assert bk.peer_rest_change(f"v4-forward recorder: {line}") == change
+    assert bk.peer_rest_change(line) is None  # no label: never
 
 
 # ── the byte cap (G8) ────────────────────────────────────────────────────────────────────

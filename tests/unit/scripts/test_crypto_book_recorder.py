@@ -397,6 +397,185 @@ def test_a_weather_venue_stop_stops_the_crypto_recorder(tmp_path, status):
         asyncio.run(c.peer_check())
 
 
+# ── the asymmetric cross-tripwire (tau 10-24): crypto YIELDS to weather ────────────────
+
+
+def _weather_rest_stop_line(tmp_path):
+    """The line a weather recorder REALLY logs on its 4th REST suspension of one ET day: four
+    book-error bursts an hour apart through ``trip_check``, then ``run``'s own format."""
+    clock, err = [T0], [True]
+
+    def journal(unit, cursor, since):
+        msg = "Rate limited (attempt 1)" if err[0] else "ok"
+        return [(int(clock[0].timestamp() * 1e6), msg)], cursor
+
+    w, _ = _make(tmp_path / "wstop", profile=WEATHER, clock=clock)
+    w.journal = journal
+    with pytest.raises(br.StopForGood) as exc:
+        for i in range(5):
+            clock[0], err[0] = T0 + timedelta(hours=i, seconds=1), True
+            asyncio.run(w.trip_check())  # suspend (the 4th: stop)
+            clock[0], err[0] = clock[0] + timedelta(minutes=31), False
+            asyncio.run(w.trip_check())  # 31 quiet minutes: resume
+    assert "REST suspensions today" in str(exc.value)
+    return f"{WEATHER.label} recorder: STOPPED FOR GOOD: {exc.value}"
+
+
+def _weather_reconnect_limit_lines(tmp_path):
+    """A weather run REALLY stopped by its reconnect limit (every WS connect fails)."""
+
+    def refuse(*a, **k):
+        raise OSError("refused")
+
+    lines: list[str] = []
+    w, _ = _make(tmp_path / "wrec", profile=WEATHER, lines=lines)
+    w.connect = refuse
+    assert asyncio.run(w.run(asyncio.Event())) == 3
+    assert any("STOPPED FOR GOOD: more than 6 reconnects" in ln for ln in lines)
+    return lines
+
+
+def test_a_weather_rest_stop_stops_the_crypto_recorder(tmp_path):
+    line = _weather_rest_stop_line(tmp_path)
+    c, _ = _make(tmp_path / "c", profile=CRYPTO, peer=_peer([line]))
+    with pytest.raises(br.StopForGood, match="sibyl-v4-kalshi-book-recorder"):
+        asyncio.run(c.peer_check())
+
+
+def test_a_weather_reconnect_limit_stops_the_crypto_recorder(tmp_path):
+    lines = _weather_reconnect_limit_lines(tmp_path)
+    c, _ = _make(tmp_path / "c", profile=CRYPTO, peer=_peer(lines))
+    with pytest.raises(br.StopForGood, match="reconnects"):
+        asyncio.run(c.peer_check())
+
+
+@pytest.mark.parametrize(
+    "why",
+    [
+        "more than 20 resubscribes or snapshot requests in an hour (gap on sid 3)",
+        "weather-book journals unreadable 3 checks in a row",
+        "own REST 500 on /trade-api/v2/markets",
+    ],
+)
+def test_any_weather_stop_for_good_stops_the_crypto_recorder(tmp_path, why):
+    c, _ = _make(tmp_path, profile=CRYPTO,
+                 peer=_peer([f"v4-forward recorder: STOPPED FOR GOOD: {why}"]))  # fmt: skip
+    with pytest.raises(br.StopForGood):
+        asyncio.run(c.peer_check())
+
+
+def test_the_weather_recorder_does_not_stop_on_a_crypto_rest_stop_or_reconnect_limit(tmp_path):
+    rest_stop = _weather_rest_stop_line(tmp_path).replace("v4-forward", "crypto-forward", 1)
+    reconnects = [
+        ln.replace("v4-forward", "crypto-forward", 1)
+        for ln in _weather_reconnect_limit_lines(tmp_path)
+    ]
+    assert any("STOPPED FOR GOOD" in ln for ln in reconnects)
+    suspend = "crypto-forward recorder: REST suspend (own REST 503); suspensions today 1"
+    lines: list[str] = []
+    w, _ = _make(tmp_path / "w", profile=WEATHER, peer=_peer([suspend, rest_stop, *reconnects]),
+                 lines=lines)  # fmt: skip
+    asyncio.run(w.peer_check())  # no raise: weather stops only on crypto's auth/limit
+    assert w.rest_allowed  # and never holds its REST for crypto
+    assert lines == []
+
+
+def _held_crypto(tmp_path, peer_lines, clock):
+    ts = int((T0 + timedelta(seconds=1)).timestamp() * 1e6)
+    entries = [(ts, ln) for ln in peer_lines]
+    http = Pages({})
+    lines: list[str] = []
+    c, _ = _make(tmp_path, profile=CRYPTO, http=http, clock=clock, lines=lines,
+                 peer=lambda u, cur, s: (entries if cur is None else [], "c1"))  # fmt: skip
+    return c, http, lines
+
+
+def test_crypto_holds_its_rest_while_weather_is_suspended_and_resumes_after(tmp_path):
+    clock = [T0 + timedelta(seconds=2)]
+    suspend = "v4-forward recorder: REST suspend (1 new book error line(s)); suspensions today 1"
+    c, http, lines = _held_crypto(tmp_path, [suspend], clock)
+    asyncio.run(c.peer_check())
+    assert not c.rest_allowed
+    assert asyncio.run(c.rest_get(br.MARKETS_PATH)) is None and http.requests == []
+    assert c.stats["rest_skipped"] == 1 and c.susp.today == 0  # not one of crypto's own
+    assert "rest_state=peer_held" in c.summary() and "rest_peer_held=1" in c.summary()
+    # weather's own rule: it resumes once 30 min pass with no new error
+    clock[0] = T0 + timedelta(seconds=1) + br.SUSPEND_QUIET - timedelta(seconds=1)
+    asyncio.run(c.peer_check())
+    assert asyncio.run(c.rest_get(br.MARKETS_PATH)) is None and http.requests == []
+    clock[0] = T0 + timedelta(seconds=1) + br.SUSPEND_QUIET
+    asyncio.run(c.peer_check())
+    assert c.rest_allowed
+    got = asyncio.run(c.rest_get(br.MARKETS_PATH, {"series_ticker": "KXBTC", "limit": 200}))
+    assert got is not None and len(http.requests) == 1
+    assert sum("REST held" in ln for ln in lines) == 1
+    assert sum("REST released" in ln for ln in lines) == 1
+
+
+def test_a_weather_extend_line_extends_the_hold(tmp_path):
+    clock = [T0 + timedelta(seconds=2)]
+    c, http, _ = _held_crypto(tmp_path, [], clock)
+    t1 = int((T0 + timedelta(seconds=1)).timestamp() * 1e6)
+    t2 = int((T0 + timedelta(minutes=20)).timestamp() * 1e6)
+    c.peer_journal = lambda u, cur, s: ([
+        (t1, "v4-forward recorder: REST suspend (1 new book error line(s)); suspensions today 1"),
+        (t2, "v4-forward recorder: REST extend (1 new book error line(s)); suspensions today 1"),
+    ], "c1")  # fmt: skip
+    asyncio.run(c.peer_check())
+    clock[0] = T0 + timedelta(minutes=40)  # 30 min after the suspend, 20 after the extend
+    assert not c.rest_allowed
+    clock[0] = T0 + timedelta(minutes=50)
+    assert c.rest_allowed
+
+
+def test_a_weather_resume_line_releases_the_hold_at_once(tmp_path):
+    clock = [T0 + timedelta(minutes=2)]
+    c, http, _ = _held_crypto(tmp_path, [
+        "v4-forward recorder: REST suspend (own REST 503); suspensions today 1",
+        "v4-forward recorder: REST resume (0 new book error line(s)); suspensions today 1",
+    ], clock)  # fmt: skip
+    asyncio.run(c.peer_check())
+    assert c.rest_allowed
+
+
+def test_a_real_weather_5xx_suspension_holds_crypto_rest(tmp_path):
+    weather_lines = _stop_lines(tmp_path, WEATHER, 503)
+    assert any("REST suspend" in ln for ln in weather_lines)
+    clock = [T0 + timedelta(seconds=2)]
+    c, http, _ = _held_crypto(tmp_path / "c", weather_lines, clock)
+    asyncio.run(c.peer_check())  # a suspension is not a stop
+    assert not c.rest_allowed
+
+
+def test_a_weather_suspension_from_just_before_the_start_still_holds(tmp_path):
+    """Weather's suspension window does not care when crypto started: a suspend line 10 min
+    before the start still holds until its 30 min pass (a STOP line from before the start is
+    still ignored)."""
+    old = int((T0 - timedelta(minutes=10)).timestamp() * 1e6)
+    stale = int((T0 - timedelta(minutes=31)).timestamp() * 1e6)
+    sus = "v4-forward recorder: REST suspend (1 new book error line(s)); suspensions today 1"
+    stop = "v4-forward recorder: STOPPED FOR GOOD: more than 6 reconnects in an hour"
+    seen_since: list[int] = []
+    clock = [T0]
+    c, _ = _make(tmp_path, profile=CRYPTO, clock=clock,
+                 peer=lambda u, cur, s: seen_since.append(s) or ([(stale, stop), (old, sus)], "c"))  # fmt: skip
+    asyncio.run(c.peer_check())  # the pre-start stop: ignored
+    assert seen_since == [int(T0.timestamp()) - int(br.SUSPEND_QUIET.total_seconds())]
+    assert not c.rest_allowed
+    clock[0] = T0 + timedelta(minutes=20)
+    assert c.rest_allowed
+
+
+def test_an_absent_or_unreadable_weather_journal_never_trips_or_holds_crypto(tmp_path):
+    c, _ = _make(tmp_path, profile=CRYPTO, peer=lambda u, cur, s: None)
+    for _ in range(5):
+        asyncio.run(c.peer_check())
+    assert c.rest_allowed and c.peer_unreadable == 5
+    c.peer_journal = lambda u, cur, s: ([], cur)
+    asyncio.run(c.peer_check())
+    assert c.rest_allowed
+
+
 def test_the_peer_journal_read_is_the_other_recorders_unit(tmp_path):
     seen: list[str] = []
     w, _ = _make(tmp_path / "w", profile=WEATHER, peer=lambda u, c, s: seen.append(u) or ([], c))
