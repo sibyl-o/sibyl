@@ -429,7 +429,7 @@ def check_rows(table: str, rows: Sequence[Mapping[str, Any]], bounds: LookBounds
 
 def read_ledger(runner: Any) -> list[dict[str, Any]]:
     """Every weather hunt charge / look row, read-only."""
-    body = f"SELECT row_to_json(z)::text FROM (\n{LEDGER_SQL}\n) z"
+    body = bp.json_objects_sql(LEDGER_SQL)
     out = runner(name=LEDGER_QUERY, sql=body, variables={}, timeout_s=bp.QUERY_TIMEOUT_S["weather"])
     rows: list[dict[str, Any]] = bp._parse_lines(LEDGER_QUERY, out, dict)
     return rows
@@ -467,8 +467,9 @@ def read_look_rows(
     specs = list(WEATHER_EXPORTS)
     if source.verdicts_sql == hunt.VERDICT_SQL_WX20:
         variables["wx20_verdict_table"] = bp.WX20_VERDICT_TABLE
-        text = runner(name=bp.WX20_VERDICT_TABLE_SQL, sql=bp.load_sql(bp.WX20_VERDICT_TABLE_SQL),
-                      variables=variables, timeout_s=bp.QUERY_TIMEOUT_S["weather"])  # fmt: skip
+        probe = bp.json_objects_sql(bp.load_sql(bp.WX20_VERDICT_TABLE_SQL))
+        text = runner(name=bp.WX20_VERDICT_TABLE_SQL, sql=probe, variables=variables,
+                      timeout_s=bp.QUERY_TIMEOUT_S["weather"])  # fmt: skip
         present = bp._parse_lines(bp.WX20_VERDICT_TABLE_SQL, text, dict)
         if len(present) != 1 or present[0].get("present") is not True:
             raise LookRefused("VERDICT_TABLE_ABSENT",

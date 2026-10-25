@@ -35,6 +35,7 @@ from unit.scripts.test_hunt_look_reader import (
     _verdict,
     bp,
     lr,
+    psql,
 )
 
 CLOCK_SHA = lr.clock_source_sha256()
@@ -89,8 +90,8 @@ class Wx20Runner(FakeRunner):
     def __call__(self, *, name: str, sql: str, variables: Any, timeout_s: int) -> str:
         if name == bp.WX20_VERDICT_TABLE_SQL:
             self.calls.append({"name": name, "sql": sql, "variables": dict(variables)})
-            return json.dumps({"present": self.present, "train_end_bound": "x",
-                               "as_of_bound": "y"}) + "\n"  # fmt: skip
+            return psql(sql, [{"present": self.present, "train_end_bound": "x",
+                               "as_of_bound": "y"}])  # fmt: skip
         return super().__call__(name=name, sql=sql, variables=variables, timeout_s=timeout_s)
 
 

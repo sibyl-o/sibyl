@@ -14,7 +14,7 @@ import importlib.util
 import json
 import subprocess
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -128,9 +128,21 @@ class FakeRunner:
 
     def __call__(self, *, name: str, sql: str, variables: Mapping[str, str], timeout_s: int) -> str:
         self.calls.append({"name": name, "sql": sql, "variables": dict(variables)})
-        if name == lr.LEDGER_QUERY:
-            return "".join(json.dumps(r) + "\n" for r in self.ledger)
-        return "".join(json.dumps(r) + "\n" for r in self.out[name])
+        return psql(sql, self.ledger if name == lr.LEDGER_QUERY else self.out[name])
+
+
+def psql(sql: str, rows: Sequence[Any]) -> str:
+    """What ``psql -X -q -A -t`` prints: one JSON text per row only for a query in a json
+    projection (``bp.JSON_PROJECTIONS``); a bare SELECT prints '|'-separated columns, a
+    bool as t/f, which the reader cannot parse (the dev canary's 10-25 dry run)."""
+    if sql.startswith(bp.JSON_PROJECTIONS):
+        return "".join(json.dumps(r) + "\n" for r in rows)
+
+    def cell(v: Any) -> str:
+        return ("t" if v else "f") if isinstance(v, bool) else "" if v is None else str(v)
+
+    return "".join("|".join(cell(v) for v in (r.values() if isinstance(r, Mapping) else r))
+                   + "\n" for r in rows)  # fmt: skip
 
 
 def _read(runner: FakeRunner, kind: str = "validate", **kw: Any) -> Any:
