@@ -425,17 +425,21 @@ def _buy_yes_reformatted_inner(rows):
 #: computed from origin/main's bytes (92ff82e94) before the generator fingerprint moved into
 #: hunt (audit gap 11): moving that code must not move this key.
 #:
-#: RE-PINNED ONCE (tau ruling 2026-10-25, the docstring-blind narrow rule identity PR): the
-#: rule identity no longer hashes the whole hunt_rules module text (which carried 7
-#: docstrings) and instead binds the same-module helpers the rule reaches (two_sided,
-#: ttc_hours -> _close) by their docstring-blind identity; the rule function's own text,
-#: closure and defaults are unchanged. Was G1 (3228f5ca..., c14d2a6b...), G2 (c5355fa7...,
-#: e764af0e...). From here on a docstring or an added catalog entry must NOT move these.
+#: RE-PINNED (2026-10-25: whole-module docstring-blind identity after the narrowing was
+#: reverted, tau ruling). Versus b7776d164's code on the same specs, exactly two identity
+#: fields moved: "module" is the WHOLE hunt_rules module AST with its docstrings stripped
+#: (b7776d164 hashed it with its 7 docstrings), and "globals" ADDS the same-module helpers
+#: the rule reaches (two_sided, ttc_hours -> _close) by their own identity; "function",
+#: "closure", "defaults" and "kwdefaults" are byte-identical. Was G1 (3228f5ca...,
+#: c14d2a6b...), G2 (c5355fa7..., e764af0e...) at b7776d164; the interim narrow-identity pins
+#: (G1 5e5f96bf..., c3d48c5c...; G2 38eb85d4..., 41eb5ed4...) are void. From here on a
+#: docstring or comment edit anywhere in hunt_rules must NOT move these; an added catalog
+#: entry (module code) DOES, by ruling, until the follow-up issue narrows it safely.
 _HARNESS_FP_PINS = {
-    "G1": ("5e5f96bfb9c5116459e75f3470137a8d0c45d53b9427a260bb67b00c52b9e15c",
-           "c3d48c5c810681c4bc54b01dbd56ee74ebe3e1a92268d0898bee118283b18650"),
-    "G2": ("38eb85d46a70bc7e01425f89485bb6ffc0ac0e0ef154e2afc8f6f0bc11e422f3",
-           "41eb5ed4323f22433fe7650d9448d0f1c8ecbaf0d87c4b338bfda38400b43934"),
+    "G1": ("dee2d52aaed03ef1cc7a15087d6cc1b47b31c40be5a3e185bf2b5676bba4e539",
+           "a4b62104bc7043e06fb0f187db0633f1631a652381bac6b383324723e28815ae"),
+    "G2": ("3bf70d46c0741a90acb5e8e179dd5ea7cd0df2c357a65a07651f8b8cdf0c6ef0",
+           "54958c67ccbdbb82bae9bce74d7ac04c612f2d58a0573a6bb123a6a7eb46feaf"),
 }  # fmt: skip
 
 

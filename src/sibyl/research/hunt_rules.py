@@ -16,8 +16,8 @@ A spec names a catalog entry and supplies its parameters in ``signal``::
 :func:`catalog` / :func:`lookup`) and returns a plain
 harness :data:`~sibyl.research.hunt.Rule` (``rows -> [(ticker, side, size)]``) whose
 closure holds the validated values, so the harness's rule identity
-(:func:`~sibyl.research.hunt.rule_ast_digest`: docstring-blind AST + closure cells + the
-same-module helpers it reaches) fingerprints the
+(:func:`~sibyl.research.hunt.rule_ast_digest`: the docstring-blind AST of the rule and of
+its whole module + closure cells + the same-module helpers it reaches) fingerprints the
 parameters. Anything it cannot bind (an unknown name, a missing, extra or ill-typed
 parameter, an inverted band) is refused with :class:`~sibyl.research.hunt.SpecRefused`;
 nothing is defaulted or ignored. It is pure: no I/O, no clock, no database.

@@ -838,10 +838,11 @@ def _is_own_code(value: Any, module: str) -> bool:
 
 def _same_module_code(value: Any, module: str) -> Any:
     """``value`` when it is, or WRAPS (through ``__wrapped__``: ``functools.wraps``,
-    ``lru_cache``), CODE defined in ``module`` (a plain function or a class), else None. The
-    old whole-module text covered exactly this module's code and never another module's, so
-    the boundary is the same: another module's function or class, a module and a builtin
-    stay outside."""
+    ``lru_cache``), CODE defined in ``module`` (a plain function or a class), else None.
+    This only decides what is ADDITIONALLY bound by its own identity; the module's whole text
+    is bound regardless (:func:`rule_ast_digest`). Another module's function or class, a
+    module and a builtin get no identity of their own here (their code is not this
+    module's; the import statement naming them is in the module text)."""
     if inspect.isclass(value):
         return value if value.__module__ == module else None
     if not callable(value):
@@ -879,11 +880,13 @@ def _bind_globals(
     names: Iterable[str], namespace: Mapping[str, Any], module: str, seen: frozenset[int]
 ) -> list[list[Any]]:
     """The globals ``names`` resolves to in ``namespace``, in sorted (canonical) order: a
-    same-module function or class by its identity (TRANSITIVELY: tau ruling 2026-10-25, the
-    narrow identity that replaced the whole-module text), a constant by its type-tagged VALUE
-    (ADR-032 A17: an imported constant is in no AST). A name not in ``namespace`` (a
-    builtin), a module, and another module's function or class are skipped (their code is
-    not a value, and the old module text never covered another module's code either)."""
+    same-module function or class by its identity (TRANSITIVELY; additive on top of the
+    whole-module text, which stays in the identity: tau ruling 2026-10-25), a constant by
+    its type-tagged VALUE (ADR-032 A17: an imported constant is in no AST). A name not in
+    ``namespace`` (a builtin), a module, and another module's function or class are skipped
+    here (their code is not a value and not this module's; the import naming them is in the
+    module text). A same-module helper hidden behind another module's non-wraps decorator
+    is skipped here too, and is covered by the module text."""
     bound: list[list[Any]] = []
     for name in sorted(set(names)):
         if name not in namespace:
@@ -993,14 +996,20 @@ def _rule_identity(rule: Rule, seen: frozenset[int] = frozenset()) -> str:
             cells.append([name, None])
             continue
         cells.append([name, _rule_state(content, inner)])
+    # the WHOLE file the function's code is written in, docstring-blind (tau ruling
+    # 2026-10-25: the narrowing to "only what the rule reaches" was reverted): every
+    # import, module-level write, decorator and helper in it is code the rule may run
+    module_lines, _ = inspect.findsource(rule)
     fields: dict[str, Any] = {
         # its OWN text: a wraps() wrapper's body, never the function it wraps (fold F1)
         "function": _ast_text(_own_source(rule)),
+        "module": _ast_text("".join(module_lines)),
         "defaults": _rule_state(list(rule.__defaults__ or ()), seen),
         "kwdefaults": _rule_state(dict(rule.__kwdefaults__ or {}), seen),
         "closure": cells,
         # the globals it loads, through its nested code objects: constants by value (A17),
-        # same-module helpers and classes by their own identity, transitively
+        # and, ADDITIVELY on top of the module text, same-module helpers and classes by
+        # their own identity, transitively (binds what they load: an imported constant)
         "globals": _bind_globals(_global_names(rule.__code__), rule.__globals__, home, inner),
     }
     wrapped = getattr(rule, "__wrapped__", _NO_WRAPPED)
@@ -1011,18 +1020,22 @@ def _rule_identity(rule: Rule, seen: frozenset[int] = frozenset()) -> str:
 
 def rule_ast_digest(rule: Rule) -> str:
     """The rule's identity, the fingerprint's rule part: sha256 over the docstring-blind AST
-    of the rule function's OWN text, its ``__defaults__``, ``__kwdefaults__`` and closure
-    cells, and the globals it loads: a constant (an imported one too) by its type-tagged
-    VALUE, and a function or class defined in the rule's OWN module by its identity,
-    TRANSITIVELY (a helper's helpers and the constants they read; cycle-guarded). A
-    decorated function (``functools.wraps``: a ``__wrapped__`` chain) binds EVERY layer: a
-    same-module layer by its own identity, another module's layer (``lru_cache``'s C
-    wrapper, an imported decorator) by its type name. A captured function is identified by
-    its own identity; a value with no JSON form, a dict with a non-string key, or code that
-    reads a docstring as data (``__doc__``), refuses. Not the whole module (tau ruling
-    2026-10-25): adding an unrelated rule, helper or constant re-keys no existing rule. No
-    line numbers, comments, formatting or docstrings (tau ruling 2026-10-25), so a
-    whitespace, comment or doc edit is not a new fingerprint (ADR-032 A17: over-coverage
+    of the rule function's OWN text AND of the WHOLE source module its code is written in
+    (every import, module constant, module-level write, decorator and helper is part of the
+    rule), plus its ``__defaults__``, ``__kwdefaults__`` and closure cells, and the globals
+    it loads: a constant (an imported one too) by its type-tagged VALUE, and, additively on
+    top of the module text, a function or class defined in the rule's own module by its
+    identity, TRANSITIVELY (so the values a helper loads, e.g. an imported constant, are
+    bound too; cycle-guarded). A decorated function (``functools.wraps``: a ``__wrapped__``
+    chain) binds EVERY layer: a same-module layer by its own identity, another module's
+    layer (``lru_cache``'s C wrapper, an imported decorator) by its type name. A captured
+    function is identified by its own identity; a value with no JSON form, a dict with a
+    non-string key, or code that reads a docstring as data (``__doc__``), refuses. The
+    whole module, not only what the rule reaches (tau ruling 2026-10-25: the narrowing was
+    reverted as under-coverage), so adding unrelated code to the module DOES re-key its
+    rules (over-coverage, the safe side; narrowing is a follow-up issue). No line numbers,
+    comments, formatting or docstrings anywhere in the module (tau ruling 2026-10-25), so
+    a whitespace, comment or doc edit is not a new fingerprint (ADR-032 A17: over-coverage
     would turn formatting edits into a DoS on the slots). Another module's code, and what
     the rule READS at call time (a file, the environment, a database), are outside the
     identity: a rule's inputs are its declared rows."""

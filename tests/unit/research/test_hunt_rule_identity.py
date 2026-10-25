@@ -192,9 +192,11 @@ def test_only_the_leading_string_is_a_docstring(tmp_path, monkeypatch) -> None:
     ''')
     rules = {k: _load(tmp_path, src, monkeypatch, k) for k in "abcdef"}
     digest = {k: hunt.rule_digest(v) for k, v in rules.items()}
-    # the name is part of the AST, so compare bodies via a renamed twin
-    renamed = {k: _load(tmp_path, src.replace(f"def {k}(", "def z("), monkeypatch, "z")
-               for k in "abcdef"}  # fmt: skip
+    # the name is part of the AST, and the module text is part of the identity, so compare
+    # bodies via a renamed twin ALONE in its own module
+    defs = {k: "def " + part for k, part in zip("abcdef", src.split("def ")[1:], strict=True)}
+    renamed = {k: _load(tmp_path, d.replace(f"def {k}(", "def z("), monkeypatch, "z")
+               for k, d in defs.items()}  # fmt: skip
     body = {k: _ids(v) for k, v in renamed.items()}
     assert body["a"] == body["b"] == body["c"]  # docstring-only == pass
     assert body["c"] != body["d"]  # pass vs return None: different code
