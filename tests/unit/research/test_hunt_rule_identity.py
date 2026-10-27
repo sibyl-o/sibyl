@@ -25,6 +25,7 @@ import pytest
 
 from sibyl.research import hunt
 from sibyl.research.hunt import SpecRefused
+from unit.research.test_hunt_cache_key_docblind import PINNED
 
 #: The base rule module. ``rule`` reaches ``_helper`` (directly), ``_deep`` (through
 #: ``_helper``), ``CUT`` (read by ``_deep``), ``Box`` (a same-module class whose method reads
@@ -804,7 +805,5 @@ def test_every_docstring_kind_edited_at_once_moves_nothing(tmp_path, monkeypatch
 
 def test_the_statistic_code_digest_did_not_move() -> None:
     # pinned so an accidental touch of the calibration key fails loudly (tau/0c 2026-10-25);
-    # the docstring-blind cache key is a separate later PR
-    assert hunt.statistic_code_digest() == (
-        "8a3ba5aa1a901ebfa961ef45f681e6cfa1a9fe0e821f9704ff809f8c6dc4040c"
-    )
+    # docstring-blind since #2713, which re-pinned it once (test_hunt_cache_key_docblind)
+    assert hunt.statistic_code_digest() == PINNED["statistic"]
