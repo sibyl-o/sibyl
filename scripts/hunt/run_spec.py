@@ -396,6 +396,10 @@ def forward_look_main(
                     lr.bp.route_class(q)
                 except lr.bp.UnroutedQuery as exc:
                     raise hunt.SpecRefused(f"UNROUTED_QUERY: {exc}") from None
+            # before the fingerprint is recomputed: under another Python minor it may differ
+            problem = hunt.python_minor_problem(db, str(spec.get("domain") or ""), args.fingerprint)
+            if problem:
+                raise hunt.SpecRefused(problem)
             rule = load_rule(args.rule, spec)
             receipt = hunt.receipt_for(db, spec, card, rule, "forward")
             if receipt.fingerprint != args.fingerprint:
