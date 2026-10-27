@@ -5,7 +5,8 @@
 (``scripts/weather_v4_book_recorder.py``, profiles ``weather`` and ``crypto``) read it at
 startup, before any venue request, and on every peer check:
 
-- a READABLE file with an ``HTTP 429`` line stops the recorder for good (exit 3) with
+- a READABLE file with an ``HTTP 429`` line stops the recorder for good as a PEER stop
+  (``br.PeerYield``, exit 5: the capture's 429, never this recorder's own; tau 2026-10-27) with
   ``PEER TRIP FILE <path> (capture HTTP 429 at <ts>): remove it after review to resume``;
 - an ABSENT file, an UNREADABLE one (no permission, a directory, undecodable bytes), an EMPTY
   one or one without the marker never trips (weather's asymmetry, tau 10-25; crypto's
@@ -136,7 +137,7 @@ def test_a_trip_file_at_startup_stops_before_any_venue_request(tmp_path, profile
     trip = tmp_path / "crypto_determinations.429-TRIPPED"
     trip.write_text(LINE_429)
     r, http, connects, lines, stop = _make(tmp_path, profile, trip)
-    assert asyncio.run(r.run(stop)) == 7  # the capture's 429, not this recorder's: never 3
+    assert asyncio.run(r.run(stop)) == 5  # a PEER stop (the capture's 429): never 3, never 7
     assert http.requests == [] and connects == []  # no REST GET, no WS handshake
     want = f"{profile.label} recorder: STOPPED FOR GOOD: {_message(trip)}"
     assert want in lines, lines
@@ -158,7 +159,7 @@ def test_a_trip_file_written_while_running_stops_at_the_next_peer_check(tmp_path
         return [], cursor
 
     r, http, _, lines, stop = _make(tmp_path, profile, trip, peer=peer, stop_after=500)
-    assert asyncio.run(r.run(stop)) == 7
+    assert asyncio.run(r.run(stop)) == 5
     assert http.requests  # it had started: this is the in-loop check, not the startup one
     assert f"{profile.label} recorder: STOPPED FOR GOOD: {_message(trip)}" in lines
 
@@ -248,9 +249,10 @@ def test_a_429_line_trips_with_the_named_message(tmp_path, profile, text, ts):
     trip = tmp_path / "TRIPPED"
     trip.write_text(text)
     r, _, _, _, _ = _make(tmp_path, profile, trip)
-    with pytest.raises(br.StopForGood) as exc:
+    with pytest.raises(br.PeerYield) as exc:
         asyncio.run(r.peer_check())
     assert str(exc.value) == _message(trip, ts)
+    assert exc.value.exit_code == 5 and exc.value.headline == "STOPPED FOR GOOD"
 
 
 def test_an_unparsed_line_is_truncated_in_the_message(tmp_path):
