@@ -432,14 +432,21 @@ def _buy_yes_reformatted_inner(rows):
 #: the rule reaches (two_sided, ttc_hours -> _close) by their own identity; "function",
 #: "closure", "defaults" and "kwdefaults" are byte-identical. Was G1 (3228f5ca...,
 #: c14d2a6b...), G2 (c5355fa7..., e764af0e...) at b7776d164; the interim narrow-identity pins
-#: (G1 5e5f96bf..., c3d48c5c...; G2 38eb85d4..., 41eb5ed4...) are void. From here on a
-#: docstring or comment edit anywhere in hunt_rules must NOT move these; an added catalog
-#: entry (module code) DOES, by ruling, until #2716 narrows it safely.
+#: (G1 5e5f96bf..., c3d48c5c...; G2 38eb85d4..., 41eb5ed4...) are void.
+#:
+#: RE-PINNED ONCE MORE (2026-10-27, #2716: one rule per module). Versus 80b8817c2 on the
+#: same specs: "function", "closure", "defaults" and "kwdefaults" are byte-identical;
+#: "module" is now band_ttc_side's OWN module (hunt_rules/band_ttc_side.py), "globals" binds
+#: the same two helpers (two_sided, ttc_hours), now written in hunt_rules._common, and the
+#: new "imports" field is ["._common"] (its docstring-blind text: a shared helper's CODE
+#: joins its importers' identity, tau ruling 2026-10-27). Was G1 (dee2d52a..., a4b62104...),
+#: G2 (3bf70d46..., 54958c67...). From here on, adding a catalog rule (a new module and one
+#: _ENTRIES line) must NOT move these; an edit to band_ttc_side.py or _common.py code DOES.
 _HARNESS_FP_PINS = {
-    "G1": ("dee2d52aaed03ef1cc7a15087d6cc1b47b31c40be5a3e185bf2b5676bba4e539",
-           "a4b62104bc7043e06fb0f187db0633f1631a652381bac6b383324723e28815ae"),
-    "G2": ("3bf70d46c0741a90acb5e8e179dd5ea7cd0df2c357a65a07651f8b8cdf0c6ef0",
-           "54958c67ccbdbb82bae9bce74d7ac04c612f2d58a0573a6bb123a6a7eb46feaf"),
+    "G1": ("6df8ecd81b8f7e0bc452b257621fffd56d6592d0e11aa2572cde457c4c09c2c0",
+           "5bab25be34386171d98f64b6a410f941641349889bcb43ac4b47b1df42468215"),
+    "G2": ("f4211d4c3e77268ac8e7ef8226e8868c8514e9d1694d20d1666eedcc83fcbeaf",
+           "9710cf5bcfc85b6d2c2495dd6df213ae061b7e73906cf6a861bb0fd07ee3b20a"),
 }  # fmt: skip
 
 
