@@ -1681,3 +1681,31 @@ def test_the_look_sends_exactly_the_bodies_the_pre_look_check_saw(
     data = made[("ssh", "gmk-ts")]
     assert list(zip(data.names, data.sqls, strict=True)) == checked
     assert [r["stage"] for r in db.hunt] == ["forward_charge", "forward"]
+
+
+# ── #2721 (tau 2026-10-27): a charge written under another Python minor ────────
+
+
+@pytest.mark.parametrize("dry", [True, False])
+def test_a_look_under_another_python_minor_refuses_by_name_before_any_read(
+    wx_files, capsys, calibrated, on_reg, monkeypatch, dry: bool
+) -> None:
+    """The identities hash ast.dump text, stable within a minor only: a look under another
+    minor would recompute another fingerprint and refuse "no committed charge" or "changed
+    since freeze", saying nothing of why. It refuses by name instead, reading nothing and
+    writing nothing (the look is not spent)."""
+    db, fp = _registered(wx_files, monkeypatch)
+    assert json.loads(db.hunt[0]["reason_detail"])[hunt.PYTHON_MINOR] == hunt.python_minor()
+    capsys.readouterr()
+    monkeypatch.setattr(hunt, "python_minor", lambda: "3.99")
+    # and the drift itself: another minor's ast.dump gives another fingerprint, so the
+    # refusal must come BEFORE the look recomputes one ("no committed charge" otherwise)
+    monkeypatch.setattr(hunt, "spec_fingerprint", lambda *a, **k: "e" * 64)
+    before = list(db.rows)
+    rc = cli.forward_look_main(
+        _look_argv(wx_files, fp, *(("--dry-run",) if dry else ())), db_factory=lambda: db,
+        runner_factory=lambda a: pytest.fail("no read"),
+    )  # fmt: skip
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 2 and out["refused"].startswith("PYTHON_MINOR_CHANGED:"), out
+    assert db.rows == before
