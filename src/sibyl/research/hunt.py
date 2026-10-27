@@ -3937,6 +3937,7 @@ def _claim(
     # The idea this charge spends alpha on (audit gap 11, ruling a): the packet's graveyard
     # buries this key at V2 whatever the look does. Written last: nothing overrides it.
     detail[GENERATOR_FINGERPRINT] = generator_fp
+    detail[PYTHON_MINOR] = python_minor()
     return _insert(
         cur, subject_id=name, domain=domain, definition=definition, outcome=CHARGE_OUTCOME,
         stage=STAGE_CHARGE if kind == "validate" else STAGE_FWD_CHARGE,
@@ -4336,6 +4337,44 @@ def forward_look(
         stage=STAGE_FORWARD, charge_stage=STAGE_FWD_CHARGE, written_by=written_by,
         key=f"hunt-forward:{receipt.fingerprint}", read_source=read_source,
     )  # fmt: skip
+
+
+#: The charge row's record of the interpreter's ``major.minor`` (#2721): the rule identity
+#: and the calibration cache key hash ``ast.dump`` text, which is stable within a Python
+#: minor only, so a look under another minor refuses by name (:func:`python_minor_problem`).
+PYTHON_MINOR = "python_minor"
+
+
+def python_minor() -> str:
+    """This interpreter's ``major.minor`` (what a charge records)."""
+    return f"{sys.version_info[0]}.{sys.version_info[1]}"
+
+
+def python_minor_problem(
+    db: Any, domain: str, fingerprint: str, stage: str = STAGE_FWD_CHARGE
+) -> str | None:
+    """PYTHON_MINOR_CHANGED when ``fingerprint``'s one committed ``stage`` charge was written
+    under another Python minor than this one. Read before the look recomputes its
+    fingerprint: under another minor the ``ast.dump`` text, and so the fingerprint, may
+    differ, and the look would refuse "no committed charge" or "changed since freeze" with
+    nothing saying why. None when the minors match, the charge records none (written
+    before #2721) or there is no one committed charge (the look's own refusals speak)."""
+    with db.transaction() as conn, conn.cursor() as cur:
+        rows = _read_ledger(cur, domain)
+    mine = [
+        r for r in rows
+        if r.get("stage") == stage and str(r.get("subject_fingerprint")) == fingerprint
+    ]  # fmt: skip
+    if len(mine) != 1:
+        return None
+    recorded = _json_field(mine[0].get("reason_detail")).get(PYTHON_MINOR)
+    if recorded is None or recorded == python_minor():
+        return None
+    return (
+        f"PYTHON_MINOR_CHANGED: the charge was written under Python {recorded}, this is"
+        f" {python_minor()}: the rule identity hashes ast.dump text, stable within a minor"
+        " only; look under the charge's minor"
+    )
 
 
 def receipt_for(
