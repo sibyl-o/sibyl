@@ -441,12 +441,97 @@ def test_both_candle_schemas_normalize_identically() -> None:
     b = cb.normalize_candles(_as_archive(live), source=cb.HISTORICAL, **kw)
     strip = [{k: v for k, v in r.items() if k != "source"} for r in a]
     assert strip == [{k: v for k, v in r.items() if k != "source"} for r in b]
-    assert a[-1]["price_mean"] == "0.4100" and a[0]["price_open"] is None
-    assert all(isinstance(r["yes_bid_close"], str) for r in a)  # verbatim strings, never float
+    assert a[-1]["price_mean_dollars"] == "0.4100" and a[0]["price_open_dollars"] is None
+    # verbatim strings, never float
+    assert all(isinstance(r["yes_bid_close_dollars"], str) for r in a)
     # and the probe's own archive bytes decode
     arch = cb.normalize_candles(_FIX["archive_candles"], source=cb.HISTORICAL,
                                 ticker=_FIX["archive_candles"]["ticker"], period=1, event="E")  # fmt: skip
-    assert arch[-1]["price_previous"] == "0.1000" and arch[-1]["open_interest"] == "94.07"
+    assert arch[-1]["price_previous_dollars"] == "0.1000" and arch[-1]["open_interest"] == "94.07"
+
+
+CANDLE_COLUMNS = [
+    "event_ticker", "ticker", "end_period_ts", "period_interval", "source",
+    "yes_bid_open_dollars", "yes_bid_high_dollars", "yes_bid_low_dollars",
+    "yes_bid_close_dollars",
+    "yes_ask_open_dollars", "yes_ask_high_dollars", "yes_ask_low_dollars",
+    "yes_ask_close_dollars",
+    "price_open_dollars", "price_high_dollars", "price_low_dollars", "price_close_dollars",
+    "price_mean_dollars", "price_previous_dollars",
+    "volume", "open_interest", "has_bid", "has_ask",
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("source", [cb.LIVE, cb.HISTORICAL])
+def test_the_candle_columns_are_pinned_and_name_their_units(source: str) -> None:
+    assert cb.CANDLE_SCHEMA.names == CANDLE_COLUMNS
+    body = _FIX["live_candles"] if source == cb.LIVE else _FIX["archive_candles"]
+    rows = cb.normalize_candles(body, ticker=body["ticker"], source=source, period=1, event="E")
+    assert rows and all(sorted(r) == sorted(CANDLE_COLUMNS) for r in rows)
+    # every price column is a dollar column; the counts are not
+    prices = [c for c in CANDLE_COLUMNS if c.startswith(("yes_bid_", "yes_ask_", "price_"))]
+    assert prices and all(c.endswith("_dollars") for c in prices)
+    assert not any(c.startswith(("volume", "open_interest")) and "dollars" in c
+                   for c in CANDLE_COLUMNS)  # fmt: skip
+
+
+@pytest.mark.parametrize(("s", "cents"), [
+    ("0.4500", 45), ("0.45", 45), ("1.0000", 100), ("0", 0), ("0.0000", 0), ("0.01", 1),
+    ("12.34", 1234), ("0.990000", 99),
+])  # fmt: skip
+def test_dollars_to_cents_is_exact(s: str, cents: int) -> None:
+    got = cb.dollars_to_cents_exact(s)
+    assert got == cents and type(got) is int
+
+
+@pytest.mark.parametrize("bad", [
+    "0.4550", "0.001", "0.9999",  # sub-cent: never rounded
+    "-0.45", "+0.45", "NaN", "Infinity", "inf", "1e-2", "", " 0.45", "0.45 ", "0.", ".45",
+    "abc", "0,45", None, 0.45, 45, Decimal("0.45"),
+])  # fmt: skip
+def test_dollars_to_cents_refuses_sub_cent_and_garbage(bad: Any) -> None:
+    with pytest.raises(ValueError):
+        cb.dollars_to_cents_exact(bad)
+
+
+def _set_close(body: dict, i: int, *, bid: str | None = None, ask: str | None = None) -> None:
+    c = body["candlesticks"][i]
+    suffix = "_dollars" if "volume_fp" in c else ""
+    if bid is not None:
+        c["yes_bid"][f"close{suffix}"] = bid
+    if ask is not None:
+        c["yes_ask"][f"close{suffix}"] = ask
+
+
+@pytest.mark.parametrize("source", [cb.LIVE, cb.HISTORICAL])
+def test_has_bid_and_has_ask_flag_the_venue_placeholders_on_the_close(source: str) -> None:
+    body = copy.deepcopy(_FIX["live_candles"] if source == cb.LIVE else _FIX["archive_candles"])
+    # the probe's own rows all close on real quotes (some OPEN at a 0 bid: not a placeholder close)
+    real = cb.normalize_candles(body, ticker=body["ticker"], source=source, period=1, event="E")
+    assert all(r["has_bid"] is True and r["has_ask"] is True for r in real)
+    assert any(r["yes_bid_open_dollars"] == "0.0000" for r in real)  # the close decides
+    _set_close(body, 0, bid="0.0000")  # no bid at the close
+    _set_close(body, 1, ask="1.0000")  # no ask at the close
+    _set_close(body, 2, bid="0", ask="1")  # neither, unpadded: a Decimal comparison
+    rows = cb.normalize_candles(body, ticker=body["ticker"], source=source, period=1, event="E")
+    want = [(False, True), (True, False), (False, False), (True, True)]
+    assert [(r["has_bid"], r["has_ask"]) for r in rows] == want
+    # the verbatim placeholder values are kept
+    assert rows[0]["yes_bid_close_dollars"] == "0.0000"
+    assert rows[1]["yes_ask_close_dollars"] == "1.0000"
+    assert rows[2]["yes_bid_close_dollars"] == "0" and rows[2]["yes_ask_close_dollars"] == "1"
+
+
+@pytest.mark.parametrize("side", ["yes_bid", "yes_ask"])
+@pytest.mark.parametrize("source", [cb.LIVE, cb.HISTORICAL])
+def test_a_missing_bid_or_ask_is_drift_never_no_quote(source: str, side: str) -> None:
+    for mutate in (lambda c: c.update({side: None}), lambda c: c.pop(side),
+                   lambda c: c[side].update({k: None for k in c[side]})):  # fmt: skip
+        body = copy.deepcopy(_FIX["live_candles"] if source == cb.LIVE
+                             else _FIX["archive_candles"])  # fmt: skip
+        mutate(body["candlesticks"][0])
+        with pytest.raises(cb.SchemaDrift):
+            cb.normalize_candles(body, ticker=body["ticker"], source=source, period=1, event="E")
 
 
 @pytest.mark.parametrize("mutate", [
@@ -627,6 +712,8 @@ def test_a_crash_between_the_two_writes_of_a_widen_is_repaired(
     with pytest.raises(OSError):
         run(v, tmp_path, [LIVE_EVENT], rungs=4)
     monkeypatch.setattr(cb.BackfillStore, crash, real)
+    # whichever write died, the markets file claims nothing the candles file lacks
+    assert not cb.BackfillStore(tmp_path).state(LIVE_EVENT, rungs=2, period=1).unverified
     n = len(v.urls)
     res = run(v, tmp_path, [LIVE_EVENT], rungs=4)
     assert res.completed == 1 and v.kinds()[n:] == ["live-candles"] * 2
@@ -636,6 +723,110 @@ def test_a_crash_between_the_two_writes_of_a_widen_is_repaired(
     assert len(want) == 4 and {c["ticker"] for c in candles} == want
     keys = [(c["ticker"], c["end_period_ts"]) for c in candles]
     assert len(keys) == len(set(keys))  # no duplicated rows from the half-written widen
+
+
+def test_a_crash_inside_replace_period_never_leaves_a_lying_completion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """tau's #2724 repro: --replace-period dropped the period-60 rows and wrote the candles
+    file, then died before the markets write; the old markets file still claimed period 60
+    and the rerun at 60 skipped as complete with ZERO rows at 60."""
+    v = Venue(hist={HIST_EVENT: hist_ladder()})
+    run(v, tmp_path, [HIST_EVENT], rungs=3, period=60)
+    store = cb.BackfillStore(tmp_path)
+    claimed = {r["ticker"] for r in _markets_file(tmp_path, HIST_EVENT) if r["candles_pulled"]}
+    assert claimed and {c["period_interval"] for c in _candles_file(tmp_path, HIST_EVENT)} == {60}
+    real_c, real_m = cb.BackfillStore.write_candles, cb.BackfillStore.write_markets
+    calls: list[str] = []
+
+    def candles(self: cb.BackfillStore, event: str, rows: list) -> None:
+        calls.append("candles")
+        real_c(self, event, rows)
+
+    def markets(self: cb.BackfillStore, event: str, rows: list) -> None:
+        if "candles" in calls:  # the crash point: after the candles write
+            raise OSError("killed")
+        calls.append("markets")
+        real_m(self, event, rows)
+
+    monkeypatch.setattr(cb.BackfillStore, "write_candles", candles)
+    monkeypatch.setattr(cb.BackfillStore, "write_markets", markets)
+    with pytest.raises(OSError):
+        run(v, tmp_path, [HIST_EVENT], rungs=3, period=1, replace_period=True)
+    monkeypatch.setattr(cb.BackfillStore, "write_candles", real_c)
+    monkeypatch.setattr(cb.BackfillStore, "write_markets", real_m)
+    assert calls == ["markets", "candles"]  # the claims were withdrawn BEFORE the candles write
+    assert {c["period_interval"] for c in _candles_file(tmp_path, HIST_EVENT)} == {1}
+    # the markets file on disk claims nothing at 60 any more
+    assert not [r for r in _markets_file(tmp_path, HIST_EVENT)
+                if r["candles_pulled"] and r["candle_period"] == 60]  # fmt: skip
+    st = store.state(HIST_EVENT, rungs=3, period=60)
+    assert not st.complete and st.missing == claimed
+    n = len(v.urls)
+    res = run(v, tmp_path, [HIST_EVENT], rungs=3, period=60)
+    assert res.skipped_complete == 0 and res.completed == 1
+    assert v.kinds()[n:] == ["hist-candles"] * len(claimed)  # the rungs, no listing
+    candles = _candles_file(tmp_path, HIST_EVENT)
+    assert {c["period_interval"] for c in candles} == {60}
+    per = {t: sum(c["ticker"] == t for c in candles) for t in claimed}
+    rows = {r["ticker"]: r for r in _markets_file(tmp_path, HIST_EVENT)}
+    assert all(rows[t]["candles_pulled"] and rows[t]["candle_period"] == 60
+               and rows[t]["candle_count"] == per[t] > 0 for t in claimed)  # fmt: skip
+    again = run(v, tmp_path, [HIST_EVENT], rungs=3, period=60)
+    assert again.skipped_complete == 1 and again.requests == 0
+
+
+def test_a_claim_the_candles_file_does_not_back_is_redone_not_trusted(tmp_path: Path) -> None:
+    """THE INVARIANT, checked on a store no run of this code leaves behind (a crash under the
+    pre-fix ordering, or a hand-damaged file): ``candles_pulled`` with ``candle_count`` rows at
+    ``candle_period`` must be backed by exactly that many rows in the candles file."""
+    v = Venue(live={LIVE_EVENT: live_ladder()})
+    run(v, tmp_path, [LIVE_EVENT], rungs=3)
+    store = cb.BackfillStore(tmp_path)
+    near = sorted(cb.select_rungs(_markets_file(tmp_path, LIVE_EVENT), 1))
+    rows = _markets_file(tmp_path, LIVE_EVENT)
+    far = sorted(r["ticker"] for r in rows if r["candles_pulled"] and r["ticker"] not in near)
+    assert far
+    full = _candles_file(tmp_path, LIVE_EVENT)
+    # 1. a selected rung's rows vanish: redone alone, no listing
+    store.write_candles(LIVE_EVENT, [c for c in full if c["ticker"] != near[0]])
+    st = store.state(LIVE_EVENT, rungs=3, period=1)
+    assert not st.complete and st.unverified == {near[0]} and st.missing == {near[0]}
+    n = len(v.urls)
+    res = run(v, tmp_path, [LIVE_EVENT], rungs=3)
+    assert res.completed == 1 and v.kinds()[n:] == ["live-candles"]
+    assert _candles_file(tmp_path, LIVE_EVENT) == full
+    # 2. a claimed rung holds one row too few: a count, not a presence, check
+    store.write_candles(LIVE_EVENT, [c for c in full if c != next(
+        c for c in full if c["ticker"] == far[0])])  # fmt: skip
+    assert store.state(LIVE_EVENT, rungs=3, period=1).unverified == {far[0]}
+    # 3. ... and a narrower filter that does not select it withdraws the claim (zero GETs)
+    n = len(v.urls)
+    res = run(v, tmp_path, [LIVE_EVENT], rungs=1)
+    assert res.completed == 1 and len(v.urls) == n
+    after = {r["ticker"]: r for r in _markets_file(tmp_path, LIVE_EVENT)}
+    assert after[far[0]]["candles_pulled"] is False
+    assert after[far[0]]["candle_skip_reason"] == cb.SKIP_UNVERIFIED
+    assert far[0] not in {c["ticker"] for c in _candles_file(tmp_path, LIVE_EVENT)}
+    st = store.state(LIVE_EVENT, rungs=1, period=1)
+    assert st.complete and not st.unverified
+    # 4. rows at another period than the claim do not back it
+    store.write_candles(LIVE_EVENT, [dict(c, period_interval=60)
+                                     for c in _candles_file(tmp_path, LIVE_EVENT)])  # fmt: skip
+    st = store.state(LIVE_EVENT, rungs=1, period=1)
+    assert not st.complete and not st.other_period and st.unverified
+
+
+def test_an_archived_rung_with_zero_candles_is_a_verified_claim(tmp_path: Path) -> None:
+    empty = {"ticker": "x", "candlesticks": []}
+    v = Venue(hist={HIST_EVENT: hist_ladder()}, hist_candles=empty)
+    run(v, tmp_path, [HIST_EVENT], rungs=2)
+    rows = [r for r in _markets_file(tmp_path, HIST_EVENT) if r["candles_pulled"]]
+    assert rows and all(r["candle_count"] == 0 for r in rows)
+    assert _candles_file(tmp_path, HIST_EVENT) == []
+    assert cb.BackfillStore(tmp_path).state(HIST_EVENT, rungs=2, period=1).complete
+    n = len(v.urls)
+    assert run(v, tmp_path, [HIST_EVENT], rungs=2).skipped_complete == 1 and len(v.urls) == n
 
 
 def test_a_markets_file_without_a_candles_file_is_not_complete(tmp_path: Path) -> None:

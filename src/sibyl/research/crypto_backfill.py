@@ -28,6 +28,22 @@ the venue's verbatim decimal strings (never float). A missing required key, an u
 value of the wrong type is :class:`SchemaDrift` and fails THAT event loudly; it is never
 silently dropped or defaulted.
 
+UNITS. Every price column is a DOLLAR string and says so: ``yes_bid_{open,high,low,close}_dollars``,
+``yes_ask_{open,high,low,close}_dollars``, ``price_{open,high,low,close,mean,previous}_dollars``
+(``'0.4500'`` is 45 cents; the venue may quote sub-cent, so the string is kept lossless).
+:func:`dollars_to_cents_exact` is the ONE conversion to integer cents: it raises on a sub-cent
+remainder instead of rounding. ``volume`` and ``open_interest`` are CONTRACT counts (decimal
+strings, the live ``*_fp`` fixed-point fields), never dollars.
+
+PLACEHOLDERS (``has_bid``, ``has_ask``). With no resting bid the venue reports the YES bid as
+``0`` and with no resting ask the YES ask as ``1`` (one dollar); those are placeholders, not
+quotes. Each row carries ``has_bid = yes_bid_close_dollars != 0`` and ``has_ask =
+yes_ask_close_dollars != 1`` (Decimal comparison, so ``'0.0000'`` and ``'1.0000'`` count), judged
+on the CLOSE because a row is the minute's end state; open/high/low may still touch a
+placeholder inside a minute whose close has a real quote. The verbatim values are kept. A
+missing or null ``yes_bid``/``yes_ask`` object (or sub-key) is never read as "no quote": it is
+:class:`SchemaDrift`.
+
 THE STORE (``root``; the script's ``--root`` default is gmk's ``data/crypto_backfill``)::
 
     markets/<SERIES>/<EVENT>.parquet   one row per listed market: the FULL ladder, always
@@ -37,11 +53,24 @@ THE STORE (``root``; the script's ``--root`` default is gmk's ``data/crypto_back
 
 Each file is written atomically (a temp file in the same directory, fsync, ``os.replace``).
 The candles file is written FIRST and the markets file LAST, so the markets file's presence
-and its per-market ``candles_pulled`` flags are the completion record.
+and its per-market ``candles_pulled`` flags are the completion record. When a run is about to
+replace rows a stored market claims (another period, or an unverified claim), it first rewrites
+the markets file with those claims withdrawn, so no crash point leaves the markets file
+claiming rows the candles file no longer holds.
 
-COMPLETE. An event is complete FOR A FILTER (rung count, candle period) when both files exist
-and every market the filter selects (recomputed from the stored ladder) has
-``candles_pulled`` true at that period. A re-run skips complete events with ZERO requests. A
+THE INVARIANT (checked, not trusted). A market row with ``candles_pulled`` true claims
+``candle_count`` rows at ``candle_period`` in the candles file; :meth:`BackfillStore.state`
+counts the candles file's rows per ``(ticker, period_interval)`` and a claim holds only when
+the count EQUALS ``candle_count`` (an archived far rung can legitimately hold 0 rows; its
+claim is ``candle_count`` 0 and still checkable). A claim that fails is UNVERIFIED: the event
+is not complete; the next run redoes only the affected rungs (no listing) when the filter
+selects them, and withdraws the claim (``candle_skip_reason`` ``candles_unverified``, its rows
+dropped) when it does not.
+
+COMPLETE. An event is complete FOR A FILTER (rung count, candle period) when both files exist,
+every ``candles_pulled`` claim verifies, and every market the filter selects (recomputed from
+the stored ladder) has a verified claim at that period. A re-run skips complete events with
+ZERO requests. A
 run with a WIDER rung filter asks no listing (a finalized ladder does not change): it pulls
 only the newly selected markets' candles, adds their rows to the candles file, and rewrites
 the markets file's flags. An event interrupted before its markets file was written has no
@@ -99,6 +128,7 @@ import os
 import re
 import tempfile
 import time
+from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
@@ -168,6 +198,7 @@ OUT_PERIOD_MISMATCH = "period_mismatch"
 
 SKIP_NOT_NEAR = "not_near_money"
 SKIP_PERIOD_REPLACED = "period_replaced"
+SKIP_UNVERIFIED = "candles_unverified"
 
 
 # ── errors ─────────────────────────────────────────────────────────────────────────────────
@@ -407,6 +438,22 @@ def to_decimal(value: Any) -> Decimal:
     return d
 
 
+_DOLLARS_RE = re.compile(r"[0-9]+(?:\.[0-9]+)?")
+
+
+def dollars_to_cents_exact(s: str) -> int:
+    """Integer cents from a non-negative DOLLAR decimal string (a ``*_dollars`` candle column):
+    ``'0.4500'`` → 45, ``'1.0000'`` → 100. Exact via Decimal; raises ValueError on a sub-cent
+    remainder (``'0.4550'``: never rounded), a sign, an exponent, whitespace, a non-finite or
+    otherwise malformed value, or a non-string."""
+    if not isinstance(s, str) or not _DOLLARS_RE.fullmatch(s):
+        raise ValueError(f"not a non-negative dollar decimal string: {s!r}")
+    cents = Decimal(s) * 100
+    if cents != cents.to_integral_value():
+        raise ValueError(f"sub-cent dollar value: {s!r}")
+    return int(cents)
+
+
 def _num_str(value: Any) -> str:
     return str(to_decimal(value))
 
@@ -538,16 +585,21 @@ def normalize_candles(
                     f"{ticker} ({source}): {side} keys {got}, expected {sorted(want)}"
                 )
             for k in _OHLC:
-                row[f"{side}_{k}"] = _decimal_string(sub[_sub(source, k)], f"{ticker}.{side}.{k}")
+                row[f"{side}_{k}_dollars"] = _decimal_string(
+                    sub[_sub(source, k)], f"{ticker}.{side}.{k}"
+                )
         price = c["price"]
         want_p = {_sub(source, k) for k in _PRICE}
         if not isinstance(price, dict) or not set(price) <= want_p:
             got = sorted(price) if isinstance(price, dict) else price
             raise SchemaDrift(f"{ticker} ({source}): price keys {got} not within {sorted(want_p)}")
         for k in _PRICE:
-            row[f"price_{k}"] = _decimal_string(
+            row[f"price_{k}_dollars"] = _decimal_string(
                 price.get(_sub(source, k)), f"{ticker}.price.{k}", nullable=True
             )
+        # The placeholders, judged on the close (module docstring, PLACEHOLDERS).
+        row["has_bid"] = Decimal(row["yes_bid_close_dollars"]) != 0
+        row["has_ask"] = Decimal(row["yes_ask_close_dollars"]) != 1
         rows.append(row)
     return rows
 
@@ -605,12 +657,18 @@ MARKET_SCHEMA = pa.schema([
     ("candle_source", pa.string()), ("candle_count", pa.int64()), ("raw_json", pa.string()),
 ])  # fmt: skip
 
+#: One row per (ticker, end_period_ts). ``*_dollars``: the venue's DOLLAR decimal strings,
+#: verbatim and lossless (:func:`dollars_to_cents_exact` converts, refusing sub-cent);
+#: ``price_*_dollars`` may be null (no trade in the period). ``volume``/``open_interest``:
+#: CONTRACT counts as decimal strings, not dollars. ``has_bid``/``has_ask``: the close is a real
+#: quote, not the venue's 0 / 1 placeholder (module docstring, PLACEHOLDERS).
 CANDLE_SCHEMA = pa.schema(
     [("event_ticker", pa.string()), ("ticker", pa.string()), ("end_period_ts", pa.int64()),
      ("period_interval", pa.int32()), ("source", pa.string())]
-    + [(f"{s}_{k}", pa.string()) for s in ("yes_bid", "yes_ask") for k in _OHLC]
-    + [(f"price_{k}", pa.string()) for k in _PRICE]
-    + [("volume", pa.string()), ("open_interest", pa.string())]
+    + [(f"{s}_{k}_dollars", pa.string()) for s in ("yes_bid", "yes_ask") for k in _OHLC]
+    + [(f"price_{k}_dollars", pa.string()) for k in _PRICE]
+    + [("volume", pa.string()), ("open_interest", pa.string()),
+       ("has_bid", pa.bool_()), ("has_ask", pa.bool_())]
 )  # fmt: skip
 
 
@@ -638,8 +696,11 @@ class EventState:
     """What the store holds for an event under a filter."""
 
     markets: list[dict[str, Any]] | None  # the stored ladder, or None
-    missing: frozenset[str] = frozenset()  # selected tickers without candles at the period
-    other_period: frozenset[str] = frozenset()  # tickers whose stored candles are another period
+    missing: frozenset[str] = frozenset()  # selected tickers without VERIFIED candles at period
+    other_period: frozenset[str] = frozenset()  # verified claims at another period
+    covered: frozenset[str] = frozenset()  # verified claims at the period
+    #: ``candles_pulled`` claims the candles file does not back (THE INVARIANT).
+    unverified: frozenset[str] = frozenset()
 
     @property
     def stored(self) -> bool:
@@ -647,7 +708,7 @@ class EventState:
 
     @property
     def complete(self) -> bool:
-        return self.stored and not self.missing
+        return self.stored and not self.missing and not self.unverified
 
 
 class BackfillStore:
@@ -676,16 +737,42 @@ class BackfillStore:
     def write_candles(self, event: str, rows: list[dict[str, Any]]) -> None:
         _atomic_write(pa.Table.from_pylist(rows, schema=CANDLE_SCHEMA), self.candles_path(event))
 
+    def candle_counts(self, event: str) -> Counter[tuple[str, int]]:
+        """Rows of the candles file per ``(ticker, period_interval)``."""
+        p = self.candles_path(event)
+        if not p.exists():
+            return Counter()
+        t = pq.read_table(p, columns=["ticker", "period_interval"])
+        return Counter(zip(t.column("ticker").to_pylist(), t.column("period_interval").to_pylist(),
+                           strict=True))  # fmt: skip
+
     def state(self, event: str, *, rungs: int | None, period: int) -> EventState:
-        """Complete iff both files exist and every selected market has candles at ``period``."""
+        """What the store holds for ``event`` under the filter. Both files must exist, and every
+        ``candles_pulled`` claim is CHECKED against the candles file (module docstring, THE
+        INVARIANT): a claim holds iff the file has exactly ``candle_count`` rows for
+        ``(ticker, candle_period)``. Complete iff every claim holds and every selected market
+        has a holding claim at ``period``."""
         markets = self.read_markets(event)
         if markets is None or not self.candles_path(event).exists():
             return EventState(None)
+        counts = self.candle_counts(event)
+        covered: set[str] = set()
+        other: set[str] = set()
+        unverified: set[str] = set()
+        for m in markets:
+            if not m["candles_pulled"]:
+                continue
+            claim = m["candle_period"]
+            n = m["candle_count"]
+            if claim is None or n is None or counts[(m["ticker"], claim)] != n:
+                unverified.add(m["ticker"])
+            elif claim == period:
+                covered.add(m["ticker"])
+            else:
+                other.add(m["ticker"])
         selected = select_rungs(markets, rungs)
-        pulled = [m for m in markets if m["candles_pulled"]]
-        covered = {m["ticker"] for m in pulled if m["candle_period"] == period}
-        other = {m["ticker"] for m in pulled if m["candle_period"] != period}
-        return EventState(markets, frozenset(selected - covered), frozenset(other))
+        return EventState(markets, frozenset(selected - covered), frozenset(other),
+                          frozenset(covered), frozenset(unverified))  # fmt: skip
 
 
 class EventsLog:
@@ -852,19 +939,27 @@ def process_event(
     :class:`RateLimited` and :class:`BudgetExhausted` to the caller. A stored event holding
     candles of another period is :data:`OUT_PERIOD_MISMATCH` (zero requests, nothing written)
     unless ``replace_period``: then every other-period row is dropped (a candles file never
-    mixes periods) and the selected markets are pulled at ``period``."""
+    mixes periods) and the selected markets are pulled at ``period``. A stored claim that does
+    not verify (THE INVARIANT) is withdrawn: redone when selected, else reset to
+    :data:`SKIP_UNVERIFIED`. Only the rows of verified claims at ``period`` are kept."""
     fetched_at = datetime.now(UTC).isoformat()
     if state.stored and state.other_period and not replace_period:
         return EventResult(event, OUT_PERIOD_MISMATCH, period_mismatch_reason(state, period))
+    withdrawn: list[dict[str, Any]] | None = None
     if state.stored:
         rows = [dict(r) for r in state.markets or []]
         todo = set(state.missing)
         kept = [c for c in store.read_candles(event)
-                if c["ticker"] not in todo and c["period_interval"] == period]  # fmt: skip
+                if c["ticker"] in state.covered and c["period_interval"] == period]  # fmt: skip
         for r in rows:
-            if r["ticker"] in state.other_period and r["ticker"] not in todo:
-                r.update(candles_pulled=False, candle_skip_reason=SKIP_PERIOD_REPLACED,
-                         candle_period=None, candle_source=None, candle_count=None)  # fmt: skip
+            if r["candles_pulled"] and r["ticker"] not in state.covered:
+                other = r["ticker"] in state.other_period
+                skip = SKIP_PERIOD_REPLACED if other else SKIP_UNVERIFIED
+                r.update(candles_pulled=False, candle_skip_reason=skip, candle_period=None,
+                         candle_source=None, candle_count=None)  # fmt: skip
+        if any(r != dict(s) for r, s in zip(rows, state.markets or [], strict=True)):
+            # Written BEFORE the candles file: no crash point leaves a claim the file lacks.
+            withdrawn = [dict(r) for r in rows]
         outcome = "widened"
         anomaly = ""
     else:
@@ -908,6 +1003,8 @@ def process_event(
         row.update(candles_pulled=True, candle_skip_reason=None, candle_period=period,
                    candle_source=src, candle_count=len(candles))  # fmt: skip
     all_candles = sorted(kept + pulled, key=lambda c: (c["ticker"], c["end_period_ts"]))
+    if withdrawn is not None:
+        store.write_markets(event, sorted(withdrawn, key=lambda r: r["ticker"]))
     store.write_candles(event, all_candles)  # FIRST: the markets file is the completion record
     store.write_markets(event, sorted(rows, key=lambda r: r["ticker"]))
     skipped = sum(1 for r in rows if not r["candles_pulled"])
