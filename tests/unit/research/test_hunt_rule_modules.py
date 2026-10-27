@@ -96,9 +96,13 @@ def _load(tmp_path: Path, files: dict[str, str], tag: str) -> Any:
 
 
 @pytest.fixture(autouse=True)
-def _forget(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Each test's packages leave sys.modules as they found it."""
-    monkeypatch.setattr(sys, "modules", dict(sys.modules))
+def _forget() -> Any:
+    """Each test's throwaway packages (``hrpkg_*``, ``hrout_*``) leave sys.modules. (The
+    import system writes the interpreter's own sys.modules dict, so it is pruned, never
+    replaced; a real module a test imported first stays, as other tests hold it.)"""
+    yield
+    for name in [m for m in sys.modules if m.startswith(("hrpkg_", "hrout_"))]:
+        del sys.modules[name]
 
 
 def _rule(pkg: Any, module: str = "rule_a") -> Any:
@@ -235,3 +239,98 @@ def _params(entry: dict[str, Any]) -> dict[str, Any]:
     if "ttc_hi_h" in out:
         out["ttc_hi_h"] = 1.0
     return out
+
+
+def test_a_constant_a_shared_helper_imports_from_outside_the_package_is_bound_by_value(
+    tmp_path: Path,
+) -> None:
+    """The shared module's functions are bound as the rule's own, so the values THEY load
+    are bound too, an import from outside the package (no text of it is hashed) included."""
+
+    def digest(version: str, limit: int) -> str:
+        for mod in [m for m in sys.modules if m == "hrout_limit"]:
+            del sys.modules[mod]
+        outside = tmp_path / version / "outside"  # its own path: never a stale bytecode
+        outside.mkdir(parents=True)
+        (outside / "hrout_limit.py").write_text(f"LIMIT = {limit}\n")
+        common = (
+            BASE["_common.py"]
+            .replace("CUT = 10", "from hrout_limit import LIMIT\n\nCUT = 10")
+            .replace("return x > CUT and", "return x > CUT and x < LIMIT and")
+        )
+        sys.path.insert(0, str(outside))
+        try:
+            pkg = _load_as(tmp_path / version / "pkg", {**BASE, "_common.py": common},
+                           "hrpkg_outside")  # fmt: skip
+            return hunt.rule_ast_digest(_rule(pkg))
+        finally:
+            sys.path.remove(str(outside))
+
+    same = digest("v0", 5)
+    assert digest("v1", 5) == same
+    assert digest("v2", 6) != same
+
+
+def test_a_file_rule_as_run_spec_loads_it_has_no_package_imports(tmp_path: Path) -> None:
+    """``run_spec --rule <file.py>:<fn>`` loads the file as a TOP-LEVEL module
+    (``_hunt_rule_<stem>``): no package, so its identity gains nothing (#2716 changes only a
+    rule written in a package module)."""
+    import importlib.util
+
+    path = tmp_path / "myrule.py"
+    path.write_text("import json\n\n\ndef rule(rows):\n    return []\n")
+    spec = importlib.util.spec_from_file_location("_hunt_rule_myrule", path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    assert hunt.rule_package_imports(spec.name) == []
+    captured: list[Any] = []
+    real = hunt._canonical
+
+    def spy(obj: Any) -> str:
+        captured.append(obj)
+        return real(obj)
+
+    import pytest as _pytest
+
+    with _pytest.MonkeyPatch.context() as m:
+        m.setattr(hunt, "_canonical", spy)
+        hunt.rule_ast_digest(mod.rule)
+    top = [c for c in captured if isinstance(c, dict) and "module" in c and "closure" in c][-1]
+    assert "imports" not in top
+
+
+def test_a_helper_of_a_helper_binds_its_code_transitively(tmp_path: Path) -> None:
+    """``_common`` calls a FUNCTION of ``_deep``: only ``_deep``'s own text, reached
+    transitively through ``_common``'s imports, binds an edit to that function's body."""
+    deep = '"""Deeper."""\n\n\ndef deep(x):\n    return x > 3\n'
+    common = (
+        BASE["_common.py"]
+        .replace("from ._deep import DEEP_CUT", "from ._deep import DEEP_CUT, deep")
+        .replace("return x > CUT and x > DEEP_CUT", "return x > CUT and x > DEEP_CUT and deep(x)")
+    )
+
+    def digest(version: str, body: str) -> str:
+        files = {**BASE, "_common.py": common, "_deep.py": DEEP + "\n" + body}
+        return hunt.rule_ast_digest(_rule(_load_as(tmp_path / version, files, "hrpkg_deep")))
+
+    same = digest("v0", deep)
+    assert digest("v1", deep) == same
+    assert digest("v2", deep.replace("x > 3", "x > 4")) != same
+
+
+def test_a_helper_made_in_a_deeper_module_binds_that_modules_code(tmp_path: Path) -> None:
+    """``_common`` re-exports a function WRITTEN in ``_deep`` (a closure ``make`` returns):
+    its code is ``_deep``'s, reached only through ``_common``'s imports, so only the
+    transitive walk puts ``_deep``'s text in the rule's identity."""
+    deep = '"""Deeper."""\n\n\ndef make(cut):\n    def above(x):\n        return x > cut\n\n    return above\n'
+    common = '"""Shared."""\nfrom ._deep import make\n\nabove = make(10)\n'
+
+    def digest(version: str, body: str) -> str:
+        files = {**BASE, "_common.py": common, "_deep.py": body}
+        return hunt.rule_ast_digest(_rule(_load_as(tmp_path / version, files, "hrpkg_made")))
+
+    same = digest("v0", deep)
+    assert digest("v1", deep) == same
+    assert digest("v2", deep.replace("x > cut", "x >= cut")) != same
