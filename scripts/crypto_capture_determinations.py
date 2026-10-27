@@ -11,13 +11,15 @@ REFUSES TO RUN (exit 8, asking nothing):
 - while ``--trip-file`` exists. A 429 on any run writes it (the run stops at once, exit 7); it
   stays until the operator reads the journal and removes it.
 - while any ``--tripwire-unit`` (default: BOTH order-book recorders, weather and crypto) is
-  STOPPED BY ITS TRIPWIRE: ``systemctl --user show`` reports it loaded, not active, with
-  ``ExecMainStatus=3`` (the recorder's own "stopped for good" exit, kept down by each unit's
-  ``RestartPreventExitStatus``). One account and one IP: a recorder that tripped on a 429 must
-  not have this capture keep asking. ONLY 3 blocks. A crypto recorder that YIELDED to weather
-  exits 5 and does not block: weather's own 3 blocks while weather is down, and once weather
-  is fixed the yielded crypto unit no longer holds this capture back. The daily byte cap
-  (exit 4, a volume limit) does not block either, nor does exit 0 or a config error (2). An
+  STOPPED BY ITS OWN VENUE: ``systemctl --user show`` reports it loaded, not active, with
+  ``ExecMainStatus=3`` (the recorder's OWN venue 401/403/429 or WS error code 9/27,
+  ``OwnVenueStop``, kept down by each unit's ``RestartPreventExitStatus``). One account and
+  one IP: a recorder that drew a 429 must not have this capture keep asking. ONLY 3 blocks
+  (tau 2026-10-27: a crypto partition stop exited 3 and blocked this capture for ~36 h). Not
+  blocking: a peer stop (5: the peer's own 3 blocks while it is down), the daily byte cap (4,
+  a volume limit), a partition stop (6, a venue geometry change), a recorder limit (7: REST
+  suspensions, re-request or reconnect limits, unreadable journals, roll budgets, the trip
+  file below, which this capture refuses on itself), exit 0 or a config error (2). An
   unreadable state fails closed. The recorders in turn read ``--trip-file`` (#2706).
 
 SINGLE FLIGHT. A non-blocking ``fcntl.flock`` on ``--lock-path``: another run holding it makes
@@ -92,8 +94,9 @@ DEFAULT_TRIPWIRE_UNITS: tuple[str, ...] = (
     "sibyl-v4-kalshi-book-recorder.service",
     "sibyl-crypto-kalshi-book-recorder.service",
 )
-#: The recorders' OWN "stopped for good" exit status (``br.StopForGood.exit_code``). The byte
-#: cap (4) and a crypto yield to weather (5) have their own codes and never block this capture.
+#: The recorders' OWN venue stop (``br.OwnVenueStop.exit_code``: their own 401/403/429 or WS
+#: 9/27). Every other stop has its own code and never blocks this capture: a peer stop (5),
+#: the byte cap (4), a partition stop (6), a recorder limit (7).
 RECORDER_TRIPPED_STATUS = "3"
 DEFAULT_LOOKBACK_HOURS = 48
 DEFAULT_MARGIN_MIN = int(cd.DEFAULT_MARGIN.total_seconds() // 60)

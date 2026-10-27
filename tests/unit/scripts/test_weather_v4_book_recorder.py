@@ -1133,7 +1133,7 @@ def test_a_stop_for_good_wins_over_a_crash_in_the_same_wakeup(tmp_path):
         raise RuntimeError("discovery broke")
 
     async def stopped():
-        raise br.StopForGood("own WS error code 27")
+        raise br.OwnVenueStop("own WS error code 27")
 
     r.discover, r.ws_loop = broken, stopped
     assert asyncio.run(r.run(asyncio.Event())) == 3

@@ -21,8 +21,13 @@ StartLimitBurst=3
 # configs/book_recorder_series.toml (KXBTC + KXETH; KXSOL listed, off).
 # - Verified discovery at each ET :00:30 and :30:30: GET /markets paged on cursor (at most 10
 #   pages of 200); a partial listing is never subscribed; every page is stored raw; each
-#   recorded event's ladder is partition-checked from the venue's strike fields, and a failed
-#   check stops that series.
+#   recorded event's ladder is partition-checked from the venue's strike fields. Only rungs the
+#   venue itself calls tradeable count (status "active" and close_time after the discovery
+#   instant): just after an hourly close the venue's status=open listing still returns part of
+#   the just-closed event (status "closed"; 2026-10-26, the roll race), and that is never a
+#   partition failure. A failed check skips that series (unsubscribed) and it is re-checked at
+#   every later discovery. A series whose event closed with no successor listed yet is listed
+#   again 60 s later, at most 2 times an hour (GET only).
 # - QA: per event and ET hour, the YES-bid touch rung and its 2 neighbours, at most 30 GETs an
 #   hour (one every 120 s).
 # - Append-only parquet under data/crypto_forward/kalshi_book/ (gitignored), flushed every 5
@@ -35,20 +40,25 @@ StartLimitBurst=3
 # from the prod key, NOT extra rate budget: one account, one IP). NO EnvironmentFile.
 #
 # EXIT CODES. 0 = stopped by a signal; 1 = a crash (restarted after RestartSec); 2 = config
-# (the key); 3, 4, 5 = the stops below. 2-5 are in RestartPreventExitStatus: never restarted
-# automatically, except 4 by the day-roll timer.
+# (the key); 3-7 = the stops below. 2-7 are in RestartPreventExitStatus: never restarted
+# automatically, except 4 by the day-roll timer. THE DETERMINATION CAPTURE BLOCKS ONLY ON 3
+# (tau 2026-10-27: a partition stop exited 3 and blocked it for ~36 h).
 #
-# EXIT 3, STOPPED FOR GOOD (down until tau reads the journal; the determination capture
-# refuses while this unit sits at 3):
-# - every tripwire of the weather unit (its own 401/403/429, WS 9/27, REST suspensions,
-#   re-request and reconnect limits, unreadable book journals);
-# - more than 2 ladder ROLLS (the event set changed) of one series in an hour, or more than
+# EXIT 3, OWN VENUE STOP (down until tau reads the journal; the capture refuses while this
+# unit sits at 3): its own REST or WS-handshake 401/403/429, or WS error code 9/27.
+#
+# EXIT 7, STOPPED FOR GOOD on a limit (down until tau reads it; the capture does NOT block):
+# - the weather unit's limits (more than 3 REST suspensions in an ET day, the re-request and
+#   reconnect limits, unreadable book journals);
+# - more than 2 ladder ROLLS (a NEW event in the set) of one series in an hour, or more than
 #   4 rung RELISTS (rungs changed inside a kept event; each one logged), in separate windows
-#   (the first listing is neither);
-# - every series stopped on a failed partition check;
+#   (the first listing is neither; an event that only closed is an expiry, neither);
 # - #2706: the crypto determination capture's 429 trip file, exactly as the weather unit reads
 #   it (a readable "HTTP 429" line stops, at startup and every 60 s; absent or unreadable never
-#   does).
+#   does). The capture already refuses on its own trip file.
+#
+# EXIT 6, PARTITION STOP (down until tau reads it; the capture does NOT block): every series
+# failed its partition check on 4 consecutive discoveries (one failing series is only skipped).
 #
 # EXIT 5, YIELDED (down until tau reads it; the capture does NOT block on it, so the capture
 # resumes once weather is fixed): CROSS-TRIPWIRE, ASYMMETRIC (peer_policy; tau 10-24). ANY
@@ -73,9 +83,9 @@ Environment=SIBYL_KALSHI_RECORDER_KEY_ID_PATH=%h/.config/sibyl/keys/kalshi_recor
 ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/weather_v4_book_recorder.py --profile crypto --registry /home/sibyl/sibyl/configs/book_recorder_series.toml
 Restart=always
 RestartSec=120
-# 2 = config, 3 = stopped for good, 4 = the byte cap, 5 = yielded to weather (a test pins this
-# list against the engine's StopForGood codes).
-RestartPreventExitStatus=2 3 4 5
+# 2 = config, 3 = own venue stop, 4 = the byte cap, 5 = yielded to weather, 6 = partition
+# stop, 7 = a limit stop (a test pins this list against the engine's StopForGood codes).
+RestartPreventExitStatus=2 3 4 5 6 7
 # SIGTERM: the same bounded stop as the weather unit (35 s write deadline + 20 s journal read).
 KillSignal=SIGTERM
 TimeoutStopSec=60

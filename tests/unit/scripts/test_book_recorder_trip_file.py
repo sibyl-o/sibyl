@@ -136,7 +136,7 @@ def test_a_trip_file_at_startup_stops_before_any_venue_request(tmp_path, profile
     trip = tmp_path / "crypto_determinations.429-TRIPPED"
     trip.write_text(LINE_429)
     r, http, connects, lines, stop = _make(tmp_path, profile, trip)
-    assert asyncio.run(r.run(stop)) == 3
+    assert asyncio.run(r.run(stop)) == 7  # the capture's 429, not this recorder's: never 3
     assert http.requests == [] and connects == []  # no REST GET, no WS handshake
     want = f"{profile.label} recorder: STOPPED FOR GOOD: {_message(trip)}"
     assert want in lines, lines
@@ -158,7 +158,7 @@ def test_a_trip_file_written_while_running_stops_at_the_next_peer_check(tmp_path
         return [], cursor
 
     r, http, _, lines, stop = _make(tmp_path, profile, trip, peer=peer, stop_after=500)
-    assert asyncio.run(r.run(stop)) == 3
+    assert asyncio.run(r.run(stop)) == 7
     assert http.requests  # it had started: this is the in-loop check, not the startup one
     assert f"{profile.label} recorder: STOPPED FOR GOOD: {_message(trip)}" in lines
 

@@ -16,8 +16,14 @@ VERIFIED DISCOVERY (scope G2, G3; ADR-031: the venue's own fields, never ticker 
 - each page's bytes are stored raw (every market object, with ``strike_type``,
   ``floor_strike``, ``cap_strike``, ``rules_primary``, ``close_time``,
   ``expected_expiration_time``, ``status``, ``ticker``, ``event_ticker``);
+- only rungs the venue itself calls tradeable at the discovery instant are recorded
+  (``open_events``: status in ``TRADEABLE_STATUSES`` and ``close_time`` strictly after the
+  instant). Just after an hourly close the venue's ``status=open`` listing still returns part
+  of the just-closed event (each rung ``closed``; the recorder's own pages, 2026-10-26
+  02:00:30Z KXBTC and 06:00:30Z KXETH): a closed or MIXED event is never partition-checked;
 - ``check_partition`` verifies each recorded event's ladder from the venue's fields. A failure
-  STOPS RECORDING THAT SERIES (it is never fixed up).
+  SKIPS THAT SERIES (it is never fixed up) until a later discovery's ladder passes; the
+  recorder stops (exit 6) only when every series has failed several discoveries in a row.
 
 THE VENUE GEOMETRY (``execution/price_feed.py``, from venue records; scope §2):
 - ``less``: YES iff value < ``cap_strike`` (strict; ``KXBTC-26SEP2115-T70700`` cap 70700 reads
@@ -321,6 +327,77 @@ def strike(value: object) -> Decimal | None:
             return None
         return d if d.is_finite() else None
     return None
+
+
+#: The venue ``status`` of a tradeable rung. Every rung in the crypto recorder's own stored
+#: discovery pages of 2026-10-26 (11 parquet files, 2,028 rungs) is ``active`` (1,708) or
+#: ``closed`` (320, all of events whose close_time had passed). FAIL CLOSED: any other status
+#: (``initialized``, ``inactive``, ``determined``, a value we have never seen) is not tradeable.
+TRADEABLE_STATUSES = frozenset({"active"})
+
+
+def close_instant(value: object) -> datetime | None:
+    """A venue ``close_time`` (ISO-8601 WITH an offset, e.g. ``2026-10-26T02:00:00Z``) as an
+    aware datetime; None when absent, not a string, unparsable or naive (fail closed)."""
+    if not isinstance(value, str):
+        return None
+    try:
+        t = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return t if t.tzinfo is not None else None
+
+
+def tradeable(market: Mapping, at: datetime) -> bool:
+    """The venue's own fields say this rung trades at ``at``: its ``status`` is in
+    ``TRADEABLE_STATUSES`` AND its ``close_time`` is strictly after ``at`` (AT the close instant
+    it is closed)."""
+    close = close_instant(market.get("close_time"))
+    return market.get("status") in TRADEABLE_STATUSES and close is not None and close > at
+
+
+@dataclass(frozen=True)
+class NotOpen:
+    """An event of a listing that is not (wholly) tradeable at the discovery instant."""
+
+    dropped: int  # rungs closed or past close_time
+    listed: int  # rungs the listing returned for this event
+    statuses: tuple[str, ...]  # the dropped rungs' status values, sorted
+
+    @property
+    def mixed(self) -> bool:
+        """Some rungs dropped, some tradeable: the event is closing (never partition-checked)."""
+        return self.dropped < self.listed
+
+
+def open_events(
+    markets: Iterable[dict], at: datetime
+) -> tuple[dict[str, list[dict]], dict[str, NotOpen]]:
+    """Group a listing on the venue's ``event_ticker`` (never a ticker's letters) and split it
+    at the discovery instant ``at``: the events whose EVERY rung is tradeable, and the rest. A
+    wholly closed event (the venue's ``status=open`` filter still returns a just-closed event
+    for a while after its close: 2026-10-26 02:00:30Z and 06:00:30Z) and a MIXED one (some rungs
+    closed) are both not open: neither is partition-checked nor subscribed."""
+    events: dict[str, list[dict]] = {}
+    for m in markets:
+        events.setdefault(str(m.get("event_ticker")), []).append(m)
+    whole: dict[str, list[dict]] = {}
+    not_open: dict[str, NotOpen] = {}
+    for ev, rungs in events.items():
+        gone = [m for m in rungs if not tradeable(m, at)]
+        if gone:
+            statuses = tuple(sorted({str(m.get("status")) for m in gone}))
+            not_open[ev] = NotOpen(len(gone), len(rungs), statuses)
+        else:
+            whole[ev] = rungs
+    return whole, not_open
+
+
+def event_close(rungs: Iterable[Mapping]) -> datetime:
+    """The earliest ``close_time`` of an open event's rungs (each one parsed: ``open_events``
+    returns only events whose every rung has one)."""
+    closes = [close_instant(m.get("close_time")) for m in rungs]
+    return min(c for c in closes if c is not None)
 
 
 def check_partition(

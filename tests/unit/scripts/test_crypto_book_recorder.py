@@ -49,10 +49,12 @@ CRYPTO = bk.load_profile("crypto")
 WEATHER = bk.load_profile("weather")
 
 
-def _event(series, hour, rungs="btc"):
+def _event(series, hour, rungs="btc", close_shift=0):
     ev = f"{series}-26SEP21{hour:02d}"
     ladder = fx.btc_ladder(ev) if rungs == "btc" else fx.eth_ladder(ev)
-    close = f"2026-09-21T{hour + 4:02d}:00:00Z"
+    close = (datetime(2026, 9, 21, tzinfo=UTC) + timedelta(hours=hour + 4 + close_shift)).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
     for i, m in enumerate(ladder):
         m["close_time"] = close
         m["yes_bid_dollars"] = "0.0100" if i != 40 else "0.3000"
@@ -176,18 +178,19 @@ def test_the_crypto_unit_runs_the_crypto_profile_always_on():
     "unit", ["sibyl-crypto-kalshi-book-recorder.service", "sibyl-v4-kalshi-book-recorder.service"]
 )
 def test_each_recorder_unit_keeps_every_stop_code_down(unit):
-    """Restart=always would restart a stop for good (3), the byte cap (4: straight into the
-    same day's cap) or a yield (5). Each unit's list is exactly the config error plus the
-    engine's StopForGood codes."""
+    """Restart=always would restart an own-venue stop (3), the byte cap (4: straight into the
+    same day's cap), a yield (5), a partition stop (6) or a limit stop (7). Each unit's list is
+    exactly the config error plus the engine's StopForGood codes (weather shares the engine)."""
     (line,) = [ln for ln in _unit_lines(unit) if ln.startswith("RestartPreventExitStatus=")]
     codes = {int(c) for c in line.split("=", 1)[1].split()}
-    assert codes == {2} | set(br.STOP_EXIT_CODES) == {2, 3, 4, 5}
+    assert codes == {2} | set(br.STOP_EXIT_CODES) == {2, 3, 4, 5, 6, 7}
 
 
 def test_the_stop_codes_are_distinct_and_the_cap_line_is_not_a_stop_for_good():
-    assert (br.StopForGood.exit_code, br.ByteCapReached.exit_code, br.PeerYield.exit_code) == (
-        3, 4, 5
-    )  # fmt: skip
+    assert (br.OwnVenueStop.exit_code, br.ByteCapReached.exit_code, br.PeerYield.exit_code,
+            br.PartitionStop.exit_code, br.StopForGood.exit_code) == (3, 4, 5, 6, 7)  # fmt: skip
+    part_line = f"{CRYPTO.label} recorder: {br.PartitionStop.headline}: every series failed"
+    assert bk.peer_any_stop(part_line) is None and bk.peer_stop(part_line) is None
     assert br.PeerYield.headline == "STOPPED FOR GOOD"  # the yield line reads as before
     cap_line = f"{WEATHER.label} recorder: {br.ByteCapReached.headline}: daily byte cap 1"
     assert bk.peer_any_stop(cap_line) is None  # a yield peer never stops on a byte cap
@@ -279,10 +282,13 @@ def test_only_the_earliest_closing_open_events_are_recorded(tmp_path):
     assert events == {"KXBTC-26SEP2115", "KXBTC-26SEP2116"} and len(r.tickers["KXBTC"]) == 376
 
 
-# ── G3: a failed partition check stops that series ───────────────────────────────────────
+# ── G3: a failed partition check skips that series until it passes again ───────────────
 
 
-def test_a_failed_partition_stops_that_series_and_not_the_other(tmp_path):
+def test_a_failed_partition_skips_that_series_and_not_the_other_until_it_passes(tmp_path):
+    """2026-10-27 (tau): a failed check SKIPS the series (unsubscribed, logged loudly) and the
+    next discovery checks it again; a whole ladder records again (never a fix-up of the bad
+    one). The roll race that tripped it on gmk: test_crypto_recorder_roll_race.py."""
     bad = _event("KXBTC", 15)
     del bad[60]  # a gap
     lines: list[str] = []
@@ -291,12 +297,16 @@ def test_a_failed_partition_stops_that_series_and_not_the_other(tmp_path):
     asyncio.run(r.discover())
     assert "KXBTC" in r.stopped_series and "KXBTC" not in r.tickers
     assert len(r.tickers["KXETH"]) == 300
-    assert any("SERIES STOPPED" in ln and "KXBTC" in ln and "gap" in ln for ln in lines)
-    http.markets["KXBTC"] = _event("KXBTC", 16)  # whole again: still stopped (no fix-up)
+    assert any("PARTITION FAILED" in ln and "KXBTC" in ln and "gap" in ln for ln in lines)
+    asyncio.run(r.discover())  # still bad: still skipped, logged again
+    assert r.partition_fails["KXBTC"] == 2 and "KXBTC" not in r.tickers
+    assert sum("PARTITION FAILED: KXBTC" in ln for ln in lines) == 2
+    http.markets["KXBTC"] = _event("KXBTC", 16)  # whole again: re-checked and recorded
     n = len(http.requests)
     asyncio.run(r.discover())
-    assert "KXBTC" not in r.tickers
-    assert all(q.url.params.get("series_ticker") != "KXBTC" for q in http.requests[n:])
+    assert any(q.url.params.get("series_ticker") == "KXBTC" for q in http.requests[n:])
+    assert len(r.tickers["KXBTC"]) == 188 and r.stopped_series == set()
+    assert any("PARTITION OK: KXBTC" in ln for ln in lines)
 
 
 def test_a_series_stopped_while_subscribed_is_unsubscribed(tmp_path):
@@ -315,11 +325,13 @@ def test_a_series_stopped_while_subscribed_is_unsubscribed(tmp_path):
                    for c in r.ws.sent)  # fmt: skip
 
 
-def test_every_series_stopped_stops_the_recorder_for_good(tmp_path):
+def test_every_series_failing_k_discoveries_in_a_row_is_a_partition_stop(tmp_path):
     a, b = _event("KXBTC", 15), _event("KXETH", 15, "eth")
     del a[0], b[-1]
     r, _ = _make(tmp_path, http=Pages({"KXBTC": a, "KXETH": b}))
-    with pytest.raises(br.StopForGood, match="every series"):
+    for _ in range(rec_mod.PARTITION_STOP_AFTER - 1):
+        asyncio.run(r.discover())
+    with pytest.raises(br.PartitionStop, match="every series"):
         asyncio.run(r.discover())
 
 
@@ -331,6 +343,8 @@ class _LoopDone(Exception):
 #: :30:30 and :00:30. Any closed hour holds at most 3 of them (both ends of one :30:30 to the
 #: next are in, the RateWindow keeps an event exactly 1 h old).
 CHECKPOINTS = ["18:10:00", "18:30:30", "19:00:30", "19:30:30", "20:00:30", "20:30:30"]
+#: Hours added to every schedule event's close_time (hour 15 closes 22:00Z, after 20:30:30).
+SCHEDULE_CLOSE_SHIFT = 3
 
 
 def _btc_open(base: int, relisted: dict[int, str]) -> list[dict]:
@@ -339,7 +353,7 @@ def _btc_open(base: int, relisted: dict[int, str]) -> list[dict]:
     geometry, another ticker (the venue relisted that rung)."""
     rows: list[dict] = []
     for hour in (base, base + 1):
-        ladder = _event("KXBTC", hour)
+        ladder = _event("KXBTC", hour, close_shift=SCHEDULE_CLOSE_SHIFT)
         if hour in relisted:
             ladder[50]["ticker"] += relisted[hour]
         rows += ladder
@@ -352,10 +366,15 @@ def _run_discovery_schedule(tmp_path, plan: dict[int, str], n: int = 4, late: di
     the next hour's listed: the event SET changed), ``"relist"`` (both open events relisted a
     rung) or ``"relist1"`` (one open event did). ``late`` maps a checkpoint to seconds it runs
     late (jitter). Returns the checkpoints run, the exception that ended the loop, the recorder
-    and its journal lines."""
+    and its journal lines.
+
+    Every event here closes AFTER the last checkpoint (``SCHEDULE_CLOSE_SHIFT``), so only the
+    plan changes the ladder: a listing that still carries an event past its own close_time is
+    the venue's roll race, covered on real pages by test_crypto_recorder_roll_race.py."""
     now = [T0]
     state: dict = {"base": 15, "sfx": {}}
-    http = Pages({"KXBTC": _btc_open(15, {}), "KXETH": _event("KXETH", 15, "eth")})
+    http = Pages({"KXBTC": _btc_open(15, {}),
+                  "KXETH": _event("KXETH", 15, "eth", SCHEDULE_CLOSE_SHIFT)})  # fmt: skip
     lines: list[str] = []
     r, _ = _make(tmp_path, http=http, clock=now, lines=lines)
     ticks = iter(range(0, 10**9, 1000))
@@ -603,7 +622,7 @@ def _weather_reconnect_limit_lines(tmp_path):
     lines: list[str] = []
     w, _ = _make(tmp_path / "wrec", profile=WEATHER, lines=lines)
     w.connect = refuse
-    assert asyncio.run(w.run(asyncio.Event())) == 3
+    assert asyncio.run(w.run(asyncio.Event())) == 7  # a limit, not the venue: never 3
     assert any("STOPPED FOR GOOD: more than 6 reconnects" in ln for ln in lines)
     return lines
 
@@ -833,7 +852,7 @@ def test_the_weather_run_includes_the_peer_check(tmp_path):
     line = "crypto-forward recorder: STOPPED FOR GOOD: own WS handshake 429"
     lines: list[str] = []
     w, _ = _make(tmp_path, profile=WEATHER, peer=_peer([line]), lines=lines)
-    assert asyncio.run(w.run(asyncio.Event())) == 3
+    assert asyncio.run(w.run(asyncio.Event())) == 5  # a peer stop: crypto's own 3 blocks
     assert any("STOPPED FOR GOOD: peer recorder sibyl-crypto-kalshi-book-recorder" in ln
                for ln in lines)  # fmt: skip
 
@@ -1202,20 +1221,24 @@ def test_just_under_the_cap_the_summary_has_no_byte_cap_key(tmp_path):
     assert "byte_cap" not in r.summary()
 
 
-def test_a_crypto_yield_to_a_weather_stop_exits_5_and_a_weather_cross_stop_stays_3(tmp_path):
+def test_a_crypto_yield_and_a_weather_cross_stop_both_exit_5(tmp_path):
+    """2026-10-27 (tau): the capture blocks only on a recorder's OWN venue answer (3). A
+    cross-stop is the PEER's answer under either policy, so both exit 5 (#2714 had kept
+    weather's cross-stop at 3; the peer's own 3 still blocks the capture while it is down)."""
     weather_stop = f"{WEATHER.label} recorder: STOPPED FOR GOOD: own REST 429 on /x"
     lines: list[str] = []
     c, _ = _make(tmp_path / "c", profile=CRYPTO, peer=_peer([weather_stop]), lines=lines)
     assert asyncio.run(c.run(asyncio.Event())) == 5
     assert any("STOPPED FOR GOOD: peer recorder sibyl-v4-kalshi-book-recorder" in ln
                for ln in lines)  # fmt: skip
-    # must-survive control: weather's own cross-stop on crypto's 429 is still exit 3
     crypto_stop = f"{CRYPTO.label} recorder: STOPPED FOR GOOD: own REST 429 on /x"
     w, _ = _make(tmp_path / "w", profile=WEATHER, peer=_peer([crypto_stop]))
-    assert asyncio.run(w.run(asyncio.Event())) == 3
+    assert asyncio.run(w.run(asyncio.Event())) == 5
+    # control: crypto's own REST 429 is still exit 3 (the capture blocks on it)
+    assert any("own REST 429" in ln for ln in _stop_lines(tmp_path, CRYPTO, 429))
 
 
-def test_a_crypto_peer_check_stop_is_a_peer_yield_and_weathers_is_not(tmp_path):
+def test_a_peer_check_stop_is_a_peer_yield_under_either_policy(tmp_path):
     weather_stop = f"{WEATHER.label} recorder: STOPPED FOR GOOD: own REST 429 on /x"
     c, _ = _make(tmp_path / "c", profile=CRYPTO, peer=_peer([weather_stop]))
     with pytest.raises(br.PeerYield):
@@ -1224,10 +1247,10 @@ def test_a_crypto_peer_check_stop_is_a_peer_yield_and_weathers_is_not(tmp_path):
     w, _ = _make(tmp_path / "w", profile=WEATHER, peer=_peer([crypto_stop]))
     with pytest.raises(br.StopForGood) as exc:
         asyncio.run(w.peer_check())
-    assert type(exc.value) is br.StopForGood
+    assert type(exc.value) is br.PeerYield
 
 
-@pytest.mark.parametrize("code", [3, 4, 5])
+@pytest.mark.parametrize("code", [3, 4, 5, 6, 7])
 def test_the_shutdown_deadline_keeps_each_stop_code(tmp_path, code):
     """Past the write deadline the hard exit keeps the stop's own code, not 1."""
     seen: list[int] = []

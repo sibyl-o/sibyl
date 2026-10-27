@@ -9,9 +9,12 @@ ONE ENGINE, TWO PROFILES (``--profile``, from ``configs/book_recorder_series.tom
   golden test pins that its recorded output did not move a byte.
 - ``crypto`` (sibyl-crypto-kalshi-book-recorder, always on): KXBTC + KXETH hourly ladders.
   It differs only where its profile says: verified discovery (paged on cursor, partial ladders
-  never subscribed, raw pages stored, a per-event partition check that stops the series) at
-  each ET :00:30 and :30:30; touch-rung QA; a daily byte cap that stops it until the ET day
-  rolls (exit 4); a row-count flush. Probe mode (``--max-runtime``, ``--max-bytes``) prints a
+  never subscribed, raw pages stored, only rungs the venue calls tradeable at the discovery
+  instant, a per-event partition check that skips the series until it passes again, an early
+  re-listing of a series whose event closed with no successor listed yet) at each ET :00:30
+  and :30:30; touch-rung QA; a daily byte cap that stops it until the ET day rolls (exit 4); a
+  partition stop when every series has failed 4 discoveries in a row (exit 6); a row-count
+  flush. Probe mode (``--max-runtime``, ``--max-bytes``) prints a
   PROBE SUMMARY at exit.
 - Both read each other's journal (``peer_check``), ASYMMETRICALLY (tau 2026-10-24; the
   profile's ``peer_policy``). Weather (``auth_only``) stops only on crypto's own venue
@@ -20,7 +23,7 @@ ONE ENGINE, TWO PROFILES (``--profile``, from ``configs/book_recorder_series.tom
   or absent peer journal never trips either.
 - Both read the crypto determination capture's 429 trip file (the profile's
   ``peer_trip_files``; #2706) at startup, BEFORE any venue request, and on every peer check: a
-  readable file with an ``HTTP 429`` line stops either for good (exit 3) with ``PEER TRIP FILE
+  readable file with an ``HTTP 429`` line stops either for good (exit 7) with ``PEER TRIP FILE
   <path> (capture HTTP 429 at <ts>): remove it after review to resume``. Absent, unreadable,
   empty or marker-less never trips (logged once per change). STICKY until a human removes it.
 
@@ -55,8 +58,8 @@ Exit codes:
   - So the stop ends inside the unit's TimeoutStopSec = 60, with 5 s to spare (35 + 20 ≤ 55).
   - Past the deadline, it logs an ERROR naming the rows that may be lost (the in-flight batch
     and the unwritten buffer), prints the final SUMMARY, flushes stdout and stderr, and leaves
-    with ``os._exit``: 1, or the stop's own code (3, 4 or 5) when one had already stopped
-    it. The exit is in a
+    with ``os._exit``: 1, or the stop's own code (3-7) when one had already stopped it. The
+    exit is in a
     ``finally``, so a diagnostic that raises (a broken pipe) cannot skip it. A worker thread
     cannot be cancelled, and a normal exit would block joining it.
   - A PUBLISHED file is never partial: a write goes to a temp file and is linked into place
@@ -64,14 +67,22 @@ Exit codes:
 - 1: a crash, a final write that failed (its rows are logged as lost), or the shutdown deadline.
   The unit restarts it after 120 s, with at most three starts an hour;
 - 2: a config error (the key: fail closed);
-- 3: a tripwire stopped it for good. It wins over anything else that ended in the same wakeup.
-  The unit's ``RestartPreventExitStatus`` keeps it down until tau reads the journal. The
-  determination capture refuses while a recorder sits at 3.
+- 3: its OWN venue 401/403/429 (REST or the WS handshake) or WS error code 9/27
+  (``br.OwnVenueStop``). It wins over anything else that ended in the same wakeup. The unit's
+  ``RestartPreventExitStatus`` keeps it down until tau reads the journal. The determination
+  capture refuses while a recorder sits at 3, and ONLY at 3 (tau 2026-10-27).
 - 4: the profile's daily byte cap (``BYTE CAP`` line; the final SUMMARY carries
   ``byte_cap=1``). Kept down like 3; the crypto unit's day-roll timer starts it again at the
   next ET day. The capture does not block on it.
-- 5: a ``yield`` recorder (crypto) stopped because its peer logged a stop for good. Kept down
-  like 3; the capture does not block on it (the peer's own 3 already does).
+- 5: its peer logged a stop (crypto's ``yield``: any weather stop for good; weather's
+  ``auth_only``: crypto's own venue stop). Kept down like 3; the capture does not block on it
+  (the peer's own 3 already does).
+- 6: a partition stop (crypto): every series failed its partition check on
+  ``PARTITION_STOP_AFTER`` consecutive discoveries (``STOPPED (partition)`` line; the final
+  SUMMARY carries ``partition_stop=1``). Kept down like 3; the capture does not block on it.
+- 7: any other stop for good (``br.StopForGood``): more than 3 REST suspensions in an ET day,
+  the re-request or reconnect limit, unreadable book journals, the roll or relist budget, a
+  peer trip file. Kept down like 3; the capture does not block on it.
 """
 
 from __future__ import annotations
@@ -86,7 +97,7 @@ import sys
 import time
 from collections import Counter, deque
 from collections.abc import Callable, Iterable
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -111,6 +122,16 @@ DISCOVERY_EVERY_S = 3600
 DISCOVERY_LIMIT = 200
 QA_GAP_S = 3600 / br.QA_PER_HOUR
 MAINTENANCE_WAIT_S = 300
+#: A series whose verified discovery found its recorded event closing with no successor listed
+#: yet (the venue's roll race, 2026-10-26) is listed again this many seconds later, at most
+#: ``max_rolls_per_series_hour`` times in any sliding hour (GET only; [UNVERIFIED] how long the
+#: venue's listing lags: twice in the recorder's own pages, each time at :00:30).
+EARLY_REDISCOVERY_S = 60
+#: The crypto recorder stops (exit 6) only when EVERY enabled series has failed its partition
+#: check on this many consecutive discoveries (at the :00:30/:30:30 cadence, at least 1.5 h and
+#: two hourly events per series: a persistent geometry change, never one bad listing). One
+#: failing series is only skipped (unsubscribed) and re-checked at each later discovery.
+PARTITION_STOP_AFTER = 4
 #: Counted from the STOP, so cancelling the tasks counts against it. With the 20 s journal bound
 #: it leaves 5 s under the unit's TimeoutStopSec=60 (a test pins 35 + 20 <= 60 - 5).
 SHUTDOWN_WRITE_DEADLINE_S = 35
@@ -162,10 +183,12 @@ def read_trip_file(path: Path) -> tuple[str, str | None]:
 
 
 def _first_error(tasks: Iterable[asyncio.Task]) -> BaseException | None:
-    """The exception to act on among finished tasks: a StopForGood always wins."""
+    """The exception to act on among finished tasks: a StopForGood always wins, and the
+    recorder's OWN venue stop (3, the one the capture blocks on) wins over any other stop."""
     excs = [t.exception() for t in tasks if not t.cancelled() and t.exception() is not None]
     stops = [e for e in excs if isinstance(e, br.StopForGood)]
-    return (stops or excs or [None])[0]
+    own = [e for e in stops if isinstance(e, br.OwnVenueStop)]
+    return (own or stops or excs or [None])[0]
 
 
 class Recorder:
@@ -228,7 +251,13 @@ class Recorder:
         # ── the verified (crypto) profile; unused by the weather profile ──
         self.ladders: dict[str, dict[str, tuple[tuple[str, ...], dict[str, dict]]]] = {}
         self.events_of: dict[str, set[str]] = {}
+        #: series whose LAST partition check failed: skipped (unsubscribed), re-checked at each
+        #: later discovery; ``partition_fails`` counts each one's consecutive failures
         self.stopped_series: set[str] = set()
+        self.partition_fails: dict[str, int] = {}
+        #: series whose recorded event closed with no successor listed yet (early re-discovery)
+        self.awaiting_roll: set[str] = set()
+        self.early_at: dict[str, deque[datetime]] = {}
         # per series, two windows (review 3): a roll (the event set changed) and a relist (rungs
         # changed inside a kept event) have separate budgets, so a normal :00:30 roll plus a
         # :30:30 relist never counts as a third change
@@ -365,7 +394,7 @@ class Recorder:
                 return None
         kind = br.classify_status(r.status_code)
         if kind == "stop":
-            raise br.StopForGood(f"own REST {r.status_code} on {path}")
+            raise br.OwnVenueStop(f"own REST {r.status_code} on {path}")
         if kind == "venue":
             self.stats["rest_5xx"] += 1
             self.transition(self.susp.observe(self.now(), 1), f"own REST {r.status_code}")
@@ -468,20 +497,34 @@ class Recorder:
         return None
 
     def stop_series(self, series: str, failed: bk.PartitionResult) -> None:
-        """A failed partition check STOPS recording ``series`` (never a fix-up). It stays
-        stopped until a restart re-checks it; when every series is stopped, the recorder
-        stops for good."""
+        """A failed partition check SKIPS ``series`` for this discovery (never a fix-up): its
+        ladder is dropped and unsubscribed, and it is checked again at the next discovery, with
+        the failure logged loudly every time. When EVERY enabled series has failed
+        ``PARTITION_STOP_AFTER`` discoveries in a row, the recorder stops (``PartitionStop``,
+        exit 6)."""
         self.stopped_series.add(series)
+        n = self.partition_fails[series] = self.partition_fails.get(series, 0) + 1
         self.stats["series_stopped"] += 1
         self.event(
-            f"SERIES STOPPED: {series}: the partition check failed for {failed.event_ticker}: "
-            f"{failed.reason}. It is not recorded until tau reads this"
+            f"PARTITION FAILED: {series}: the partition check failed for {failed.event_ticker}: "
+            f"{failed.reason}. The series is unsubscribed and re-checked at the next discovery "
+            f"({n} in a row; the recorder stops when every series has failed "
+            f"{PARTITION_STOP_AFTER} in a row)"
         )
         self.ladders.pop(series, None)
+        self.events_of.pop(series, None)
+        self.awaiting_roll.discard(series)
         if self.tickers.pop(series, None) is not None:
             self.mark_dirty(series)  # the pump unsubscribes it and subscribes nothing
-        if all(s.series in self.stopped_series for s in self.profile.enabled_series):
-            raise br.StopForGood("every series stopped on a failed partition check")
+        if all(
+            self.partition_fails.get(s.series, 0) >= PARTITION_STOP_AFTER
+            for s in self.profile.enabled_series
+        ):
+            self.stats["partition_stop"] = 1  # the final SUMMARY names the cause
+            raise br.PartitionStop(
+                f"every series failed its partition check {PARTITION_STOP_AFTER} discoveries "
+                "in a row"
+            )
 
     def plan_qa(self, ladders: dict[str, tuple[tuple[str, ...], dict[str, dict]]]) -> None:
         """Queue the touch sample (G6) of each event once per ET hour."""
@@ -493,23 +536,59 @@ class Recorder:
             self.qa_planned.add((ev, hour))
             self.qa_queue.extend(bk.touch_sample(order, by_ticker))
 
-    async def discover_verified(self) -> None:
+    async def discover_verified(self, only: Iterable[str] | None = None) -> None:
+        """Verified discovery of every enabled series (or of ``only``: an early re-discovery).
+
+        THE ROLL RACE (2026-10-26, the recorder's own pages): just after an hourly close the
+        venue's ``status=open`` listing can still return part of the just-closed event (each
+        rung ``status: "closed"``, ``close_time`` past) while the next hour's event is not
+        listed yet. So, from the venue's own fields at the discovery instant:
+        - a rung is recorded only when ``bk.tradeable`` (status ``active`` and close_time
+          strictly after the instant); an event with ANY other rung (wholly closed, or MIXED:
+          closing) is logged once per discovery, never partition-checked, never subscribed;
+        - while the listing still carries such rungs (``mid_roll``), no event closing AFTER the
+          current ladder's last close is taken (the far weekly never stands in for the missing
+          hourly), and a ladder left short is re-listed early (``awaiting_roll``);
+        - an event that only CLOSED (no new event) is an expiry, not a roll: no roll budget.
+        A genuine gap among tradeable rungs still fails the check (``stop_series``)."""
+        want = None if only is None else set(only)
         for spec in self.profile.enabled_series:
-            if spec.series in self.stopped_series:
+            if want is not None and spec.series not in want:
                 continue
             markets = await self.fetch_listing(spec.series)
             if markets is None:
                 continue
+            at = self.now()
             self.stats["discoveries"] += 1
-            events: dict[str, list[dict]] = {}
-            for m in markets:  # grouped on the venue's event_ticker, never a ticker's letters
-                events.setdefault(str(m.get("event_ticker")), []).append(m)
-            # the earliest-closing events (ISO-8601 Z strings sort in time order)
-            chosen = sorted(
-                events, key=lambda e: (min(str(m.get("close_time")) for m in events[e]), e)
-            )
+            events, not_open = bk.open_events(markets, at)
+            for ev, no in sorted(not_open.items()):
+                self.stats["rungs_not_open"] += no.dropped
+                if no.mixed:
+                    self.stats["events_mixed"] += 1
+                    self.event(
+                        f"discovery: {no.dropped} of {no.listed} rungs of {ev} are closed or past "
+                        f"close_time (statuses {list(no.statuses)}): the event is closing (MIXED); "
+                        "not checked, not subscribed"
+                    )
+                else:
+                    self.event(
+                        f"discovery: {no.dropped} rungs of {ev} are closed or past close_time "
+                        f"(statuses {list(no.statuses)}); not checked, not subscribed"
+                    )
+            close = {e: bk.event_close(rungs) for e, rungs in events.items()}
+            chosen = sorted(events, key=lambda e: (close[e], e))  # the earliest-closing events
+            prev = self.ladders.get(spec.series, {})
+            mid_roll = bool(not_open)
+            if mid_roll and prev:
+                horizon = max(bk.event_close(by_t.values()) for _o, by_t in prev.values())
+                chosen = [e for e in chosen if close[e] <= horizon]
             if spec.max_open_events:
                 chosen = chosen[: spec.max_open_events]
+            short = len(chosen) < (spec.max_open_events or len(prev))
+            if mid_roll and prev and short:
+                self.awaiting_roll.add(spec.series)
+            else:
+                self.awaiting_roll.discard(spec.series)
             results = [bk.check_partition(e, events[e], spec.strike_tick) for e in chosen]
             for res in results:
                 self.sink.add(
@@ -523,11 +602,18 @@ class Recorder:
             if bad:
                 self.stop_series(spec.series, bad[0])
                 continue
+            if results and spec.series in self.stopped_series:
+                self.event(
+                    f"PARTITION OK: {spec.series} passes again after "
+                    f"{self.partition_fails.get(spec.series, 0)} failed discoveries; recorded again"
+                )
+            if results:
+                self.stopped_series.discard(spec.series)
+                self.partition_fails[spec.series] = 0
             ladders = {
                 res.event_ticker: (res.tickers, {m["ticker"]: m for m in events[res.event_ticker]})
                 for res in results
             }
-            prev = self.ladders.get(spec.series, {})
             self.ladders[spec.series] = ladders
             self.plan_qa(ladders)
             ticks = sorted(t for res in results for t in res.tickers)
@@ -535,16 +621,37 @@ class Recorder:
             if ticks == old:
                 continue
             self.stats["discovery_changes"] += 1
+            was = self.events_of.get(spec.series, set())
             # the first listing after a start is not a ladder CHANGE: never counted
-            if old is not None and set(ladders) == self.events_of.get(spec.series):
+            if old is not None and set(ladders) == was:
                 self.count_relists(spec.series, prev, ladders)
-            elif old is not None:
+            elif old is not None and set(ladders) - was:
                 self.stats["ladder_rolls"] += 1
                 self.windowed(self.rolls, spec.series, self.profile.max_rolls_per_series_hour,
                               "ladder rolls")  # fmt: skip
+            elif old is not None:  # events only CLOSED: bounded by the rolls that added them
+                self.stats["ladder_expiries"] += 1
+                self.event(
+                    f"LADDER EXPIRY: {spec.series}: {sorted(was - set(ladders))} closed; no "
+                    "successor listed yet"
+                )
             self.events_of[spec.series] = set(ladders)
             self.tickers[spec.series] = ticks
             self.mark_dirty(spec.series)
+
+    def early_rediscovery(self, now: datetime) -> set[str]:
+        """The ``awaiting_roll`` series that still have early re-discovery budget in the sliding
+        hour (``max_rolls_per_series_hour``; 0 = none), each one's attempt counted now."""
+        out: set[str] = set()
+        limit = self.profile.max_rolls_per_series_hour
+        for series in sorted(self.awaiting_roll):
+            q = self.early_at.setdefault(series, deque())
+            while q and now - q[0] > timedelta(hours=1):
+                q.popleft()
+            if len(q) < limit:
+                q.append(now)
+                out.add(series)
+        return out
 
     def windowed(
         self, windows: dict[str, br.RateWindow], series: str, limit: int, what: str
@@ -572,11 +679,21 @@ class Recorder:
                           "rung relists")  # fmt: skip
 
     async def discovery_loop(self) -> None:
-        """hourly_et cadence (G4): discover now, then at each :00:30 and :30:30."""
+        """hourly_et cadence (G4): discover now, then at each :00:30 and :30:30. A series left
+        ``awaiting_roll`` (its event closed, the successor not listed yet) is listed again
+        alone ``EARLY_REDISCOVERY_S`` later, within its budget (``early_rediscovery``), when
+        that comes before the next aligned instant."""
+        only: set[str] = set()
         while True:
-            await self.discover()
+            if only:
+                await self.discover_verified(only)
+            else:
+                await self.discover()
             now = self.now()
-            await self.sleep((bk.next_aligned(now) - now).total_seconds())
+            due = bk.next_aligned(now)
+            early = now + timedelta(seconds=EARLY_REDISCOVERY_S)
+            only = self.early_rediscovery(now) if early < due and self.awaiting_roll else set()
+            await self.sleep(((early if only else due) - now).total_seconds())
 
     async def qa_loop(self) -> None:
         """ONE continuous rotation: a GET every ``QA_GAP_S`` (120 s), i.e. 30 an hour. The touch
@@ -788,7 +905,7 @@ class Recorder:
         code = br.as_int64(msg.get("code")) if typ == "error" else None
         if code in br.WS_STOP_CODES:  # BEFORE any sequence repair: our own limit or auth
             self.event(f"WS error frame code={code} msg={str(msg.get('msg'))[:200]!r} sid={sid}")
-            raise br.StopForGood(f"own WS error code {code}: {br.encodable(str(msg.get('msg')))}")
+            raise br.OwnVenueStop(f"own WS error code {code}: {br.encodable(str(msg.get('msg')))}")
         if typ == "subscribed":
             mine = self.pending.pop(cid, None) if cid is not None else None
             new_sid = br.as_int64(msg.get("sid"))
@@ -874,7 +991,7 @@ class Recorder:
             except InvalidStatus as exc:
                 status = exc.response.status_code
                 if br.classify_status(status) == "stop":
-                    raise br.StopForGood(f"own WS handshake {status}") from None
+                    raise br.OwnVenueStop(f"own WS handshake {status}") from None
                 self.event(f"WS handshake {status}: reconnecting (REST is not suspended)")
             except (ConnectionClosed, InvalidHandshake, OSError, TimeoutError) as exc:
                 self.event(f"WS dropped: {type(exc).__name__}")
@@ -975,7 +1092,7 @@ class Recorder:
             for ts, msg in entries:
                 why = stop_rule(msg) if ts > self.start_us else None
                 if why is not None:
-                    raise (br.PeerYield if self.peer_yield else br.StopForGood)(
+                    raise br.PeerYield(  # 5 under either policy: never this one's own venue
                         f"peer recorder {unit} logged its own {why} (one account, one IP)"
                     )
                 if self.peer_yield:
@@ -1074,7 +1191,13 @@ class Recorder:
         GETs/hour, tickers subscribed, rung relists."""
         elapsed = max(self.monotonic() - self.t_start, 1e-9)
         hours = elapsed / 3600
-        stops = {3: "stopped-for-good", 4: "byte-cap", 5: "peer-yield"}
+        stops = {
+            3: "own-venue-stop",
+            4: "byte-cap",
+            5: "peer-yield",
+            6: "partition-stop",
+            7: "stopped-for-good",
+        }
         end = self.probe_end or stops.get(code, "signal")
         head = (
             f"{self.label} recorder: PROBE SUMMARY end={end} elapsed_s={elapsed:.0f} "
