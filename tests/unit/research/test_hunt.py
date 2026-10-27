@@ -992,6 +992,8 @@ def test_freeze_charges_slot_one_at_alpha_one(calibrated) -> None:
         "cluster_sizes_digest": hunt.cluster_sizes_digest(((1, 50),)),
         # the generator's key (audit gap 11): what the packet's graveyard buries by
         "generator_fingerprint": hunt.generator_fingerprint(_spec()),
+        # the interpreter the identities were hashed under (#2721)
+        "python_minor": hunt.python_minor(),
     }
     assert row["subject_kind"] == "hunt_spec" and f"lock:hunt:{_dom()}" in db.log
 
