@@ -1629,25 +1629,33 @@ def controls_ab(
 # ── controls (c) and (d): simulated with the LIVE test, memoized, cached ───────
 
 
+def _code_text(fn: Any) -> str:
+    """``fn``'s code as a cache key reads it: the docstring-blind AST text of its source
+    (:func:`_ast_text`, the rule identity's), so a doc or comment edit is not a new key and
+    does not void a warm cache (#2713); a code edit is."""
+    return _ast_text(inspect.getsource(fn))
+
+
 def statistic_code_digest() -> str:
-    """The calibration cache's key part: the source of every function that computes the
-    statistic, simulates its nulls or decides its verdict, and the zero-SE tolerance."""
+    """The calibration cache's key part: the code (:func:`_code_text`) of every function
+    that computes the statistic, simulates its nulls or decides its verdict, and the
+    zero-SE tolerance."""
     parts = [
-        inspect.getsource(_wpg.own_bootstrap_t_lb),
-        inspect.getsource(_wpg._studentized),
-        inspect.getsource(_wpg._quantile),
-        inspect.getsource(bootstrap_t_lb),
-        inspect.getsource(ratio_bootstrap_t_lb),
-        inspect.getsource(clopper_pearson_upper),
-        inspect.getsource(exact_failure_bound),
-        inspect.getsource(live_bound),
-        inspect.getsource(simulate_cluster_gains),
-        inspect.getsource(breakeven_p),
-        inspect.getsource(size_check),
-        inspect.getsource(power_check),
-        inspect.getsource(_simulated_rate),
-        inspect.getsource(size_limit),
-        inspect.getsource(size_reps),
+        _code_text(_wpg.own_bootstrap_t_lb),
+        _code_text(_wpg._studentized),
+        _code_text(_wpg._quantile),
+        _code_text(bootstrap_t_lb),
+        _code_text(ratio_bootstrap_t_lb),
+        _code_text(clopper_pearson_upper),
+        _code_text(exact_failure_bound),
+        _code_text(live_bound),
+        _code_text(simulate_cluster_gains),
+        _code_text(breakeven_p),
+        _code_text(size_check),
+        _code_text(power_check),
+        _code_text(_simulated_rate),
+        _code_text(size_limit),
+        _code_text(size_reps),
         f"ZERO_SE_TOL={_wpg.ZERO_SE_TOL!r}",
     ]
     return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
@@ -2404,10 +2412,10 @@ def size_certificate(*, method: str, **kw: Any) -> SimCheck:
 
 
 def count_code_digest() -> str:
-    """The count path's code, in its cache entries' method tag: a change to it misses
-    every multinomial entry and no index entry (whose key text is unchanged)."""
+    """The count path's code (:func:`_code_text`), in its cache entries' method tag: a change
+    to it misses every multinomial entry and no index entry (whose key text is unchanged)."""
     parts = [
-        inspect.getsource(f)
+        _code_text(f)
         for f in (count_k, size_method, near_tie_k, count_sums, count_bound_lb, is_near_tie,
                   se_near_tol, counts_rejects, _count_rep, _count_chunk, _count_rate,
                   multinomial_size_check, sized_count_k, sized_size_method, count_ratio_lb,
@@ -2420,11 +2428,12 @@ def count_code_digest() -> str:
 
 
 def design_code_digest() -> str:
-    """The TRAIN-sizes design's simulation code, in every TRAIN-sizes cache key: a change
-    to it misses every such entry and no fixed-design one (:func:`statistic_code_digest`
-    still covers the live statistic and the fixed design, unchanged)."""
+    """The TRAIN-sizes design's simulation code (:func:`_code_text`), in every TRAIN-sizes
+    cache key: a change to it misses every such entry and no fixed-design one
+    (:func:`statistic_code_digest` still covers the live statistic and the fixed design,
+    unchanged)."""
     parts = [
-        inspect.getsource(f)
+        _code_text(f)
         for f in (cluster_sizes_ok, as_cluster_sizes, cluster_sizes_digest,
                   simulate_sized_cluster_gains, _sized_rate, sized_size_check,
                   sized_power_check, sized_size_method, sized_count_k)
@@ -2506,13 +2515,14 @@ def payoff_digest(
     buffer: int = SLIPPAGE_BUFFER_CENTS,
 ) -> str:  # fmt: skip
     """The payoff model a calibration simulated: the price band, the size, the trades per
-    cluster, the fee function's and the P&L function's source and the buffer."""
+    cluster, the fee function's and the P&L function's code (:func:`_code_text`) and the
+    buffer."""
     from sibyl.learning import alpha_event_ledger as ael
 
     blob = _canonical({
         "band": price_band, "size": size, "tpc": trades_per_cluster,
-        "buffer": buffer, "fee": inspect.getsource(ael.kalshi_fee_cents),
-        "pnl": inspect.getsource(trade_pnl_cents),
+        "buffer": buffer, "fee": _code_text(ael.kalshi_fee_cents),
+        "pnl": _code_text(trade_pnl_cents),
     })  # fmt: skip
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 

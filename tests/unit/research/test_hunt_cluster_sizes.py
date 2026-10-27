@@ -15,6 +15,7 @@ import numpy as np
 import pytest
 
 from sibyl.research import hunt
+from unit.research.test_hunt_cache_key_docblind import PINNED
 
 U = 2.0**-53
 A1 = hunt.alpha_i(1)
@@ -461,10 +462,7 @@ def test_the_design_digest_moves_with_the_design_code(monkeypatch) -> None:
             m.setattr(hunt, const, 9)
             assert hunt.design_code_digest() != base and hunt.count_code_digest() != count
     assert hunt.design_code_digest() == base
-    assert (
-        hunt.statistic_code_digest()
-        == json.loads(KEYS_FIXTURE.read_text())["statistic_code_digest"]
-    )
+    assert hunt.statistic_code_digest() == PINNED["statistic"]
 
 
 def _entry(**over: Any) -> dict[str, Any]:

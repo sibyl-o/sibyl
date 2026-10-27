@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 
 from sibyl.research import hunt
+from unit.research.test_hunt_cache_key_docblind import PINNED
 
 U = 2.0**-53
 A1 = hunt.alpha_i(1)
@@ -43,8 +44,9 @@ def _counts_of(gs: np.ndarray, idx: np.ndarray) -> tuple[np.ndarray, np.ndarray]
 
 def test_the_statistic_digest_is_the_bases() -> None:
     """The live statistic, its nulls and its index-path checks are untouched: the digest
-    is the one origin's code (60bace19e) computes."""
-    assert hunt.statistic_code_digest() == json.loads(FIXTURE.read_text())["statistic_code_digest"]
+    is the pinned one. (The fixture's ``statistic_code_digest`` is 60bace19e's RAW-source
+    value; the digest has been docstring-blind since #2713, re-pinned once there.)"""
+    assert hunt.statistic_code_digest() == PINNED["statistic"]
 
 
 class _Spy(hunt.CalibrationCache):
@@ -125,7 +127,7 @@ def test_the_count_digest_moves_with_the_count_code(monkeypatch) -> None:
         m.setattr(hunt, "COUNT_K_MAX", 17)
         assert hunt.count_code_digest() != base
     assert hunt.count_code_digest() == base
-    assert hunt.statistic_code_digest() == json.loads(FIXTURE.read_text())["statistic_code_digest"]
+    assert hunt.statistic_code_digest() == PINNED["statistic"]
 
 
 # ── routing and the small-K guard ──────────────────────────────────────────────
