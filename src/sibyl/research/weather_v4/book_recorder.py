@@ -31,7 +31,8 @@ SIGNING (the venue's spec, re-pinned here, not copied from ``exchanges/kalshi/au
 TRIPWIRES (tau, 2026-10-02; round-1 fold 2026-10-06):
 - The recorder's OWN 401/403/429, on REST or on the WS handshake, or WS error code 9 or 27:
   STOP FOR GOOD (``OwnVenueStop``, exit 3, the one code the capture blocks on). It may be
-  contributing. Every other stop for good below exits 7 (``StopForGood``, a recorder limit).
+  contributing. Every other stop for good below exits 7 (``StopForGood``, a recorder limit);
+  a peer's stop and the capture's 429 trip file exit 5 (``PeerYield``).
 - SUSPEND REST (discovery + QA) while the WebSocket stays open, on any of:
   - a book-side burst: a new ``BOOK_ERROR_MARKERS`` line in the frozen weather books' journals;
   - the recorder's own REST 5xx. A WS HANDSHAKE 5xx only reconnects;
@@ -158,8 +159,8 @@ class StopForGood(Exception):
     (each unit's ``RestartPreventExitStatus`` lists every code). The capture blocks ONLY on 3,
     the recorder's OWN venue answer (``OwnVenueStop``; tau 2026-10-27). This base, 7, is every
     other stop for good: a recorder LIMIT (more than 3 REST suspensions in an ET day, the
-    re-request or reconnect limits, unreadable book journals, the roll or relist budgets) or the
-    capture's own 429 trip file (the capture already refuses on that file itself)."""
+    re-request or reconnect limits, unreadable book journals, the roll or relist budgets). The
+    capture's 429 trip file is a PEER stop (``PeerYield``, 5), not this."""
 
     exit_code = 7
     headline = "STOPPED FOR GOOD"
@@ -186,11 +187,14 @@ class ByteCapReached(StopForGood):
 
 
 class PeerYield(StopForGood):
-    """A recorder stopped because its PEER logged a stop (crypto's ``yield``: any weather stop
-    for good; weather's ``auth_only``: crypto's own 401/403/429 or WS 9/27). Exit 5, not 3: this
+    """A PEER stop: a recorder stopped because its PEER logged a stop (crypto's ``yield``: any
+    weather stop for good; weather's ``auth_only``: crypto's own 401/403/429 or WS 9/27), or
+    because the crypto determination capture's 429 trip file holds an ``HTTP 429`` line (#2706;
+    tau 2026-10-27: the capture's 429, never this recorder's own). Exit 5, not 3: this
     recorder's own requests drew nothing, so the capture, which blocks only on a recorder's own
     venue stop (3), is not left blocked by it once the peer is fixed (the peer's own 3 blocks
-    while it is down)."""
+    while it is down; the capture refuses on its own trip file). The line still reads
+    ``STOPPED FOR GOOD``."""
 
     exit_code = 5
 

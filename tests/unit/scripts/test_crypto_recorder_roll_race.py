@@ -484,7 +484,7 @@ def test_a_series_with_no_successor_is_rediscovered_early_within_its_budget(tmp_
 def test_a_successor_listed_with_the_closed_rungs_is_recorded_as_one_roll(tmp_path):
     """DERIVED: the real 02:00:30 KXBTC pages plus the real 01:00:30 KXBTC-26OCT2522 ladder
     relabelled as the next hour's event (KXBTC-26OCT2523, close 03:00:00Z): the successor is
-    taken (it closes inside the old ladder's horizon), the far weekly is not."""
+    taken (it closes within the hour: the hourly slot), the far weekly is not."""
 
     def add_successor(markets, docs):
         old = [m for p in _pages("005830", "KXBTC") for m in json.loads(p)["markets"]]

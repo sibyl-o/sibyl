@@ -30,8 +30,17 @@ StartLimitBurst=3
 # TRIPWIRES (RestartPreventExitStatus keeps each down until tau reads the journal). Exit 3,
 # the ONLY code the crypto determination capture blocks on:
 # - its own 401/403/429 on REST or the WS handshake, or WS error code 9/27.
-# Exit 5: the crypto recorder logged its own 401/403/429 or WS 9/27 (the cross-tripwire; the
-# crypto unit's own 3 blocks the capture). Exit 7, every other stop for good:
+# Exit 5, a PEER stop (the capture does not block on it):
+# - the crypto recorder logged its own 401/403/429 or WS 9/27 (the cross-tripwire; the crypto
+#   unit's own 3 blocks the capture);
+# - #2706: the crypto determination capture's 429 trip file
+#   (data/crypto_forward/crypto_determinations.429-TRIPPED, configs/book_recorder_series.toml
+#   peer_trip_files) holding an "HTTP 429" line, at startup (before any venue request) and every
+#   60 s. The stop line reads "STOPPED FOR GOOD: PEER TRIP FILE <path> (capture HTTP 429 at
+#   <ts>): remove it after review to resume". STICKY: remove the file, then start this unit.
+#   Absent, unreadable, empty or marker-less never trips (logged once). The capture refuses on
+#   its own trip file.
+# Exit 7, every other stop for good (a limit):
 # - more than 3 REST suspensions in an ET day. A suspension is 30 quiet minutes with the
 #   WebSocket left open. It is triggered by the frozen weather books logging Kalshi errors,
 #   by the recorder's own REST 5xx, or by a blind or unreadable tripwire (a book with no
@@ -40,12 +49,6 @@ StartLimitBurst=3
 #   a rejected subscribe), or more than 6 reconnects in an hour (30-480 s backoff: about 24
 #   minutes of continuous failure);
 # - the books' journals unreadable 3 checks in a row.
-# - #2706: the crypto determination capture's 429 trip file
-#   (data/crypto_forward/crypto_determinations.429-TRIPPED, configs/book_recorder_series.toml
-#   peer_trip_files) holding an "HTTP 429" line, at startup (before any venue request) and every
-#   60 s. The stop line reads "PEER TRIP FILE <path> (capture HTTP 429 at <ts>): remove it after
-#   review to resume". STICKY: remove the file, then start this unit. Absent, unreadable, empty
-#   or marker-less never trips (logged once).
 # Any other crash (exit 1) restarts after 120 s; see StartLimitBurst above.
 
 [Service]
@@ -58,7 +61,8 @@ Environment=SIBYL_KALSHI_RECORDER_KEY_ID_PATH=%h/.config/sibyl/keys/kalshi_recor
 ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/weather_v4_book_recorder.py --registry /home/sibyl/sibyl/configs/book_recorder_series.toml
 Restart=always
 RestartSec=120
-# 2 = config (the key), 3 = its own venue stop, 5 = a peer stop, 7 = a limit stop: never
+# 2 = config (the key), 3 = its own venue stop, 5 = a peer stop (incl. the capture's trip
+# file), 7 = a limit stop: never
 # restarted automatically. 4 (a byte cap) and 6 (a partition stop) cannot happen under this
 # profile (cap 0, legacy discovery); they are listed so every StopForGood code is kept down here
 # too (a test pins this list against the engine's).

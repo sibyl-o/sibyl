@@ -52,19 +52,20 @@ StartLimitBurst=3
 #   reconnect limits, unreadable book journals);
 # - more than 2 ladder ROLLS (a NEW event in the set) of one series in an hour, or more than
 #   4 rung RELISTS (rungs changed inside a kept event; each one logged), in separate windows
-#   (the first listing is neither; an event that only closed is an expiry, neither);
-# - #2706: the crypto determination capture's 429 trip file, exactly as the weather unit reads
-#   it (a readable "HTTP 429" line stops, at startup and every 60 s; absent or unreadable never
-#   does). The capture already refuses on its own trip file.
+#   (the first listing is neither; an event that only closed is an expiry, neither).
 #
 # EXIT 6, PARTITION STOP (down until tau reads it; the capture does NOT block): every series
 # failed its partition check on 4 consecutive discoveries (one failing series is only skipped).
 #
-# EXIT 5, YIELDED (down until tau reads it; the capture does NOT block on it, so the capture
-# resumes once weather is fixed): CROSS-TRIPWIRE, ASYMMETRIC (peer_policy; tau 10-24). ANY
-# weather "STOPPED FOR GOOD" line stops this one, and this one holds its REST while weather's
-# REST is suspended. Weather stops only on THIS one's own venue 401/403/429 (or WS 9/27). An
-# unreadable or absent peer journal never stops or holds either.
+# EXIT 5, A PEER STOP (down until tau reads it; the capture does NOT block on it, so the
+# capture resumes once weather is fixed):
+# - YIELDED: CROSS-TRIPWIRE, ASYMMETRIC (peer_policy; tau 10-24). ANY weather "STOPPED FOR
+#   GOOD" line stops this one, and this one holds its REST while weather's REST is suspended.
+#   Weather stops only on THIS one's own venue 401/403/429 (or WS 9/27). An unreadable or
+#   absent peer journal never stops or holds either;
+# - #2706: the crypto determination capture's 429 trip file, exactly as the weather unit reads
+#   it (a readable "HTTP 429" line stops, at startup and every 60 s; absent or unreadable never
+#   does). The capture already refuses on its own trip file (tau 10-27: a peer stop, never 7).
 #
 # EXIT 4, BYTE CAP (down until the ET day rolls): 3 GB written in one ET day on this root
 # (configs/book_recorder_series.toml daily_byte_cap), counting the bytes already on disk for
@@ -83,8 +84,9 @@ Environment=SIBYL_KALSHI_RECORDER_KEY_ID_PATH=%h/.config/sibyl/keys/kalshi_recor
 ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/weather_v4_book_recorder.py --profile crypto --registry /home/sibyl/sibyl/configs/book_recorder_series.toml
 Restart=always
 RestartSec=120
-# 2 = config, 3 = own venue stop, 4 = the byte cap, 5 = yielded to weather, 6 = partition
-# stop, 7 = a limit stop (a test pins this list against the engine's StopForGood codes).
+# 2 = config, 3 = own venue stop, 4 = the byte cap, 5 = a peer stop (weather, the trip file),
+# 6 = partition stop, 7 = a limit stop (a test pins this list against the engine's
+# StopForGood codes).
 RestartPreventExitStatus=2 3 4 5 6 7
 # SIGTERM: the same bounded stop as the weather unit (35 s write deadline + 20 s journal read).
 KillSignal=SIGTERM

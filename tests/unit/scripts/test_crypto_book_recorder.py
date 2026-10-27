@@ -49,12 +49,11 @@ CRYPTO = bk.load_profile("crypto")
 WEATHER = bk.load_profile("weather")
 
 
-def _event(series, hour, rungs="btc", close_shift=0):
+def _event(series, hour, rungs="btc", close_at: datetime | None = None):
     ev = f"{series}-26SEP21{hour:02d}"
     ladder = fx.btc_ladder(ev) if rungs == "btc" else fx.eth_ladder(ev)
-    close = (datetime(2026, 9, 21, tzinfo=UTC) + timedelta(hours=hour + 4 + close_shift)).strftime(
-        "%Y-%m-%dT%H:%M:%SZ"
-    )
+    at = close_at or datetime(2026, 9, 21, tzinfo=UTC) + timedelta(hours=hour + 4)
+    close = at.strftime("%Y-%m-%dT%H:%M:%SZ")
     for i, m in enumerate(ladder):
         m["close_time"] = close
         m["yes_bid_dollars"] = "0.0100" if i != 40 else "0.3000"
@@ -343,17 +342,21 @@ class _LoopDone(Exception):
 #: :30:30 and :00:30. Any closed hour holds at most 3 of them (both ends of one :30:30 to the
 #: next are in, the RateWindow keeps an event exactly 1 h old).
 CHECKPOINTS = ["18:10:00", "18:30:30", "19:00:30", "19:30:30", "20:00:30", "20:30:30"]
-#: Hours added to every schedule event's close_time (hour 15 closes 22:00Z, after 20:30:30).
-SCHEDULE_CLOSE_SHIFT = 3
 
 
-def _btc_open(base: int, relisted: dict[int, str]) -> list[dict]:
-    """KXBTC with TWO open events (hours ``base`` and ``base + 1``, max_open_events = 2).
+def _next_hour(now: datetime) -> datetime:
+    """The schedule's current-hour close: the top of the hour after ``now``."""
+    return now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+
+
+def _btc_open(base: int, relisted: dict[int, str], now: datetime = T0) -> list[dict]:
+    """KXBTC with TWO open events (hours ``base`` and ``base + 1``, max_open_events = 2): the
+    current hour's (closing at the next top of the hour after ``now``) and the next one.
     ``relisted`` maps an event's hour to a suffix put on one of its between rungs: the same
     geometry, another ticker (the venue relisted that rung)."""
     rows: list[dict] = []
-    for hour in (base, base + 1):
-        ladder = _event("KXBTC", hour, close_shift=SCHEDULE_CLOSE_SHIFT)
+    for k, hour in enumerate((base, base + 1)):
+        ladder = _event("KXBTC", hour, close_at=_next_hour(now) + timedelta(hours=k))
         if hour in relisted:
             ladder[50]["ticker"] += relisted[hour]
         rows += ladder
@@ -368,13 +371,15 @@ def _run_discovery_schedule(tmp_path, plan: dict[int, str], n: int = 4, late: di
     late (jitter). Returns the checkpoints run, the exception that ended the loop, the recorder
     and its journal lines.
 
-    Every event here closes AFTER the last checkpoint (``SCHEDULE_CLOSE_SHIFT``), so only the
-    plan changes the ladder: a listing that still carries an event past its own close_time is
-    the venue's roll race, covered on real pages by test_crypto_recorder_roll_race.py."""
+    At each checkpoint the base event closes at the next top of the hour (the current hour's
+    slot, ``bk.chosen_events``) and never before it, so only the plan changes the ladder: a
+    listing that still carries an event past its own close_time, or lacks the current hour's
+    event, is the venue's roll race, covered on real pages by
+    test_crypto_recorder_roll_race.py."""
     now = [T0]
     state: dict = {"base": 15, "sfx": {}}
     http = Pages({"KXBTC": _btc_open(15, {}),
-                  "KXETH": _event("KXETH", 15, "eth", SCHEDULE_CLOSE_SHIFT)})  # fmt: skip
+                  "KXETH": _event("KXETH", 15, "eth", _next_hour(T0))})  # fmt: skip
     lines: list[str] = []
     r, _ = _make(tmp_path, http=http, clock=now, lines=lines)
     ticks = iter(range(0, 10**9, 1000))
@@ -391,7 +396,8 @@ def _run_discovery_schedule(tmp_path, plan: dict[int, str], n: int = 4, late: di
         elif what in ("relist", "relist1"):
             offs = (0, 1) if what == "relist" else (1,)
             state["sfx"].update({state["base"] + o: f"R{k}" for o in offs})
-        http.markets["KXBTC"] = _btc_open(state["base"], state["sfx"])
+        http.markets["KXBTC"] = _btc_open(state["base"], state["sfx"], now[0])
+        http.markets["KXETH"] = _event("KXETH", 15, "eth", _next_hour(now[0]))
         await real_discover()
 
     async def sleep(s):

@@ -23,9 +23,10 @@ ONE ENGINE, TWO PROFILES (``--profile``, from ``configs/book_recorder_series.tom
   or absent peer journal never trips either.
 - Both read the crypto determination capture's 429 trip file (the profile's
   ``peer_trip_files``; #2706) at startup, BEFORE any venue request, and on every peer check: a
-  readable file with an ``HTTP 429`` line stops either for good (exit 7) with ``PEER TRIP FILE
-  <path> (capture HTTP 429 at <ts>): remove it after review to resume``. Absent, unreadable,
-  empty or marker-less never trips (logged once per change). STICKY until a human removes it.
+  readable file with an ``HTTP 429`` line stops either for good as a PEER stop (exit 5) with
+  ``PEER TRIP FILE <path> (capture HTTP 429 at <ts>): remove it after review to resume``.
+  Absent, unreadable, empty or marker-less never trips (logged once per change). STICKY until
+  a human removes it.
 
 WHAT RUNS, on one event loop that nothing blocks (the journal reads and the parquet writes run
 in worker threads):
@@ -74,15 +75,16 @@ Exit codes:
 - 4: the profile's daily byte cap (``BYTE CAP`` line; the final SUMMARY carries
   ``byte_cap=1``). Kept down like 3; the crypto unit's day-roll timer starts it again at the
   next ET day. The capture does not block on it.
-- 5: its peer logged a stop (crypto's ``yield``: any weather stop for good; weather's
-  ``auth_only``: crypto's own venue stop). Kept down like 3; the capture does not block on it
-  (the peer's own 3 already does).
+- 5: a PEER stop (``br.PeerYield``): its peer recorder logged a stop (crypto's ``yield``: any
+  weather stop for good; weather's ``auth_only``: crypto's own venue stop), or the capture's
+  429 trip file. Kept down like 3; the capture does not block on it (the peer's own 3 already
+  does; the capture refuses on its own trip file).
 - 6: a partition stop (crypto): every series failed its partition check on
   ``PARTITION_STOP_AFTER`` consecutive discoveries (``STOPPED (partition)`` line; the final
   SUMMARY carries ``partition_stop=1``). Kept down like 3; the capture does not block on it.
 - 7: any other stop for good (``br.StopForGood``): more than 3 REST suspensions in an ET day,
-  the re-request or reconnect limit, unreadable book journals, the roll or relist budget, a
-  peer trip file. Kept down like 3; the capture does not block on it.
+  the re-request or reconnect limit, unreadable book journals, the roll or relist budget.
+  Kept down like 3; the capture does not block on it.
 """
 
 from __future__ import annotations
@@ -544,12 +546,17 @@ class Recorder:
         rung ``status: "closed"``, ``close_time`` past) while the next hour's event is not
         listed yet. So, from the venue's own fields at the discovery instant:
         - a rung is recorded only when ``bk.tradeable`` (status ``active`` and close_time
-          strictly after the instant); an event with ANY other rung (wholly closed, or MIXED:
-          closing) is logged once per discovery, never partition-checked, never subscribed;
-        - while the listing still carries such rungs (``mid_roll``), no event closing AFTER the
-          current ladder's last close is taken (the far weekly never stands in for the missing
-          hourly), and a ladder left short is re-listed early (``awaiting_roll``);
-        - an event that only CLOSED (no new event) is an expiry, not a roll: no roll budget.
+          strictly after the instant); an event with a non-tradeable rung AND evidence it is
+          closing (a closing status or a passed close_time: wholly closed, or MIXED) is logged
+          once per discovery, never partition-checked, never subscribed; a non-tradeable rung
+          with no such evidence FAILS the check (``bk.check_event``, review fold F2);
+        - the ladder is cadence SLOTS (``bk.chosen_events``, review fold F1): the current
+          hour's event, then the next earliest. An hourly the venue has not listed yet leaves
+          its slot EMPTY (the far weekly never stands in for it, with or without closed rungs
+          in the listing, with or without a prior ladder), and the series is re-listed early
+          (``awaiting_roll``);
+        - an event that only CLOSED (no new event) is an expiry, not a roll: no roll budget;
+          the successor's arrival is the one roll of that close.
         A genuine gap among tradeable rungs still fails the check (``stop_series``)."""
         want = None if only is None else set(only)
         for spec in self.profile.enabled_series:
@@ -575,21 +582,13 @@ class Recorder:
                         f"discovery: {no.dropped} rungs of {ev} are closed or past close_time "
                         f"(statuses {list(no.statuses)}); not checked, not subscribed"
                     )
-            close = {e: bk.event_close(rungs) for e, rungs in events.items()}
-            chosen = sorted(events, key=lambda e: (close[e], e))  # the earliest-closing events
             prev = self.ladders.get(spec.series, {})
-            mid_roll = bool(not_open)
-            if mid_roll and prev:
-                horizon = max(bk.event_close(by_t.values()) for _o, by_t in prev.values())
-                chosen = [e for e in chosen if close[e] <= horizon]
-            if spec.max_open_events:
-                chosen = chosen[: spec.max_open_events]
-            short = len(chosen) < (spec.max_open_events or len(prev))
-            if mid_roll and prev and short:
+            chosen, awaiting = bk.chosen_events(events, at, spec)
+            if awaiting:
                 self.awaiting_roll.add(spec.series)
             else:
                 self.awaiting_roll.discard(spec.series)
-            results = [bk.check_partition(e, events[e], spec.strike_tick) for e in chosen]
+            results = [bk.check_event(e, events[e], spec.strike_tick, at) for e in chosen]
             for res in results:
                 self.sink.add(
                     recv_ns=time.time_ns(), kind="discovery", type="partition_check",
@@ -1111,15 +1110,17 @@ class Recorder:
 
     async def trip_file_check(self) -> None:
         """#2706: each peer trip file (the capture's 429 file). A readable file with an
-        ``HTTP 429`` line (``bk.trip_file_429``) STOPS FOR GOOD, under either policy, with a
-        reason naming the file, the 429 instant and how to clear it. Absent, unreadable, empty
+        ``HTTP 429`` line (``bk.trip_file_429``) STOPS FOR GOOD as a PEER stop
+        (``br.PeerYield``, exit 5: the capture's 429, never this recorder's own; tau
+        2026-10-27), under either policy, with a reason naming the file, the 429 instant and
+        how to clear it. Absent, unreadable, empty
         or marker-less never trips; a change of that state is logged once (not per poll)."""
         for path in self.peer_trip_files:
             state, text = await asyncio.to_thread(read_trip_file, path)
             if text is not None:
                 ts = bk.trip_file_429(text)
                 if ts is not None:
-                    raise br.StopForGood(bk.peer_trip_message(path, ts))
+                    raise br.PeerYield(bk.peer_trip_message(path, ts))  # 5: a PEER's 429
                 state = "present with no HTTP 429 line"
             if state != self.trip_state.get(path, "absent"):
                 self.trip_state[path] = state
