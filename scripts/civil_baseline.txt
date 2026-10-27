@@ -15,7 +15,7 @@
 # count:date-only strftime=136
 # count:date.today=29
 # count:isoformat()[:10]=1
-# count:sql ::date=39
+# count:sql ::date=37
 # count:sql CURRENT_DATE=4
 # count:sql date_trunc('day')=1
 # count:tz_convert(None)=1
@@ -108,7 +108,6 @@
 34ffc77b59f2ea3f
 3603cab99aa08eba
 3647bc0513d069c7
-366724d8749dae22
 369a5e41c61c05c1
 3735ffbd7a1e7067
 37cb928ba152f6dd
@@ -250,7 +249,6 @@
 7ff9397a47c269e5
 808857072420a932
 815c80a225b5c3ff
-83744d78d3fa7de8
 840633fa84e33d04
 854e81bf0308d947
 858cb2030b2acc5e

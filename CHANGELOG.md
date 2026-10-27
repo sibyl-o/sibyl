@@ -368,6 +368,34 @@ cites the PRs it rests on.
 
 ### Fixed (other domains)
 
+- NFL spread sign (PR pending): the backtest added nflverse `games.spread_close`
+  (positive = home favored) to the margin, which is the sportsbook rule, so Game Outcome
+  v2's 2025 regular season read 73.9% against the spread instead of 48.3% (131-140-1).
+  Every NFL ATS, edge and Kelly figure the backtest computed before the fix is void (the
+  autopilot's walk-forward discarded them, and the CLI that prints them had never run).
+  Spreads are now
+  graded through `domains/nfl/spread_convention.py`, pinned to real games, and a push is
+  no longer a loss. `scripts/check_spread_sign_convention.py` rejects, in NFL code, the
+  spellings of the sportsbook rule that have shipped and their reversed and comparison
+  forms, in pre-commit, `just pre-push` and CI. The backtest checks every test season's
+  lines against the moneyline favorite before the first fold trains and refuses the run
+  if one disagrees, and a test season without completed games no longer aborts the run.
+  The bundled `game_outcome_v2` is marked do-not-deploy.
+- NFL CLI (PR pending): `sibyl backtest nfl` and `sibyl calibrate nfl` never ran. Both
+  were added on 2026-02-21 importing `sibyl.domains.nfl.database`, which never existed, so
+  each failed with ModuleNotFoundError (the 2026-04-11 CLI split only moved them). Both now
+  import `sibyl.domains.nfl.db` and build the database from the environment.
+- NFL news (PR pending): an article is stored under a (season, week) only if it was
+  published by that week's last kickoff, and `backfill` no longer files articles published
+  after the season's last regular-season kickoff under week 1. devdb01 held 66 rows stamped
+  2024 week 1 that were published in February 2026. This changes what
+  `sibyl-ingest-news.timer` (`--backfill`, every 2 h) writes: in season, articles from a
+  week's last kickoff to about Wednesday 00:00 UTC go to the next week, and from the last
+  regular-season kickoff until 1 September or the next season's schedule load, whichever
+  is later, it stores nothing. From 1 September until that schedule loads, that refuses
+  pre-season articles the old code filed under the new season's week 1. The NFL training jobs read `semantic_news`, so their
+  `sem_*` inputs change with it. The window bounds the week, not each team's game;
+  per-game look-ahead stays open until `semantic_features` reads as of kickoff.
 - Crypto: the trained feature vector keeps the ET expiry hour the parser resolved (#2243);
   the IV percent-vs-fraction bug (#1217).
 - Economics: a Fed "hold" must come from the Fed, not the publication lag (#2162), and

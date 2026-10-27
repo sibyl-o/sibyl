@@ -1664,11 +1664,11 @@ def _calibrate_nfl(
 ) -> None:
     """Run NFL calibration audit from backtest predictions."""
     from sibyl.domains.nfl.backtest import NFLBacktester
-    from sibyl.domains.nfl.database import NFLDatabase
+    from sibyl.domains.nfl.db import NFLDatabase, NFLDatabaseConfig
 
     console.print("  Connecting to NFL database...")
     try:
-        db = NFLDatabase()
+        db = NFLDatabase(NFLDatabaseConfig.from_env())
     except Exception as e:
         console.print(f"[red]Cannot connect to NFL database: {e}[/]")
         raise typer.Exit(1) from e

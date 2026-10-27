@@ -74,6 +74,14 @@ jobs:
       - name: Civil-day basis ratchet (ADR-029)
         run: uv run python scripts/check_civil_day_basis.py
 
+      # games.spread_close is nflverse spread_line: the expected HOME margin,
+      # positive when home is favored. Until 2026-10-25 the NFL backtest added it
+      # to the margin (the sportsbook rule), which grades every favorite as if it
+      # had received the points: v2's 2025 regular season read 73.9% ATS, 48.3%
+      # when graded correctly. Scoped to NFL code by path.
+      - name: NFL spread sign convention (nflverse)
+        run: uv run python scripts/check_spread_sign_convention.py
+
       # #2117: the deploy-side twin of the ratchet above. systemd reads a bare
       # `OnCalendar=` in the HOST zone, and gmk is America/New_York, so an
       # untokenized timer's firing day is whatever the box happens to be set to.

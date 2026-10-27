@@ -576,8 +576,17 @@ class NFLPredictionModel(PredictionModel):
             line = metadata.extra.get("line")
             if line is None:
                 return 0.5
-            # P(home_spread + line > 0) — positive line means home is underdog
-            prob = _normal_cdf(home_spread + line, loc=0, scale=self._spread_std)
+            # `line` is the number in a legacy KXNFL-{YY}-SPREAD-{HOME}-{AWAY}-{LINE} ticker
+            # (parser.py), read as the HOME team's book line: negative = home favored,
+            # positive = home underdog. Under that sign, adding it to the predicted home
+            # margin gives P(home covers). It is never games.spread_close (nflverse,
+            # positive = home favored), for which the same sum is the sportsbook-sign bug
+            # backtest.py had. What Kalshi meant by LINE is unverified: docs/MODULE_NOTES.md.
+            prob = _normal_cdf(
+                home_spread + line,  # sign-ok: book line (see above)
+                loc=0,
+                scale=self._spread_std,
+            )
             return _clamp(prob)
 
         if contract_type == "total":
