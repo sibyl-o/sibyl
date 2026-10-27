@@ -211,6 +211,12 @@ def test_the_four_allowed_gets_pass(url: str) -> None:
     f"{B}/historical/markets/{T}/candlesticks?start_ts=-1&end_ts=2&period_interval=1",
     f"{B}/markets/candlesticks?market_tickers={T}",  # the batch path: not allowed
     f"{B}/historical/cutoff",
+    f"{B}/markets?event_ticker={LIVE_EVENT}%0A&limit=200",  # `$` matches before a final \n
+    f"{B}/historical/markets?event_ticker={LIVE_EVENT}%0A&limit=200",
+    f"{B}/markets?event_ticker={LIVE_EVENT}&limit=999999",  # limit is pinned to the page
+    f"{B}/markets?event_ticker={LIVE_EVENT}&limit=",
+    f"{B}/markets?event_ticker={LIVE_EVENT}",  # limit is required
+    f"{B}/historical/markets/{T}/candlesticks?start_ts=%D9%A1&end_ts=2&period_interval=1",
 ])  # fmt: skip
 def test_everything_else_is_refused_before_io(url: str) -> None:
     v = Venue()
@@ -516,11 +522,14 @@ def test_an_anomalous_partition_is_stored_once_and_logged(tmp_path: Path) -> Non
     assert again.skipped_complete == 1 and not again.anomalies and len(v.urls) == n
 
 
-def test_a_5xx_streak_trips_the_breaker(tmp_path: Path) -> None:
-    v = Venue(status={"/markets?": 503})
+@pytest.mark.parametrize(("status", "trips"), [(500, True), (503, True), (499, False),
+                                               (404, False)])  # fmt: skip
+def test_a_5xx_streak_trips_the_breaker(tmp_path: Path, status: int, trips: bool) -> None:
+    v = Venue(status={"/markets?": status})
     events = [f"KXBTC-26OCT24{h:02d}" for h in range(10)]
     res = run(v, tmp_path, events, rungs=2, max_consecutive_failures=3)
-    assert res.breaker_tripped and len(v.urls) == 3
+    assert res.breaker_tripped is trips
+    assert len(v.urls) == (3 if trips else 10)
 
 
 # ── resume, idempotency, widening ──────────────────────────────────────────────────────────
@@ -566,13 +575,79 @@ def test_a_wider_filter_pulls_only_the_newly_included_rungs(tmp_path: Path) -> N
     assert run(v, tmp_path, [LIVE_EVENT], rungs=4).skipped_complete == 1
 
 
-def test_another_period_re_pulls_and_replaces_rows(tmp_path: Path) -> None:
+def test_another_period_is_refused_and_keeps_the_stored_candles(tmp_path: Path) -> None:
     v = Venue(live={LIVE_EVENT: live_ladder()})
     run(v, tmp_path, [LIVE_EVENT], rungs=1, period=1)
-    run(v, tmp_path, [LIVE_EVENT], rungs=1, period=60)
-    candles = _candles_file(tmp_path, LIVE_EVENT)
-    assert {c["period_interval"] for c in candles} == {60}
+    before_c, before_m = _candles_file(tmp_path, LIVE_EVENT), _markets_file(tmp_path, LIVE_EVENT)
+    n = len(v.urls)
+    res = run(v, tmp_path, [LIVE_EVENT], rungs=1, period=60)
+    assert len(v.urls) == n and res.requests == 0 and res.completed == 0
+    assert [o.outcome for o in res.outcomes] == [cb.OUT_PERIOD_MISMATCH]
+    assert res.failures and res.failures[0].outcome == cb.OUT_PERIOD_MISMATCH
+    assert _candles_file(tmp_path, LIVE_EVENT) == before_c
+    assert _markets_file(tmp_path, LIVE_EVENT) == before_m
+    # a refused event spends nothing, so it never trips the cap, however small the budget
+    res = run(v, tmp_path, [LIVE_EVENT], rungs=1, period=60, max_requests=1)
+    assert not res.cap_reached and [o.outcome for o in res.outcomes] == [cb.OUT_PERIOD_MISMATCH]
+    p = cb.plan([LIVE_EVENT], store=cb.BackfillStore(tmp_path),
+                log=cb.EventsLog(tmp_path / "events.jsonl"), rungs=1, period=60)  # fmt: skip
+    assert p.period_mismatch == 1 and p.candles_exact == 0 and p.stored_partial == 0
+
+
+def test_replace_period_swaps_every_stored_rung_to_the_new_period(tmp_path: Path) -> None:
+    v = Venue(live={LIVE_EVENT: live_ladder()})
+    run(v, tmp_path, [LIVE_EVENT], rungs=3, period=1)
+    n = len(v.urls)
+    res = run(v, tmp_path, [LIVE_EVENT], rungs=1, period=60, replace_period=True)
+    assert res.completed == 1 and v.kinds()[n:] == ["live-candles"]
     assert dict(parse_qsl(urlsplit(v.urls[-1]).query))["period_interval"] == "60"
+    candles = _candles_file(tmp_path, LIVE_EVENT)
+    assert {c["period_interval"] for c in candles} == {60}  # never a mixed file
+    rows = _markets_file(tmp_path, LIVE_EVENT)
+    pulled = [r for r in rows if r["candles_pulled"]]
+    assert len(pulled) == 1 and pulled[0]["candle_period"] == 60
+    assert {c["ticker"] for c in candles} == {pulled[0]["ticker"]}
+    replaced = [r for r in rows if r["candle_skip_reason"] == cb.SKIP_PERIOD_REPLACED]
+    assert len(replaced) == 2 and all(r["candle_period"] is None for r in replaced)
+    assert run(v, tmp_path, [LIVE_EVENT], rungs=1, period=60).skipped_complete == 1
+
+
+@pytest.mark.parametrize("crash", ["write_candles", "write_markets"])
+def test_a_crash_between_the_two_writes_of_a_widen_is_repaired(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, crash: str
+) -> None:
+    v = Venue(live={LIVE_EVENT: live_ladder()})
+    run(v, tmp_path, [LIVE_EVENT], rungs=2)
+    real = getattr(cb.BackfillStore, crash)
+
+    def boom(self: cb.BackfillStore, event: str, rows: list) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(cb.BackfillStore, crash, boom)
+    with pytest.raises(OSError):
+        run(v, tmp_path, [LIVE_EVENT], rungs=4)
+    monkeypatch.setattr(cb.BackfillStore, crash, real)
+    n = len(v.urls)
+    res = run(v, tmp_path, [LIVE_EVENT], rungs=4)
+    assert res.completed == 1 and v.kinds()[n:] == ["live-candles"] * 2
+    rows = _markets_file(tmp_path, LIVE_EVENT)
+    want = {r["ticker"] for r in rows if r["candles_pulled"]}
+    candles = _candles_file(tmp_path, LIVE_EVENT)
+    assert len(want) == 4 and {c["ticker"] for c in candles} == want
+    keys = [(c["ticker"], c["end_period_ts"]) for c in candles]
+    assert len(keys) == len(set(keys))  # no duplicated rows from the half-written widen
+
+
+def test_a_markets_file_without_a_candles_file_is_not_complete(tmp_path: Path) -> None:
+    v = Venue(live={LIVE_EVENT: live_ladder()})
+    run(v, tmp_path, [LIVE_EVENT], rungs=2)
+    store = cb.BackfillStore(tmp_path)
+    store.candles_path(LIVE_EVENT).unlink()
+    assert not store.state(LIVE_EVENT, rungs=2, period=1).complete
+    n = len(v.urls)
+    res = run(v, tmp_path, [LIVE_EVENT], rungs=2)
+    assert res.completed == 1 and v.kinds()[n:] == ["live-listing"] + ["live-candles"] * 2
+    assert store.candles_path(LIVE_EVENT).exists()
 
 
 # ── the cap ────────────────────────────────────────────────────────────────────────────────
@@ -580,18 +655,49 @@ def test_another_period_re_pulls_and_replaces_rows(tmp_path: Path) -> None:
 
 def test_never_starts_an_event_it_cannot_finish(tmp_path: Path) -> None:
     v = Venue(live={LIVE_EVENT: live_ladder()})
-    reserve = cb.LISTING_RESERVE + 3  # rungs=2 -> 2 + the YES rung
+    # rungs=2 -> 2 + the YES rung, each up to 2 GETs (live, then the archive on a 404)
+    reserve = cb.LISTING_RESERVE + 2 * 3
+    assert cb.event_reserve("KXBTC", cb.EventState(None), 2) == reserve
     res = run(v, tmp_path, [LIVE_EVENT], rungs=2, max_requests=reserve - 1)
     assert res.cap_reached and v.urls == [] and res.requests == 0
     res = run(v, tmp_path, [LIVE_EVENT], rungs=2, max_requests=reserve)
     assert res.completed == 1 and not res.cap_reached
 
 
+def test_a_live_listed_event_whose_candles_404_fits_its_reserve(tmp_path: Path) -> None:
+    ladder = live_ladder()
+    reserve = cb.event_reserve("KXBTC", cb.EventState(None), 8)
+    v = Venue(live={LIVE_EVENT: ladder})
+    v.live_404 = {m["ticker"] for m in ladder}  # every candle: live 404, then the archive
+    res = run(v, tmp_path / "a", [LIVE_EVENT], rungs=8, max_requests=reserve)
+    assert res.completed == 1 and not res.cap_reached
+    pulled = sum(r["candles_pulled"] for r in _markets_file(tmp_path / "a", LIVE_EVENT))
+    assert v.kinds().count("live-candles") == v.kinds().count("hist-candles") == pulled
+    v2 = Venue(live={LIVE_EVENT: ladder})
+    v2.live_404 = set(v.live_404)
+    res = run(v2, tmp_path / "b", [LIVE_EVENT], rungs=8, max_requests=reserve - 1)
+    assert res.cap_reached and v2.urls == []  # refused before the first GET, nothing wasted
+
+
+def test_a_widen_reserves_two_gets_per_live_listed_market(tmp_path: Path) -> None:
+    ladder = live_ladder()
+    v = Venue(live={LIVE_EVENT: ladder})
+    run(v, tmp_path, [LIVE_EVENT], rungs=2)
+    v.live_404 = {m["ticker"] for m in ladder}
+    state = cb.BackfillStore(tmp_path).state(LIVE_EVENT, rungs=4, period=1)
+    assert len(state.missing) == 2 and cb.event_reserve("KXBTC", state, 4) == 4
+    n = len(v.urls)
+    res = run(v, tmp_path, [LIVE_EVENT], rungs=4, max_requests=3)
+    assert res.cap_reached and len(v.urls) == n
+    res = run(v, tmp_path, [LIVE_EVENT], rungs=4, max_requests=4)
+    assert res.completed == 1 and v.kinds()[n:] == ["live-candles", "hist-candles"] * 2
+
+
 def test_the_cap_stops_between_events_newest_kept(tmp_path: Path) -> None:
     e2 = "KXBTC-26OCT2418"
     v = Venue(live={LIVE_EVENT: live_ladder(), e2: live_ladder(e2)})
-    # e2 spends 3 (a listing, two candle rungs); 2 short of LIVE_EVENT's reserve remain
-    budget = cb.LISTING_RESERVE + 3 + 2
+    # e2 spends 3 (a listing, two candle rungs); 1 short of LIVE_EVENT's reserve remains
+    budget = cb.event_reserve("KXBTC", cb.EventState(None), 2) + 2
     res = run(v, tmp_path, [e2, LIVE_EVENT], rungs=2, max_requests=budget)
     assert res.cap_reached and res.completed == 1 and res.requests == 3
     assert cb.BackfillStore(tmp_path).markets_path(e2).exists()
@@ -605,6 +711,21 @@ def test_a_full_ladder_over_the_budget_asks_no_candles(tmp_path: Path) -> None:
     res = cb.process_event(c, store, LIVE_EVENT, cb.EventState(None), rungs=None, period=1)
     assert res.outcome == cb.OUT_OVER_BUDGET and v.kinds() == ["live-listing"]
     assert not store.markets_path(LIVE_EVENT).exists()
+
+
+@pytest.mark.parametrize("live", [True, False])
+def test_a_full_ladder_exactly_at_the_budget_completes(tmp_path: Path, live: bool) -> None:
+    # live-listed: 1 listing GET + 2 per market; archived: 2 listing GETs + 1 per market
+    event = LIVE_EVENT if live else HIST_EVENT
+    ladder = live_ladder() if live else hist_ladder()
+    budget = 1 + 2 * len(ladder) if live else 2 + len(ladder)
+    for max_requests, ok in ((budget, True), (budget - 1, False)):
+        v = Venue(live={event: ladder}) if live else Venue(hist={event: ladder})
+        store = cb.BackfillStore(tmp_path / str(max_requests))
+        c = client(v, max_requests=max_requests)
+        res = cb.process_event(c, store, event, cb.EventState(None), rungs=None, period=1)
+        assert (res.outcome == "complete") is ok, (max_requests, res)
+        assert store.markets_path(event).exists() is ok
 
 
 # ── the script ─────────────────────────────────────────────────────────────────────────────
@@ -691,6 +812,24 @@ def test_cli_recorder_refusal_keys_on_exit_status_3_alone(tmp_path: Path, props,
     assert asked[0] == "sibyl-v4-kalshi-book-recorder.service"
 
 
+@pytest.mark.parametrize("props", [
+    {"LoadState": "loaded", "ActiveState": "failed", "ExecMainStatus": "3"},
+    None,  # unreadable: fail closed
+])  # fmt: skip
+def test_cli_a_tripped_second_recorder_also_refuses(tmp_path: Path, props) -> None:
+    asked: list[str] = []
+
+    def show(unit: str) -> dict[str, str] | None:
+        asked.append(unit)
+        if unit == "sibyl-crypto-kalshi-book-recorder.service":
+            return copy.deepcopy(props)
+        return dict(OK_UNIT)
+
+    assert cli(tmp_path, None, show=show) == script.EXIT_TRIPWIRE
+    assert asked == ["sibyl-v4-kalshi-book-recorder.service",
+                     "sibyl-crypto-kalshi-book-recorder.service"]  # fmt: skip
+
+
 def test_cli_skip_recorder_check_never_reads_units(tmp_path: Path) -> None:
     v = Venue(live={CLI_EVENT: live_ladder(CLI_EVENT)})
 
@@ -733,7 +872,7 @@ def test_cli_cap_exit_and_newest_first(tmp_path: Path) -> None:
     clock = Clock()
     argv = ["--start", "2026-10-25", "--end", "2026-10-25", "--series", "KXBTC",
             "--root", str(tmp_path / "root"), "--trip-file", str(tmp_path / "trip"),
-            "--rungs-near-money", "2", "--max-requests", str(cb.LISTING_RESERVE + 4),
+            "--rungs-near-money", "2", "--max-requests", str(cb.LISTING_RESERVE + 2 * 3),
             "--skip-recorder-check"]  # fmt: skip
     rc = script.main(argv, now=now, client_factory=lambda: v, clock=clock.now, sleep=clock.sleep)
     assert rc == script.EXIT_CAP

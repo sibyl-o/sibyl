@@ -42,10 +42,17 @@ and its per-market ``candles_pulled`` flags are the completion record.
 COMPLETE. An event is complete FOR A FILTER (rung count, candle period) when both files exist
 and every market the filter selects (recomputed from the stored ladder) has
 ``candles_pulled`` true at that period. A re-run skips complete events with ZERO requests. A
-run with a WIDER filter (more rungs, or another period) asks no listing (a finalized ladder
-does not change): it pulls only the newly selected markets' candles, replaces those tickers'
-rows in the candles file, and rewrites the markets file's flags. An event interrupted before
-its markets file was written has no completion record and is redone whole.
+run with a WIDER rung filter asks no listing (a finalized ladder does not change): it pulls
+only the newly selected markets' candles, adds their rows to the candles file, and rewrites
+the markets file's flags. An event interrupted before its markets file was written has no
+completion record and is redone whole.
+
+ONE PERIOD PER EVENT. A candles file never mixes periods. A run at another ``period`` than an
+event's stored candles does NOT touch it: the event is ``period_mismatch`` (zero requests,
+nothing written, exit 6), so a quick hourly run cannot silently discard the per-minute TRAIN
+data. ``replace_period=True`` (``--replace-period``) drops every stored row of the other
+period, resets those markets' flags (``candle_skip_reason`` ``period_replaced``) and pulls the
+selected markets at the new period. Consumers may still filter on ``period_interval``.
 
 THE RUNG FILTER (default on). Candles are pulled only for the ``rungs`` markets nearest the
 money, plus every market that settled YES. "Nearest" is the Decimal distance from the event's
@@ -71,13 +78,18 @@ OUTCOMES (``events.jsonl``, one JSON line each, append-only, a torn last line ig
   audit record, written once, when the event is stored.
 - ``over_budget``: with the full ladder, the listing returned more markets than the reserve
   allowed; no candle asked, nothing written, the run stops at the cap.
+- ``period_mismatch``: the event's candles are stored at another period (ONE PERIOD PER
+  EVENT). Zero requests, nothing written; asked again (and refused again) every run until the
+  period matches or ``--replace-period`` is passed.
 
 TRAFFIC. GET only through :class:`BackfillClient`: one request in flight, at least
 :data:`MIN_THROTTLE_S` seconds between the starts of two requests, a hard per-run request
 budget it refuses to exceed, and an allowlist checked before any I/O. A 429 raises
 :class:`RateLimited` at once (no retry; the script writes the capture's trip file). A run never
-STARTS an event whose worst-case request count (:func:`event_reserve`) exceeds the remaining
-budget. No auth, no signer, no order client: no exchange-client package is imported.
+STARTS an event whose worst-case request count (:func:`event_reserve`: every listing page,
+and two candle GETs per live-listed market since a live 404 is followed by the archive)
+exceeds the remaining budget, and asks no candle once the listing shows the event's candles
+cannot fit. No auth, no signer, no order client: no exchange-client package is imported.
 """
 
 from __future__ import annotations
@@ -132,11 +144,13 @@ _HOST = "api.elections.kalshi.com"
 BASE_URL = f"https://{_HOST}/trade-api/v2"
 _PREFIX = "/trade-api/v2"
 _SERIES_ALT = "|".join(SERIES)
-_EVENT_RE = re.compile(rf"^(?:{_SERIES_ALT})-\d{{2}}[A-Z]{{3}}\d{{4}}$")
-_TICKER_RE = re.compile(rf"^((?:{_SERIES_ALT})-\d{{2}}[A-Z]{{3}}\d{{4}})-[A-Z0-9.]+$")
+# Always used with ``fullmatch`` (``$`` would accept a trailing newline).
+_EVENT_RE = re.compile(rf"(?:{_SERIES_ALT})-[0-9]{{2}}[A-Z]{{3}}[0-9]{{4}}")
+_TICKER_RE = re.compile(rf"((?:{_SERIES_ALT})-[0-9]{{2}}[A-Z]{{3}}[0-9]{{4}})-[A-Z0-9.]+")
+_EPOCH_RE = re.compile(r"[0-9]+")
 _LISTING_PATHS = (f"{_PREFIX}/markets", f"{_PREFIX}/historical/markets")
-_LIVE_CANDLES = re.compile(rf"^{_PREFIX}/series/([A-Z0-9]+)/markets/([^/]+)/candlesticks$")
-_HIST_CANDLES = re.compile(rf"^{_PREFIX}/historical/markets/([^/]+)/candlesticks$")
+_LIVE_CANDLES = re.compile(rf"{_PREFIX}/series/([A-Z0-9]+)/markets/([^/]+)/candlesticks")
+_HIST_CANDLES = re.compile(rf"{_PREFIX}/historical/markets/([^/]+)/candlesticks")
 _LISTING_PARAMS = frozenset({"event_ticker", "limit", "cursor"})
 _CANDLE_PARAMS = frozenset({"start_ts", "end_ts", "period_interval"})
 _MONTHS = ("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
@@ -150,8 +164,10 @@ OUT_ERROR = "error"
 OUT_DRIFT = "drift"
 OUT_ANOMALOUS = "anomalous_partition"
 OUT_OVER_BUDGET = "over_budget"
+OUT_PERIOD_MISMATCH = "period_mismatch"
 
 SKIP_NOT_NEAR = "not_near_money"
+SKIP_PERIOD_REPLACED = "period_replaced"
 
 
 # ── errors ─────────────────────────────────────────────────────────────────────────────────
@@ -226,7 +242,7 @@ def events_in_range(
 
 def event_sort_key(event: str) -> tuple[int, int, int, int, str]:
     """``(yy, month, day, hour, series)`` from ``<S>-<YY><MON><DD><HH>``: chronological."""
-    if not _EVENT_RE.match(event):
+    if not _EVENT_RE.fullmatch(event):
         raise ValueError(f"not an hourly event ticker: {event!r}")
     series, code = event.split("-")
     return (int(code[:2]), _MONTHS.index(code[2:5]) + 1, int(code[5:7]), int(code[7:9]), series)
@@ -240,12 +256,13 @@ def series_of(event: str) -> str:
 
 
 def _event_of_ticker(ticker: str) -> str | None:
-    m = _TICKER_RE.match(ticker)
+    m = _TICKER_RE.fullmatch(ticker)
     return m.group(1) if m else None
 
 
 def guard_url(url: str) -> str:
-    """``url`` iff it is one of the four allowed GETs with exactly its allowed parameters, for
+    """``url`` iff it is one of the four allowed GETs with exactly its allowed parameters (a
+    listing's ``limit`` is exactly :data:`PAGE_LIMIT`; timestamps are ASCII digits), for
     an event (or a market under an event) of an allowed series. Raises :class:`ForbiddenRequest`
     otherwise. Never does I/O."""
     parts = urlsplit(url)
@@ -261,11 +278,15 @@ def guard_url(url: str) -> str:
         raise ForbiddenRequest(url)
     path = parts.path
     if path in _LISTING_PATHS:
-        if not set(keys) <= _LISTING_PARAMS or not _EVENT_RE.match(params.get("event_ticker", "")):
+        if (
+            not set(keys) <= _LISTING_PARAMS
+            or not _EVENT_RE.fullmatch(params.get("event_ticker", ""))
+            or params.get("limit") != str(PAGE_LIMIT)
+        ):
             raise ForbiddenRequest(url)
         return url
-    live = _LIVE_CANDLES.match(path)
-    hist = _HIST_CANDLES.match(path)
+    live = _LIVE_CANDLES.fullmatch(path)
+    hist = _HIST_CANDLES.fullmatch(path)
     if live is None and hist is None:
         raise ForbiddenRequest(url)
     ticker = live.group(2) if live else hist.group(1)  # type: ignore[union-attr]
@@ -274,7 +295,7 @@ def guard_url(url: str) -> str:
         raise ForbiddenRequest(url)
     if set(keys) != _CANDLE_PARAMS or params["period_interval"] not in {str(p) for p in PERIODS}:
         raise ForbiddenRequest(url)
-    if not (params["start_ts"].isdigit() and params["end_ts"].isdigit()):
+    if not (_EPOCH_RE.fullmatch(params["start_ts"]) and _EPOCH_RE.fullmatch(params["end_ts"])):
         raise ForbiddenRequest(url)
     return url
 
@@ -618,6 +639,7 @@ class EventState:
 
     markets: list[dict[str, Any]] | None  # the stored ladder, or None
     missing: frozenset[str] = frozenset()  # selected tickers without candles at the period
+    other_period: frozenset[str] = frozenset()  # tickers whose stored candles are another period
 
     @property
     def stored(self) -> bool:
@@ -660,9 +682,10 @@ class BackfillStore:
         if markets is None or not self.candles_path(event).exists():
             return EventState(None)
         selected = select_rungs(markets, rungs)
-        covered = {m["ticker"] for m in markets
-                   if m["candles_pulled"] and m["candle_period"] == period}  # fmt: skip
-        return EventState(markets, frozenset(selected - covered))
+        pulled = [m for m in markets if m["candles_pulled"]]
+        covered = {m["ticker"] for m in pulled if m["candle_period"] == period}
+        other = {m["ticker"] for m in pulled if m["candle_period"] != period}
+        return EventState(markets, frozenset(selected - covered), frozenset(other))
 
 
 class EventsLog:
@@ -738,13 +761,21 @@ def fetch_listing(client: BackfillClient, source: str, event: str) -> list[Any]:
     raise EventError(f"{source} listing truncated: cursor still open after {MAX_PAGES} pages")
 
 
+def candle_reserve(rows: Iterable[dict[str, Any]]) -> int:
+    """The worst-case candle GETs for ``rows``: 2 for a live-listed market (the live path, then
+    the archive on its 404, :func:`pull_candles`), 1 for an archive-listed one."""
+    return sum(2 if r["source"] == LIVE else 1 for r in rows)
+
+
 def event_reserve(series: str, state: EventState, rungs: int | None) -> int:
-    """The worst-case GETs to finish an event: the missing candles of a stored event; else every
-    listing page plus one candle request per market the filter can select."""
+    """The worst-case GETs to finish an event: the missing candles of a stored event
+    (:func:`candle_reserve`); else every listing page plus TWO candle requests per market the
+    filter can select (the listing's path is not known before it is asked)."""
     if state.stored:
-        return len(state.missing)
+        missing = state.missing
+        return candle_reserve(r for r in state.markets or [] if r["ticker"] in missing)
     candles = rungs + 1 if rungs is not None else MARKETS_PER_EVENT[series]
-    return LISTING_RESERVE + candles
+    return LISTING_RESERVE + 2 * candles
 
 
 def _epoch(value: Any, what: str) -> int:
@@ -791,6 +822,13 @@ def pull_candles(
     raise EventError(f"{ticker}: no candles on either path (live 404, archive 404)")
 
 
+def period_mismatch_reason(state: EventState, period: int) -> str:
+    stored = sorted({r["candle_period"] for r in state.markets or []
+                     if r["ticker"] in state.other_period})  # fmt: skip
+    return (f"candles stored at period {stored}, asked {period}; rerun at the stored period, "
+            f"or pass replace_period (--replace-period) to drop them")  # fmt: skip
+
+
 @dataclass
 class EventResult:
     event: str
@@ -808,14 +846,25 @@ def process_event(
     *,
     rungs: int | None,
     period: int,
+    replace_period: bool = False,
 ) -> EventResult:
     """Fetch, check and store one event. Raises :class:`EventError` (nothing written),
-    :class:`RateLimited` and :class:`BudgetExhausted` to the caller."""
+    :class:`RateLimited` and :class:`BudgetExhausted` to the caller. A stored event holding
+    candles of another period is :data:`OUT_PERIOD_MISMATCH` (zero requests, nothing written)
+    unless ``replace_period``: then every other-period row is dropped (a candles file never
+    mixes periods) and the selected markets are pulled at ``period``."""
     fetched_at = datetime.now(UTC).isoformat()
+    if state.stored and state.other_period and not replace_period:
+        return EventResult(event, OUT_PERIOD_MISMATCH, period_mismatch_reason(state, period))
     if state.stored:
         rows = [dict(r) for r in state.markets or []]
         todo = set(state.missing)
-        kept = [c for c in store.read_candles(event) if c["ticker"] not in todo]
+        kept = [c for c in store.read_candles(event)
+                if c["ticker"] not in todo and c["period_interval"] == period]  # fmt: skip
+        for r in rows:
+            if r["ticker"] in state.other_period and r["ticker"] not in todo:
+                r.update(candles_pulled=False, candle_skip_reason=SKIP_PERIOD_REPLACED,
+                         candle_period=None, candle_source=None, candle_count=None)  # fmt: skip
         outcome = "widened"
         anomaly = ""
     else:
@@ -839,8 +888,9 @@ def process_event(
         rows = [_market_row(m, event=event, source=source, fetched_at=fetched_at,
                             verdict=verdict, value=value) for m in listed]  # fmt: skip
         todo = select_rungs(rows, rungs)
-        if len(todo) > client.remaining:
-            return EventResult(event, OUT_OVER_BUDGET, f"{len(todo)} candle requests exceed "
+        need = candle_reserve(r for r in rows if r["ticker"] in todo)
+        if need > client.remaining:
+            return EventResult(event, OUT_OVER_BUDGET, f"up to {need} candle requests exceed "
                                f"the {client.remaining} left in the budget")  # fmt: skip
         kept = []
         outcome = "complete"
@@ -879,14 +929,16 @@ class RunResult:
     rate_limited: bool = False
     cap_reached: bool = False
     breaker_tripped: bool = False
-    #: Outcomes that are not a stored event: pending, unlisted, error, drift, over_budget.
+    #: Outcomes that are not a stored event: pending, unlisted, error, drift, over_budget,
+    #: period_mismatch.
     outcomes: list[EventResult] = field(default_factory=list)
     anomalies: list[EventResult] = field(default_factory=list)  # stored, partition anomalous
     log_failed: int = 0
 
     @property
     def failures(self) -> list[EventResult]:
-        return [o for o in self.outcomes if o.outcome in (OUT_ERROR, OUT_DRIFT)]
+        return [o for o in self.outcomes
+                if o.outcome in (OUT_ERROR, OUT_DRIFT, OUT_PERIOD_MISMATCH)]  # fmt: skip
 
 
 def backfill(
@@ -899,6 +951,7 @@ def backfill(
     period: int = DEFAULT_PERIOD,
     retry_unlisted: bool = False,
     max_consecutive_failures: int = DEFAULT_MAX_CONSECUTIVE_FAILURES,
+    replace_period: bool = False,
 ) -> RunResult:
     """Process ``events`` in the order given. See the module docstring."""
     if period not in PERIODS:
@@ -918,12 +971,15 @@ def backfill(
         if not state.stored and event in terminal:
             result.skipped_terminal += 1
             continue
-        if event_reserve(series_of(event), state, rungs) > client.remaining:
+        mismatch = state.stored and bool(state.other_period) and not replace_period
+        if not mismatch and event_reserve(series_of(event), state, rungs) > client.remaining:
             result.cap_reached = True
             break
         try:
-            res = process_event(client, store, event, state, rungs=rungs, period=period)
-            consecutive = 0
+            res = process_event(client, store, event, state, rungs=rungs, period=period,
+                                replace_period=replace_period)  # fmt: skip
+            if not mismatch:
+                consecutive = 0
         except RateLimited:
             result.rate_limited = True
             break
@@ -965,6 +1021,7 @@ class Plan:
     complete: int = 0
     terminal: int = 0
     stored_partial: int = 0  # stored, missing candles under this filter
+    period_mismatch: int = 0  # stored at another period; skipped unless replace_period
     new: int = 0
     listing_upper: int = 0
     candles_exact: int = 0  # for stored events
@@ -983,14 +1040,18 @@ def plan(
     rungs: int | None,
     period: int,
     retry_unlisted: bool = False,
+    replace_period: bool = False,
 ) -> Plan:
-    """What a run would ask, read from the store alone (no client exists here)."""
+    """What a run would ask, read from the store alone (no client exists here). Candle counts
+    are MARKETS (one GET each, two for a live-listed market whose live candles 404)."""
     p = Plan(events=len(events))
     terminal = set() if retry_unlisted else log.terminal()
     for event in events:
         state = store.state(event, rungs=rungs, period=period)
         if state.complete:
             p.complete += 1
+        elif state.stored and state.other_period and not replace_period:
+            p.period_mismatch += 1
         elif state.stored:
             p.stored_partial += 1
             p.candles_exact += len(state.missing)

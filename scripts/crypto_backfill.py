@@ -36,8 +36,9 @@ Exit codes::
     4  CAP: the request budget stopped the run before every event was done; rerun
     5  LOCKED: another run holds the lock; nothing asked
     6  an event FAILED (HTTP error, schema drift, truncated listing, unkeyed market; not
-       stored, asked again next run) or a stored event's partition is ANOMALOUS (stored once,
-       logged once)
+       stored, asked again next run), a stored event's partition is ANOMALOUS (stored once,
+       logged once), or a stored event holds candles of another --period (left untouched;
+       pass --replace-period to swap them)
     7  RATE LIMITED: the venue answered 429; the run stopped and wrote --trip-file
     8  TRIPWIRE: --trip-file exists, or a recorder is tripped (or unreadable); nothing asked
 """
@@ -136,6 +137,12 @@ def _parser() -> argparse.ArgumentParser:
         choices=cb.PERIODS,
         default=cb.DEFAULT_PERIOD,
         help="candle period in minutes (default 1)",
+    )
+    p.add_argument(
+        "--replace-period",
+        action="store_true",
+        help="for an event stored at another --period, drop those candles and pull this "
+        "period (default: refuse the event, keep its candles)",
     )
     p.add_argument(
         "--max-requests",
@@ -287,12 +294,13 @@ def _run(
             rungs=rungs,
             period=args.period,
             retry_unlisted=args.retry_unlisted,
+            replace_period=args.replace_period,
         )
         print(
             f"{_TAG} PLAN start={args.start} end={args.end} series={','.join(series)} "
             f"order={args.order} {filt} events={p.events} complete={p.complete} "
             f"terminal_skipped={p.terminal} stored_needing_candles={p.stored_partial} "
-            f"new={p.new}"
+            f"new={p.new} period_mismatch={p.period_mismatch}"
         )
         print(
             f"{_TAG} PLAN requests: listing<={p.listing_upper} (upper bound) "
@@ -335,6 +343,7 @@ def _run(
                 period=args.period,
                 retry_unlisted=args.retry_unlisted,
                 max_consecutive_failures=args.max_consecutive_failures,
+                replace_period=args.replace_period,
             )
         except OSError as exc:
             print(f"{_TAG} BROKEN: a store write failed: {exc}")
