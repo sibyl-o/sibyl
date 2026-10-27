@@ -315,9 +315,10 @@ def test_a_non_active_rung_on_an_event_not_closing_is_a_partition_failure(tmp_pa
     for n in range(1, 9):
         asyncio.run(r.discover())
         assert r.partition_fails["KXBTC"] == n
-    assert r.stopped_series == {"KXBTC"} and "KXBTC" not in r.tickers
+    # second fold (tau, finding B): the failure is PER EVENT, so the healthy daily records on
+    assert r.stopped_series == {"KXBTC"} and _events(r, "KXBTC") == {"KXBTC-26OCT2617"}
     assert r.stats["events_mixed"] == 0
-    failed = [ln for ln in lines if "PARTITION FAILED: KXBTC" in ln]
+    failed = [ln for ln in lines if "PARTITION FAILED KXBTC-26OCT2522: " in ln]
     assert len(failed) == 8 and all("KXBTC-26OCT2522" in ln for ln in failed), failed
     assert all(f"1 of 188 rungs not tradeable (statuses ['{status}'])" in ln for ln in failed)
     assert len(r.tickers["KXETH"]) == 340  # one series failing never stops the recorder
@@ -368,8 +369,10 @@ def test_a_genuine_gap_among_active_rungs_still_fails_that_series(tmp_path):
     )
     r = _make(tmp_path, venue, clock, lines=lines)
     asyncio.run(r.discover())
-    assert r.stopped_series == {"KXBTC"} and "KXBTC" not in r.tickers
-    assert any("PARTITION FAILED: KXBTC" in ln and "gap" in ln for ln in lines), lines
+    # the hourly (slot 1) failed: counted; second fold (finding B): the daily records on
+    assert r.stopped_series == {"KXBTC"} and r.partition_fails["KXBTC"] == 1
+    assert _events(r, "KXBTC") == {"KXBTC-26OCT2617"}
+    assert any("PARTITION FAILED KXBTC-26OCT2522: gap" in ln for ln in lines), lines
     assert len(r.tickers["KXETH"]) == 340  # the other series records on
 
 
@@ -614,6 +617,236 @@ def test_the_hourly_slot_is_the_event_closing_within_one_cadence_period(tmp_path
         r = _make(tmp_path, Venue({"KXBTC": [_pages("005830", "KXBTC")]}), [at], BTC_ONLY)
         asyncio.run(r.discover())
         assert (_events(r, "KXBTC"), r.awaiting_roll) == (want, awaiting), at
+
+
+# ── second review fold (tau rulings 2026-10-27): roll = slot 1, per-event failure, PAUSED,
+#    maintenance ──────────────────────────────────────────────────────────────────────────
+
+
+def _drop(*evs: str):
+    """An edit: ``evs`` are not in the listing (the venue had not listed them yet, or they are
+    gone)."""
+
+    def edit(_markets, docs):
+        for d in docs:
+            d["markets"] = [m for m in d["markets"] if m["event_ticker"] not in evs]
+
+    return edit
+
+
+def _then(*edits):
+    def edit(markets, docs):
+        for e in edits:
+            e([m for d in docs for m in d["markets"]], docs)
+
+    return edit
+
+
+def _add(*events: list[dict]):
+    def edit(_markets, docs):
+        for ev in events:
+            docs[-1]["markets"].extend(copy.deepcopy(ev))
+
+    return edit
+
+
+def test_a_slot2_change_is_never_a_roll_and_each_hourly_close_is_one_roll(tmp_path):
+    """Second fold, finding A (tau's probe through the real discover()), DERIVED from the real
+    01:00:30 and 02:00:30 KXBTC pages (each series lists the current hourly, the next 17:00 ET
+    daily, the weekly 3017):
+
+    - 00:00:30 a fresh start: KXBTC-26OCT2521 (the real 2522 ladder relabelled, close 01:00Z),
+      the real 2522 and 3017; the daily 2617 not listed yet -> slots {2521, 2522};
+    - 01:00:30 the real pages without 2617 -> {2522, 3017}: slot 1 rolled (roll 1), slot 2
+      2522 -> 3017;
+    - 01:30:30 the real pages (the daily 2617 listed) -> {2522, 2617}: slot 2 only;
+    - 02:00:30 the real 02:00:30 pages, closed rungs gone, KXBTC-26OCT2523 listed (derived) ->
+      {2523, 2617}: roll 2;
+    - 03:00:30 KXBTC-26OCT2600 (derived) -> {2600, 2617}: roll 3.
+
+    Before the fold every change of EITHER slot was a roll, so 01:30:30 was roll 2 and 02:00:30
+    roll 3 in one sliding hour: StopForGood "more than 2 ladder rolls", exit 7."""
+    real, late = _pages("005830", "KXBTC"), _pages("015831", "KXBTC")
+    s2521 = _succ("005830", "KXBTC-26OCT2522", "KXBTC-26OCT2521", "2026-10-26T01:00:00Z")
+    s2523 = _succ("005830", "KXBTC-26OCT2522", "KXBTC-26OCT2523", "2026-10-26T03:00:00Z")
+    s2600 = _succ("005830", "KXBTC-26OCT2522", "KXBTC-26OCT2600", "2026-10-26T04:00:00Z")
+    venue = Venue({"KXBTC": [
+        _derive(real, _then(_drop("KXBTC-26OCT2617"), _add(s2521))),
+        _derive(real, _drop("KXBTC-26OCT2617")),
+        real,
+        _derive(late, _listed(s2523)),
+        _derive(late, _listed(s2600)),
+    ]})  # fmt: skip
+    clock = [datetime(2026, 10, 26, 0, 0, 30, tzinfo=UTC)]
+    lines: list[str] = []
+    r = _make(tmp_path, venue, clock, BTC_ONLY, lines)
+    seen = []
+    for hh, mm in ((0, 0), (1, 0), (1, 30), (2, 0), (3, 0)):
+        clock[0] = datetime(2026, 10, 26, hh, mm, 30, tzinfo=UTC)
+        asyncio.run(r.discover())  # never raises
+        seen.append(_events(r, "KXBTC"))
+    assert seen == [
+        {"KXBTC-26OCT2521", "KXBTC-26OCT2522"},
+        {"KXBTC-26OCT2522", "KXBTC-26OCT3017"},
+        {"KXBTC-26OCT2522", "KXBTC-26OCT2617"},
+        {"KXBTC-26OCT2523", "KXBTC-26OCT2617"},
+        {"KXBTC-26OCT2600", "KXBTC-26OCT2617"},
+    ], seen
+    # exactly one roll per hourly close; the slot-2 changes are logged, never windowed
+    assert [t.strftime("%H:%M:%S") for t in r.rolls["KXBTC"].events] == [
+        "01:00:30", "02:00:30", "03:00:30"
+    ]  # fmt: skip
+    assert r.stats["ladder_rolls"] == 3 and r.stats["slot2_changes"] == 2
+    slot2 = [ln.split("recorder: ", 1)[1] for ln in lines if "SLOT2 CHANGE" in ln]
+    assert slot2 == [
+        "SLOT2 CHANGE KXBTC: KXBTC-26OCT2522 -> KXBTC-26OCT3017",
+        "SLOT2 CHANGE KXBTC: KXBTC-26OCT3017 -> KXBTC-26OCT2617",
+    ], slot2
+    assert not any("STOPPED" in ln for ln in lines), lines
+
+
+def _gap_in(pages, suffix: str):
+    """DERIVED: one ACTIVE between rung deleted from the real ladder of the event ending
+    ``suffix`` (a real hole among tradeable rungs)."""
+
+    def edit(markets, docs):
+        ev = next(m["event_ticker"] for m in markets if m["event_ticker"].endswith(suffix))
+        bands = sorted(
+            (m for m in markets if m["event_ticker"] == ev and m["strike_type"] == "between"),
+            key=lambda m: m["floor_strike"],
+        )
+        victim = bands[len(bands) // 2]["ticker"]
+        for d in docs:
+            d["markets"] = [m for m in d["markets"] if m["ticker"] != victim]
+
+    return _derive(pages, edit)
+
+
+def test_a_bad_daily_leaves_the_hourly_subscribed_and_is_never_counted(tmp_path):
+    """Second fold, finding B, DERIVED: the real 01:00:30 pages of BOTH series with a gap in
+    the slot-2 daily (26OCT2617). Before the fold the whole series was dropped (the healthy
+    hourly too: ~20 h dark) and the failure counted; now only the daily is excluded, loudly,
+    and K never advances, so no partition stop however long it lasts."""
+    lines: list[str] = []
+    venue = Venue({"KXBTC": [_gap_in(_pages("005830", "KXBTC"), "26OCT2617")],
+                   "KXETH": [_gap_in(_pages("005830", "KXETH"), "26OCT2617")]})  # fmt: skip
+    r = _make(tmp_path, venue, [_at("005830_KXBTC_p1")], lines=lines)
+    for _ in range(2 * rec_mod.PARTITION_STOP_AFTER):
+        asyncio.run(r.discover())  # never a PartitionStop
+    assert _events(r, "KXBTC") == {"KXBTC-26OCT2522"} and len(r.tickers["KXBTC"]) == 188
+    assert _events(r, "KXETH") == {"KXETH-26OCT2522"} and len(r.tickers["KXETH"]) == 300
+    assert r.partition_fails.get("KXBTC", 0) == 0 and r.partition_fails.get("KXETH", 0) == 0
+    assert r.stopped_series == set()
+    failed = [ln for ln in lines if "PARTITION FAILED KXBTC-26OCT2617: gap" in ln]
+    assert len(failed) == 2 * rec_mod.PARTITION_STOP_AFTER, lines
+
+
+def test_a_bad_daily_with_no_current_hourly_is_counted(tmp_path):
+    """Second fold, finding B, DERIVED: the real 02:00:30 KXBTC pages (the hourly closed, its
+    successor not listed: slot 1 empty) with a gap in the daily. The series has NO passing
+    event, so the failure counts toward K."""
+    venue = Venue({"KXBTC": [_gap_in(_pages("015831", "KXBTC"), "26OCT2617")]})
+    r = _make(tmp_path, venue, [_at("015831_KXBTC_p1")], BTC_ONLY)
+    asyncio.run(r.discover())
+    assert r.partition_fails["KXBTC"] == 1 and "KXBTC" not in r.tickers
+
+
+def _all_rungs(suffix: str, status: str):
+    """An edit: EVERY rung of the event ending ``suffix`` gets ``status`` (close_time
+    untouched, in the future): a uniform pause, no closing evidence."""
+
+    def edit(markets, _docs):
+        for m in markets:
+            if m["event_ticker"].endswith(suffix):
+                m["status"] = status
+
+    return edit
+
+
+def test_a_wholly_paused_hourly_is_skipped_logged_once_and_never_counted(tmp_path):
+    """Second fold, ruling (1), DERIVED: the real 01:00:30 pages of both series with EVERY
+    rung of the hourly (26OCT2522) ``inactive``, close_time in the future. A uniform pause is
+    not a partition failure: skipped (never checked, never subscribed), logged once per state
+    change, never counted, so no partition stop however long it lasts. When it trades again
+    (the real pages) it is recorded, and it is not a roll: slot 1 never changed."""
+    lines: list[str] = []
+    paused = {s: _derive(_pages("005830", s), _all_rungs("26OCT2522", "inactive"))
+              for s in ("KXBTC", "KXETH")}  # fmt: skip
+    k = rec_mod.PARTITION_STOP_AFTER
+    venue = Venue({s: [paused[s]] * (2 * k) + [_pages("005830", s)] for s in paused})
+    r = _make(tmp_path, venue, [_at("005830_KXBTC_p1")], lines=lines)
+    for _ in range(2 * k):
+        asyncio.run(r.discover())  # never a PartitionStop
+    assert r.partition_fails.get("KXBTC", 0) == 0 and r.stopped_series == set()
+    assert _events(r, "KXBTC") == {"KXBTC-26OCT2617"} and _events(r, "KXETH") == {
+        "KXETH-26OCT2617"
+    }
+    assert "KXBTC-26OCT2522" not in {c["event_ticker"] for c in _checks(r)}
+    assert not any("PARTITION FAILED" in ln for ln in lines), lines
+    once = [ln for ln in lines if "PAUSED KXBTC-26OCT2522: all 188 rungs ['inactive']" in ln]
+    assert len(once) == 1, lines
+    assert r.awaiting_roll == set()  # the paused hourly still holds slot 1
+    asyncio.run(r.discover())  # trades again
+    assert len(r.tickers["KXBTC"]) == 268 and r.stats["ladder_rolls"] == 0
+    assert sum("PAUSE ENDED KXBTC-26OCT2522" in ln for ln in lines) == 1
+
+
+def _shift(pages, delta: timedelta):
+    """DERIVED: every close_time of the real pages moved by ``delta`` (the recorder never reads
+    a ticker's date letters), so the real ladders can be read inside the maintenance window."""
+
+    def edit(markets, _docs):
+        for m in markets:
+            t = datetime.fromisoformat(m["close_time"]) + delta
+            m["close_time"] = t.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    return _derive(pages, edit)
+
+
+#: Monday 2026-10-26 01:00:30Z + 3 d 6 h = Thursday 2026-10-29 07:00:30Z = 03:00:30 EDT: inside
+#: Kalshi's weekly maintenance (``br.in_maintenance``, G11: Thursday 03:00-05:00 ET). + 3 d 8 h
+#: is 05:00:30 EDT: just outside it.
+IN_MAINT, OUT_MAINT = timedelta(days=3, hours=6), timedelta(days=3, hours=8)
+
+
+def _partial_shifted(series: str, delta: timedelta):
+    def edit(markets, _docs):
+        next(m for m in markets if m["event_ticker"].endswith("26OCT2522"))["status"] = "inactive"
+
+    return _shift(_derive(_pages("005830", series), edit), delta)
+
+
+def test_a_partial_failure_in_the_maintenance_window_is_logged_and_never_counted(tmp_path):
+    """Second fold, ruling (2), DERIVED: the real 01:00:30 pages of both series, one hourly rung
+    ``inactive`` (a PARTIAL ladder: a counted failure outside maintenance), all close_times
+    moved into Thursday's 03:00-05:00 ET maintenance window. Logged every discovery, never
+    counted toward K: no partition stop however many discoveries fail inside the window."""
+    lines: list[str] = []
+    clock = [_at("005830_KXBTC_p1") + IN_MAINT]
+    assert br.in_maintenance(clock[0])
+    venue = Venue({s: [_partial_shifted(s, IN_MAINT)] for s in ("KXBTC", "KXETH")})
+    r = _make(tmp_path, venue, clock, lines=lines)
+    k = rec_mod.PARTITION_STOP_AFTER
+    for _ in range(2 * k):
+        asyncio.run(r.discover())  # never a PartitionStop
+    assert r.partition_fails.get("KXBTC", 0) == 0 and r.partition_fails.get("KXETH", 0) == 0
+    failed = [ln for ln in lines if "PARTITION FAILED KXBTC-26OCT2522: 1 of 188" in ln]
+    assert len(failed) == 2 * k and all("maintenance" in ln for ln in failed), failed
+    assert _events(r, "KXBTC") == {"KXBTC-26OCT2617"}  # the passing daily records on
+
+
+def test_the_same_partial_failure_just_after_the_maintenance_window_is_counted(tmp_path):
+    """Control for ruling (2), DERIVED as above but at 05:00:30 EDT (the window has ended):
+    every series' slot 1 fails K in a row -> the partition stop (exit 6)."""
+    clock = [_at("005830_KXBTC_p1") + OUT_MAINT]
+    assert not br.in_maintenance(clock[0])
+    venue = Venue({s: [_partial_shifted(s, OUT_MAINT)] for s in ("KXBTC", "KXETH")})
+    r = _make(tmp_path, venue, clock)
+    for n in range(1, rec_mod.PARTITION_STOP_AFTER):
+        asyncio.run(r.discover())
+        assert r.partition_fails["KXBTC"] == n
+    with pytest.raises(br.PartitionStop):
+        asyncio.run(r.discover())
 
 
 # ── the exit codes: 3 is the recorder's OWN venue answer, nothing else ─────────────────

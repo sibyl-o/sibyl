@@ -299,7 +299,7 @@ def test_a_failed_partition_skips_that_series_and_not_the_other_until_it_passes(
     assert any("PARTITION FAILED" in ln and "KXBTC" in ln and "gap" in ln for ln in lines)
     asyncio.run(r.discover())  # still bad: still skipped, logged again
     assert r.partition_fails["KXBTC"] == 2 and "KXBTC" not in r.tickers
-    assert sum("PARTITION FAILED: KXBTC" in ln for ln in lines) == 2
+    assert sum("PARTITION FAILED KXBTC-26SEP2115: " in ln for ln in lines) == 2
     http.markets["KXBTC"] = _event("KXBTC", 16)  # whole again: re-checked and recorded
     n = len(http.requests)
     asyncio.run(r.discover())
