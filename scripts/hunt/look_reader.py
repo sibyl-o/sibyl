@@ -435,6 +435,30 @@ def read_ledger(runner: Any) -> list[dict[str, Any]]:
     return rows
 
 
+def _look_exports(source: LookSource) -> list[Any]:
+    """The weather exports a look reads for ``source``: a wx20 charge's verdicts are the
+    union export."""
+    specs = list(WEATHER_EXPORTS)
+    if source.verdicts_sql == hunt.VERDICT_SQL_WX20:
+        specs[1] = dataclasses.replace(specs[1], sql=hunt.VERDICT_SQL_WX20)
+    return specs
+
+
+def look_query_bodies(bounds: LookBounds, source: LookSource) -> list[tuple[str, str]]:
+    """Every query the look sends after its ledger read, ``(name, sql)``, exactly as
+    :func:`read_look_rows` sends it (it sends these bodies): the wx20 table probe, then
+    each export not built from a v4 extract. Rendered from the ledger alone, so the forward
+    look checks them all (``bp.check_query``) BEFORE the look, where a refusal is free."""
+    out: list[tuple[str, str]] = []
+    if source.verdicts_sql == hunt.VERDICT_SQL_WX20:
+        probe = bp.json_objects_sql(bp.load_sql(bp.WX20_VERDICT_TABLE_SQL))
+        out.append((bp.WX20_VERDICT_TABLE_SQL, probe))
+    for spec in _look_exports(source):
+        if not (spec.table == QUOTES_TABLE and source.kind == hunt.QUOTE_SOURCE_V4):
+            out.append((spec.sql, export_sql(spec, bounds)))
+    return out
+
+
 def read_look_rows(
     fingerprint: str, kind: str, *, runner: Any, dates: tuple[str, str] | None = None,
     now: Callable[[], datetime] | None = None, wx_quotes_v4: Path | None = None,
@@ -464,17 +488,16 @@ def read_look_rows(
     if bounds.after is not None:
         variables["look_after"] = bounds.after.isoformat()
     read: dict[str, Any] = {"kind": source.kind, "verdicts_sql": source.verdicts_sql}
-    specs = list(WEATHER_EXPORTS)
+    specs = _look_exports(source)
+    bodies = dict(look_query_bodies(bounds, source))  # exactly what the pre-look check saw
     if source.verdicts_sql == hunt.VERDICT_SQL_WX20:
         variables["wx20_verdict_table"] = bp.WX20_VERDICT_TABLE
-        probe = bp.json_objects_sql(bp.load_sql(bp.WX20_VERDICT_TABLE_SQL))
-        text = runner(name=bp.WX20_VERDICT_TABLE_SQL, sql=probe, variables=variables,
-                      timeout_s=bp.QUERY_TIMEOUT_S["weather"])  # fmt: skip
+        text = runner(name=bp.WX20_VERDICT_TABLE_SQL, sql=bodies[bp.WX20_VERDICT_TABLE_SQL],
+                      variables=variables, timeout_s=bp.QUERY_TIMEOUT_S["weather"])  # fmt: skip
         present = bp._parse_lines(bp.WX20_VERDICT_TABLE_SQL, text, dict)
         if len(present) != 1 or present[0].get("present") is not True:
             raise LookRefused("VERDICT_TABLE_ABSENT",
                               f"{bp.WX20_VERDICT_TABLE} is not present ({present!r})")  # fmt: skip
-        specs[1] = dataclasses.replace(specs[1], sql=hunt.VERDICT_SQL_WX20)
     out: dict[str, list[dict[str, Any]]] = {}
     for spec in specs:
         names = [c for c, _ in spec.columns]
@@ -483,7 +506,7 @@ def read_look_rows(
             read.update(v4_read)
         else:
             text = runner(
-                name=spec.sql, sql=export_sql(spec, bounds), variables=variables,
+                name=spec.sql, sql=bodies[spec.sql], variables=variables,
                 timeout_s=bp.QUERY_TIMEOUT_S["weather"],
             )  # fmt: skip
             raw = bp._parse_lines(spec.sql, text, list)
