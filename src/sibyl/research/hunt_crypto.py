@@ -21,7 +21,11 @@ in :func:`build_view`, no clock, no database, no venue.
   be the view's: ``anchor_source == "prior_expiration_value"`` (a YES-rung midpoint is not
   the settlement print), ``anchor_event`` the prior the view found, ``anchor_value`` the
   view's anchor (as a Decimal), ``anchor_public_ts`` the prior YES rung's ``settlement_ts``
-  (as an instant) and ``rungs_band == k_bands``; each mismatch drops and counts. Every
+  (as an instant) and ``rungs_band == k_bands``; each mismatch drops and counts.
+  ``anchor_public_ts`` keeps the writer's name but is the prior YES rung's venue
+  ``settlement_ts`` string, verbatim: an AUDIT field only, cross-checked here and never used
+  as a public time. The hunt's anchor public time is the prior's ``close_time`` +
+  :data:`ANCHOR_PUBLIC_LAG_S` (900 s; see Decisions). Every
   in-population rung must have ``candles_pulled`` True (``candles_not_pulled``), and for
   ``prior_anchor_band`` the pulled set must BE the population (``pulled_set_mismatch``).
   For ``all_rungs`` the writer's anchor fields are not read (no anchor steered its pull).
@@ -57,9 +61,12 @@ in :func:`build_view`, no clock, no database, no venue.
 * **Candles.** A candle with ``end_period_ts = T`` covers ``(T - 60, T]``; the grid row at
   ``T`` is the candle ending at ``T``, its ``yes_bid_close_dollars`` / ``yes_ask_close_dollars``
   in exact cents (``crypto_backfill.dollars_to_cents_exact``). A quote whose read
-  ``*_dollars`` value is not a whole cent is dropped (that quote is no row) and counted
-  ``subpenny_quote`` (:func:`drop_subpenny`, tau ruling 2026-10-28, B3; idempotent, so a
-  FORWARD source may drop first); a malformed value still refuses. The candle ending at or after
+  ``*_dollars`` value is not a whole cent (:func:`is_subpenny`) is dropped (that quote is
+  no row) and counted ``subpenny_quote`` (tau ruling 2026-10-28, B3), inside
+  :func:`build_view`'s candle loop after the population filter and after the duplicate /
+  conflict check: the count is exactly the in-population, distinct candles dropped as
+  sub-cent (an identical duplicate counts ``duplicate_candle``; an out-of-population one
+  ``candles_out_of_population``); a malformed value still refuses. The candle ending at or after
   ``close_time`` is EXCLUDED (it overlaps the venue's 60 s settlement average) and counted.
   A missing minute is no row (counted ``missing_grid_quote``), never forward-filled; the
   book holds only the snapshots its decisions list. A placeholder side (``has_bid`` /
@@ -113,6 +120,8 @@ DAILY_CLOSE_ET_HOUR = 17
 _ET = ZoneInfo("America/New_York")
 #: The outcome-blind writer's selection stamp (``crypto_backfill`` STORED SELECTION
 #: METADATA, one value per event on every ``markets/`` row): the contract with that writer.
+#: ``anchor_public_ts`` is the prior YES rung's venue ``settlement_ts`` string, verbatim (an
+#: audit field only); the hunt's anchor public time is close + :data:`ANCHOR_PUBLIC_LAG_S`.
 STAMP_KEYS = ("selection_rule", "selection_version", "rungs_band", "anchor_event",
               "anchor_value", "anchor_source", "anchor_public_ts")  # fmt: skip
 SELECTION_VERSION = 2
@@ -428,23 +437,6 @@ def is_subpenny(c: Mapping[str, Any]) -> bool:
     return False
 
 
-def drop_subpenny(
-    candles: Iterable[Mapping[str, Any]], census: dict[str, int]
-) -> list[Mapping[str, Any]]:
-    """``candles`` without the sub-cent quotes (:func:`is_subpenny`), each counted
-    :data:`SUBPENNY_QUOTE` (tau ruling 2026-10-28, B3): that quote is no row (a missing
-    minute, never rounded); the view is still built. The ONE rule: :func:`build_view` runs it
-    on TRAIN's candles and a FORWARD source may run it first; a second pass drops and counts
-    nothing (idempotent)."""
-    out: list[Mapping[str, Any]] = []
-    for c in candles:
-        if is_subpenny(c):
-            _count(census, SUBPENNY_QUOTE)
-            continue
-        out.append(c)
-    return out
-
-
 def _int(raw: Any, what: str, lo: int) -> int:
     if type(raw) is not int or raw < lo:
         raise hunt.SpecRefused(f"{what} {raw!r} is not an int >= {lo}")
@@ -522,20 +514,7 @@ def build_view(
 
     grid: dict[tuple[str, datetime], hunt.Snapshot] = {}
     seen: dict[tuple[str, int], Mapping[str, Any]] = {}
-    candles = list(candles)
-    # A venue conflict is checked BEFORE the sub-cent drop, so dropping one of two
-    # different candles of an in-population minute can never hide the conflict.
-    first: dict[tuple[str, int], Mapping[str, Any]] = {}
-    for c in candles:
-        ticker, owner = str(c.get("ticker")), event_of.get(str(c.get("ticker")))
-        if owner is None or owner not in kept or ticker not in kept[owner][1]:
-            continue
-        key = (ticker, int(c["end_period_ts"]))
-        if key in first and dict(first[key]) != dict(c):
-            raise hunt.SpecRefused(f"two different candles of {ticker} ending at {key[1]}")
-        first.setdefault(key, c)
-    kept_candles = drop_subpenny(candles, census)
-    for c in sorted(kept_candles, key=lambda r: (str(r["ticker"]), int(r["end_period_ts"]))):
+    for c in sorted(candles, key=lambda r: (str(r["ticker"]), int(r["end_period_ts"]))):
         ticker, end = str(c["ticker"]), int(c["end_period_ts"])
         owner = event_of.get(ticker)
         if owner is None or owner not in kept or ticker not in kept[owner][1]:
@@ -554,6 +533,14 @@ def build_view(
             _count(census, "duplicate_candle")
             continue
         seen[(ticker, end)] = c
+        # The sub-cent drop runs HERE: after the population filter (an out-of-population
+        # candle is never a subpenny_quote) and after the duplicate / conflict check (a
+        # sub-cent candle is still seen, so it cannot hide two different candles, and an
+        # identical copy counts duplicate_candle). subpenny_quote is thus exactly the
+        # in-population, distinct candles dropped as sub-cent.
+        if is_subpenny(c):
+            _count(census, SUBPENNY_QUOTE)
+            continue
         e = kept[owner][0]
         at = datetime.fromtimestamp(end, tz=UTC)
         if not at < e.close_ts:

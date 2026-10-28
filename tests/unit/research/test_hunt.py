@@ -224,7 +224,7 @@ def test_judge_tests_cents_per_contract_when_sizes_vary() -> None:
     book, truth = _book_sizes()
     rule = _oracle_sized(truth)
     j = hunt.judge(rule, book, truth, test="bootstrap_t", alpha=0.5, b=4000, lb_gt_c=0.0,
-                   quote_max_age_s=120)  # fmt: skip
+                   quote_max_age_s=120, domain="weather")  # fmt: skip
     fills = hunt.run_rule(rule, book, quote_max_age_s=120, census={})
     per = hunt.cluster_pnl(fills, truth, {})
     m = hunt.cluster_contracts(fills, truth)
@@ -562,19 +562,25 @@ def _train_coin() -> tuple[Book, dict[str, str]]:
 
 def test_control_a_venue_identity_makes_no_trade_and_fails() -> None:
     book, outcomes = _book(50)
-    a, _ = hunt.controls_ab(book, outcomes, quote_max_age_s=120, test="bootstrap_t", b=4000)
+    a, _ = hunt.controls_ab(
+        book, outcomes, quote_max_age_s=120, test="bootstrap_t", b=4000, domain="weather"
+    )
     assert a.name == "a_venue_identity" and a.ok and a.detail.startswith("0 trades")
 
 
 def test_control_b_the_oracle_passes() -> None:
     book, outcomes = _book(50)
-    _, b = hunt.controls_ab(book, outcomes, quote_max_age_s=120, test="bootstrap_t", b=4000)
+    _, b = hunt.controls_ab(
+        book, outcomes, quote_max_age_s=120, test="bootstrap_t", b=4000, domain="weather"
+    )
     assert b.name == "b_oracle" and b.ok
 
 
 def test_control_b_fails_when_the_slice_cannot_show_even_an_oracle() -> None:
     book, outcomes = _book(1)
-    _, b = hunt.controls_ab(book, outcomes, quote_max_age_s=120, test="bootstrap_t", b=4000)
+    _, b = hunt.controls_ab(
+        book, outcomes, quote_max_age_s=120, test="bootstrap_t", b=4000, domain="weather"
+    )
     assert not b.ok
 
 

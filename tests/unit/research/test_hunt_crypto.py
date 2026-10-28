@@ -336,18 +336,31 @@ def test_a_subpenny_quote_is_dropped_and_counted_not_refused(side: str) -> None:
     assert v.census["missing_grid_quote"] == clean.census.get("missing_grid_quote", 0) + 1
 
 
-def test_dropping_subpenny_quotes_twice_is_idempotent() -> None:
-    candles = _at(CANDLES, f"{EV1}-B80450", PUBLIC1, yes_ask_close_dollars="0.4501")
-    first: dict[str, int] = {}
-    once = hunt_crypto.drop_subpenny(candles, first)
-    second: dict[str, int] = {}
-    assert hunt_crypto.drop_subpenny(once, second) == once
-    assert first == {"subpenny_quote": 1} and second == {}
-    assert len(once) == len(candles) - 1
-    # a FORWARD source that already dropped builds the same book as the view dropping it
-    pre, post = _view(candles=once), _view(candles=candles)
-    assert pre.book == post.book
-    assert post.census["subpenny_quote"] == 1 and "subpenny_quote" not in pre.census
+def test_an_out_of_population_subpenny_candle_is_not_counted() -> None:
+    """``subpenny_quote`` counts in-population, distinct candles only (#2742 follow-up,
+    tau): a sub-cent candle of a rung outside the population is an out-of-population
+    candle like any other, never a sub-cent drop."""
+    t, out = PUBLIC1, f"{EV1}-B80650"
+    assert out.rsplit("-", 1)[1] not in POP
+    v, clean = _view(candles=_at(CANDLES, out, t, yes_ask_close_dollars="0.4550")), _view()
+    assert "subpenny_quote" not in v.census
+    assert v.census["candles_out_of_population"] == clean.census["candles_out_of_population"]
+    assert v.book == clean.book
+
+
+def test_an_identical_duplicate_subpenny_candle_counts_once() -> None:
+    """The order, per candle: population filter, then the duplicate / conflict check, then
+    the sub-cent drop. So the first copy of a sub-cent candle counts ``subpenny_quote`` once
+    and an identical second copy counts ``duplicate_candle`` (never a second
+    ``subpenny_quote``)."""
+    t, tk = PUBLIC1, f"{EV1}-B80450"
+    candles = _at(CANDLES, tk, t, yes_bid_close_dollars="0.4150")
+    (sub,) = [c for c in candles
+              if (c["ticker"], c["end_period_ts"]) == (tk, int(t.timestamp()))]  # fmt: skip
+    once, twice = _view(candles=candles), _view(candles=[*candles, dict(sub)])
+    assert once.census["subpenny_quote"] == 1 and "duplicate_candle" not in once.census
+    assert twice.census["subpenny_quote"] == 1 and twice.census["duplicate_candle"] == 1
+    assert twice.book == once.book
 
 
 def test_a_placeholder_side_or_a_malformed_value_is_not_subpenny() -> None:
@@ -570,6 +583,8 @@ def test_a_subpenny_drop_never_hides_two_different_candles() -> None:
     sub = dict(c, yes_bid_close_dollars="0.4150")
     with pytest.raises(hunt.SpecRefused, match="two different candles"):
         _view(candles=[*CANDLES, sub])
+    with pytest.raises(hunt.SpecRefused, match="two different candles"):
+        _view(candles=[sub, *CANDLES])  # the sub-cent copy first: it is still seen
     # an identical duplicate is still just counted
     assert _view(candles=[*CANDLES, dict(c)]).census["duplicate_candle"] == 1
 

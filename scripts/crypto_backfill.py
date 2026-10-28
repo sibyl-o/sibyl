@@ -53,8 +53,9 @@ holding the PRIOR event's index value. The prior is the same-series event whose 
 equals this event's open (read off its own listing; accepted only when the prior's close_time
 matches exactly): 1 h back for an hourly event, the PREVIOUS ET day's 16:00 event for the 25 h
 17:00 ET event (KXBTC-26OCT2417 -> KXBTC-26OCT2316). The value is the prior YES rung's
-``expiration_value`` string verbatim (else another market's, else its YES rung's midpoint),
-public at that rung's ``settlement_ts``, verbatim (``anchor_public_ts``). Nothing of the
+``expiration_value`` string verbatim (else another market's, else its YES rung's midpoint);
+``anchor_public_ts`` stores that rung's ``settlement_ts`` verbatim, an audit field only (the
+hunt's anchor public time is close + ``hunt_crypto.ANCHOR_PUBLIC_LAG_S``). Nothing of the
 event's own result is read. An event whose prior is not listed (every event of the daily-only
 era, before ~2025-01-15) or closes elsewhere is stored without candles (``no_anchor``).
 ``--all-rungs`` pulls every rung. Every markets row records the rule (``selection_rule``,

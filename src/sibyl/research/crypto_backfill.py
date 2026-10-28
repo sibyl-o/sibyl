@@ -173,9 +173,12 @@ put every stored event's winner in the candle set, so any TRAIN statistic on it 
   numbers or it is drift); only when the YES rung's is empty, another market's non-empty one;
   only when every market's is empty (a ladder may carry it on none), the midpoint of its YES
   rung (``between`` ``(floor+cap)/2``, ``less`` ``cap``, ``greater`` ``floor``;
-  ``anchor_source`` ``prior_yes_rung``, else ``prior_expiration_value``). The anchor is public
-  at the prior YES rung's ``settlement_ts``, the string exactly as sent (``anchor_public_ts``,
-  e.g. ``"2024-12-02T22:02:39.063595Z"``): a consumer drops every decision before it. The
+  ``anchor_source`` ``prior_yes_rung``, else ``prior_expiration_value``).
+  ``anchor_public_ts`` (a STORED column; the name is kept) is the prior YES rung's
+  ``settlement_ts``, the string exactly as sent (e.g. ``"2024-12-02T22:02:39.063595Z"``): an
+  AUDIT field only. It is NOT the hunt's anchor public time, which is the prior's close +
+  ``hunt_crypto.ANCHOR_PUBLIC_LAG_S`` (900 s; tau ruling 2026-10-28, B2); ``hunt_crypto``
+  only cross-checks this string against the prior's own ``settlement_ts``. The
   prior's ladder is read from the store when it is there (zero GETs), else listed (live, then
   the archive), and those GETs count against the event's reserve and the plan. A prior that
   neither listing has is logged ``unlisted`` (terminal) like any event.
@@ -216,7 +219,8 @@ file written before this rule), ``selection_version`` (2; null or 1 = LEGACY), `
 anchor), ``anchor_value`` (the venue's decimal string verbatim), ``anchor_source``
 (``prior_expiration_value`` | ``prior_yes_rung`` | ``none``; null when no anchor was looked
 for, i.e. ``all_rungs``) and ``anchor_public_ts`` (the prior YES rung's ``settlement_ts``,
-verbatim). ``distance_to_settlement`` stays a DESCRIPTIVE column (this
+verbatim: an audit field only, see THE ANCHOR; the hunt's public time is close + 900 s).
+``distance_to_settlement`` stays a DESCRIPTIVE column (this
 event's own scalar, null when no market carries one); nothing selects on it.
 
 LEGACY EVENTS. A stored event whose rows have no ``selection_version`` or one below 2 was
@@ -1097,7 +1101,10 @@ class Anchor:
     event: str | None  # the prior event read, None when no prior was accepted
     value: Decimal | None  # None: no anchor (ANCHOR_NONE); what the band is centred on
     source: str  # ANCHOR_PRIOR_VALUE | ANCHOR_PRIOR_YES | ANCHOR_NONE
-    public_ts: str | None  # the prior YES rung's settlement_ts, VERBATIM: public from then
+    #: The prior YES rung's ``settlement_ts``, VERBATIM (stored as ``anchor_public_ts``): an
+    #: audit field only; the hunt's anchor public time is the prior's close +
+    #: ``hunt_crypto.ANCHOR_PUBLIC_LAG_S`` (900 s), never this instant.
+    public_ts: str | None
     reason: str = ""
     #: ``anchor_value`` as stored: the venue's ``expiration_value`` string VERBATIM (never
     #: re-formatted through Decimal); the midpoint's ``str`` for ``prior_yes_rung``.
@@ -1357,6 +1364,8 @@ def stamp_selection(rows: Iterable[dict[str, Any]], *, band: int | None,
             anchor_event=anchor.event if anchor else None,
             anchor_value=_anchor_text(anchor),
             anchor_source=anchor.source if anchor else None,
+            # an audit field (the prior's settlement_ts, verbatim), not the hunt's public
+            # time (close + hunt_crypto.ANCHOR_PUBLIC_LAG_S): module docstring, THE ANCHOR
             anchor_public_ts=anchor.public_ts if anchor else None,
         )  # fmt: skip
 

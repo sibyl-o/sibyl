@@ -227,10 +227,12 @@ PICK_ONE_MODES = ("nearest_mid", "cheapest_ask", "highest_ask")
 #: The domains :func:`rule_fills` scores as ONE exposure unit per event (tau ruling
 #: 2026-10-28, B1): ``hunt_crypto.exposure_rule`` (``pick_one`` per decision, at most one
 #: trade per event) at EVERY site that scores a rule (freeze's TRAIN checks, controls (a)
-#: and (b), VALIDATE, FORWARD, the forward readiness census). ``look_reader`` refuses a look
-#: in a domain needing it unless the domain is listed here; the static pin
-#: (``test_hunt_crypto_scoring.py``) holds that :func:`rule_fills` is the only caller of
-#: :func:`run_rule`, so the flag cannot be true while a site scores per rung.
+#: and (b), VALIDATE, FORWARD, the forward readiness census). It is the capability flag
+#: the crypto FORWARD source (#2740, open) will read before it runs a crypto look; on main
+#: ``scripts/hunt/look_reader.py`` reads weather only and reads neither this flag nor
+#: ``hunt_crypto``. The static pin (``test_hunt_crypto_scoring.py``) holds that the call in
+#: :func:`rule_fills` is the only reference to the name :func:`run_rule` in ``src/`` and
+#: ``scripts/``, so the flag cannot be true while a site scores per rung.
 EXPOSURE_SCORING_DOMAINS = frozenset({"crypto"})
 
 
@@ -527,7 +529,7 @@ def run_rule(
 def rule_fills(
     rule: Rule, book: Book, *, quote_max_age_s: float, census: dict[str, int],
     buffer: int = SLIPPAGE_BUFFER_CENTS, declared_size: int | None = None,
-    size_unverified: bool = False, fill_at_trigger: bool = False, domain: str | None = None,
+    size_unverified: bool = False, fill_at_trigger: bool = False, domain: str | None,
     pick_one: str | None = None,
 ) -> list[Fill]:  # fmt: skip
     """THE scoring path: every site that scores a rule calls this, never :func:`run_rule`
@@ -537,7 +539,8 @@ def rule_fills(
     most one per event; each decision's event read off the decision,
     ``hunt_crypto.book_event_of``) and the fills refuse ``PARTITION_EXPOSURE`` if an event
     still fills twice. A domain that needs ``pick_one`` but is not listed refuses (fail
-    closed: never scored per rung)."""
+    closed: never scored per rung). ``domain`` is REQUIRED (no default, here and in
+    :func:`judge` / :func:`controls_ab`): an omitted domain was silently scored per rung."""
     scored, event_of = rule, None
     if domain in EXPOSURE_SCORING_DOMAINS:
         from sibyl.research import hunt_crypto  # lazy: hunt_crypto imports hunt
@@ -721,7 +724,7 @@ def judge(
     buffer: int = SLIPPAGE_BUFFER_CENTS,
     size_unverified: bool = False,
     fill_at_trigger: bool = False,
-    domain: str | None = None,
+    domain: str | None,
     pick_one: str | None = None,
 ) -> Judgement:
     """Run ``rule`` over ``book`` and judge it at ``alpha``. PASS iff the bound exists and
@@ -1871,7 +1874,7 @@ class ControlResult:
 def controls_ab(
     book: Book, outcomes: Mapping[str, str], *, quote_max_age_s: float, test: str, b: int,
     buffer: int = SLIPPAGE_BUFFER_CENTS, size_unverified: bool = False,
-    fill_at_trigger: bool = False, domain: str | None = None, pick_one: str | None = None,
+    fill_at_trigger: bool = False, domain: str | None, pick_one: str | None = None,
 ) -> list[ControlResult]:  # fmt: skip
     """(a) the venue-identity spec makes 0 trades and FAILs; (b) the oracle PASSes. Both at
     alpha 0.05 on the TRAIN slice, with the spec's own test, scored as the spec's own rule
