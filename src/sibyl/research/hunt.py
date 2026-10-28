@@ -1768,6 +1768,20 @@ VERDICT_SQL_LEDGER, VERDICT_SQL_WX20 = "wx_export_verdicts.sql", "wx20_export_ve
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
 
+def crypto_series(raw: Any) -> list[str] | str:
+    """A crypto source's series as a sorted list, or why it is not one: required (no
+    default, so a block of the old shape refuses), a non-empty list of distinct venue
+    series tickers (upper-case alphanumeric). Compared as a set: order never matters, a
+    duplicate refuses."""
+    if not (isinstance(raw, list) and raw):
+        return f"series {raw!r} is not a non-empty list (required, no default)"
+    if not all(isinstance(s, str) and s.isalnum() and s.isupper() for s in raw):
+        return f"series {raw!r} are not venue series tickers"
+    if len(set(raw)) != len(raw):
+        return f"series {raw!r} lists a series twice"
+    return sorted(raw)
+
+
 def _crypto_source_detail(card: Mapping[str, Any], kind: str) -> dict[str, Any]:
     """What a crypto charge records of the packet's ``crypto_quotes_source`` (crypto plan
     step 6): ``kind`` ``crypto_book_replay``, the view's build parameters (``cadence_s``,
@@ -1807,11 +1821,14 @@ def _crypto_source_detail(card: Mapping[str, Any], kind: str) -> dict[str, Any]:
                           f" {quotes.get('extract_sha256')!r} is not a sha256")  # fmt: skip
     if not (isinstance(quotes.get("extract_file"), str) and quotes["extract_file"]):
         raise SpecRefused("the card's crypto_quotes_source names no extract_file")
+    series = crypto_series(quotes.get("series"))
+    if isinstance(series, str):
+        raise SpecRefused(f"the card's crypto_quotes_source {series}")
     return {
         "crypto_quotes_source": {
             "kind": QUOTE_SOURCE_CRYPTO_REPLAY, "extract_file": quotes["extract_file"],
             "extract_sha256": quotes["extract_sha256"], "cadence_s": cadence, "k_bands": k,
-            "anchor_public_lag_s": lag,
+            "anchor_public_lag_s": lag, "series": series,
         },
         "crypto_verdicts_source": {"sql": VERDICT_SQL_CRYPTO},
     }  # fmt: skip

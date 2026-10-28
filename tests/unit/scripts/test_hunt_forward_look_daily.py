@@ -329,11 +329,15 @@ def test_every_flag_the_daily_look_passes_is_run_specs() -> None:
     used = set(
         re.findall(r'"(--[a-z0-9-]+)"', src[src.index("def look_one") : src.index("def main")])
     )
-    extract = set(
-        re.findall(r'"(--[a-z0-9-]+)"', (REPO / "scripts/hunt/wx20_book_extract.py").read_text())
-    )
-    assert used <= declared | extract, used - declared - extract
+
+    def flags(rel: str) -> set[str]:
+        return set(re.findall(r'"(--[a-z0-9-]+)"', (REPO / rel).read_text()))
+
+    extract = flags("scripts/hunt/wx20_book_extract.py")
+    crypto = flags("scripts/hunt/crypto_book_extract.py")
+    assert used <= declared | extract | crypto, used - declared - extract - crypto
     assert {"--start", "--end", "--grid-s", "--out", "--local"} <= extract
+    assert {"--start", "--end", "--grid-s", "--out", "--local", "--series"} <= crypto
 
 
 # ── the ledger is named, never defaulted (tau 2026-10-24, the canary) ──────────
@@ -487,7 +491,14 @@ def test_a_daily_ledger_query_on_neither_list_is_refused(tmp_path, monkeypatch, 
 
 CRYPTO_SPEC = {"domain": "crypto", "name": "c", "signal": {"rule_ref": RULE}}
 CRYPTO_SRC = {"kind": "crypto_book_replay", "cadence_s": 300, "k_bands": 2,
-              "anchor_public_lag_s": 900, "extract_file": "c.csv.gz", "extract_sha256": "a" * 64}  # fmt: skip
+              "anchor_public_lag_s": 900, "extract_file": "c.csv.gz", "extract_sha256": "a" * 64,
+              "series": ["KXETH", "KXBTC"]}  # fmt: skip
+
+
+@pytest.fixture()
+def scored(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The harness scores crypto one exposure unit per event (tau B1)."""
+    monkeypatch.setattr(hunt, "EXPOSURE_SCORING_DOMAINS", frozenset({"crypto"}), raising=False)
 
 
 def _crypto_charge(sha: str, fp: str = FP) -> dict[str, Any]:
@@ -498,7 +509,9 @@ def _crypto_charge(sha: str, fp: str = FP) -> dict[str, Any]:
     return {**row, "reason_detail": detail, "domain": "crypto"}
 
 
-def test_a_crypto_charge_is_read_from_a_fresh_crypto_recorder_extract(tmp_path, capsys) -> None:
+def test_a_crypto_charge_is_read_from_a_fresh_crypto_recorder_extract(
+    tmp_path, capsys, scored
+) -> None:
     sha = _bundle(tmp_path / "b", spec=CRYPTO_SPEC)
     steps = Steps(dry=_census(50))
     rc, lines = _main(tmp_path, [_crypto_charge(sha)], steps, capsys)
@@ -507,6 +520,7 @@ def test_a_crypto_charge_is_read_from_a_fresh_crypto_recorder_extract(tmp_path, 
     assert ex[1].endswith("crypto_book_extract.py")
     flags = dict(zip(ex[2::2], ex[3::2], strict=False))
     assert (flags["--start"], flags["--end"], flags["--grid-s"]) == ("2026-11-02", TODAY, "300")
+    assert flags["--series"] == "KXBTC,KXETH"  # the charge's, sorted
     assert ex[-1] == "--local"
     out = flags["--out"]
     for call in steps.calls[1:]:
@@ -514,7 +528,7 @@ def test_a_crypto_charge_is_read_from_a_fresh_crypto_recorder_extract(tmp_path, 
     assert lines[0]["status"] == "LOOKED" and "extract_sha256" in lines[0]
 
 
-def test_both_domains_ledgers_are_read_and_each_charge_runs_once(tmp_path, capsys) -> None:
+def test_both_domains_ledgers_are_read_and_each_charge_runs_once(tmp_path, capsys, scored) -> None:
     wsha = _bundle(tmp_path / "b")
     csha = _bundle(tmp_path / "b", fp="d" * 64, spec=CRYPTO_SPEC)
     steps = Steps(dry=_census(50))
@@ -530,3 +544,46 @@ def test_a_bundle_of_another_domain_than_its_charge_is_unrunnable(tmp_path, caps
     rc, lines = _main(tmp_path, [_crypto_charge(sha)], steps, capsys)
     assert rc == 1 and lines[0]["status"] == "UNRUNNABLE" and steps.calls == []
     assert "is not the charge's 'crypto'" in lines[0]["why"]
+
+
+def test_a_crypto_charge_the_harness_cannot_score_is_not_ready_and_extracts_nothing(
+    tmp_path, capsys, monkeypatch
+) -> None:
+    monkeypatch.delattr(hunt, "EXPOSURE_SCORING_DOMAINS", raising=False)
+    sha = _bundle(tmp_path / "b", spec=CRYPTO_SPEC)
+    steps = Steps()
+    rc, lines = _main(tmp_path, [_crypto_charge(sha)], steps, capsys)
+    assert rc == 0 and lines[0]["status"] == "NOT_READY" and steps.calls == []
+    assert lines[0]["why"].startswith("EXPOSURE_SCORING_ABSENT")
+
+
+def test_a_crypto_charge_without_a_series_is_an_error_not_an_extract(
+    tmp_path, capsys, scored
+) -> None:
+    sha = _bundle(tmp_path / "b", spec=CRYPTO_SPEC)
+    charge = _crypto_charge(sha)
+    src = {k: v for k, v in CRYPTO_SRC.items() if k != "series"}
+    charge["reason_detail"] = {**charge["reason_detail"], "crypto_quotes_source": src}
+    steps = Steps()
+    rc, lines = _main(tmp_path, [charge], steps, capsys)
+    assert rc == 1 and lines[0]["status"] == "ERROR" and steps.calls == []
+
+
+class OneDomainDown(Ledger):
+    def __call__(self, *, name: str, sql: str, variables: Any, timeout_s: int) -> str:
+        if "domain = 'crypto'" in sql:
+            raise lr.bp.BuildError("crypto ledger read: timeout")
+        return super().__call__(name=name, sql=sql, variables=variables, timeout_s=timeout_s)
+
+
+def test_a_failed_crypto_ledger_read_still_runs_the_weather_looks(tmp_path, capsys) -> None:
+    sha = _bundle(tmp_path / "b")
+    steps = Steps(dry=_census(50))
+    rc = daily.main(["--bundle-dir", str(tmp_path / "b"), "--lock", str(tmp_path / "lock"),
+                     "--ledger", "gmk"], run=steps, runner=OneDomainDown([_charge(sha)]))  # fmt: skip
+    lines = [json.loads(x) for x in capsys.readouterr().out.splitlines()]
+    assert rc == 1  # the unreadable domain fails the run
+    assert lines[0] == {"status": "ERROR", "domain": "crypto",
+                        "why": "ledger read: crypto ledger read: timeout"}  # fmt: skip
+    assert [x["status"] for x in lines[1:]] == ["LOOKED", "DONE"]
+    assert lines[-1] == {"status": "DONE", "charges": 1, "failed": 1}

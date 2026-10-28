@@ -43,7 +43,7 @@ VALUE = "80312.47"  # the prior's settlement scalar: in B80350 = [80300, 80399.9
 EVENT_REC = hk.record(hk.load("event"))
 SRC = {"kind": hunt.QUOTE_SOURCE_CRYPTO_REPLAY, "cadence_s": 300, "k_bands": 1,
        "anchor_public_lag_s": hunt_crypto.ANCHOR_PUBLIC_LAG_S, "extract_file": "c.csv.gz",
-       "extract_sha256": "a" * 64}  # fmt: skip
+       "extract_sha256": "a" * 64, "series": ["KXBTC", "KXETH"]}  # fmt: skip
 SOURCES = {"crypto_quotes_source": SRC, "crypto_verdicts_source": {"sql": hunt.VERDICT_SQL_CRYPTO}}
 NS = 1_000_000_000
 
@@ -236,7 +236,13 @@ def test_a_weather_charge_given_a_crypto_extract_refuses() -> None:
 def _hdr(tmp: Path, **over: Any) -> Path:
     """An extract holding only its S line: the range the driver writes, with ``over``
     (a None value: the field is absent)."""
-    stats = {"snapshots": 1, "extract_start": LO, "extract_end": EX_END, "grid_s": 300}
+    stats = {
+        "snapshots": 1,
+        "extract_start": LO,
+        "extract_end": EX_END,
+        "grid_s": 300,
+        "series": ["KXBTC", "KXETH"],
+    }
     stats.update(over)
     stats = {k: v for k, v in stats.items() if v is not None}
     path = tmp / f"h{abs(hash(json.dumps(stats, sort_keys=True)))}.csv.gz"
@@ -467,3 +473,44 @@ def test_run_spec_refuses_a_crypto_charge_read_from_a_v4_extract(
     out = json.loads(capsys.readouterr().out)
     assert rc == 2 and out["refused"].startswith("QUOTE_SOURCE_MISMATCH"), out
     assert seen == {} and [c[0] for c in gmk.calls] == [lr.LEDGER_QUERY]  # no data read
+
+
+# ---- the series (tau 2026-10-28): required, compared as a set, a duplicate refuses ------
+def test_the_extracts_series_must_be_the_charges_as_a_set(tmp_path: Path) -> None:
+    assert _code(tmp_path, series=["KXETH", "KXBTC"]) is None  # order never matters
+    assert _code(tmp_path, series=["KXBTC"]) == "EXTRACT_SERIES_MISMATCH"
+    assert _code(tmp_path, series=["KXBTC", "KXETH", "KXSOL"]) == "EXTRACT_SERIES_MISMATCH"
+    assert _code(tmp_path, series=["KXBTC", "KXETH", "KXETH"]) == "EXTRACT_SERIES_MISMATCH"
+    assert _code(tmp_path, series=None) == "EXTRACT_RANGE_UNKNOWN"  # absent: fail closed
+
+
+@pytest.mark.parametrize("series", [None, [], ["KXBTC", "KXBTC"], ["kxbtc"], "KXBTC,KXETH"])
+def test_a_charge_without_a_valid_series_refuses(tmp_path: Path, series: Any) -> None:
+    src = {k: v for k, v in SRC.items() if k != "series"}
+    if series is not None:
+        src["series"] = series
+    charge = _charge({**SOURCES, "crypto_quotes_source": src})
+    assert _code(tmp_path, charge=charge) == "BAD_QUOTE_SOURCE"
+    with pytest.raises(hunt.SpecRefused, match="series"):
+        hunt._source_detail("crypto", {"crypto_quotes_source": src}, "forward")
+
+
+def test_the_card_records_its_series_sorted() -> None:
+    got = hunt._source_detail("crypto", _card(series=["KXETH", "KXBTC"]), "forward")
+    assert got["crypto_quotes_source"]["series"] == ["KXBTC", "KXETH"]
+
+
+def test_an_extract_with_no_stats_line_refuses_before_the_look(tmp_path: Path) -> None:
+    bare = tmp_path / "bare.csv.gz"
+    with gzip.open(bare, "wt", encoding="utf-8") as fh:
+        fh.write("G,KXBTC-26NOV0211-B80350,1793638800000000000,430000,480000,1\n")
+    bounds = lr.look_bounds([_charge()], FP, "forward", domain="crypto")
+    with pytest.raises(lr.LookRefused) as exc:
+        lr.look_source(bounds, None, bare, at=LOOK_AT)
+    assert exc.value.code == "EXTRACT_RANGE_UNKNOWN"
+
+
+def test_the_driver_names_its_series(tmp_path: Path) -> None:
+    from sibyl.research import hunt_crypto_forward as hcf
+
+    assert hcf.extract_stats(_extract(tmp_path))["series"] == ["KXBTC", "KXETH"]

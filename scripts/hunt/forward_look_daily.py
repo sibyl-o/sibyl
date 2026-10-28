@@ -203,15 +203,27 @@ def look_one(
                         f" {proc.stderr[-300:]}"}  # fmt: skip
             rec["extract_sha256"] = hashlib.sha256(out.read_bytes()).hexdigest()
             base += ["--wx-quotes-v4", str(out)]
-        if isinstance(crypto, Mapping) and crypto.get("kind") == hunt.QUOTE_SOURCE_CRYPTO_REPLAY:
+        if bundle["spec"].get("domain") == "crypto":
+            # before any extract: a crypto look the harness cannot score yet is not ready
+            # (tau B1), and the extract would be wasted work on gmk
+            problem = _look_reader().exposure_scoring_problem("crypto")
+            if problem:
+                return {**rec, "status": "NOT_READY", "why": f"EXPOSURE_SCORING_ABSENT: {problem}"}
+            if not (isinstance(crypto, Mapping)
+                    and crypto.get("kind") == hunt.QUOTE_SOURCE_CRYPTO_REPLAY):  # fmt: skip
+                return {**rec, "status": "ERROR", "why": f"crypto charge: source {crypto!r}"}
             cadence = crypto.get("cadence_s")
             start = (bar.get("span") or {}).get("start")
+            series = hunt.crypto_series(crypto.get("series"))
             if not (type(cadence) is int and 60 <= cadence <= 3600) or not start:
                 return {**rec, "status": "ERROR", "why": f"crypto charge: cadence {cadence!r},"
                         f" span start {start!r}"}  # fmt: skip
+            if isinstance(series, str):
+                return {**rec, "status": "ERROR", "why": f"crypto charge: {series}"}
             out = d / "crypto_extract.csv.gz"
             ex = [python, str(CRYPTO_EXTRACT), "--start", str(start), "--end", today_utc,
-                  "--grid-s", str(cadence), "--out", str(out)]  # fmt: skip
+                  "--grid-s", str(cadence), "--series", ",".join(series),
+                  "--out", str(out)]  # fmt: skip
             host = ssh_host if data_ssh_host is None else data_ssh_host  # the book is DATA
             ex += ["--local"] if host == "local" else ["--ssh-host", host]
             proc = run(ex)
@@ -271,16 +283,21 @@ def main(argv: list[str] | None = None, *, run: Run = _run, runner: Any = None) 
             ))  # fmt: skip
         else:
             runner = lr.bp.RoutedRunner(runner, runner)
-        try:
-            charges = [{**c, "domain": domain} for domain in DOMAINS
-                       for c in open_charges(lr.read_ledger(runner, domain))]  # fmt: skip
-        except Exception as exc:  # noqa: BLE001 — an unreadable ledger is a failed run
-            print(json.dumps({"status": "ERROR", "why": f"ledger read: {exc}"}))
-            return 1
+        # each domain's ledger is read on its own: one unreadable domain is a failed run,
+        # never a reason to skip the other domain's looks
+        charges: list[dict[str, Any]] = []
+        bad = 0
+        for domain in DOMAINS:
+            try:
+                charges += [{**c, "domain": domain}
+                            for c in open_charges(lr.read_ledger(runner, domain))]  # fmt: skip
+            except Exception as exc:  # noqa: BLE001 — an unreadable ledger is a failed run
+                print(json.dumps({"status": "ERROR", "domain": domain,
+                                  "why": f"ledger read: {exc}"}), flush=True)  # fmt: skip
+                bad += 1
         # the v4 recorder's parquet folders are UTC dates (its storage choice): the extract's
         # last folder is today's, on that basis
         today = civil_day(hunt._utcnow(), Basis.INTERNAL_UTC).isoformat()
-        bad = 0
         for charge in charges:
             rec = look_one(charge, bundles=args.bundle_dir, ledger=args.ledger,
                            ssh_host=args.ssh_host, today_utc=today,

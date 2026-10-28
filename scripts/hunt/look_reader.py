@@ -327,8 +327,9 @@ def exposure_scoring_problem(domain: str) -> str | None:
 
 
 def extract_range_problem(
-    stats: Mapping[str, Any], bounds: LookBounds, cadence_s: int, at: datetime
-) -> tuple[str, str] | None:
+    stats: Mapping[str, Any], bounds: LookBounds, cadence_s: int, at: datetime,
+    series: Sequence[str] = (),
+) -> tuple[str, str] | None:  # fmt: skip
     """``(code, detail)`` unless the extract's own range covers the look, else None. A
     short extract would not refuse: the look would read fewer decisions and spend its one
     bit on a shortfall (ADR-032 A10), so this runs before the look. The extract must name
@@ -336,7 +337,8 @@ def extract_range_problem(
     (EXTRACT_RANGE_UNKNOWN: an older or hand-built extract never skips the check); start
     on or before the span's first day; end on or after the look instant's UTC day, or the
     UTC day after the span's last ET day when that is earlier (an ET day's quotes run into
-    the next UTC date); ``grid_s`` the charge's ``cadence_s``."""
+    the next UTC date); ``grid_s`` the charge's ``cadence_s``; its ``series`` the charge's
+    ``series`` as a set (EXTRACT_SERIES_MISMATCH; a duplicate refuses)."""
     raw = {k: stats.get(k) for k in ("extract_start", "extract_end", "grid_s")}
     try:
         start = date.fromisoformat(str(raw["extract_start"]))
@@ -348,6 +350,12 @@ def extract_range_problem(
         return "EXTRACT_RANGE_UNKNOWN", f"the extract names no grid_s: {raw}"
     if grid != cadence_s:
         return "EXTRACT_GRID_MISMATCH", f"grid_s {grid} is not the charge's cadence_s {cadence_s}"
+    got = hunt.crypto_series(stats.get("series"))
+    if isinstance(got, str):
+        code = "EXTRACT_RANGE_UNKNOWN" if stats.get("series") is None else "EXTRACT_SERIES_MISMATCH"
+        return code, f"the extract's {got}"
+    if got != sorted(series):
+        return "EXTRACT_SERIES_MISMATCH", f"the extract reads {got}, the charge {sorted(series)}"
     lo = date.fromisoformat(bounds.lo)
     if start > lo:
         return "EXTRACT_RANGE_SHORT", f"the extract starts {start}, after the look's {lo}"
@@ -386,6 +394,9 @@ def _crypto_source(bounds: LookBounds, wx_quotes_v4: Path | None,
         raise LookRefused("BAD_QUOTE_SOURCE", f"cadence_s {cadence!r}")
     if not (type(k) is int and k >= 0):
         raise LookRefused("BAD_QUOTE_SOURCE", f"k_bands {k!r}")
+    series = hunt.crypto_series(q.get("series"))
+    if isinstance(series, str):
+        raise LookRefused("BAD_QUOTE_SOURCE", f"the charge's {series}")
     if q.get("anchor_public_lag_s") != hunt_crypto.ANCHOR_PUBLIC_LAG_S:
         raise LookRefused(
             "QUOTE_SOURCE_CHANGED", f"anchor_public_lag_s {q.get('anchor_public_lag_s')!r} is"
@@ -398,7 +409,7 @@ def _crypto_source(bounds: LookBounds, wx_quotes_v4: Path | None,
         stats = hcf.extract_stats(Path(crypto_quotes))
     except (OSError, ValueError, EOFError) as exc:
         raise LookRefused("EXTRACT_UNREADABLE", f"{crypto_quotes}: {exc}") from None
-    short = extract_range_problem(stats, bounds, cadence, at)
+    short = extract_range_problem(stats, bounds, cadence, at, series)
     if short:
         raise LookRefused(*short)
     return LookSource(hunt.QUOTE_SOURCE_CRYPTO_REPLAY, hunt.VERDICT_SQL_CRYPTO,
