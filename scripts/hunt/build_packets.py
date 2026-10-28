@@ -323,6 +323,18 @@ def json_objects_sql(body: str) -> str:
     return f"{JSON_OBJECT_PREFIX}{body}\n) z"
 
 
+def check_query(name: str, sql: str) -> str:
+    """The router's two checks on one query, without sending it: :class:`BareQuery` unless
+    ``sql`` is in a json projection, else :func:`route_class` (``"ledger"`` / ``"data"``, or
+    :class:`UnroutedQuery`). The forward look runs it on every body before the look."""
+    if not sql.startswith(JSON_PROJECTIONS):
+        raise BareQuery(
+            f"BARE_QUERY {name}: not wrapped in a json projection {JSON_PROJECTIONS!r}"
+            " (psql -A -t would print '|'-separated columns, which no reader parses)"
+        )
+    return route_class(name)
+
+
 @dataclass(frozen=True)
 class RoutedRunner:
     """A Runner that sends each query by its NAME: a :data:`LEDGER_SQL_NAMES` read to
@@ -337,12 +349,8 @@ class RoutedRunner:
         return self.ledger if route_class(name) == "ledger" else self.data
 
     def __call__(self, *, name: str, sql: str, variables: Mapping[str, str], timeout_s: int) -> str:
-        if not sql.startswith(JSON_PROJECTIONS):
-            raise BareQuery(
-                f"BARE_QUERY {name}: not wrapped in a json projection {JSON_PROJECTIONS!r}"
-                " (psql -A -t would print '|'-separated columns, which no reader parses)"
-            )
-        return self.route(name)(name=name, sql=sql, variables=variables, timeout_s=timeout_s)
+        target = self.ledger if check_query(name, sql) == "ledger" else self.data
+        return target(name=name, sql=sql, variables=variables, timeout_s=timeout_s)
 
 
 def routed_runner(ledger: DbTarget, data: DbTarget) -> RoutedRunner:

@@ -2532,7 +2532,8 @@ def test_the_recorders_are_v4_and_read_in_their_own_legends(client, project_root
         {rsi.RECORDER_UNIT: _RECORDER_TRIPPED, rsi.CAPTURE_UNIT: _CAPTURE_SKIPPED},
     )
     assert rec["label"] == "v4, not on the v1.1.1 path"
-    assert rec["recorder"]["last_exit_meaning"] == "tripwire: stopped until tau reads the journal"
+    assert rec["recorder"]["last_exit_meaning"] == rsi._RECORDER_EXIT[3]
+    assert "own venue" in rec["recorder"]["last_exit_meaning"]
     assert rec["capture"]["last_exit_meaning"] == "skipped (NWS timeouts)"
     assert rec["recorder"]["state"]["MainPID"] == "0"
 
@@ -2583,16 +2584,52 @@ def test_a_recorder_that_is_absent_or_never_ran_is_not_clean(
     assert _recorders(client, seams, units)["recorder"]["last_exit_meaning"] == meaning
 
 
+def _recorder_engine() -> Any:
+    """The recorder engine (pyarrow, cryptography): imported by the test, never by the route."""
+    from sibyl.research.weather_v4 import book_recorder
+
+    return book_recorder
+
+
 def test_the_legends_are_the_units_own(project_root) -> None:
-    """The recorder's unit keeps exits 2 and 3 down (RestartPreventExitStatus), the capture
-    script's docstring lists its exit codes: the route's legends are those, no more."""
+    """The recorder's unit keeps 2 and every stop code down (RestartPreventExitStatus), the
+    recorder script's and the capture script's docstrings list their exit codes: the route's
+    legends are those, no more and no fewer (review fold F3: 5 and 7 once read "unknown")."""
+    br = _recorder_engine()
     unit = (REPO / "deploy/systemd-user/sibyl-v4-kalshi-book-recorder.service").read_text()
-    assert "RestartPreventExitStatus=2 3" in unit
-    assert "not restarted" in rsi._RECORDER_EXIT[2] and "tripwire" in rsi._RECORDER_EXIT[3]
+    (line,) = [ln for ln in unit.splitlines() if ln.startswith("RestartPreventExitStatus=")]
+    kept = {int(c) for c in line.split("=", 1)[1].split()}
+    assert kept == {2} | set(br.STOP_EXIT_CODES)
+    assert set(rsi._RECORDER_EXIT) == {0, 1, 2} | set(br.STOP_EXIT_CODES) == set(range(8))
+    rec = (REPO / "scripts/weather_v4_book_recorder.py").read_text()
+    listed = rec[rec.index("Exit codes:") : rec.index('"""', rec.index("Exit codes:"))]
+    assert {int(c) for c in re.findall(r"^- (\d+): ", listed, re.M)} == set(rsi._RECORDER_EXIT)
+    assert "not restarted" in rsi._RECORDER_EXIT[2]
+    # each stop's meaning names its class (book_recorder's StopForGood family)
+    for cls, word in (
+        (br.OwnVenueStop, "own venue"),
+        (br.ByteCapReached, "byte cap"),
+        (br.PeerYield, "peer"),
+        (br.PartitionStop, "partition"),
+        (br.StopForGood, "limit"),
+    ):
+        assert word in rsi._RECORDER_EXIT[cls.exit_code], (cls.__name__, word)
+    assert "trip file" in rsi._RECORDER_EXIT[br.PeerYield.exit_code]
+    assert "capture blocks" in rsi._RECORDER_EXIT[3]
+    assert all("capture blocks" not in v for k, v in rsi._RECORDER_EXIT.items() if k != 3)
     script = (REPO / "scripts/weather_v4_capture.py").read_text()
     listed = script[script.index("Exit codes:") : script.index('"""', script.index("Exit codes:"))]
     assert {int(c) for c in re.findall(r"^- (\d+): ", listed, re.M)} == set(rsi._CAPTURE_EXIT)
     assert re.search(r"^SKIP_EXIT = 7$", script, re.M) and "skipped" in rsi._CAPTURE_EXIT[7]
+
+
+@pytest.mark.parametrize("code", [3, 4, 5, 6, 7])
+def test_every_recorder_stop_code_reads_in_the_legend(client, project_root, seams, code) -> None:
+    """Review fold F3: a recorder down at any stop code reads its meaning, never "unknown"."""
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    unit = {**_RECORDER_TRIPPED, "ExecMainStatus": str(code)}
+    meaning = _recorders(client, seams, {rsi.RECORDER_UNIT: unit})["recorder"]["last_exit_meaning"]
+    assert meaning == rsi._RECORDER_EXIT[code] and "unknown" not in meaning
 
 
 def _recorder_file(folder: Path, name: str, age_s: float) -> None:

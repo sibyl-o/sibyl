@@ -405,3 +405,5 @@ data/research/wave3b_first_look_latch.json
 .claude/handoff/
 # v4-next research captures on gmk (GMK_CAPTURE_PLAN, #2445): append-only raw data, never committed
 data/v4_forward/
+# Crypto historical backfill (scripts/crypto_backfill.py): parquet research data, never committed
+data/crypto_backfill/

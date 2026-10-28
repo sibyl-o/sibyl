@@ -1286,6 +1286,23 @@ def test_the_router_refuses_a_bare_query_before_either_target(name: str) -> None
     assert len(ledger.calls) + len(data.calls) == 2
 
 
+def test_check_query_is_the_routers_two_checks_without_a_send() -> None:
+    wrapped = bp.json_objects_sql("SELECT 1")
+    assert bp.check_query("look_ledger", wrapped) == "ledger"
+    assert (
+        bp.check_query(
+            "wx_export_quotes.sql", "SELECT json_build_array(z.a)::text FROM (\nSELECT 1 AS a\n) z"
+        )
+        == "data"
+    )
+    with pytest.raises(bp.BareQuery, match="BARE_QUERY look_ledger"):
+        bp.check_query("look_ledger", "SELECT 1")
+    with pytest.raises(bp.UnroutedQuery, match="UNROUTED x.sql"):
+        bp.check_query("x.sql", wrapped)
+    with pytest.raises(bp.BareQuery):  # bare is checked first, whatever the name
+        bp.check_query("x.sql", "SELECT 1")
+
+
 def test_every_query_the_builder_sends_is_in_a_json_projection() -> None:
     sent: list[str] = []
 

@@ -16,8 +16,18 @@ VERIFIED DISCOVERY (scope G2, G3; ADR-031: the venue's own fields, never ticker 
 - each page's bytes are stored raw (every market object, with ``strike_type``,
   ``floor_strike``, ``cap_strike``, ``rules_primary``, ``close_time``,
   ``expected_expiration_time``, ``status``, ``ticker``, ``event_ticker``);
+- only rungs the venue itself calls tradeable at the discovery instant are recorded
+  (``open_events``: status in ``TRADEABLE_STATUSES`` and ``close_time`` strictly after the
+  instant). Just after an hourly close the venue's ``status=open`` listing still returns part
+  of the just-closed event (each rung ``closed``; the recorder's own pages, 2026-10-26
+  02:00:30Z KXBTC and 06:00:30Z KXETH): a closed or MIXED event (a rung with a closing
+  status or a passed close_time) is never partition-checked; a non-tradeable rung with no such
+  evidence fails the check (``check_event``);
+- each series' ladder is cadence slots (``chosen_events``): the current period's event and the
+  next ones; a current-hour event the venue has not listed yet leaves its slot empty;
 - ``check_partition`` verifies each recorded event's ladder from the venue's fields. A failure
-  STOPS RECORDING THAT SERIES (it is never fixed up).
+  SKIPS THAT SERIES (it is never fixed up) until a later discovery's ladder passes; the
+  recorder stops (exit 6) only when every series has failed several discoveries in a row.
 
 THE VENUE GEOMETRY (``execution/price_feed.py``, from venue records; scope §2):
 - ``less``: YES iff value < ``cap_strike`` (strict; ``KXBTC-26SEP2115-T70700`` cap 70700 reads
@@ -51,10 +61,10 @@ capture (``scripts/crypto_capture_determinations.py``) writes its trip file ONLY
 ``peer_trip_files`` (absolute paths; the capture's ``DEFAULT_TRIP_FILE``, a test pins the
 equality), and the recorder reads them at startup, before any venue request, and on every
 peer check. ``trip_file_429`` is the predicate: a line holding the whole token ``HTTP 429``
-stops the recorder for good, under EITHER policy (a venue 429 is a stop for ``auth_only`` and
-``yield`` alike). An absent, unreadable, empty or marker-less file never trips (weather's
-asymmetry, tau 10-25; crypto keeps its unreadable-peer rule above). The file is STICKY: it
-stops the recorders until a human removes it.
+stops the recorder for good as a PEER stop (exit 5, ``PeerYield``), under EITHER policy (a
+venue 429 is a stop for ``auth_only`` and ``yield`` alike). An absent, unreadable, empty or
+marker-less file never trips (weather's asymmetry, tau 10-25; crypto keeps its unreadable-peer
+rule above). The file is STICKY: it stops the recorders until a human removes it.
 """
 
 from __future__ import annotations
@@ -321,6 +331,164 @@ def strike(value: object) -> Decimal | None:
             return None
         return d if d.is_finite() else None
     return None
+
+
+#: The venue ``status`` of a tradeable rung. Every rung in the crypto recorder's own stored
+#: discovery pages of 2026-10-26 (11 parquet files, 2,028 rungs) is ``active`` (1,708) or
+#: ``closed`` (320, all of events whose close_time had passed). FAIL CLOSED: any other status
+#: (``initialized``, ``inactive``, ``determined``, a value we have never seen) is not tradeable.
+TRADEABLE_STATUSES = frozenset({"active"})
+
+
+def close_instant(value: object) -> datetime | None:
+    """A venue ``close_time`` (ISO-8601 WITH an offset, e.g. ``2026-10-26T02:00:00Z``) as an
+    aware datetime; None when absent, not a string, unparsable or naive (fail closed)."""
+    if not isinstance(value, str):
+        return None
+    try:
+        t = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return t if t.tzinfo is not None else None
+
+
+def tradeable(market: Mapping, at: datetime) -> bool:
+    """The venue's own fields say this rung trades at ``at``: its ``status`` is in
+    ``TRADEABLE_STATUSES`` AND its ``close_time`` is strictly after ``at`` (AT the close instant
+    it is closed)."""
+    close = close_instant(market.get("close_time"))
+    return market.get("status") in TRADEABLE_STATUSES and close is not None and close > at
+
+
+#: A rung ``status`` that is EVIDENCE the event is closing (its lifecycle after the close).
+#: ``closed`` is in the recorder's own pages (2026-10-26, 320 rungs, every one past its
+#: close_time); the others are the venue's later lifecycle states [UNVERIFIED: none is in a
+#: recorded page]. Any other non-tradeable status (``inactive``, ``initialized``, a value we
+#: have never seen) on a rung whose close_time is still in the future is NOT evidence of a
+#: close: that event goes down the partition-FAILED path (``check_event``), never skipped.
+CLOSING_STATUSES = frozenset({"closed", "determined", "finalized", "settled"})
+
+#: The length of one event slot of a cadence. ``hourly_et``: the CURRENT HOUR'S event is the
+#: one closing within one hour of the discovery instant (``chosen_events``).
+CADENCE_PERIOD = {"hourly_et": timedelta(hours=1), "daily": timedelta(days=1)}
+
+
+def closing_rung(market: Mapping, at: datetime) -> bool:
+    """The venue's own fields say this rung's event is closing at ``at``: a status in
+    ``CLOSING_STATUSES``, or a ``close_time`` at or before ``at``."""
+    close = close_instant(market.get("close_time"))
+    return market.get("status") in CLOSING_STATUSES or (close is not None and close <= at)
+
+
+@dataclass(frozen=True)
+class NotOpen:
+    """A CLOSING event of a listing: not (wholly) tradeable at the discovery instant, and at
+    least one rung says it is closing (``closing_rung``)."""
+
+    dropped: int  # rungs closed or past close_time
+    listed: int  # rungs the listing returned for this event
+    statuses: tuple[str, ...]  # the dropped rungs' status values, sorted
+
+    @property
+    def mixed(self) -> bool:
+        """Some rungs dropped, some tradeable: the event is closing (never partition-checked)."""
+        return self.dropped < self.listed
+
+
+def open_events(
+    markets: Iterable[dict], at: datetime
+) -> tuple[dict[str, list[dict]], dict[str, NotOpen]]:
+    """Group a listing on the venue's ``event_ticker`` (never a ticker's letters) and split it
+    at the discovery instant ``at``: the events NOT closing (every rung of each, for
+    ``check_event``), and the CLOSING ones. An event is closing only on evidence: some rung
+    ``closing_rung`` (a closing status, or a close_time at or before ``at``). Wholly closed
+    (the venue's ``status=open`` filter still returns a just-closed event for a while after
+    its close: 2026-10-26 02:00:30Z and 06:00:30Z) and MIXED (some rungs closing) events are
+    neither partition-checked nor subscribed. An event with a non-tradeable rung and NO such
+    evidence (review fold F2: one ``inactive`` rung, close_time in the future) is returned
+    with the open events, so ``check_event`` FAILS it loudly and the failure counts toward the
+    partition stop: skipping it as closing would leave the hourly dark forever, uncounted."""
+    events: dict[str, list[dict]] = {}
+    for m in markets:
+        events.setdefault(str(m.get("event_ticker")), []).append(m)
+    whole: dict[str, list[dict]] = {}
+    not_open: dict[str, NotOpen] = {}
+    for ev, rungs in events.items():
+        gone = [m for m in rungs if not tradeable(m, at)]
+        if gone and any(closing_rung(m, at) for m in rungs):
+            statuses = tuple(sorted({str(m.get("status")) for m in gone}))
+            not_open[ev] = NotOpen(len(gone), len(rungs), statuses)
+        else:
+            whole[ev] = rungs
+    return whole, not_open
+
+
+def event_close(rungs: Iterable[Mapping]) -> datetime | None:
+    """The earliest parsable ``close_time`` of an event's rungs; None when no rung has one."""
+    closes = [c for m in rungs if (c := close_instant(m.get("close_time"))) is not None]
+    return min(closes) if closes else None
+
+
+def chosen_events(
+    events: Mapping[str, Sequence[Mapping]], at: datetime, spec: SeriesSpec
+) -> tuple[list[str], bool]:
+    """The events of one series' ladder at ``at``, and whether its CURRENT-PERIOD slot is
+    empty (the series awaits its next event). Review fold F1, the rule is CADENCE SLOTS:
+
+    - slot 1 is the current period's event: the earliest-closing event, when it closes within
+      ``CADENCE_PERIOD[spec.cadence]`` of ``at`` (at most one hour away for ``hourly_et``);
+    - the other ``max_open_events - 1`` slots are the next earliest-closing events.
+
+    The FIRST returned event is slot 1 exactly when the flag is False. Second review fold (tau
+    2026-10-27): a ladder ROLL is a change of slot 1 only; a change of the other slots (the
+    daily listed a day ahead, the weekly) is a SLOT2 CHANGE, never a roll.
+
+    When the venue has not listed the current hour's event yet (its roll race), slot 1 stays
+    EMPTY: the ladder keeps only the other slots' events, so the far event (the weekly
+    KXBTC-26OCT3017) never shifts into the hourly's place, whether or not the closed rungs are
+    still listed and whether or not the recorder has a prior ladder (a fresh start). The rule
+    reads only the venue's close_time and the profile's cadence. An event with no parsable
+    close_time sorts first (``at``): it takes slot 1 and fails ``check_event`` loudly.
+    ``max_open_events`` 0: no limit, every event, never awaiting."""
+    close = {e: event_close(rungs) or at for e, rungs in events.items()}
+    chosen = sorted(events, key=lambda e: (close[e], e))
+    if not spec.max_open_events:
+        return chosen, False
+    current = bool(chosen) and close[chosen[0]] <= at + CADENCE_PERIOD[spec.cadence]
+    return chosen[: spec.max_open_events - (0 if current else 1)], not current
+
+
+def paused_statuses(markets: Sequence[Mapping]) -> tuple[str, ...] | None:
+    """A UNIFORM PAUSE (second review fold, tau 2026-10-27): EVERY rung of an event that
+    ``open_events`` did not call closing carries a status outside ``TRADEABLE_STATUSES`` (e.g.
+    all ``inactive``). Returns those statuses, sorted; None when any rung's status is
+    tradeable (or there is no rung). A paused event is skipped (never checked, never
+    subscribed) and is NOT a partition failure; a PARTIAL non-tradeable ladder (some rungs
+    tradeable, some not, no closing evidence) is one (``check_event``)."""
+    if not markets or any(m.get("status") in TRADEABLE_STATUSES for m in markets):
+        return None
+    return tuple(sorted({str(m.get("status")) for m in markets}))
+
+
+def check_event(
+    event_ticker: str, markets: Sequence[Mapping], tick: Decimal, at: datetime
+) -> PartitionResult:
+    """``check_partition`` of an event ``open_events`` did not call closing (and
+    ``paused_statuses`` did not call paused), after its rungs are each tradeable at ``at``: a
+    non-tradeable rung with no evidence of a close (an ``inactive`` rung among active ones,
+    close_time in the future) FAILS the check (review fold F2)."""
+    bad = [m for m in markets if not tradeable(m, at)]
+    if bad:
+        statuses = sorted({str(m.get("status")) for m in bad})
+        return PartitionResult(
+            event_ticker,
+            False,
+            f"{len(bad)} of {len(markets)} rungs not tradeable (statuses {statuses}) and no "
+            "evidence the event is closing (no closing status, close_time after the discovery "
+            "instant)",
+            tuple(sorted(str(m.get("ticker")) for m in markets)),
+        )
+    return check_partition(event_ticker, markets, tick)
 
 
 def check_partition(

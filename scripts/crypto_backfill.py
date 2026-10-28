@@ -1,0 +1,467 @@
+#!/usr/bin/env python3
+"""Backfill settled Kalshi crypto hourly events (KXBTC, KXETH): the full ladder of every event
+and the per-minute candles of the rungs nearest the money, as parquet files under ``--root``
+(research only: the ADR-032 hunt's TRAIN data). Logic and the full contract:
+``sibyl.research.crypto_backfill``.
+
+Public, unauthenticated GETs on an allowlist of exactly four venue paths (the live and the
+archive listing, the live and the archive candles), one at a time, at least 0.15 s apart
+(default ``--throttle-s`` 1.0: the public historical path answered 429 after 30 GETs at
+5 req/s on 2026-10-27). Never an order. No timer is installed by this change.
+
+ONE-WAY YIELD. The backfill YIELDS to the live jobs; they never yield to it. It has its OWN
+trip file (``--own-trip-file``, default ``<--root>/backfill.429-TRIPPED``), which no
+order-book recorder reads (``configs/book_recorder_series.toml`` ``peer_trip_files`` lists
+only the capture's file; a test pins that). It never writes the capture's trip file (the
+2026-10-27 incident: the backfill wrote it and stopped both live recorders).
+
+REFUSES TO RUN (exit 8, asking nothing):
+- while its own trip file exists (an earlier backfill run was rate limited);
+- while the determination CAPTURE's trip file exists (ALWAYS checked: a capture 429 also
+  pauses the backfill), or any other ``--peer-trip-file`` named (added, never replacing it);
+- while either order-book recorder is stopped by its tripwire (``ExecMainStatus=3``), or its
+  state cannot be read (fail closed), by the capture's own check
+  (``scripts/crypto_capture_determinations.py``, reused, not copied).
+  ``--skip-recorder-check`` drops this check (a run off gmk, where no recorder unit exists);
+  the trip files are still honoured.
+
+429: the same request is retried after the response's Retry-After (delta-seconds or an
+HTTP-date), else an exponential backoff (30, 60, 120, 240 s, capped at 600 s); after every
+429 the run's gap between GETs doubles (capped at 10 s). ``--max-429-retries`` N counts
+RETRIES: the (N+1)-th CONSECUTIVE 429 (default 4 retries: waits 30, 60, 120, 240 s, then
+the 5th 429) stops the run, writes the OWN trip file only
+(``<iso> HTTP 429 from the venue (crypto backfill)``), exit 7. Any non-429 answer resets
+the count. Every GET, 429s included, counts against ``--max-requests``. SINGLE FLIGHT: a
+non-blocking ``flock`` on ``<root>/backfill.lock``.
+
+Usage::
+
+    crypto_backfill.py --start 2026-07-01 --end 2026-10-25 --plan
+    crypto_backfill.py --start 2026-07-01 --end 2026-10-25 --max-requests 2000
+    crypto_backfill.py --start 2026-10-20 --end 2026-10-20 --series KXBTC --all-rungs
+
+Exit codes::
+
+    0  ran (or --plan): every event in range is complete, pending, or terminal (unlisted)
+    1  BROKEN: the lock, the events log or a parquet write failed, or the log is damaged
+    2  REFUSED: a bad argument (throttle below the floor, --max-requests over the ceiling,
+       --end before --start, --max-429-retries < 1, the own trip file named as a peer's);
+       nothing asked
+    3  the breaker stopped the run (consecutive network/5xx event failures)
+    4  CAP: the request budget stopped the run before every event was done; rerun
+    5  LOCKED: another run holds the lock; nothing asked
+    6  an event FAILED (HTTP error, schema drift, truncated listing, unkeyed market; not
+       stored, asked again next run), a stored event's partition is ANOMALOUS (stored once,
+       logged once), or a stored event holds candles of another --period (left untouched;
+       pass --replace-period to swap them)
+    7  RATE LIMITED: a 429 after --max-429-retries retries (or a Retry-After over 600 s); the
+       run stopped and wrote --own-trip-file (never the capture's trip file)
+    8  TRIPWIRE: --own-trip-file or a --peer-trip-file exists, or a recorder is tripped (or
+       unreadable); nothing asked
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import sys
+import time
+from collections.abc import Callable
+from contextlib import ExitStack
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+from sibyl.research import crypto_backfill as cb
+
+_CAPTURE_PATH = Path(__file__).resolve().parent / "crypto_capture_determinations.py"
+
+
+def _load_capture() -> ModuleType:
+    """The determination capture's script, by path (``scripts/`` is not a package)."""
+    name = "crypto_capture_determinations"
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, _CAPTURE_PATH)
+    if spec is None or spec.loader is None:  # pragma: no cover - packaging accident
+        raise ImportError(f"cannot load {_CAPTURE_PATH}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+cap = _load_capture()
+
+DEFAULT_ROOT = Path("/home/sibyl/sibyl/data/crypto_backfill")
+#: The backfill's OWN trip file, under ``--root`` (no recorder reads it).
+TRIP_FILE_NAME = "backfill.429-TRIPPED"
+DEFAULT_OWN_TRIP_FILE = DEFAULT_ROOT / TRIP_FILE_NAME
+#: The trip file the backfill YIELDS to and never writes: the determination capture's.
+DEFAULT_PEER_TRIP_FILE: Path = cap.DEFAULT_TRIP_FILE
+TRIP_LINE = "HTTP 429 from the venue (crypto backfill)"
+DEFAULT_MARGIN_MIN = int(cb.DEFAULT_MARGIN.total_seconds() // 60)
+
+EXIT_OK = 0
+EXIT_BROKEN = 1
+EXIT_REFUSED = 2
+EXIT_BREAKER = 3
+EXIT_CAP = 4
+EXIT_LOCKED = 5
+EXIT_FAILED = 6
+EXIT_RATE_LIMITED = 7
+EXIT_TRIPWIRE = 8
+
+_TAG = "crypto-backfill"
+
+
+def _date(text: str) -> date:
+    try:
+        return date.fromisoformat(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"not a YYYY-MM-DD date: {text!r}") from exc
+
+
+def _parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="crypto_backfill.py", description=(__doc__ or "").split("\n\n")[0]
+    )
+    p.add_argument("--start", type=_date, required=True, help="first ET civil date (YYYY-MM-DD)")
+    p.add_argument("--end", type=_date, required=True, help="last ET civil date, inclusive")
+    p.add_argument(
+        "--series",
+        action="append",
+        choices=cb.SERIES,
+        default=None,
+        help="a series to backfill (repeatable; default both)",
+    )
+    p.add_argument(
+        "--order",
+        choices=("newest", "oldest"),
+        default="newest",
+        help="event order (default newest: a capped run holds the newest data)",
+    )
+    rung = p.add_mutually_exclusive_group()
+    rung.add_argument(
+        "--rungs-near-money",
+        type=int,
+        default=cb.DEFAULT_RUNGS,
+        metavar="N",
+        help=f"pull candles for the N rungs nearest the settlement value, plus "
+        f"the YES rung (default {cb.DEFAULT_RUNGS}; 0 = every rung)",
+    )
+    rung.add_argument("--all-rungs", action="store_true", help="pull candles for every rung")
+    p.add_argument(
+        "--period",
+        type=int,
+        choices=cb.PERIODS,
+        default=cb.DEFAULT_PERIOD,
+        help="candle period in minutes (default 1)",
+    )
+    p.add_argument(
+        "--replace-period",
+        action="store_true",
+        help="for an event stored at another --period, drop those candles and pull this "
+        "period (default: refuse the event, keep its candles)",
+    )
+    p.add_argument(
+        "--max-requests",
+        type=int,
+        default=cb.DEFAULT_MAX_REQUESTS,
+        help=f"hard per-run GET budget (ceiling {cb.MAX_REQUESTS_CEILING})",
+    )
+    p.add_argument(
+        "--throttle-s",
+        type=float,
+        default=cb.DEFAULT_THROTTLE_S,
+        help=f"seconds between GETs (default {cb.DEFAULT_THROTTLE_S}, floor "
+        f"{cb.MIN_THROTTLE_S}; doubled after each 429, up to {cb.MAX_GAP_S:g})",
+    )
+    p.add_argument(
+        "--max-429-retries",
+        type=int,
+        default=cb.DEFAULT_MAX_429_RETRIES,
+        metavar="N",
+        help=f"retry a 429 up to N times in a row, then stop (default "
+        f"{cb.DEFAULT_MAX_429_RETRIES}; each wait is Retry-After, else {cb.BACKOFF_BASE_S:g} s "
+        f"doubling, cap {cb.MAX_BACKOFF_S:g} s); a non-429 answer resets the count",
+    )
+    p.add_argument(
+        "--margin-min",
+        type=int,
+        default=DEFAULT_MARGIN_MIN,
+        help="only events closed at least this many minutes ago",
+    )
+    p.add_argument(
+        "--max-consecutive-failures", type=int, default=cb.DEFAULT_MAX_CONSECUTIVE_FAILURES
+    )
+    p.add_argument(
+        "--retry-unlisted",
+        action="store_true",
+        help="ask again events an earlier run found in neither listing",
+    )
+    p.add_argument("--plan", action="store_true", help="print the plan; make ZERO requests")
+    p.add_argument("--root", type=Path, default=DEFAULT_ROOT)
+    p.add_argument(
+        "--own-trip-file",
+        type=Path,
+        default=None,
+        help=f"the backfill's OWN 429 trip file: written on exit 7, blocks every later run "
+        f"until removed; no recorder reads it (default <root>/{TRIP_FILE_NAME})",
+    )
+    p.add_argument(
+        "--peer-trip-file",
+        type=Path,
+        action="append",
+        default=None,
+        metavar="PATH",
+        help=f"another trip file whose presence blocks this run; never written (repeatable). "
+        f"The capture's {DEFAULT_PEER_TRIP_FILE} is ALWAYS checked as well",
+    )
+    p.add_argument(
+        "--tripwire-unit",
+        action="append",
+        default=None,
+        metavar="UNIT",
+        help="a recorder unit whose tripwire stop blocks this run (repeatable)",
+    )
+    p.add_argument(
+        "--skip-recorder-check",
+        action="store_true",
+        help="skip the recorder-unit check (off gmk); the trip files still block",
+    )
+    return p
+
+
+def main(
+    argv: list[str] | None = None,
+    *,
+    now: datetime | None = None,
+    client_factory: Callable[[], Any] | None = None,
+    systemctl_show: Callable[[str], dict[str, str] | None] | None = None,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> int:
+    args = _parser().parse_args(argv)
+    if args.own_trip_file is None:
+        args.own_trip_file = args.root / TRIP_FILE_NAME
+    # ADDITIVE, never a replacement: the backfill yields to the capture's trip file whatever
+    # else is named, so an extra --peer-trip-file cannot drop that one-way yield.
+    peers = [DEFAULT_PEER_TRIP_FILE, *(args.peer_trip_file or [])]
+    args.peer_trip_file = list(dict.fromkeys(peers))
+    why = _refusal(args)
+    if why is not None:
+        print(f"{_TAG} REFUSED: {why}; nothing asked")
+        return EXIT_REFUSED
+    with ExitStack() as held:
+        lock = args.root / "backfill.lock"
+        try:
+            held.enter_context(cap.single_flight(lock))
+        except cap.LockHeld:
+            print(f"{_TAG} LOCKED: another run holds {lock}; nothing asked")
+            return EXIT_LOCKED
+        except OSError as exc:
+            print(f"{_TAG} BROKEN: cannot take the lock {lock}: {exc}")
+            return EXIT_BROKEN
+        return _run(
+            args,
+            now=now or datetime.now(UTC),
+            client_factory=client_factory,
+            show=systemctl_show or cap.systemctl_show,
+            clock=clock,
+            sleep=sleep,
+        )
+
+
+def _refusal(args: argparse.Namespace) -> str | None:
+    if args.throttle_s < cb.MIN_THROTTLE_S:
+        return f"--throttle-s {args.throttle_s} < {cb.MIN_THROTTLE_S}"
+    if not 1 <= args.max_requests <= cb.MAX_REQUESTS_CEILING:
+        return f"--max-requests {args.max_requests} is outside 1..{cb.MAX_REQUESTS_CEILING}"
+    if args.end < args.start:
+        return f"--end {args.end} is before --start {args.start}"
+    if args.rungs_near_money < 0:
+        return "--rungs-near-money must be >= 0"
+    if args.margin_min < 0 or args.max_consecutive_failures < 1:
+        return "--margin-min must be >= 0 and --max-consecutive-failures >= 1"
+    if args.max_429_retries < 1:
+        return "--max-429-retries must be >= 1"
+    own = args.own_trip_file.resolve()  # resolve: a symlinked alias is the same file
+    if any(own == peer.resolve() for peer in args.peer_trip_file):
+        return (
+            f"--own-trip-file {args.own_trip_file} is a --peer-trip-file "
+            "(the backfill never writes a peer's trip file)"
+        )
+    return None
+
+
+def _hmm(seconds: float) -> str:
+    """``h:mm``, rounded up to the minute."""
+    minutes = -(-int(round(seconds)) // 60)
+    return f"{minutes // 60}:{minutes % 60:02d}"
+
+
+def _tripwire(args: argparse.Namespace, show: Callable[[str], dict[str, str] | None]) -> str | None:
+    """Why this run must not ask the venue, or None (the recorder check is the capture's)."""
+    if args.own_trip_file.exists():
+        return f"{args.own_trip_file} exists (a 429 stopped an earlier backfill run)"
+    for peer in args.peer_trip_file:
+        if peer.exists():
+            return f"{peer} exists (a peer job was rate limited)"
+    if args.skip_recorder_check:
+        return None
+    for unit in args.tripwire_unit or cap.DEFAULT_TRIPWIRE_UNITS:
+        tripped = cap.recorder_tripped(show(unit))
+        if tripped is None:
+            return f"cannot read {unit}'s state (fail closed)"
+        if tripped:
+            return (
+                f"{unit} is stopped by its tripwire (ExecMainStatus={cap.RECORDER_TRIPPED_STATUS})"
+            )
+    return None
+
+
+def _run(
+    args: argparse.Namespace,
+    *,
+    now: datetime,
+    client_factory: Callable[[], Any] | None,
+    show: Callable[[str], dict[str, str] | None],
+    clock: Callable[[], float],
+    sleep: Callable[[float], None],
+) -> int:
+    rungs: int | None = (
+        None if args.all_rungs or args.rungs_near_money == 0 else args.rungs_near_money
+    )
+    series = tuple(dict.fromkeys(args.series or cb.SERIES))
+    events = cb.events_in_range(
+        series,
+        start=args.start,
+        end=args.end,
+        now=now,
+        margin=timedelta(minutes=args.margin_min),
+        order=args.order,
+    )
+    store = cb.BackfillStore(args.root)
+    log = cb.EventsLog(args.root / "events.jsonl")
+    filt = f"rungs={rungs if rungs is not None else 'all'} period={args.period}"
+    try:
+        log.read()
+    except cb.CorruptLog as exc:
+        print(f"{_TAG} BROKEN: the events log is damaged before its tail: {exc}")
+        return EXIT_BROKEN
+    except OSError as exc:
+        print(f"{_TAG} BROKEN: cannot read the events log {log.path}: {exc}")
+        return EXIT_BROKEN
+
+    if args.plan:
+        p = cb.plan(
+            events,
+            store=store,
+            log=log,
+            rungs=rungs,
+            period=args.period,
+            retry_unlisted=args.retry_unlisted,
+            replace_period=args.replace_period,
+        )
+        print(
+            f"{_TAG} PLAN start={args.start} end={args.end} series={','.join(series)} "
+            f"order={args.order} {filt} events={p.events} complete={p.complete} "
+            f"terminal_skipped={p.terminal} stored_needing_candles={p.stored_partial} "
+            f"new={p.new} period_mismatch={p.period_mismatch}"
+        )
+        print(
+            f"{_TAG} PLAN requests: listing<={p.listing_upper} (upper bound) "
+            f"candles_exact={p.candles_exact} (stored events) "
+            f"candles_estimate~{p.candles_estimate} (ESTIMATE: new events, "
+            f"{cb.MARKETS_PER_EVENT} markets per event) total~{p.total} "
+            f"max_requests={args.max_requests} fits={p.total <= args.max_requests}"
+        )
+        planned = min(p.total, args.max_requests)
+        print(
+            f"{_TAG} PLAN runtime~{_hmm(planned * args.throttle_s)} (h:mm; {planned} requests "
+            f"x throttle_s={args.throttle_s}; EXCLUDES any 429 backoff and raised gap)"
+        )
+        return EXIT_OK
+
+    why = _tripwire(args, show)
+    if why is not None:
+        print(f"{_TAG} TRIPWIRE: {why}; nothing asked")
+        return EXIT_TRIPWIRE
+    if client_factory is not None:
+        inner = client_factory()
+    else:
+        import httpx
+
+        inner = httpx.Client(timeout=30.0, headers={"User-Agent": "sibyl-research-backfill"})
+    print(
+        f"{_TAG} START events={len(events)} {filt} max_requests={args.max_requests} "
+        f"throttle_s={args.throttle_s} root={args.root}"
+    )
+    try:
+        client = cb.BackfillClient(
+            inner,
+            throttle_s=args.throttle_s,
+            max_requests=args.max_requests,
+            max_429_retries=args.max_429_retries,
+            clock=clock,
+            sleep=sleep,
+            log=lambda msg: print(f"{_TAG} {msg}", flush=True),
+        )
+        try:
+            res = cb.backfill(
+                events,
+                client=client,
+                store=store,
+                log=log,
+                rungs=rungs,
+                period=args.period,
+                retry_unlisted=args.retry_unlisted,
+                max_consecutive_failures=args.max_consecutive_failures,
+                replace_period=args.replace_period,
+            )
+        except OSError as exc:
+            print(f"{_TAG} BROKEN: a store write failed: {exc}")
+            return EXIT_BROKEN
+    finally:
+        close = getattr(inner, "close", None)
+        if callable(close):
+            close()
+    if res.rate_limited:
+        own = args.own_trip_file
+        own.parent.mkdir(parents=True, exist_ok=True)
+        own.write_text(f"{datetime.now(UTC).isoformat()} {TRIP_LINE}\n")
+        print(f"{_TAG} RATE LIMITED: wrote {own} (the backfill's own; no recorder reads it); "
+              f"remove it after review to resume")  # fmt: skip
+    for o in res.outcomes:
+        print(f"{_TAG} {o.outcome.upper()} event={o.event} reason={o.reason}")
+    for o in res.anomalies:
+        print(f"{_TAG} ANOMALOUS-PARTITION event={o.event} reason={o.reason} (stored)")
+    print(
+        f"{_TAG} SUMMARY events={res.planned} requests={res.requests} "
+        f"skipped_complete={res.skipped_complete} skipped_terminal={res.skipped_terminal} "
+        f"stored={res.completed} candle_markets={res.candles_pulled} "
+        f"rungs_skipped={res.rungs_skipped} failed={len(res.failures)} "
+        f"anomalous={len(res.anomalies)} other={len(res.outcomes) - len(res.failures)} "
+        f"log_failed={res.log_failed} rate_limited={res.rate_limited} "
+        f"cap_reached={res.cap_reached} breaker={'TRIPPED' if res.breaker_tripped else 'ok'} "
+        f"http_429={client.http_429} gap_s={client.gap_s:g} "
+        f"requests_by_class={cb._counts(client.requests_by_class)} "
+        f"http_429_by_class={cb._counts(client.http_429_by_class)}"
+    )
+    if res.log_failed:
+        return EXIT_BROKEN
+    if res.rate_limited:
+        return EXIT_RATE_LIMITED
+    if res.breaker_tripped:
+        return EXIT_BREAKER
+    if res.cap_reached:
+        return EXIT_CAP
+    if res.failures or res.anomalies:
+        return EXIT_FAILED
+    return EXIT_OK
+
+
+if __name__ == "__main__":
+    sys.exit(main())

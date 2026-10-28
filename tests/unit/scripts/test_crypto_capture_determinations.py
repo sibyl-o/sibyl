@@ -329,8 +329,9 @@ def test_a_yielded_crypto_recorder_still_leaves_the_capture_blocked_by_weathers_
 def test_the_blocking_status_is_the_recorders_own_stop_and_no_other_stop_code():
     from sibyl.research.weather_v4 import book_recorder as br
 
-    assert cap_mod.RECORDER_TRIPPED_STATUS == str(br.StopForGood.exit_code) == "3"
-    for code in sorted(br.STOP_EXIT_CODES - {br.StopForGood.exit_code}):
+    assert cap_mod.RECORDER_TRIPPED_STATUS == str(br.OwnVenueStop.exit_code) == "3"
+    assert br.STOP_EXIT_CODES - {br.OwnVenueStop.exit_code} == {4, 5, 6, 7}
+    for code in sorted(br.STOP_EXIT_CODES - {br.OwnVenueStop.exit_code}):
         state = {"LoadState": "loaded", "ActiveState": "failed", "ExecMainStatus": str(code)}
         assert cap_mod.recorder_tripped(state) is False, code
 
