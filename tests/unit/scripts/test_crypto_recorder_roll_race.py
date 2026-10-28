@@ -743,6 +743,10 @@ def test_a_bad_daily_leaves_the_hourly_subscribed_and_is_never_counted(tmp_path)
     assert r.stopped_series == set()
     failed = [ln for ln in lines if "PARTITION FAILED KXBTC-26OCT2617: gap" in ln]
     assert len(failed) == 2 * rec_mod.PARTITION_STOP_AFTER, lines
+    # the journal says why it is not counted (never "counted toward ... 1 in a row")
+    tail = "KXBTC: not counted toward the partition stop (not the current-hour event; records "
+    assert all(f"{tail}['KXBTC-26OCT2522'])" in ln for ln in failed), failed
+    assert r.stats["series_stopped"] == 0
 
 
 def test_a_bad_daily_with_no_current_hourly_is_counted(tmp_path):
