@@ -144,9 +144,19 @@ def test_the_forward_population_follows_the_prior_settlement_only() -> None:
     moved = _view(_rows(_extract(moved_m, candles), _verdicts(moved_m, EV0)))
     assert {t for d in moved.book.decisions for t in d.tickers} == {
         f"{EV1}-B80450", f"{EV1}-B80550", f"{EV1}-B80650"}  # fmt: skip
-    own = [*_verdicts(markets, EV0),
-           *({"ticker": m["ticker"], "venue_result": "yes", "venue_status": "finalized",
-              "venue_expiration_value": "99999"} for m in markets if m["event_ticker"] == EV1)]
+    own = [
+        *_verdicts(markets, EV0),
+        *(
+            {
+                "ticker": m["ticker"],
+                "venue_result": "yes",
+                "venue_status": "finalized",
+                "venue_expiration_value": "99999",
+            }
+            for m in markets
+            if m["event_ticker"] == EV1
+        ),
+    ]
     assert _shape(_view(_rows(_extract(markets, candles), own))) == _shape(base)
 
 
@@ -213,7 +223,9 @@ def test_a_subpenny_side_drops_that_quote_counted(side: int) -> None:
     ex.grid[0] = hcf.parse_extract(["G," + ",".join(fields) + "\n"]).grid[0]
     rows = _rows(ex, _verdicts(markets, EV0))
     assert rows.census["subpenny_quote"] == 1
-    assert (q.ticker, q.at_ns // NS) not in {(c["ticker"], c["end_period_ts"]) for c in rows.candles}
+    assert (q.ticker, q.at_ns // NS) not in {
+        (c["ticker"], c["end_period_ts"]) for c in rows.candles
+    }
     assert len(rows.candles) == len(ex.grid) - 1 - rows.census.get("forward_quote_outside_look", 0)
 
 
