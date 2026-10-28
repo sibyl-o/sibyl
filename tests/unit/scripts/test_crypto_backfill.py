@@ -1,7 +1,8 @@
 """The crypto historical backfill (``sibyl.research.crypto_backfill`` and
 ``scripts/crypto_backfill.py``): the allowlist, live -> historical routing, the two candle
-schemas, the rung filter, resume and widening, the request cap, the 429 trip file, the
-recorder refusal, plan mode and the import boundary. FAKES ONLY: no Kalshi, no gmk, no
+schemas, the rung filter, resume and widening, the request cap, 429 pacing (retry, backoff,
+the adaptive gap) and the backfill's OWN trip file, the recorder refusal, plan mode and the
+import boundary. FAKES ONLY: no Kalshi, no gmk, no
 systemctl.
 
 Venue objects are the venue's bytes from public GETs probed on 2026-10-27
@@ -68,9 +69,10 @@ def hist_ladder(event: str = HIST_EVENT) -> list[dict]:
 
 
 class _Resp:
-    def __init__(self, status: int, body: Any = None) -> None:
+    def __init__(self, status: int, body: Any = None, headers: dict | None = None) -> None:
         self.status_code = status
         self._body = body
+        self.headers = headers or {}
 
     def json(self) -> Any:
         if isinstance(self._body, Exception):
@@ -82,7 +84,8 @@ class Venue:
     """Routes the four allowed GETs. ``live``/``hist``: event -> markets. ``page``: listing
     page size (cursor = next offset). ``live_404``: tickers whose LIVE candles 404 (default:
     every ticker of an archive-only event). ``status``: a substring of the URL -> a status
-    answered instead (e.g. 429)."""
+    answered instead (e.g. 429). ``script``: responses answered to the next GETs in order
+    (None = route normally), before ``status``."""
 
     def __init__(self, live: dict | None = None, hist: dict | None = None, *,
                  page: int | None = None, status: dict[str, int] | None = None,
@@ -94,6 +97,7 @@ class Venue:
         self.live_404: set[str] = set()
         self.live_candles = live_candles or _FIX["live_candles"]
         self.hist_candles = hist_candles or _FIX["archive_candles"]
+        self.script: list[_Resp | None] = []
         self.urls: list[str] = []
         self.closed = False
 
@@ -102,6 +106,10 @@ class Venue:
 
     def get(self, url: str) -> _Resp:
         self.urls.append(url)
+        if self.script:
+            scripted = self.script.pop(0)
+            if scripted is not None:
+                return scripted
         for frag, st in self.status.items():
             if frag in url:
                 return _Resp(st, {"error": {"code": "x"}})
@@ -300,6 +308,156 @@ def test_the_budget_is_a_hard_ceiling() -> None:
     assert len(v.urls) == 2
     with pytest.raises(ValueError):
         cb.BackfillClient(v, max_requests=cb.MAX_REQUESTS_CEILING + 1)
+
+
+# ── 429: retry, backoff, the adaptive gap ───────────────────────────────────────────────────
+
+WALL = datetime(2026, 10, 28, 1, 0, 0, tzinfo=UTC)
+
+
+def _r429(retry_after: str | None = None) -> _Resp:
+    return _Resp(429, {"error": {}}, {"Retry-After": retry_after} if retry_after else None)
+
+
+def pacing_client(v: Venue, clock: Clock, **kw: Any) -> cb.BackfillClient:
+    kw.setdefault("throttle_s", 1.0)
+    return cb.BackfillClient(v, clock=clock.now, sleep=clock.sleep, wall=lambda: WALL, **kw)
+
+
+@pytest.mark.parametrize(("header", "want"), [
+    ("7", 7.0),
+    (" 12 ", 12.0),
+    ("Wed, 28 Oct 2026 01:00:45 GMT", 45.0),  # an HTTP-date, from the wall clock
+])  # fmt: skip
+def test_a_429_with_retry_after_waits_that_long_and_the_event_completes(
+    tmp_path: Path, header: str, want: float
+) -> None:
+    v = Venue(live={LIVE_EVENT: live_ladder()})
+    v.script = [None, _r429(header)]  # the listing passes; the first candle GET is a 429
+    clock = Clock()
+    c = pacing_client(v, clock)
+    res = cb.backfill([LIVE_EVENT], client=c, store=cb.BackfillStore(tmp_path),
+                      log=cb.EventsLog(tmp_path / "events.jsonl"), rungs=2)  # fmt: skip
+    assert res.completed == 1 and not res.rate_limited
+    assert v.urls[1] == v.urls[2]  # the SAME request, asked again
+    assert want in clock.slept and cb.BACKOFF_BASE_S not in clock.slept
+    assert c.http_429 == 1 and res.candles_pulled == 2
+    assert res.requests == len(v.urls) == 1 + 1 + 2  # listing, the 429, two candle GETs
+
+
+@pytest.mark.parametrize("header", [None, "soon", "", "-5", "Wed, 99 Foo 2026 GMT"])
+def test_a_429_without_a_usable_retry_after_backs_off_exponentially(header: str | None) -> None:
+    v = Venue(live={LIVE_EVENT: live_ladder()})
+    v.script = [_r429(header), _r429(header), _r429(header)]
+    clock = Clock()
+    c = pacing_client(v, clock, max_429_retries=4)
+    status, body = c.get(cb.listing_url(cb.LIVE, LIVE_EVENT))
+    assert status == 200 and body["markets"]
+    assert [s for s in clock.slept if s >= 30] == [30.0, 60.0, 120.0]
+    assert len(v.urls) == 4 and len(set(v.urls)) == 1
+
+
+def test_backoff_doubles_from_30_and_caps_at_600() -> None:
+    assert [cb.backoff_s(n) for n in range(1, 8)] == [30, 60, 120, 240, 480, 600, 600]
+    with pytest.raises(ValueError):
+        cb.backoff_s(0)
+
+
+def test_the_gap_rises_after_each_429_and_stays_up() -> None:
+    clock = Clock()
+    v = Venue(live={LIVE_EVENT: live_ladder()})
+    times: list[float] = []
+    real_get = v.get
+
+    def timed(url: str) -> _Resp:
+        times.append(clock.t)
+        return real_get(url)
+
+    v.get = timed  # type: ignore[method-assign]
+    c = pacing_client(v, clock, max_429_retries=50)
+    url = cb.listing_url(cb.LIVE, LIVE_EVENT)
+    c.get(url)
+    c.get(url)
+    assert c.gap_s == 1.0 and times[1] - times[0] == pytest.approx(1.0)
+    v.script = [_r429("0")]  # Retry-After 0: only the raised gap spaces the retry
+    c.get(url)
+    assert c.gap_s == 2.0 and times[3] - times[2] == pytest.approx(2.0)
+    c.get(url)
+    c.get(url)
+    assert times[4] - times[3] == pytest.approx(2.0) == times[5] - times[4]  # for the run
+    for want in (4.0, 8.0, 10.0, 10.0):  # doubles, capped at MAX_GAP_S
+        v.script = [_r429("0")]
+        c.get(url)
+        assert c.gap_s == want
+    assert cb.MAX_GAP_S == 10.0
+    # a throttle above the cap is never lowered
+    slow = pacing_client(Venue(live={LIVE_EVENT: live_ladder()}), Clock(), throttle_s=12.0)
+    slow._BackfillClient__inner.script = [_r429("0")]  # type: ignore[attr-defined]
+    slow.get(url)
+    assert slow.gap_s == 12.0
+
+
+@pytest.mark.parametrize("n", [1, 2, 4])
+def test_n_consecutive_429s_raise_rate_limited(n: int) -> None:
+    v = Venue(status={"/markets?": 429})
+    clock = Clock()
+    c = pacing_client(v, clock, max_429_retries=n)
+    with pytest.raises(cb.RateLimited):
+        c.get(cb.listing_url(cb.LIVE, LIVE_EVENT))
+    # N RETRIES: N+1 requests, N backoff waits, then the (N+1)-th 429 stops
+    assert len(v.urls) == n + 1 and c.http_429 == n + 1 and c.requests == n + 1
+    assert [s for s in clock.slept if s >= 30] == [cb.backoff_s(k) for k in range(1, n + 1)]
+
+
+def test_a_success_between_429s_resets_the_count() -> None:
+    n = 3
+    v = Venue(live={LIVE_EVENT: live_ladder()})
+    v.script = [_r429()] * n + [None] + [_r429()] * n + [None]  # N, success, N, success
+    c = pacing_client(v, Clock(), max_429_retries=n)
+    url = cb.listing_url(cb.LIVE, LIVE_EVENT)
+    assert c.get(url)[0] == 200
+    assert c.get(url)[0] == 200  # never stopped: the streak was reset by the success
+    assert c.http_429 == 2 * n and len(v.urls) == 2 * n + 2
+    # a non-429 error answer (a live-candle 404) also ends a streak
+    v.script = [_r429()] * n + [_Resp(404, {})] + [_r429()] * n + [None]
+    assert c.get(url)[0] == 404 and c.get(url)[0] == 200
+
+
+def test_a_retry_after_beyond_the_cap_stops_instead_of_waiting() -> None:
+    v = Venue(live={LIVE_EVENT: live_ladder()})
+    v.script = [_r429(str(int(cb.MAX_BACKOFF_S) + 1))]
+    clock = Clock()
+    c = pacing_client(v, clock)
+    with pytest.raises(cb.RateLimited):
+        c.get(cb.listing_url(cb.LIVE, LIVE_EVENT))
+    assert len(v.urls) == 1 and not [s for s in clock.slept if s >= 30]
+
+
+def test_429_retries_count_against_the_budget(tmp_path: Path) -> None:
+    v = Venue(live={LIVE_EVENT: live_ladder()})
+    v.script = [_r429()]
+    clock = Clock()
+    c = pacing_client(v, clock, max_requests=1)
+    with pytest.raises(cb.BudgetExhausted):
+        c.get(cb.listing_url(cb.LIVE, LIVE_EVENT))
+    assert len(v.urls) == 1 and c.requests == 1 and clock.slept == []  # no pointless wait
+    c2 = pacing_client(Venue(live={LIVE_EVENT: live_ladder()}), Clock(), max_requests=2)
+    c2._BackfillClient__inner.script = [_r429()]  # type: ignore[attr-defined]
+    assert c2.get(cb.listing_url(cb.LIVE, LIVE_EVENT))[0] == 200 and c2.requests == 2
+
+
+def test_cli_429_retries_reaching_the_cap_stop_cleanly(tmp_path: Path) -> None:
+    v = Venue(live={CLI_EVENT: live_ladder(CLI_EVENT)}, status={"/candlesticks": 429})
+    reserve = cb.event_reserve("KXBTC", cb.EventState(None), 1)
+    rc = cli(tmp_path, v, "--rungs-near-money", "1", "--max-requests", str(reserve),
+             "--max-429-retries", "50")  # fmt: skip
+    assert rc == script.EXIT_CAP and len(v.urls) == reserve
+    assert not (tmp_path / "trip").exists() and not (tmp_path / "capture").exists()
+    assert not cb.BackfillStore(tmp_path / "root").markets_path(CLI_EVENT).exists()
+
+
+def test_cli_rejects_max_429_retries_below_one(tmp_path: Path) -> None:
+    assert cli(tmp_path, None, "--max-429-retries", "0") == script.EXIT_REFUSED
 
 
 # ── the calendar ───────────────────────────────────────────────────────────────────────────
@@ -935,7 +1093,8 @@ def cli(tmp_path: Path, venue: Venue | None, *extra: str, show: Any = None,
 
     clock = Clock()
     argv = ["--start", "2026-10-25", "--end", "2026-10-25", "--series", "KXBTC",
-            "--root", str(tmp_path / "root"), "--trip-file", str(tmp_path / "trip"), *extra]  # fmt: skip
+            "--root", str(tmp_path / "root"), "--own-trip-file", str(tmp_path / "trip"),
+            "--peer-trip-file", str(tmp_path / "capture"), *extra]  # fmt: skip
     return script.main(argv, now=CLI_NOW, client_factory=factory,
                        systemctl_show=show or (lambda unit: dict(OK_UNIT)),
                        clock=clock.now, sleep=clock.sleep)  # fmt: skip
@@ -953,34 +1112,95 @@ def test_cli_runs_one_event_then_resumes_with_zero_requests(tmp_path: Path, caps
     assert "skipped_complete=1" in capsys.readouterr().out
 
 
-def test_cli_429_writes_the_capture_convention_trip_file(tmp_path: Path) -> None:
-    from sibyl.research.weather_v4.book_registry import trip_file_429
+def test_cli_a_429_streak_writes_only_the_backfills_own_trip_file(tmp_path: Path,
+                                                                 capsys) -> None:  # fmt: skip
+    """The 2026-10-27 incident: the backfill's 429 wrote the CAPTURE's trip file and stopped
+    both live recorders. Now N consecutive 429s write the backfill's own file alone."""
+    from sibyl.research.weather_v4.book_registry import load_registry, trip_file_429
 
+    before = {name: prof.peer_trip_files for name, prof in load_registry().items()}
     v = Venue(live={CLI_EVENT: live_ladder(CLI_EVENT)}, status={"/candlesticks": 429})
     assert cli(tmp_path, v) == script.EXIT_RATE_LIMITED
-    assert v.kinds() == ["live-listing", "live-candles"]  # stopped at once, no retry
+    n = cb.DEFAULT_MAX_429_RETRIES
+    assert v.kinds() == ["live-listing"] + ["live-candles"] * (n + 1)  # 1 + N retries, same URL
+    assert len(set(v.urls[1:])) == 1
     text = (tmp_path / "trip").read_text()
     assert text.endswith(" HTTP 429 from the venue (crypto backfill)\n")
     stamp = trip_file_429(text)
     assert stamp is not None and not stamp.startswith("<unparsed")
     assert datetime.fromisoformat(stamp).tzinfo is not None
+    assert not (tmp_path / "capture").exists()  # the capture's file: never written
+    assert {name: prof.peer_trip_files for name, prof in load_registry().items()} == before
     assert not cb.BackfillStore(tmp_path / "root").markets_path(CLI_EVENT).exists()
-    # and the trip file now blocks the next run, asking nothing
+    out = capsys.readouterr().out
+    assert "429 #1 on /trade-api/v2/series/KXBTC/markets/" in out
+    assert "waiting 30s (backoff), gap now 2s" in out and "waiting 240s (backoff)" in out
+    assert f"429 #{n + 1} in a row" in out and "http_429=5 gap_s=10" in out
+    # tau 10-27: every 429 names its endpoint class and the request count since start
+    assert "HTTP 429 on live-candles (/trade-api/v2/series/KXBTC/markets/" in out
+    assert "request 2 since start, 1 on live-candles" in out
+    assert "requests_by_class=live-candles=5,live-listing=1" in out
+    assert "http_429_by_class=live-candles=5" in out
+    # and the own trip file now blocks the next run, asking nothing
     assert cli(tmp_path, None) == script.EXIT_TRIPWIRE
 
 
-def test_the_default_trip_file_is_the_captures() -> None:
-    assert script.DEFAULT_TRIP_FILE == Path(
-        "/home/sibyl/sibyl/data/crypto_forward/crypto_determinations.429-TRIPPED"
-    )
-    assert script.cap.RECORDER_TRIPPED_STATUS == "3"
+def test_the_default_trip_files_are_decoupled() -> None:
+    capture = Path("/home/sibyl/sibyl/data/crypto_forward/crypto_determinations.429-TRIPPED")
+    assert script.DEFAULT_PEER_TRIP_FILE == capture == script.cap.DEFAULT_TRIP_FILE
     assert script.DEFAULT_ROOT == Path("/home/sibyl/sibyl/data/crypto_backfill")
+    assert script.DEFAULT_OWN_TRIP_FILE == script.DEFAULT_ROOT / "backfill.429-TRIPPED"
+    assert script.DEFAULT_OWN_TRIP_FILE != capture
+    assert script.cap.RECORDER_TRIPPED_STATUS == "3"
+    args = script._parser().parse_args(["--start", "2026-10-25", "--end", "2026-10-25"])
+    assert args.throttle_s == cb.DEFAULT_THROTTLE_S == 1.0
+    assert args.max_429_retries == cb.DEFAULT_MAX_429_RETRIES == 4
+    assert args.own_trip_file is None and args.peer_trip_file is None  # resolved in main()
 
 
-def test_cli_refuses_on_the_trip_file_even_off_gmk(tmp_path: Path) -> None:
-    (tmp_path / "trip").write_text("2026-10-27T00:00:00+00:00 HTTP 429 from the venue\n")
-    assert cli(tmp_path, None) == script.EXIT_TRIPWIRE
-    assert cli(tmp_path, None, "--skip-recorder-check") == script.EXIT_TRIPWIRE
+def test_no_recorder_reads_the_backfills_trip_file() -> None:
+    """The one-way yield, read-only against the recorders' registry: they stop on the
+    capture's file and never on the backfill's."""
+    from sibyl.research.weather_v4.book_registry import load_registry
+
+    profiles = load_registry()
+    assert profiles
+    for name, prof in profiles.items():
+        assert script.DEFAULT_OWN_TRIP_FILE not in prof.peer_trip_files, name
+        assert not [t for t in prof.peer_trip_files if t.name == script.TRIP_FILE_NAME], name
+    assert any(script.DEFAULT_PEER_TRIP_FILE in p.peer_trip_files for p in profiles.values())
+
+
+def test_cli_the_own_trip_file_defaults_under_root(tmp_path: Path) -> None:
+    v = Venue(live={CLI_EVENT: live_ladder(CLI_EVENT)}, status={"/candlesticks": 429})
+    clock = Clock()
+    root = tmp_path / "elsewhere"
+    argv = ["--start", "2026-10-25", "--end", "2026-10-25", "--series", "KXBTC", "--root",
+            str(root), "--peer-trip-file", str(tmp_path / "capture"), "--skip-recorder-check"]  # fmt: skip
+    rc = script.main(argv, now=CLI_NOW, client_factory=lambda: v, clock=clock.now,
+                     sleep=clock.sleep)  # fmt: skip
+    assert rc == script.EXIT_RATE_LIMITED
+    assert (root / "backfill.429-TRIPPED").read_text().endswith(script.TRIP_LINE + "\n")
+    assert not (tmp_path / "capture").exists()
+
+
+@pytest.mark.parametrize("which", ["own", "capture", "second-peer"])
+def test_cli_refuses_on_a_trip_file_even_off_gmk(tmp_path: Path, which: str) -> None:
+    name = {"own": "trip", "capture": "capture", "second-peer": "peer2"}[which]
+    (tmp_path / name).write_text("2026-10-27T00:00:00+00:00 HTTP 429 from the venue\n")
+    built: list = []
+    extra = ("--peer-trip-file", str(tmp_path / "peer2"))
+    v = Venue(live={CLI_EVENT: live_ladder(CLI_EVENT)})
+    assert cli(tmp_path, v, *extra, built=built) == script.EXIT_TRIPWIRE
+    assert cli(tmp_path, v, *extra, "--skip-recorder-check", built=built) == script.EXIT_TRIPWIRE
+    assert v.urls == [] and built == []  # zero requests, no client built
+    assert (tmp_path / name).read_text().startswith("2026-10-27T00:00:00")  # never rewritten
+
+
+def test_cli_refuses_an_own_trip_file_that_is_a_peers(tmp_path: Path) -> None:
+    assert cli(tmp_path, None, "--own-trip-file", str(tmp_path / "capture")) == (
+        script.EXIT_REFUSED
+    )
 
 
 @pytest.mark.parametrize(("props", "code"), [
@@ -1039,7 +1259,7 @@ def test_cli_plan_makes_zero_requests_and_prints_counts(tmp_path: Path, capsys) 
         raise AssertionError("plan reads no unit")
 
     argv = ["--start", "2026-10-24", "--end", "2026-10-25", "--series", "KXBTC", "--series",
-            "KXETH", "--root", str(tmp_path / "root"), "--trip-file", str(tmp_path / "trip"),
+            "KXETH", "--root", str(tmp_path / "root"), "--own-trip-file", str(tmp_path / "trip"),
             "--rungs-near-money", "4", "--plan"]  # fmt: skip
 
     def boom() -> None:
@@ -1054,6 +1274,17 @@ def test_cli_plan_makes_zero_requests_and_prints_counts(tmp_path: Path, capsys) 
     assert f"candles_estimate~{49 * 4} (ESTIMATE" in out
     total = 49 * cb.LISTING_RESERVE + 2 + 49 * 4
     assert f"total~{total} max_requests=2000 fits=True" in out
+    # the runtime: planned requests x the 1.0 s default throttle, 492 s -> 0:09 (rounded up)
+    assert total == 492
+    assert ("PLAN runtime~0:09 (h:mm; 492 requests x throttle_s=1.0; EXCLUDES any 429 "
+            "backoff and raised gap)") in out  # fmt: skip
+    assert script.main([*argv, "--throttle-s", "8"], now=CLI_NOW, client_factory=boom,
+                       systemctl_show=show) == 0  # fmt: skip
+    assert "PLAN runtime~1:06 (h:mm; 492 requests x throttle_s=8.0;" in capsys.readouterr().out
+    # a plan over the budget estimates the run the cap allows
+    assert script.main([*argv, "--max-requests", "120"], now=CLI_NOW, client_factory=boom,
+                       systemctl_show=show) == 0  # fmt: skip
+    assert "PLAN runtime~0:02 (h:mm; 120 requests x" in capsys.readouterr().out
 
 
 def test_cli_cap_exit_and_newest_first(tmp_path: Path) -> None:
@@ -1062,7 +1293,8 @@ def test_cli_cap_exit_and_newest_first(tmp_path: Path) -> None:
     v = Venue(live={e0: live_ladder(e0), e1: live_ladder(e1)})
     clock = Clock()
     argv = ["--start", "2026-10-25", "--end", "2026-10-25", "--series", "KXBTC",
-            "--root", str(tmp_path / "root"), "--trip-file", str(tmp_path / "trip"),
+            "--root", str(tmp_path / "root"), "--own-trip-file", str(tmp_path / "trip"),
+            "--peer-trip-file", str(tmp_path / "capture"),
             "--rungs-near-money", "2", "--max-requests", str(cb.LISTING_RESERVE + 2 * 3),
             "--skip-recorder-check"]  # fmt: skip
     rc = script.main(argv, now=now, client_factory=lambda: v, clock=clock.now, sleep=clock.sleep)
@@ -1116,3 +1348,46 @@ def test_the_events_log_ignores_a_torn_tail_and_refuses_a_damaged_middle(tmp_pat
     with pytest.raises(cb.CorruptLog):
         log.read()
     assert cli(tmp_path, None) == script.EXIT_BROKEN
+
+
+@pytest.mark.parametrize(
+    ("path", "cls"),
+    [
+        ("/trade-api/v2/markets", "live-listing"),
+        ("/trade-api/v2/historical/markets", "historical-listing"),
+        ("/trade-api/v2/series/KXBTC/markets/KXBTC-26OCT2417-B80375/candlesticks", "live-candles"),
+        (
+            "/trade-api/v2/historical/markets/KXBTC-26JUL1517-B64875/candlesticks",
+            "historical-candles",
+        ),
+    ],
+)
+def test_every_allowlisted_path_has_its_endpoint_class(path: str, cls: str) -> None:
+    assert cb.path_class(path) == cls
+
+
+def test_a_named_peer_is_added_to_the_capture_file_never_replacing_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """One-way yield: naming another --peer-trip-file must not drop the capture's file."""
+    capture = tmp_path / "capture.429-TRIPPED"
+    capture.write_text("2026-10-27T21:31:00+00:00 HTTP 429 from the venue\n")
+    monkeypatch.setattr(script, "DEFAULT_PEER_TRIP_FILE", capture)
+    rc = script.main(
+        ["--start", "2026-10-20", "--end", "2026-10-21", "--root", str(tmp_path / "root"),
+         "--peer-trip-file", str(tmp_path / "another"), "--skip-recorder-check"]
+    )  # fmt: skip
+    assert rc == script.EXIT_TRIPWIRE
+    assert f"{capture} exists" in capsys.readouterr().out
+
+
+def test_a_symlinked_alias_of_a_peer_cannot_be_the_own_trip_file(tmp_path: Path) -> None:
+    peer = tmp_path / "capture.429-TRIPPED"
+    alias = tmp_path / "alias"
+    alias.symlink_to(peer)
+    rc = script.main(
+        ["--start", "2026-10-20", "--end", "2026-10-21", "--root", str(tmp_path / "root"),
+         "--own-trip-file", str(alias), "--peer-trip-file", str(peer), "--skip-recorder-check",
+         "--plan"]
+    )  # fmt: skip
+    assert rc == script.EXIT_REFUSED

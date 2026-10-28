@@ -3,9 +3,10 @@ of generalising the weather v4 recorder to a second (crypto) recorder. RESEARCH 
 
 ONE ENGINE, TWO PROFILES. ``scripts/weather_v4_book_recorder.py`` runs either profile of
 ``configs/book_recorder_series.toml``:
-- ``weather``: the 20 KXHIGH series, exactly as before the registry (legacy discovery: one page
-  of 200, a tickers-only discovery row; a continuous QA rotation; no byte cap, no row flush).
-  A golden test pins that its recorded output did not move a byte.
+- ``weather``: the 20 KXHIGH series (legacy discovery: one page of 200; since #2719 each page is
+  stored raw (``markets_page``) and only ``tradeable`` rungs are kept, in the tickers row and
+  the subscription; a continuous QA rotation; no byte cap, no row flush). A golden test pins
+  its recorded output (re-pinned once, for #2719).
 - ``crypto``: KXBTC + KXETH hourly bracket ladders (KXSOL listed, disabled), with verified
   discovery (below), ET-hour-aligned discovery, touch-rung QA sampling, a daily byte cap and a
   row-count flush.
@@ -355,9 +356,16 @@ def close_instant(value: object) -> datetime | None:
 def tradeable(market: Mapping, at: datetime) -> bool:
     """The venue's own fields say this rung trades at ``at``: its ``status`` is in
     ``TRADEABLE_STATUSES`` AND its ``close_time`` is strictly after ``at`` (AT the close instant
-    it is closed)."""
+    it is closed). A status that is not a string (an unhashable JSON list or object included)
+    is not tradeable and never raises (#2719: the weather discovery drops it, fail closed)."""
+    status = market.get("status")
     close = close_instant(market.get("close_time"))
-    return market.get("status") in TRADEABLE_STATUSES and close is not None and close > at
+    return (
+        isinstance(status, str)
+        and status in TRADEABLE_STATUSES
+        and close is not None
+        and close > at
+    )
 
 
 #: A rung ``status`` that is EVIDENCE the event is closing (its lifecycle after the close).

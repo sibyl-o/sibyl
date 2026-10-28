@@ -165,3 +165,52 @@ The generalisable rule: **a registered metric is a claim about a basis, and a
 basis that is not recorded alongside it cannot be checked.** v7's metadata
 recorded `n_periods` and `n_test` — the two numbers whose ratio exposes this —
 and nobody divided them for four months.
+
+## Addendum 2026-10-27: snapshot rows are dated by their decision session
+
+**A now-anchored snapshot row carries the NYSE session whose decision it can
+inform, not the calendar day it was fetched on.** This is the same class of
+look-ahead this ADR voided metrics for: the training assembly
+(`equity_feature_assembly.py`) slices every table with `date <= as_of`, so a
+row dated D is treated as known before D's close. A snapshot fetched after
+that close was not.
+
+The rule (`_decision_session_day()` in `src/sibyl/domains/equities/ingestion.py`,
+the one helper behind all 13 now-anchored `date` sites in 13 lanes — the UW
+insider, volatility, shorts, generic-ticker, analysts, market-wide, earnings
+and ETF-holdings lanes, FMP value and FMP extended, and the three that stamped
+the UTC day before this change: options flow, price targets, financial scores):
+
+- taken **before** the close of an NYSE session day → that session day;
+- taken **at or after** the close (`>=`: 16:00:00 ET exactly is already the
+  next session), or on a weekend or holiday → the **next** NYSE session day.
+
+**The close is that session's own close: 13:00 ET on a half day**
+(`nyse_calendar.session_close_hour_et`). A 13:30 snapshot on 2026-11-27
+postdates that session's last trade, so dating it 11-27 would be the leak
+this addendum removes; it is dated 2026-11-30. This is the point-in-time
+reading, chosen deliberately over a flat 16:00.
+
+The arithmetic is in America/New_York (`Basis.NYSE_SESSION`), never the host
+zone. The holiday and half-day lists in `trading/festina/nyse_calendar.py`
+cover 2024-2027; outside that coverage the helper knows weekends only, as
+`is_trading_day` and `pit_availability.next_trading_day` already do. A
+holiday after 2027 is therefore read as a session day until the calendar is
+extended (pinned by a test, so the extension is a visible change).
+
+**Historical rows are not rewritten.** Rows already on disk keep the date
+they were written with; the rule applies to rows written from this change on.
+
+**Exposure (read-only on gmk, 2026-10-27).** Journal retention starts
+2026-10-21 21:28 ET; in it every `sibyl-ingest-equities` run started
+06:01-06:04 ET and every `sibyl-altdata-equities` run 06:34-06:39 ET (both
+timers `Persistent=yes`). wtmp: the only boot in the last 60 days was
+2026-10-14 02:01 ET — pre-open, so any catch-up then was pre-open and lands
+on the same session under every rule. The previous boot, 2026-08-14 17:05 ET
+(outside the 60-day window), was **after** the close: a Persistent catch-up
+then would have produced post-close rows dated Aug 14. 0 `ingest equities`
+lines in the sibyl user's zsh/bash history. Runs launched by non-interactive
+ssh leave no trace, so that residual is **[UNVERIFIED]**. Under the old code
+(host-local on gmk = the ET day; three lanes on the UTC day) a scheduled
+06:00 ET row is identical under every rule, so **no scheduled row is
+affected**.

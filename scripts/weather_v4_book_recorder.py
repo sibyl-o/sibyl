@@ -5,8 +5,9 @@ round-1 and round-2 folds 2026-10-06). The runtime half; the rules live in
 
 ONE ENGINE, TWO PROFILES (``--profile``, from ``configs/book_recorder_series.toml`` via
 ``sibyl.research.weather_v4.book_registry``):
-- ``weather`` (the default; sibyl-v4-kalshi-book-recorder): everything below, unchanged. A
-  golden test pins that its recorded output did not move a byte.
+- ``weather`` (the default; sibyl-v4-kalshi-book-recorder): everything below. A golden test
+  pins its recorded output; it moved once, for #2719 (each discovery page stored raw, and only
+  the rungs ``bk.tradeable`` at the discovery instant kept: ``discover_legacy``).
 - ``crypto`` (sibyl-crypto-kalshi-book-recorder, always on): KXBTC + KXETH hourly ladders.
   It differs only where its profile says: verified discovery (paged on cursor, partial ladders
   never subscribed, raw pages stored, only rungs the venue calls tradeable at the discovery
@@ -433,14 +434,31 @@ class Recorder:
             await self.discover_legacy()
 
     async def discover_legacy(self) -> None:
-        """The weather recorder's discovery, unchanged: one page of ``DISCOVERY_LIMIT`` per series
-        and a tickers-only row. Its series are the registry's, in ``STATIONS`` order."""
+        """The weather recorder's discovery: one page of ``DISCOVERY_LIMIT`` per series. Its
+        series are the registry's, in ``STATIONS`` order.
+
+        #2719 (the crypto roll race, #2722): just after a close the venue's ``status=open``
+        listing still returns the just-closed event's rungs (``closed``, close_time past). So:
+        - each page is stored raw (``markets_page``, as ``fetch_listing`` stores it), before it
+          is read, so what the venue listed is diagnosable afterwards;
+        - only rungs ``bk.tradeable`` at the discovery instant are kept (status ``active`` and
+          close_time strictly after the instant; a malformed field fails that rung closed). The
+          dropped rungs are one event line per series and discovery (count and reasons);
+        - the ``markets`` tickers row holds the FILTERED list, which is also what is subscribed.
+          A series whose every listed rung is dropped records nothing until a later discovery
+          lists a tradeable rung (as the crypto path records nothing of a closed or paused
+          series; an empty listing already did this). A malformed BODY leaves the cached
+          tickers."""
         for st in self.profile.enabled_series:
             params = {"series_ticker": st.series, "status": "open", "limit": DISCOVERY_LIMIT}
             got = await self.rest_get(br.MARKETS_PATH, params)
             if got is None:
                 continue
-            data = got[1]
+            content, data = got
+            self.sink.add(
+                recv_ns=time.time_ns(), kind="discovery", type="markets_page", ticker=st.series,
+                raw=content,
+            )  # fmt: skip
             markets = data.get("markets") if isinstance(data, dict) else None
             if not isinstance(markets, list) or not all(
                 isinstance(m, dict) and isinstance(m.get("ticker"), str) for m in markets
@@ -451,7 +469,11 @@ class Recorder:
                 continue
             if data.get("cursor") and len(markets) >= DISCOVERY_LIMIT:
                 self.event(f"discovery truncated for {st.series}")
-            ticks = sorted(m["ticker"] for m in markets)
+            at = self.now()
+            kept = [m for m in markets if bk.tradeable(m, at)]
+            if len(kept) < len(markets):
+                self.log_untradeable(st.series, markets, kept, at)
+            ticks = sorted(m["ticker"] for m in kept)
             self.sink.add(
                 recv_ns=time.time_ns(), kind="discovery", type="markets", ticker=st.series,
                 raw=json.dumps(ticks).encode(),
@@ -461,6 +483,45 @@ class Recorder:
                 self.tickers[st.series] = ticks
                 self.stats["discovery_changes"] += 1  # bounded by discovery itself: not windowed
                 self.mark_dirty(st.series)
+
+    def log_untradeable(
+        self, series: str, markets: list[dict], kept: list[dict], at: datetime
+    ) -> None:
+        """ONE line per series and discovery for the rungs ``bk.tradeable`` dropped (never one
+        per rung), with the count and why: a non-tradeable status, a close_time at or before
+        the instant, or a close_time that is missing or unparsable (counted malformed)."""
+        why: Counter[str] = Counter()
+        malformed = 0
+        kept_ids = {id(m) for m in kept}
+        for m in markets:
+            if id(m) in kept_ids:
+                continue
+            status = m.get("status")
+            close = bk.close_instant(m.get("close_time"))
+            if not isinstance(status, str):
+                malformed += 1
+                why[f"status {type(status).__name__}"] += 1
+            elif status not in bk.TRADEABLE_STATUSES:
+                why[f"status {status!r}"] += 1
+            elif close is None:
+                malformed += 1
+                why["close_time missing or unparsable"] += 1
+            else:
+                why["close_time at or before the discovery instant"] += 1
+        n = len(markets) - len(kept)
+        self.stats["rungs_not_open"] += n
+        if malformed:
+            self.stats["rungs_malformed"] += malformed
+        reasons = ", ".join(f"{k} x{v}" for k, v in sorted(why.items()))
+        tail = (
+            "; the series records nothing until a later discovery lists a tradeable rung"
+            if not kept
+            else ""
+        )
+        self.event(
+            f"discovery for {series}: dropped {n} of {len(markets)} rungs not tradeable at "
+            f"{at.isoformat()} ({reasons}); not subscribed{tail}"
+        )
 
     # ── verified discovery (the crypto profile; scope G2, G3) ────────────────────────────
 

@@ -87,3 +87,20 @@ file-backed RAG index over Sibyl's decision history.
   row), after the whole listed partition was finalized and recorded with no failed INSERT;
   until then it is asked again. Driven by
   `scripts/crypto_capture_determinations.py` (unit `sibyl-crypto-determinations`, not enabled).
+
+- `crypto_backfill.py` (#2724, #2731) backfills settled KXBTC/KXETH hourly events for the
+  hunt's TRAIN data: each event's FULL ladder (venue strike fields, result, settlement) from
+  `GET /markets?event_ticker=…`, or `/historical/markets` once archived, plus 1-minute candles
+  (`period_interval=1`, yes bid/ask OHLC) for the rungs nearest the money (`select_rungs`; the
+  YES rung always included), from the live or `/historical` candlesticks endpoint.
+  `BackfillClient` is the only way out: a GET-only allowlist (`guard_url`), a hard request
+  budget, 1.0 s between GETs, and a 429 waited out (Retry-After, else exponential backoff) and
+  retried up to N times, each one logged by endpoint class (`path_class`).
+  `normalize_candles` maps both candle schemas onto one store whose price columns are the
+  venue's decimal strings (`*_dollars`); `dollars_to_cents_exact` converts explicitly and
+  refuses a sub-cent remainder. `BackfillStore` writes parquet under
+  `data/crypto_backfill/` atomically and verifies every `candles_pulled` claim before calling
+  an event complete. `backfill` runs newest-first and resumable; `plan` makes no request.
+  Driven by `scripts/crypto_backfill.py` (no timer). A rate-limited run writes only the
+  backfill's own trip file and yields to the capture's file and to a recorder stopped at
+  exit 3; it never stops a live recorder.

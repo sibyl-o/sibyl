@@ -21,16 +21,78 @@ import logging
 import math
 import os
 from datetime import UTC, date, datetime, timedelta
+from datetime import time as dt_time
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
 
+from sibyl.civil import Basis, civil_day
+from sibyl.domains.equities.data.pit_availability import next_trading_day
 from sibyl.domains.equities.data.store import EquityDataStore
 from sibyl.domains.equities.data.universe import EquityUniverse
 from sibyl.monitoring.freshness_sidecar import write_last_check_sidecar
+from sibyl.trading.festina.nyse_calendar import (
+    COVERAGE_WARN_DAYS,
+    coverage_days_left,
+    is_trading_day,
+    session_close_hour_et,
+)
 
 logger = logging.getLogger(__name__)
+
+
+def _warn_if_calendar_lapsing(now_utc: datetime | None = None) -> bool:
+    """Log a WARNING, and return True, once the NYSE holiday table is within
+    ``COVERAGE_WARN_DAYS`` of its last covered date. Past it every snapshot's decision
+    session would be computed with weekends only, so a holiday would misdate rows."""
+    instant = _now_utc() if now_utc is None else now_utc
+    left = coverage_days_left(civil_day(instant, Basis.NYSE_SESSION))
+    if left > COVERAGE_WARN_DAYS:
+        return False
+    logger.warning(
+        "NYSE holiday calendar covers only %d more day(s) (sibyl/trading/festina/"
+        "nyse_calendar.py COVERAGE_END): extend it, or snapshot rows will misdate "
+        "around holidays",
+        left,
+    )
+    return True
+
+
+def _now_utc() -> datetime:
+    """The current instant, UTC-aware. A module seam so tests can freeze the clock."""
+    return datetime.now(UTC)
+
+
+def _decision_session_day(now_utc: datetime | None = None) -> str:
+    """The NYSE session whose DECISION a snapshot taken at ``now_utc`` can inform,
+    ``YYYY-MM-DD``: the date every now-anchored equities snapshot row carries.
+
+    * Taken BEFORE that day's close on an NYSE session day -> that session day.
+    * Taken AT or AFTER the close (``>=``: 16:00:00 ET exactly is already the next
+      session), or on a weekend/holiday -> the NEXT NYSE session day.
+
+    The close is the session's own close: 13:00 ET on a half day
+    (``session_close_hour_et``), so a 13:30 snapshot on 2026-11-27 already postdates
+    that session and belongs to the next one. That is the point-in-time reading: a
+    row dated D must be knowable before D's close, because the training assembly
+    slices ``date <= as_of`` (ADR-028 addendum 2026-10-27).
+
+    The arithmetic is in America/New_York (``Basis.NYSE_SESSION``), never the host
+    zone. The holiday list covers 2024-2027; outside it ``is_trading_day`` and
+    ``next_trading_day`` know weekends only, as they do everywhere else.
+
+    History: ``pd.Timestamp.now()`` read the HOST's zone (gmk = ET, CI = UTC) and
+    three lanes stamped the UTC day, so one run wrote a different date per machine,
+    and an evening run stamped a row its own session could not have seen.
+    """
+    instant = _now_utc() if now_utc is None else now_utc
+    day = civil_day(instant, Basis.NYSE_SESSION)  # raises on a naive instant
+    local = instant.astimezone(Basis.NYSE_SESSION.zone)
+    if is_trading_day(day) and local.time() < dt_time(session_close_hour_et(day)):
+        return day.isoformat()
+    return next_trading_day(day).isoformat()
+
 
 # Rate-limit delays (seconds between requests per API).
 _POLYGON_DELAY = 12.5  # 5 calls/min free tier
@@ -399,6 +461,7 @@ class EquityIngestion:
 
         ticker_list = tickers or self._universe.get_tickers()
         counts: dict[str, int] = {}
+        _warn_if_calendar_lapsing()
 
         if source == "all":
             # 6 lanes by upstream host. Each lane keeps its internal serial
@@ -1243,7 +1306,7 @@ class EquityIngestion:
                 if flow:
                     # C18: Uses ingestion date, not observation date. Acceptable for
                     # real-time ingestion; backfill should override with actual date.
-                    row = {"date": datetime.now(UTC).strftime("%Y-%m-%d"), **flow}
+                    row = {"date": _decision_session_day(), **flow}
                     df = pd.DataFrame([row])
                     total += self._store.save_options_flow(ticker, df)
                 logger.info(
@@ -1330,7 +1393,7 @@ class EquityIngestion:
                 summary = await fetcher.fetch_price_target_summary(ticker)
                 if summary:
                     row = {
-                        "date": datetime.now(UTC).strftime("%Y-%m-%d"),
+                        "date": _decision_session_day(),
                         "avg_target": summary.get("lastQuarterAvgPriceTarget"),
                         "high_target": summary.get("lastYearHighEstimate"),
                         "low_target": summary.get("lastYearLowEstimate"),
@@ -1484,7 +1547,7 @@ class EquityIngestion:
                         snapshot_df = pd.DataFrame(
                             [
                                 {
-                                    "date": pd.Timestamp.now().strftime("%Y-%m-%d"),
+                                    "date": _decision_session_day(),
                                     **signals,
                                 }
                             ]
@@ -1527,7 +1590,7 @@ class EquityIngestion:
                 scores = await fetcher.fetch_financial_score(ticker)
                 if scores:
                     row = {
-                        "date": datetime.now(UTC).strftime("%Y-%m-%d"),
+                        "date": _decision_session_day(),
                         "altman_z": scores.get("altmanZScore"),
                         "piotroski_f": scores.get("piotroskiScore"),
                         "interest_coverage": scores.get("interestCoverage"),
@@ -1796,7 +1859,7 @@ class EquityIngestion:
             # which a stale historical row would otherwise mask.
             series = UWInsiderFetcher.compute_signal_series(txns)
             _log_undated("uw_insider", ticker, series)
-            today = pd.Timestamp.now().strftime("%Y-%m-%d")
+            today = _decision_session_day()
             # The now-anchored row goes LAST so merge-dedup (keep="last")
             # prefers it if it collides with a same-dated historical row.
             rows = [*series.rows, {"date": today, **UWInsiderFetcher.compute_signals(txns)}]
@@ -1864,7 +1927,7 @@ class EquityIngestion:
             if not data:
                 return 0
             signals = UWVolatilityFetcher.compute_signals(data)
-            today = pd.Timestamp.now().strftime("%Y-%m-%d")
+            today = _decision_session_day()
             df = pd.DataFrame([{"date": today, **signals}])
             return self._store.save_uw_volatility(ticker, df)
 
@@ -1898,7 +1961,7 @@ class EquityIngestion:
             # LAST so merge-dedup (keep="last") prefers it on a collision.
             series = UWShortsFetcher.compute_signal_series(data)
             _log_undated("uw_shorts", ticker, series)
-            today = pd.Timestamp.now().strftime("%Y-%m-%d")
+            today = _decision_session_day()
             rows = [*series.rows, {"date": today, **UWShortsFetcher.compute_signals(data)}]
             return self._store.save_uw_shorts(ticker, pd.DataFrame(rows))
 
@@ -1974,9 +2037,7 @@ class EquityIngestion:
                     raw = await fetcher.fetch(ticker)
                     if raw:
                         signals = signal_method(raw)
-                        df = pd.DataFrame(
-                            [{"date": pd.Timestamp.now().strftime("%Y-%m-%d"), **signals}]
-                        )
+                        df = pd.DataFrame([{"date": _decision_session_day(), **signals}])
                         path = self._store._dir / name / f"{ticker.upper()}.parquet"
                         path.parent.mkdir(parents=True, exist_ok=True)
                         df.to_parquet(path, index=False)
@@ -2093,7 +2154,7 @@ class EquityIngestion:
         for ticker in tickers:
             signals = UWAnalystFetcher.compute_signals(all_ratings, ticker=ticker)
             if any(not math.isnan(v) for v in signals.values()):
-                df = pd.DataFrame([{"date": pd.Timestamp.now().strftime("%Y-%m-%d"), **signals}])
+                df = pd.DataFrame([{"date": _decision_session_day(), **signals}])
                 path = dir_path / f"{ticker.upper()}.parquet"
                 df.to_parquet(path, index=False)
                 total += 1
@@ -2127,7 +2188,7 @@ class EquityIngestion:
         fetcher = UWMarketWideFetcher(client=client)
         raw = await fetcher.fetch_all()
         signals = UWMarketWideFetcher.compute_market_signals(raw)
-        df = pd.DataFrame([{"date": pd.Timestamp.now().strftime("%Y-%m-%d"), **signals}])
+        df = pd.DataFrame([{"date": _decision_session_day(), **signals}])
         path = self._store._dir / "uw_market_wide" / "market.parquet"
         path.parent.mkdir(parents=True, exist_ok=True)
         df.to_parquet(path, index=False)
@@ -2151,9 +2212,7 @@ class EquityIngestion:
                 raw = await fetcher.fetch_earnings(ticker)
                 if raw:
                     signals = UWMarketWideFetcher.compute_earnings_signals(raw)
-                    df = pd.DataFrame(
-                        [{"date": pd.Timestamp.now().strftime("%Y-%m-%d"), **signals}]
-                    )
+                    df = pd.DataFrame([{"date": _decision_session_day(), **signals}])
                     path = self._store._dir / "uw_earnings" / f"{ticker.upper()}.parquet"
                     path.parent.mkdir(parents=True, exist_ok=True)
                     df.to_parquet(path, index=False)
@@ -2176,9 +2235,7 @@ class EquityIngestion:
                     data = await fetcher.fetch(ticker)
                     if data:
                         signals = FMPExtendedFetcher.compute_signals(data)
-                        df = pd.DataFrame(
-                            [{"date": pd.Timestamp.now().strftime("%Y-%m-%d"), **signals}]
-                        )
+                        df = pd.DataFrame([{"date": _decision_session_day(), **signals}])
                         path = self._store._dir / "fmp_extended" / f"{ticker.upper()}.parquet"
                         path.parent.mkdir(parents=True, exist_ok=True)
                         df.to_parquet(path, index=False)
@@ -2491,7 +2548,7 @@ class EquityIngestion:
             holdings = await fetcher.fetch(etf)
             if not holdings:
                 return 0
-            today = pd.Timestamp.now().strftime("%Y-%m-%d")
+            today = _decision_session_day()
             df = pd.DataFrame(
                 [{"date": today, **{k: v for k, v in h.items() if k != "type"}} for h in holdings]
             )
