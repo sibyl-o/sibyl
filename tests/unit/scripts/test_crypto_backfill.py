@@ -404,21 +404,22 @@ def test_n_consecutive_429s_raise_rate_limited(n: int) -> None:
     c = pacing_client(v, clock, max_429_retries=n)
     with pytest.raises(cb.RateLimited):
         c.get(cb.listing_url(cb.LIVE, LIVE_EVENT))
-    assert len(v.urls) == n and c.http_429 == n and c.requests == n
-    assert [s for s in clock.slept if s >= 30] == [cb.backoff_s(k) for k in range(1, n)]
+    # N RETRIES: N+1 requests, N backoff waits, then the (N+1)-th 429 stops
+    assert len(v.urls) == n + 1 and c.http_429 == n + 1 and c.requests == n + 1
+    assert [s for s in clock.slept if s >= 30] == [cb.backoff_s(k) for k in range(1, n + 1)]
 
 
 def test_a_success_between_429s_resets_the_count() -> None:
     n = 3
     v = Venue(live={LIVE_EVENT: live_ladder()})
-    v.script = [_r429(), _r429(), None, _r429(), _r429(), None]  # N-1, success, N-1, success
+    v.script = [_r429()] * n + [None] + [_r429()] * n + [None]  # N, success, N, success
     c = pacing_client(v, Clock(), max_429_retries=n)
     url = cb.listing_url(cb.LIVE, LIVE_EVENT)
     assert c.get(url)[0] == 200
     assert c.get(url)[0] == 200  # never stopped: the streak was reset by the success
-    assert c.http_429 == 4 and len(v.urls) == 6
+    assert c.http_429 == 2 * n and len(v.urls) == 2 * n + 2
     # a non-429 error answer (a live-candle 404) also ends a streak
-    v.script = [_r429(), _r429(), _Resp(404, {}), _r429(), _r429(), None]
+    v.script = [_r429()] * n + [_Resp(404, {})] + [_r429()] * n + [None]
     assert c.get(url)[0] == 404 and c.get(url)[0] == 200
 
 
@@ -1121,7 +1122,7 @@ def test_cli_a_429_streak_writes_only_the_backfills_own_trip_file(tmp_path: Path
     v = Venue(live={CLI_EVENT: live_ladder(CLI_EVENT)}, status={"/candlesticks": 429})
     assert cli(tmp_path, v) == script.EXIT_RATE_LIMITED
     n = cb.DEFAULT_MAX_429_RETRIES
-    assert v.kinds() == ["live-listing"] + ["live-candles"] * n  # the SAME request, N times
+    assert v.kinds() == ["live-listing"] + ["live-candles"] * (n + 1)  # 1 + N retries, same URL
     assert len(set(v.urls[1:])) == 1
     text = (tmp_path / "trip").read_text()
     assert text.endswith(" HTTP 429 from the venue (crypto backfill)\n")
@@ -1133,8 +1134,13 @@ def test_cli_a_429_streak_writes_only_the_backfills_own_trip_file(tmp_path: Path
     assert not cb.BackfillStore(tmp_path / "root").markets_path(CLI_EVENT).exists()
     out = capsys.readouterr().out
     assert "429 #1 on /trade-api/v2/series/KXBTC/markets/" in out
-    assert "waiting 30s (backoff), gap now 2s" in out and "waiting 120s (backoff)" in out
-    assert f"429 #{n} in a row" in out and "http_429=4 gap_s=8" in out
+    assert "waiting 30s (backoff), gap now 2s" in out and "waiting 240s (backoff)" in out
+    assert f"429 #{n + 1} in a row" in out and "http_429=5 gap_s=10" in out
+    # tau 10-27: every 429 names its endpoint class and the request count since start
+    assert "HTTP 429 on live-candles (/trade-api/v2/series/KXBTC/markets/" in out
+    assert "request 2 since start, 1 on live-candles" in out
+    assert "requests_by_class=live-candles=5,live-listing=1" in out
+    assert "http_429_by_class=live-candles=5" in out
     # and the own trip file now blocks the next run, asking nothing
     assert cli(tmp_path, None) == script.EXIT_TRIPWIRE
 
@@ -1342,3 +1348,46 @@ def test_the_events_log_ignores_a_torn_tail_and_refuses_a_damaged_middle(tmp_pat
     with pytest.raises(cb.CorruptLog):
         log.read()
     assert cli(tmp_path, None) == script.EXIT_BROKEN
+
+
+@pytest.mark.parametrize(
+    ("path", "cls"),
+    [
+        ("/trade-api/v2/markets", "live-listing"),
+        ("/trade-api/v2/historical/markets", "historical-listing"),
+        ("/trade-api/v2/series/KXBTC/markets/KXBTC-26OCT2417-B80375/candlesticks", "live-candles"),
+        (
+            "/trade-api/v2/historical/markets/KXBTC-26JUL1517-B64875/candlesticks",
+            "historical-candles",
+        ),
+    ],
+)
+def test_every_allowlisted_path_has_its_endpoint_class(path: str, cls: str) -> None:
+    assert cb.path_class(path) == cls
+
+
+def test_a_named_peer_is_added_to_the_capture_file_never_replacing_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """One-way yield: naming another --peer-trip-file must not drop the capture's file."""
+    capture = tmp_path / "capture.429-TRIPPED"
+    capture.write_text("2026-10-27T21:31:00+00:00 HTTP 429 from the venue\n")
+    monkeypatch.setattr(script, "DEFAULT_PEER_TRIP_FILE", capture)
+    rc = script.main(
+        ["--start", "2026-10-20", "--end", "2026-10-21", "--root", str(tmp_path / "root"),
+         "--peer-trip-file", str(tmp_path / "another"), "--skip-recorder-check"]
+    )  # fmt: skip
+    assert rc == script.EXIT_TRIPWIRE
+    assert f"{capture} exists" in capsys.readouterr().out
+
+
+def test_a_symlinked_alias_of_a_peer_cannot_be_the_own_trip_file(tmp_path: Path) -> None:
+    peer = tmp_path / "capture.429-TRIPPED"
+    alias = tmp_path / "alias"
+    alias.symlink_to(peer)
+    rc = script.main(
+        ["--start", "2026-10-20", "--end", "2026-10-21", "--root", str(tmp_path / "root"),
+         "--own-trip-file", str(alias), "--peer-trip-file", str(peer), "--skip-recorder-check",
+         "--plan"]
+    )  # fmt: skip
+    assert rc == script.EXIT_REFUSED

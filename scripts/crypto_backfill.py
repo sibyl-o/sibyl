@@ -17,8 +17,8 @@ only the capture's file; a test pins that). It never writes the capture's trip f
 
 REFUSES TO RUN (exit 8, asking nothing):
 - while its own trip file exists (an earlier backfill run was rate limited);
-- while a ``--peer-trip-file`` exists (default: the determination CAPTURE's trip file; a
-  capture 429 also pauses the backfill);
+- while the determination CAPTURE's trip file exists (ALWAYS checked: a capture 429 also
+  pauses the backfill), or any other ``--peer-trip-file`` named (added, never replacing it);
 - while either order-book recorder is stopped by its tripwire (``ExecMainStatus=3``), or its
   state cannot be read (fail closed), by the capture's own check
   (``scripts/crypto_capture_determinations.py``, reused, not copied).
@@ -27,8 +27,9 @@ REFUSES TO RUN (exit 8, asking nothing):
 
 429: the same request is retried after the response's Retry-After (delta-seconds or an
 HTTP-date), else an exponential backoff (30, 60, 120, 240 s, capped at 600 s); after every
-429 the run's gap between GETs doubles (capped at 10 s). The ``--max-429-retries``-th
-CONSECUTIVE 429 (default 4: three waits) stops the run, writes the OWN trip file only
+429 the run's gap between GETs doubles (capped at 10 s). ``--max-429-retries`` N counts
+RETRIES: the (N+1)-th CONSECUTIVE 429 (default 4 retries: waits 30, 60, 120, 240 s, then
+the 5th 429) stops the run, writes the OWN trip file only
 (``<iso> HTTP 429 from the venue (crypto backfill)``), exit 7. Any non-429 answer resets
 the count. Every GET, 429s included, counts against ``--max-requests``. SINGLE FLIGHT: a
 non-blocking ``flock`` on ``<root>/backfill.lock``.
@@ -53,7 +54,7 @@ Exit codes::
        stored, asked again next run), a stored event's partition is ANOMALOUS (stored once,
        logged once), or a stored event holds candles of another --period (left untouched;
        pass --replace-period to swap them)
-    7  RATE LIMITED: --max-429-retries consecutive 429s (or a Retry-After over 600 s); the
+    7  RATE LIMITED: a 429 after --max-429-retries retries (or a Retry-After over 600 s); the
        run stopped and wrote --own-trip-file (never the capture's trip file)
     8  TRIPWIRE: --own-trip-file or a --peer-trip-file exists, or a recorder is tripped (or
        unreadable); nothing asked
@@ -182,9 +183,9 @@ def _parser() -> argparse.ArgumentParser:
         type=int,
         default=cb.DEFAULT_MAX_429_RETRIES,
         metavar="N",
-        help=f"stop at the Nth CONSECUTIVE 429 (default {cb.DEFAULT_MAX_429_RETRIES}: N-1 "
-        f"waits, Retry-After else {cb.BACKOFF_BASE_S:g} s doubling, cap {cb.MAX_BACKOFF_S:g} "
-        "s); a non-429 answer resets the count",
+        help=f"retry a 429 up to N times in a row, then stop (default "
+        f"{cb.DEFAULT_MAX_429_RETRIES}; each wait is Retry-After, else {cb.BACKOFF_BASE_S:g} s "
+        f"doubling, cap {cb.MAX_BACKOFF_S:g} s); a non-429 answer resets the count",
     )
     p.add_argument(
         "--margin-min",
@@ -215,8 +216,8 @@ def _parser() -> argparse.ArgumentParser:
         action="append",
         default=None,
         metavar="PATH",
-        help=f"a trip file whose presence blocks this run; never written (repeatable; default "
-        f"the capture's {DEFAULT_PEER_TRIP_FILE})",
+        help=f"another trip file whose presence blocks this run; never written (repeatable). "
+        f"The capture's {DEFAULT_PEER_TRIP_FILE} is ALWAYS checked as well",
     )
     p.add_argument(
         "--tripwire-unit",
@@ -245,8 +246,10 @@ def main(
     args = _parser().parse_args(argv)
     if args.own_trip_file is None:
         args.own_trip_file = args.root / TRIP_FILE_NAME
-    if not args.peer_trip_file:
-        args.peer_trip_file = [DEFAULT_PEER_TRIP_FILE]
+    # ADDITIVE, never a replacement: the backfill yields to the capture's trip file whatever
+    # else is named, so an extra --peer-trip-file cannot drop that one-way yield.
+    peers = [DEFAULT_PEER_TRIP_FILE, *(args.peer_trip_file or [])]
+    args.peer_trip_file = list(dict.fromkeys(peers))
     why = _refusal(args)
     if why is not None:
         print(f"{_TAG} REFUSED: {why}; nothing asked")
@@ -284,8 +287,8 @@ def _refusal(args: argparse.Namespace) -> str | None:
         return "--margin-min must be >= 0 and --max-consecutive-failures >= 1"
     if args.max_429_retries < 1:
         return "--max-429-retries must be >= 1"
-    own = args.own_trip_file.absolute()
-    if any(own == peer.absolute() for peer in args.peer_trip_file):
+    own = args.own_trip_file.resolve()  # resolve: a symlinked alias is the same file
+    if any(own == peer.resolve() for peer in args.peer_trip_file):
         return (
             f"--own-trip-file {args.own_trip_file} is a --peer-trip-file "
             "(the backfill never writes a peer's trip file)"
@@ -443,7 +446,9 @@ def _run(
         f"anomalous={len(res.anomalies)} other={len(res.outcomes) - len(res.failures)} "
         f"log_failed={res.log_failed} rate_limited={res.rate_limited} "
         f"cap_reached={res.cap_reached} breaker={'TRIPPED' if res.breaker_tripped else 'ok'} "
-        f"http_429={client.http_429} gap_s={client.gap_s:g}"
+        f"http_429={client.http_429} gap_s={client.gap_s:g} "
+        f"requests_by_class={cb._counts(client.requests_by_class)} "
+        f"http_429_by_class={cb._counts(client.http_429_by_class)}"
     )
     if res.log_failed:
         return EXIT_BROKEN

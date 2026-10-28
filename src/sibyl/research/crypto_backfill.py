@@ -123,7 +123,8 @@ Retry-After sent today). The client retries THE SAME request after a wait: the r
 ``Retry-After`` (delta-seconds or an HTTP-date) when present and parseable, else
 :func:`backoff_s` (30, 60, 120, 240 s ..., capped at :data:`MAX_BACKOFF_S`). After every 429
 the run's gap doubles (capped at :data:`MAX_GAP_S`, never lowered) for the rest of the run.
-The ``max_429_retries``-th CONSECUTIVE 429 raises :class:`RateLimited` (the run stops; the
+``max_429_retries`` counts RETRIES: the (N+1)-th CONSECUTIVE 429 raises :class:`RateLimited`
+(the run stops; the
 script writes the BACKFILL's own trip file, never the capture's); any non-429 response resets
 the count; a ``Retry-After`` longer than :data:`MAX_BACKOFF_S` also stops (never waited out,
 never cut short). Every GET, a 429'd one included, counts against the budget: a retry the
@@ -168,7 +169,7 @@ from sibyl.research.crypto_determinations import (
 
 SERIES: tuple[str, ...] = ("KXBTC", "KXETH")
 DEFAULT_THROTTLE_S = 1.0
-#: The run stops at this many CONSECUTIVE 429s (so ``N - 1`` waits and retries).
+#: How many times a 429 is waited out and retried in a row; the next 429 stops the run.
 DEFAULT_MAX_429_RETRIES = 4
 #: The first no-Retry-After backoff; it doubles per consecutive 429, up to MAX_BACKOFF_S.
 BACKOFF_BASE_S = 30.0
@@ -231,7 +232,8 @@ class ForbiddenRequest(Exception):
 
 
 class RateLimited(Exception):
-    """The venue kept answering 429 (``max_429_retries`` in a row, or a Retry-After longer
+    """The venue kept answering 429 (once more after ``max_429_retries`` retries, or a
+    Retry-After longer
     than :data:`MAX_BACKOFF_S`). The run stops."""
 
 
@@ -417,13 +419,26 @@ def _header(resp: Any, name: str) -> Any:
         return None
 
 
+def path_class(path: str) -> str:
+    """The endpoint class of an allowlisted path, for the 429 log and the per-class counts:
+    ``{live|historical}-{listing|candles}``."""
+    where = "historical" if "/historical/" in path else "live"
+    what = "candles" if path.endswith("/candlesticks") else "listing"
+    return f"{where}-{what}"
+
+
+def _counts(by_class: dict[str, int]) -> str:
+    return ",".join(f"{k}={v}" for k, v in sorted(by_class.items())) or "-"
+
+
 class BackfillClient:
     """The ONLY way out: :meth:`get` on an allowlisted URL, one at a time, throttled, inside a
     hard request budget, retrying a 429 after a wait (module docstring, TRAFFIC and 429). No
     attribute delegation: no write verb of the inner client is reachable through it."""
 
     __slots__ = ("__inner", "__gap", "__clock", "__sleep", "__wall", "__log", "__last",
-                 "__max_429", "__streak", "max_requests", "requests", "http_429")  # fmt: skip
+                 "__max_429", "__streak", "max_requests", "requests", "http_429",
+                 "requests_by_class", "http_429_by_class")  # fmt: skip
 
     def __init__(
         self,
@@ -455,6 +470,10 @@ class BackfillClient:
         self.max_requests = max_requests
         self.requests = 0
         self.http_429 = 0
+        #: Per endpoint class (:func:`path_class`): GETs sent, and 429s drawn. The public
+        #: limit per endpoint is undocumented; these counts are how a run measures it.
+        self.requests_by_class: dict[str, int] = {}
+        self.http_429_by_class: dict[str, int] = {}
 
     @property
     def remaining(self) -> int:
@@ -473,6 +492,7 @@ class BackfillClient:
         network error or a 200 whose body is not JSON."""
         guard_url(url)
         path = urlsplit(url).path
+        cls = path_class(path)
         while True:
             if self.requests >= self.max_requests:
                 raise BudgetExhausted(f"{self.requests} of {self.max_requests} requests spent")
@@ -482,6 +502,7 @@ class BackfillClient:
                     self.__sleep(wait)
             self.__last = self.__clock()
             self.requests += 1
+            self.requests_by_class[cls] = self.requests_by_class.get(cls, 0) + 1
             try:
                 resp = self.__inner.get(url)
             except Exception as exc:  # noqa: BLE001 — a network error is an event outcome
@@ -490,9 +511,14 @@ class BackfillClient:
             if status != 429:
                 break
             self.http_429 += 1
+            self.http_429_by_class[cls] = self.http_429_by_class.get(cls, 0) + 1
             self.__streak += 1
             n = self.__streak
-            if n >= self.__max_429:
+            self.__log(f"HTTP 429 on {cls} ({path}): request {self.requests} since start, "
+                       f"{self.requests_by_class[cls]} on {cls}; by class "
+                       f"{_counts(self.requests_by_class)}; gap {self.__gap:g}s")  # fmt: skip
+            # max_429_retries counts RETRIES: N retries = N+1 consecutive 429s to stop.
+            if n > self.__max_429:
                 self.__log(f"429 #{n} in a row on {path}: stopping "
                            f"(max_429_retries={self.__max_429})")  # fmt: skip
                 raise RateLimited(f"{n} consecutive 429s; last on {url}")
