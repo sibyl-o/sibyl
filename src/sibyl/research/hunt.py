@@ -837,15 +837,31 @@ def _imported_modules(module: Any) -> set[str]:
     return out
 
 
+#: The packages whose rule modules get the one-rule-per-module identity (#2716): the
+#: catalog's (``hunt_rules.MODULE``, asserted equal there). A charge runs only a catalog
+#: rule or a tracked top-level file rule (``hunt_forward.rule_ref_problem``); any other rule
+#: (a file rule, a test's, the harness's own oracle) keeps the identity it had.
+RULE_PACKAGES = frozenset({"sibyl.research.hunt_rules"})
+
+
+def _rule_package(module_name: Any) -> str | None:
+    """The :data:`RULE_PACKAGES` package ``module_name`` is written in, or None."""
+    if not isinstance(module_name, str):
+        return None
+    for package in RULE_PACKAGES:
+        if module_name == package or module_name.startswith(package + "."):
+            return package
+    return None
+
+
 def _package_imports(module_name: str) -> list[tuple[str, str]]:
-    """``(relative, absolute)`` for every module of ``module_name``'s OWN package that its
-    text imports, TRANSITIVELY (a helper's helper too), sorted; ``"."`` is the package's
-    ``__init__``. Empty for a module in no package (a file rule)."""
+    """``(relative, absolute)`` for every module of ``module_name``'s OWN rule package that
+    its text imports, TRANSITIVELY (a helper's helper too), sorted; ``"."`` is the
+    package's ``__init__``. Empty for a module in no rule package (:func:`_rule_package`)."""
     import importlib  # local: hunt.py's import block is line-cited by tests
 
-    module = sys.modules.get(module_name)
-    package = (getattr(module, "__package__", None) or "") if module is not None else ""
-    if not package:
+    package = _rule_package(module_name)
+    if package is None:
         return []
     found: set[str] = set()
     todo, done = [module_name], set()
@@ -860,6 +876,86 @@ def _package_imports(module_name: str) -> list[tuple[str, str]]:
                 found.add(target)
                 todo.append(target)
     return sorted((t[len(package) :] or ".", t) for t in found)
+
+
+#: The calls that load or reload a module at run time: an in-scope module making one is
+#: code the identity cannot follow (RULE_IDENTITY_DYNAMIC_IMPORT, tau ruling 2026-10-27).
+_DYNAMIC_IMPORTS = frozenset({"__import__", "import_module", "reload"})
+
+
+def _module_level(tree: ast.Module) -> Iterator[ast.stmt]:
+    """The statements that run at import time: the body, through ``if``/``try``/``with``
+    blocks, never into a function or class body."""
+    todo = list(tree.body)
+    while todo:
+        node = todo.pop(0)
+        yield node
+        if isinstance(node, ast.If | ast.With | ast.For | ast.While):
+            todo += [*node.body, *node.orelse] if hasattr(node, "orelse") else node.body
+        elif isinstance(node, ast.Try):
+            todo += [*node.body, *node.orelse, *node.finalbody]
+            todo += [s for h in node.handlers for s in h.body]
+
+
+def _imported_objects(module: Any, tree: ast.Module) -> dict[str, Callable[[], Any]]:
+    """Each name ``module``'s import-time statements bind by ``from X import n [as a]``,
+    with how to read the object that import names (``X``'s attribute ``n``, or the module
+    ``X.n``) now."""
+    import importlib  # local: hunt.py's import block is line-cited by tests
+    import importlib.util
+
+    out: dict[str, Callable[[], Any]] = {}
+    for node in _module_level(tree):
+        if not isinstance(node, ast.ImportFrom):
+            continue
+        base = node.module or ""
+        if node.level:
+            base = importlib.util.resolve_name("." * node.level + base, module.__package__)
+        for a in node.names:
+
+            def read(base: str = base, attr: str = a.name) -> Any:
+                source = importlib.import_module(base)
+                if hasattr(source, attr):
+                    return getattr(source, attr)
+                return importlib.import_module(f"{base}.{attr}")
+
+            out[a.asname or a.name] = read
+    return out
+
+
+def _scope_problem(name: str, scope: frozenset[str]) -> str | None:
+    """Why the identity cannot bind the in-scope module ``name`` (None: it can). A call that
+    imports or reloads a module at run time (RULE_IDENTITY_DYNAMIC_IMPORT), or a module
+    global that is a function or class installed from OUTSIDE ``scope``: not written in an
+    in-scope module (a ``__wrapped__`` layer of one counts), and not the very object an
+    import statement of the module's own text names (RULE_IDENTITY_UNBOUND: the package
+    ``__init__`` or a sibling rule module assigned it, so no hashed text holds its code)."""
+    module = sys.modules[name]
+    tree = ast.parse(textwrap.dedent(inspect.getsource(module)))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            fn = node.func
+            called = fn.id if isinstance(fn, ast.Name) else fn.attr if isinstance(
+                fn, ast.Attribute) else None  # fmt: skip
+            if called in _DYNAMIC_IMPORTS:
+                return (
+                    f"RULE_IDENTITY_DYNAMIC_IMPORT: {name} calls {called}() (line"
+                    f" {node.lineno}): a module loaded at run time is outside the identity"
+                )
+    imported = _imported_objects(module, tree)
+    for attr, value in sorted(vars(module).items()):
+        if inspect.ismodule(value) or not (inspect.isroutine(value) or inspect.isclass(value)):
+            continue
+        chain = _wrap_chain(value) or [value]
+        if any(_is_own_code(layer, scope) for layer in chain):
+            continue
+        if attr in imported and imported[attr]() is value:
+            continue
+        return (
+            f"RULE_IDENTITY_UNBOUND: {name}.{attr} is installed from outside the identity"
+            " scope (no import in its module's text names this object)"
+        )
+    return None
 
 
 def rule_package_imports(module_name: str) -> list[str]:
@@ -1059,6 +1155,14 @@ def _rule_identity(rule: Rule, seen: frozenset[int] = frozenset()) -> str:
     # rule's, by ruling, as text below and as reached code in ``scope``
     imports = _package_imports(home) if isinstance(home, str) else []
     scope = frozenset({home, *(name for _, name in imports)})
+    if _rule_package(home) is not None:
+        # a catalog rule: refuse what the identity cannot bind (tau ruling
+        # 2026-10-27, F1-F3 of the #2728 review): a refused spec is safe, a re-used
+        # identity is not
+        for name in sorted(scope):
+            problem = _scope_problem(name, scope)
+            if problem:
+                raise SpecRefused(problem)
     inner = seen | {id(rule)}
     cells = []
     for name, cell in zip(rule.__code__.co_freevars, rule.__closure__ or (), strict=True):

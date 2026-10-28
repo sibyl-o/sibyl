@@ -52,7 +52,7 @@ import math
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from sibyl.research.hunt import SIDES, Rule, SpecRefused
+from sibyl.research.hunt import RULE_PACKAGES, SIDES, Rule, SpecRefused
 from sibyl.research.hunt_rules import band_ttc_side, tail_geometry_side
 from sibyl.research.hunt_rules._common import is_threshold_strike, ttc_hours, two_sided
 
@@ -66,6 +66,8 @@ MODULE = "sibyl.research.hunt_rules"
 #: code ``hunt_spec`` V7 uses for ``signal.rule_ref``. A refusal while a bound rule RUNS
 #: (a decision with neither ``ttc_h`` nor ``close_ts``) is a run refusal: no code.
 PROBLEM_CODE = "RULE_REF"
+if MODULE not in RULE_PACKAGES:  # the harness's one-rule-per-module identity (#2716)
+    raise ImportError(f"{MODULE} is not in hunt.RULE_PACKAGES {sorted(RULE_PACKAGES)}")
 
 
 def _refuse(reason: str) -> SpecRefused:

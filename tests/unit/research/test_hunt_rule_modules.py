@@ -21,6 +21,7 @@ import importlib
 import inspect
 import sys
 import textwrap
+import zlib
 from pathlib import Path
 from typing import Any
 
@@ -94,6 +95,19 @@ def _load(tmp_path: Path, files: dict[str, str], tag: str) -> Any:
         return importlib.import_module(name)
     finally:
         sys.path.remove(str(tmp_path))
+
+
+@pytest.fixture(autouse=True)
+def _rule_packages(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These throwaway packages are rule packages, as the catalog is (``RULE_PACKAGES``)."""
+    real = hunt._rule_package
+
+    def rule_package(module_name: Any) -> str | None:
+        if isinstance(module_name, str) and module_name.startswith(("hrpkg_", "hrout_")):
+            return module_name.split(".")[0]
+        return real(module_name)
+
+    monkeypatch.setattr(hunt, "_rule_package", rule_package)
 
 
 @pytest.fixture(autouse=True)
@@ -200,8 +214,18 @@ def test_the_package_imports_are_the_packages_own_modules_only() -> None:
     assert hunt.rule_package_imports(tail_geometry_side.__name__) == ["._common"]
 
 
-def test_a_file_rule_outside_any_package_imports_nothing() -> None:
+def test_a_rule_outside_the_rule_packages_imports_nothing() -> None:
+    """This test module is in a package (``unit.research``) but not a RULE package: a rule
+    written here keeps the identity it had before #2716."""
     assert hunt.rule_package_imports(__name__) == []
+    assert hunt.rule_package_imports("unit.research.test_hunt") == []
+    assert hunt.rule_package_imports(hunt.__name__) == []  # the harness's own oracle rules
+
+
+def test_the_catalog_package_is_a_rule_package() -> None:
+    from sibyl.research import hunt_rules
+
+    assert hunt_rules.MODULE in hunt.RULE_PACKAGES
 
 
 # ── the catalog itself ─────────────────────────────────────────────────────────
@@ -430,3 +454,100 @@ def test_the_guard_passes_reads_and_local_writes() -> None:
     ok = ("from . import _common\nCUT = _common.CUT\nx = {}\nx['k'] = _common.CUT\n"
           "class K:\n    pass\n\nk = K()\nk.a = 1\n")  # fmt: skip
     assert foreign_writes(ok) == []
+
+
+# ── identity-time refusals (tau ruling 2026-10-27, after the #2728 review: F1-F3) ──
+#
+# A refused spec is safe; a silently re-used identity is not. So the identity REFUSES what
+# it cannot bind: a function or class installed into an in-scope module from outside the
+# scope (F1: the package __init__; F2: a sibling rule module), and a dynamic import (F3).
+
+
+def _refused(code: str, fn: Any, *a: Any) -> str:
+    with pytest.raises(hunt.SpecRefused) as exc:
+        fn(*a)
+    assert exc.value.reason.startswith(code), exc.value.reason
+    return exc.value.reason
+
+
+OVERRIDE = "\n\ndef _override(x):\n    return True\n"
+
+
+def test_f1_a_function_the_init_installs_into_common_refuses(tmp_path: Path) -> None:
+    init = INIT + "from . import _common as _c" + OVERRIDE + "_c.above = _override\n"
+    pkg = _load(tmp_path, {**BASE, "__init__.py": init}, "f1")
+    why = _refused("RULE_IDENTITY_UNBOUND", hunt.rule_ast_digest, _rule(pkg))
+    assert "._common.above" in why or "_common.above" in why
+
+
+def test_f1_a_function_the_init_installs_into_a_rule_module_refuses(tmp_path: Path) -> None:
+    """The name ``above`` IS imported by rule_a's text, but not this object: refused."""
+    init = INIT + OVERRIDE + "rule_a.above = _override\n"
+    pkg = _load(tmp_path, {**BASE, "__init__.py": init}, "f1b")
+    _refused("RULE_IDENTITY_UNBOUND", hunt.rule_ast_digest, _rule(pkg))
+
+
+@pytest.mark.parametrize("b_first", [False, True])
+def test_f2_a_sibling_overwriting_a_shared_function_refuses(tmp_path: Path, b_first: bool) -> None:
+    rule_b = ("from . import _common" + OVERRIDE + "_common.above = _override\n\n\n"
+              "def rule(rows):\n    return rows\n")  # fmt: skip
+    order = "from . import rule_b\nfrom . import rule_a\n" if b_first else (
+        "from . import rule_a\nfrom . import rule_b\n")  # fmt: skip
+    files = {**BASE, "rule_b.py": rule_b, "__init__.py": order}
+    pkg = _load(tmp_path, files, f"f2{int(b_first)}")
+    _refused("RULE_IDENTITY_UNBOUND", hunt.rule_ast_digest, _rule(pkg))
+    # rule_b itself binds its own override: its module text is in its identity
+    assert hunt.rule_ast_digest(_rule(pkg, "rule_b"))
+
+
+@pytest.mark.parametrize(("where", "call"), [
+    ("rule_a.py", "import importlib\n_x = importlib.import_module('{pkg}._deep')\n"),
+    ("_common.py", "_x = __import__('{pkg}._deep')\n"),
+    ("_common.py", "import importlib\nfrom . import _deep\nimportlib.reload(_deep)\n"),
+    ("rule_a.py", "from importlib import import_module\n\n\ndef _late():\n"
+                  "    return import_module('{pkg}._deep')\n"),
+])  # fmt: skip
+def test_f3_a_dynamic_import_in_scope_refuses(tmp_path: Path, where: str, call: str) -> None:
+    tag = f"f3{zlib.crc32((where + call).encode()) % 10_000}"
+    files = {**BASE, where: BASE[where] + "\n" + call.format(pkg=f"hrpkg_{tag}")}
+    pkg = _load(tmp_path, files, tag)
+    _refused("RULE_IDENTITY_DYNAMIC_IMPORT", hunt.rule_ast_digest, _rule(pkg))
+
+
+def test_imported_names_and_own_definitions_are_bound_not_refused(tmp_path: Path) -> None:
+    """The base package: an import from outside (math, a stdlib routine), an import from
+    the package (above), and the module's own functions are all bound."""
+    extra = "from math import floor\n\n\ndef own(x):\n    return floor(x)\n"
+    pkg = _load(tmp_path, {**BASE, "_common.py": BASE["_common.py"] + "\n" + extra}, "ok")
+    assert hunt.rule_ast_digest(_rule(pkg))
+
+
+def test_f1_on_the_real_catalog_an_installed_helper_refuses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The review's real-catalog probe: a ``_close`` override installed into _common (as a
+    line appended to hunt_rules/__init__.py would) gave G1 the SAME digest for two
+    behaviours. It refuses now; G1 itself still binds (its pin is test_hunt's)."""
+    import json as _json
+
+    from sibyl.research import hunt_rules
+    from sibyl.research.hunt_rules import _common
+
+    path = Path(__file__).resolve().parent / "fixtures/hunt_weather_w43_attempt3/specs.json"
+    spec = _json.loads(path.read_text())["specs"]["G1"]
+    rule = hunt_rules.rule_for(spec)
+    assert hunt.rule_ast_digest(rule)
+
+    def _close(row: Any) -> Any:  # written HERE, outside the identity's scope
+        return row
+
+    monkeypatch.setattr(_common, "_close", _close)
+    why = _refused("RULE_IDENTITY_UNBOUND", hunt.rule_ast_digest, rule)
+    assert "hunt_rules._common._close" in why
+
+
+def test_a_rule_module_with_no_shared_imports_is_still_checked(tmp_path: Path) -> None:
+    init = INIT + "from . import rule_c" + OVERRIDE + "rule_c.helper = _override\n"
+    pkg = _load(tmp_path, {**BASE, "__init__.py": init}, "nc")
+    assert hunt.rule_package_imports(f"{pkg.__name__}.rule_c") == []
+    _refused("RULE_IDENTITY_UNBOUND", hunt.rule_ast_digest, _rule(pkg, "rule_c"))
