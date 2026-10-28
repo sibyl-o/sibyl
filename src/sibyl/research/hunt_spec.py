@@ -1112,6 +1112,8 @@ def canonical_trade_examples() -> dict[str, dict[str, Any]]:
         trade: dict[str, Any] = {"size": 1}
         if mode is not None:
             trade["fill_mode"] = mode
+        if domain in hunt.PICK_ONE_DOMAINS:
+            trade["pick_one"] = hunt.PICK_ONE_MODES[0]
         trade.update(legs=list(TRADE_LEGS), exit=TRADE_EXIT, fee=TRADE_FEE)
         out[domain] = {
             "decision_time": {"anchor": anchor, "offset_s": offset_s, "quote_max_age_s": age},
@@ -1147,6 +1149,12 @@ def decision_time_block() -> str:
         else:
             bound = "an int > 0"
             fill = "fills at the NEXT snapshot's ask; trade_rule has no fill_mode key"
+        if domain in hunt.PICK_ONE_DOMAINS:
+            fill += (
+                f"; trade_rule.pick_one, one of {list(hunt.PICK_ONE_MODES)}, is required: the"
+                " one rung the harness keeps when the rule names several rungs of one event,"
+                " and at most one trade per event (the first decision that fills)"
+            )
         lines.append(
             f"- {domain}: anchor {dt['anchor']!r}, offset_s {dt['offset_s']} (exactly),"
             f" quote_max_age_s {bound}; {fill}."
