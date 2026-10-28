@@ -1642,25 +1642,27 @@ def _unverified_detail(spec: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _cluster_detail(domain: str, card: Mapping[str, Any]) -> dict[str, Any]:
-    """What a weather charge row adds for the card's cluster partition (the packet data
-    card's ``cluster_partition`` block): ``{"cluster_partition": {name, file, sha256}}``,
-    re-read from the committed map. A charge is irrevocable, so a weather card naming no
-    partition, a map changed since the packet, or any partition but
-    :data:`hunt_clusters.FREEZE_PARTITION` refuses (a look under it could only refuse, or
-    would count a unit nobody pre-committed). Other domains: nothing, as before."""
-    if domain != "weather":
+    """What a weather or crypto charge row adds for the card's cluster partition (the
+    packet data card's ``cluster_partition`` block): ``{"cluster_partition": {name, file,
+    sha256}}``, re-read from the committed map (crypto's sha256 also pins the block length).
+    A charge is irrevocable, so such a card naming no partition, a map changed since the
+    packet, or any partition but the domain's :data:`hunt_clusters.FREEZE_PARTITIONS` entry
+    refuses (a look under it could only refuse, or would count a unit nobody pre-committed).
+    Other domains: nothing, as before."""
+    freeze = hunt_clusters.FREEZE_PARTITIONS.get(domain)
+    if freeze is None:
         return {}
     block = card.get("cluster_partition")
     if block is None:
-        raise SpecRefused("the weather card names no cluster_partition (the packet's)")
+        raise SpecRefused(f"the {domain} card names no cluster_partition (the packet's)")
     try:
         partition = hunt_clusters.from_record(block)
     except (hunt_clusters.ClusterKeyError, OSError, ValueError) as exc:
         raise SpecRefused(f"the card's cluster_partition: {exc}") from None
-    if partition.name != hunt_clusters.FREEZE_PARTITION:
+    if partition.name != freeze:
         raise SpecRefused(
             f"the card's cluster_partition {partition.name!r} is not the freeze partition"
-            f" {hunt_clusters.FREEZE_PARTITION!r} (others are respec sensitivity only)"
+            f" {freeze!r} (others are respec sensitivity only)"
         )
     return {"cluster_partition": hunt_clusters.record(partition)}
 

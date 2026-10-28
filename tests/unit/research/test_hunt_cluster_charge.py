@@ -6,7 +6,8 @@ it from the card (the packet data card's ``cluster_partition`` block) after re-r
 committed map: a card whose map changed since its packet refuses before any charge. A
 charge is irrevocable, so a weather freeze also refuses a card naming no partition (its
 look could only refuse) and any partition but the pre-committed
-:data:`hunt_clusters.FREEZE_PARTITION`. Other domains are unchanged.
+``hunt_clusters.FREEZE_PARTITIONS["weather"]``. A crypto charge does the same under
+``crypto_block`` (crypto plan step 4). Other domains are unchanged.
 """
 
 from __future__ import annotations
@@ -52,8 +53,13 @@ def _ledger_reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return reads
 
 
-def test_the_freeze_partition_is_the_pre_committed_nws() -> None:
-    assert hk.FREEZE_PARTITION == "nws" and hk.FREEZE_PARTITION in hk.PARTITIONS
+WX_FREEZE = hk.FREEZE_PARTITIONS["weather"]
+
+
+def test_the_freeze_partitions_are_the_pre_committed_nws_and_crypto_block() -> None:
+    assert hk.FREEZE_PARTITIONS == {"weather": "nws", "crypto": "crypto_block"}
+    for domain, name in hk.FREEZE_PARTITIONS.items():
+        assert name in hk.DOMAIN_PARTITIONS[domain]
 
 
 def test_the_shared_weather_card_carries_the_nws_block() -> None:
@@ -70,14 +76,15 @@ def test_a_weather_freeze_records_the_cards_nws_partition(calibrated: None) -> N
     assert hk.from_record(rec) == p  # what the look reader re-reads
 
 
-@pytest.mark.parametrize("name", [n for n in hk.PARTITIONS if n != hk.FREEZE_PARTITION])
+@pytest.mark.parametrize("name", [n for n in hk.ALL_PARTITIONS if n != WX_FREEZE])
 def test_a_weather_freeze_refuses_a_sensitivity_partition(
     calibrated: None, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
-    """census / event are respec sensitivity reads only, never a charge's unit."""
+    """census / event are respec sensitivity reads only, never a charge's unit; crypto's
+    partition is another domain's."""
     reads = _ledger_reads(monkeypatch)
     db = _Db()
-    with pytest.raises(SpecRefused, match=f"{name}.*{hk.FREEZE_PARTITION}"):
+    with pytest.raises(SpecRefused, match=f"{name}.*{WX_FREEZE}"):
         _freeze(db, card={**NO_PARTITION, "cluster_partition": hk.load(name).card()})
     assert db.hunt == [] and reads == []
 
@@ -114,7 +121,9 @@ def test_a_weather_freeze_refuses_a_partition_that_is_not_the_committed_map(
 
 
 @pytest.mark.parametrize(
-    "block", [None, "census", "event", "nws", {"name": "zip3"}], ids=lambda b: str(b)
+    "block",
+    [None, "census", "event", "nws", "crypto_block", {"name": "zip3"}],
+    ids=lambda b: str(b),
 )
 def test_a_non_weather_freeze_is_unchanged_by_any_partition_block(
     calibrated: None, block: Any
@@ -129,3 +138,36 @@ def test_a_non_weather_freeze_is_unchanged_by_any_partition_block(
     _freeze(db, spec=_nfl_spec(), card=card)
     (charge,) = db.hunt
     assert "cluster_partition" not in json.loads(charge["reason_detail"])
+
+
+# ── crypto (plan step 4): the same refusals under crypto_block ─────────────────────────────
+# Crypto has no decision_time shape yet (step 3), so a crypto freeze refuses before it
+# reaches the partition; these drive ``_cluster_detail``, the step freeze runs it at.
+
+
+def test_a_crypto_charge_records_the_cards_crypto_block_partition() -> None:
+    p = hk.load("crypto_block")
+    rec = hunt._cluster_detail("crypto", {"cluster_partition": p.card()})["cluster_partition"]
+    assert rec == {"name": "crypto_block", "file": "crypto_blocks.json", "sha256": p.sha256}
+    assert hk.from_record(rec) == p and hk.from_record(rec).block_h == p.block_h
+
+
+@pytest.mark.parametrize("name", [n for n in hk.ALL_PARTITIONS if n != "crypto_block"])
+def test_a_crypto_charge_refuses_any_other_partition(name: str) -> None:
+    with pytest.raises(SpecRefused, match=f"{name}.*crypto_block"):
+        hunt._cluster_detail("crypto", {"cluster_partition": hk.load(name).card()})
+
+
+def test_a_crypto_charge_refuses_a_card_naming_no_partition() -> None:
+    with pytest.raises(SpecRefused, match="the crypto card names no cluster_partition"):
+        hunt._cluster_detail("crypto", {})
+
+
+@pytest.mark.parametrize("over", [{"sha256": "0" * 64}, {"file": "nws_regions.json"}])
+def test_a_crypto_charge_refuses_a_block_map_that_is_not_the_committed_one(
+    over: dict[str, Any],
+) -> None:
+    """A changed block length changes the map's sha256, so an old card refuses."""
+    card = {"cluster_partition": {**hk.load("crypto_block").card(), **over}}
+    with pytest.raises(SpecRefused, match="cluster_partition"):
+        hunt._cluster_detail("crypto", card)

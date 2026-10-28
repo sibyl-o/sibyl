@@ -17,6 +17,19 @@ with. A series the map does not name, or a row without a ``target_date``, refuse
 missing group is never its own cluster. A weather charge records that partition
 (:func:`record`), and a look re-reads it with :func:`from_record`, which refuses unless the
 committed map is still the recorded file with the recorded sha256.
+
+Crypto (KXBTC / KXETH hourly brackets, crypto hunt plan §2 / §8 A2) has ONE partition,
+``crypto_block``: ``cluster_key = '<ET date of close_ts>|<group>|B<floor(ET hour of close_ts /
+block_h)>'``, blocks aligned to ET midnight, the ET hour read off the venue ``close_ts`` (an
+aware timestamp; a naive one refuses), never off the ticker. Its committed map
+(``crypto_blocks.json``) holds the series -> group map (BTC and ETH pooled) AND ``block_h``,
+so the map's sha256 pins the block length L. L is the pre-registered rho script's L*
+(``scripts/hunt/crypto_block_rho.py``) once TRAIN certifies one; until then it is 24, the
+honest fallback (plan §8 A2). ``block_h`` must divide 24 and lie in
+:data:`ELIGIBLE_BLOCK_H` (L=1 is not eligible).
+
+Each domain has its own partitions (:data:`DOMAIN_PARTITIONS`) and its own pre-committed
+freeze partition (:data:`FREEZE_PARTITIONS`); :data:`PARTITIONS` stays weather's three.
 """
 
 from __future__ import annotations
@@ -25,8 +38,10 @@ import hashlib
 import json
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 MAP_DIR = Path(__file__).resolve().parent / "hunt_cluster_maps"
 #: partition name -> its map file (None: ``event`` needs no map)
@@ -34,14 +49,25 @@ MAP_FILES: dict[str, str | None] = {
     "nws": "nws_regions.json",
     "census": "census_divisions.json",
     "event": None,
+    "crypto_block": "crypto_blocks.json",
 }
-PARTITIONS = tuple(MAP_FILES)
-#: The ONE partition a weather charge may be cut under: the pre-committed freeze key (tau
-#: 2026-10-23, dro's ruling "try all three": one generator run on the NWS packet, every
-#: spec re-read under the others). census and event are respec sensitivity reads only.
-FREEZE_PARTITION = "nws"
+ALL_PARTITIONS = tuple(MAP_FILES)
+#: Each domain's partitions: weather's three (dro's ruling "try all three") and crypto's one.
+DOMAIN_PARTITIONS: dict[str, tuple[str, ...]] = {
+    "weather": ("nws", "census", "event"),
+    "crypto": ("crypto_block",),
+}
+PARTITIONS = DOMAIN_PARTITIONS["weather"]
+#: The ONE partition each domain's charge may be cut under: the pre-committed freeze key.
+#: Weather: ``nws`` (tau 2026-10-23, dro's ruling "try all three": one generator run on the
+#: NWS packet, every spec re-read under the others; census and event are respec sensitivity
+#: reads only). Crypto: ``crypto_block`` (plan §2), its only partition.
+FREEZE_PARTITIONS: dict[str, str] = {"weather": "nws", "crypto": "crypto_block"}
 COLUMN = "cluster_key"
 EVENT_RULE = "cluster_key = event_ticker: one cluster per series per climate date"
+#: The block lengths (hours) a ``crypto_block`` map may pin (plan §8 A2; L=1 is not eligible).
+ELIGIBLE_BLOCK_H = (2, 3, 4, 6, 8, 12, 24)
+ET = ZoneInfo("America/New_York")
 
 
 class ClusterKeyError(ValueError):
@@ -60,6 +86,7 @@ class Partition:
     groups: Mapping[str, str] | None = None  # None: the event partition
     file: str | None = None
     sha256: str | None = None
+    block_h: int | None = None  # crypto_block only: the block length L, pinned by the map
 
     def key(self, row: Mapping[str, Any]) -> str:
         """``row``'s cluster key under this partition."""
@@ -72,6 +99,13 @@ class Partition:
         group = self.groups.get(series) if isinstance(series, str) else None
         if group is None:
             raise ClusterKeyError(f"series {series!r} is not in the {self.name} map ({self.file})")
+        if self.block_h is not None:
+            close = close_et(row.get("close_ts"))
+            if close is None:
+                raise ClusterKeyError(
+                    f"row of {series} has no aware close_ts: {row.get('close_ts')!r}"
+                )
+            return f"{close.date().isoformat()}|{group}|B{close.hour // self.block_h}"
         if not isinstance(day, str) or not day:
             raise ClusterKeyError(f"row of {series} has no target_date: {day!r}")
         return f"{day}|{group}"
@@ -86,13 +120,35 @@ class Partition:
                 source=self.source,
                 groups=dict(sorted(self.groups.items())),
             )
+        if self.block_h is not None:
+            out["block_h"] = self.block_h
         return out
+
+
+def close_et(value: Any) -> datetime | None:
+    """``value`` (an aware datetime, or an ISO-8601 string with ``Z`` or an offset) in ET;
+    None for anything else, a naive timestamp included (its zone would be a guess)."""
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if not isinstance(value, datetime) or value.tzinfo is None:
+        return None
+    return value.astimezone(ET)
+
+
+def _block_h(doc: Mapping[str, Any], file: str) -> int:
+    h = doc.get("block_h")
+    if type(h) is not int or h not in ELIGIBLE_BLOCK_H:
+        raise ClusterKeyError(f"{file}: block_h {h!r} is not one of {ELIGIBLE_BLOCK_H}")
+    return h
 
 
 def load(name: str, map_dir: Path = MAP_DIR) -> Partition:
     """The named partition; a region partition is read from its committed map file."""
     if name not in MAP_FILES:
-        raise ClusterKeyError(f"partition {name!r} is not one of {PARTITIONS}")
+        raise ClusterKeyError(f"partition {name!r} is not one of {ALL_PARTITIONS}")
     file = MAP_FILES[name]
     if file is None:
         return Partition(name, EVENT_RULE)
@@ -110,6 +166,7 @@ def load(name: str, map_dir: Path = MAP_DIR) -> Partition:
         groups,
         file,
         hashlib.sha256(data).hexdigest(),
+        _block_h(doc, file) if name in DOMAIN_PARTITIONS["crypto"] else None,
     )
 
 

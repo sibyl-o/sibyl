@@ -103,3 +103,140 @@ def test_an_unknown_partition_or_a_mislabelled_map_refuses(tmp_path: Path) -> No
     (tmp_path / "nws_regions.json").write_text(json.dumps({**doc, "groups": {"KXHIGHNY": ""}}))
     with pytest.raises(hk.ClusterKeyError, match="non-empty"):
         hk.load("nws", tmp_path)
+
+
+# ── weather stays byte-identical (crypto plan step 4 added a partition beside it) ──────────
+
+#: The weather maps' sha256 and the sha256 of each weather card's canonical JSON, as they
+#: were on origin/main 2260dbcf1 before crypto_block existed. A weather charge records the
+#: map sha256 and a look re-reads it, so any change here would refuse every open weather
+#: window; only an explicit weather map change may move these.
+WEATHER_PINS = {
+    "nws": ("fe0d96cdb0c7b1745a46949d60ba25622370dd5e6e0b18fa44e56b7e5b032146",
+            "926e48eafa86b37830e7076833aed4a3881744b658cfae9d93f0876eeceafc42"),
+    "census": ("2ccfa970af60e48d316a27e5053b1740e6d8de80049c26e2b5e033663637f66b",
+               "5ed197edb46778920bc11f679381fa0146f37207f00f7acd53de3904d261c492"),
+    "event": (None, "02a0a99cefb72e01fd59d01e9c26c8a621b3427daaf19bfc3a42a4f715d811d1"),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("name", sorted(WEATHER_PINS))
+def test_the_weather_maps_and_cards_are_pinned(name: str) -> None:
+    part = hk.load(name)
+    card = json.dumps(part.card(), sort_keys=True).encode()
+    assert (part.sha256, hashlib.sha256(card).hexdigest()) == WEATHER_PINS[name]
+    assert part.block_h is None and "block_h" not in part.card()
+
+
+def test_the_domains_partitions() -> None:
+    assert hk.DOMAIN_PARTITIONS == {"weather": ("nws", "census", "event"),
+                                    "crypto": ("crypto_block",)}  # fmt: skip
+    assert hk.ALL_PARTITIONS == ("nws", "census", "event", "crypto_block")
+
+
+# ── crypto_block ────────────────────────────────────────────────────────────────────────
+
+CROW = {"event_ticker": "KXBTC-26JUN1514", "series": "KXBTC",
+        "close_ts": "2026-06-15T18:00:00Z"}  # fmt: skip  # 14:00 EDT
+
+
+def _block(tmp_path: Path, block_h: Any) -> hk.Partition:
+    doc = json.loads((hk.MAP_DIR / "crypto_blocks.json").read_text(encoding="utf-8"))
+    (tmp_path / "crypto_blocks.json").write_text(json.dumps({**doc, "block_h": block_h}))
+    return hk.load("crypto_block", tmp_path)
+
+
+def test_the_committed_crypto_map_pools_btc_and_eth_at_the_24h_fallback() -> None:
+    part = hk.load("crypto_block")
+    assert part.groups == {"KXBTC": "crypto", "KXETH": "crypto"}
+    assert part.block_h == 24  # until the rho script certifies an L* on TRAIN
+    assert part.key(CROW) == "2026-06-15|crypto|B0"
+    card = part.card()
+    assert card["block_h"] == 24 and card["file"] == "crypto_blocks.json"
+    file = hk.MAP_DIR / "crypto_blocks.json"
+    assert card["sha256"] == hashlib.sha256(file.read_bytes()).hexdigest()
+
+
+@pytest.mark.parametrize(
+    ("block_h", "close_ts", "key"),
+    [
+        (4, "2026-06-15T18:00:00Z", "2026-06-15|crypto|B3"),  # 14:00 EDT
+        (4, "2026-06-15T16:00:00Z", "2026-06-15|crypto|B3"),  # 12:00 EDT
+        (4, "2026-06-15T15:00:00Z", "2026-06-15|crypto|B2"),  # 11:00 EDT
+        (4, "2026-06-15T14:00:00-04:00", "2026-06-15|crypto|B3"),  # an offset, not Z
+        # the ET date of the close, not the UTC date: 02:00Z on the 16th is 22:00 EDT the 15th
+        (4, "2026-06-16T02:00:00Z", "2026-06-15|crypto|B5"),
+        # the midnight close is hour 0 of its own ET date
+        (4, "2026-06-16T04:00:00Z", "2026-06-16|crypto|B0"),
+        # winter (EST, UTC-5): 14:00Z is 09:00 EST
+        (2, "2026-01-15T14:00:00Z", "2026-01-15|crypto|B4"),
+        (24, "2026-06-16T03:59:00Z", "2026-06-15|crypto|B0"),
+    ],
+)
+def test_the_crypto_key_is_the_et_block_of_the_venue_close(
+    tmp_path: Path, block_h: int, close_ts: str, key: str
+) -> None:
+    part = _block(tmp_path, block_h)
+    assert part.key({**CROW, "close_ts": close_ts}) == key
+    eth = {**CROW, "series": "KXETH", "event_ticker": "KXETH-26JUN1514", "close_ts": close_ts}
+    assert part.key(eth) == key  # BTC and ETH pooled
+
+
+def test_the_crypto_key_reads_an_aware_datetime(tmp_path: Path) -> None:
+    from datetime import UTC, datetime
+
+    part = _block(tmp_path, 6)
+    assert part.key({**CROW, "close_ts": datetime(2026, 6, 15, 18, tzinfo=UTC)}) == (
+        "2026-06-15|crypto|B2"
+    )
+
+
+def test_the_fall_back_hour_keys_both_closes_into_one_block(tmp_path: Path) -> None:
+    """2026-11-01: 01:00 EDT (05:00Z) and 01:00 EST (06:00Z) are both ET hour 1."""
+    part = _block(tmp_path, 2)
+    a = part.key({**CROW, "close_ts": "2026-11-01T05:00:00Z"})
+    b = part.key({**CROW, "close_ts": "2026-11-01T06:00:00Z"})
+    assert a == b == "2026-11-01|crypto|B0"
+
+
+@pytest.mark.parametrize(
+    ("over", "needle"),
+    [
+        ({"close_ts": None}, "no aware close_ts"),
+        ({"close_ts": ""}, "no aware close_ts"),
+        ({"close_ts": "2026-06-15T18:00:00"}, "no aware close_ts"),  # naive: a guessed zone
+        ({"close_ts": "yesterday"}, "no aware close_ts"),
+        ({"close_ts": 1781546400}, "no aware close_ts"),
+        ({"series": "KXSOL"}, "not in the"),
+        ({"series": "KXHIGHNY"}, "not in the"),
+    ],
+)
+def test_a_crypto_key_never_guesses(over: dict[str, Any], needle: str) -> None:
+    with pytest.raises(hk.ClusterKeyError, match=needle):
+        hk.load("crypto_block").key({**CROW, **over})
+
+
+def test_a_crypto_key_ignores_the_ticker_and_any_target_date() -> None:
+    part = hk.load("crypto_block")
+    row = {**CROW, "event_ticker": "KXBTC-99DEC3101", "target_date": "1999-12-31"}
+    assert part.key(row) == part.key(CROW)
+
+
+@pytest.mark.parametrize("block_h", [1, 5, 7, 0, 48, -4, "4", 4.0, True, None])
+def test_the_block_map_refuses_an_ineligible_block_length(tmp_path: Path, block_h: Any) -> None:
+    with pytest.raises(hk.ClusterKeyError, match="block_h"):
+        _block(tmp_path, block_h)
+
+
+@pytest.mark.parametrize("block_h", list(hk.ELIGIBLE_BLOCK_H))
+def test_every_eligible_block_length_loads_and_divides_the_day(
+    tmp_path: Path, block_h: int
+) -> None:
+    assert _block(tmp_path, block_h).block_h == block_h and 24 % block_h == 0
+
+
+def test_a_changed_block_length_is_a_changed_map(tmp_path: Path) -> None:
+    rec = hk.record(hk.load("crypto_block"))
+    _block(tmp_path, 4)
+    with pytest.raises(hk.ClusterMapChanged):
+        hk.from_record(rec, tmp_path)
