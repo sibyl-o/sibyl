@@ -111,10 +111,24 @@ OUTCOMES (``events.jsonl``, one JSON line each, append-only, a torn last line ig
   EVENT). Zero requests, nothing written; asked again (and refused again) every run until the
   period matches or ``--replace-period`` is passed.
 
-TRAFFIC. GET only through :class:`BackfillClient`: one request in flight, at least
-:data:`MIN_THROTTLE_S` seconds between the starts of two requests, a hard per-run request
-budget it refuses to exceed, and an allowlist checked before any I/O. A 429 raises
-:class:`RateLimited` at once (no retry; the script writes the capture's trip file). A run never
+TRAFFIC. GET only through :class:`BackfillClient`: one request in flight, at least the run's
+gap between the starts of two requests (``throttle_s``, default :data:`DEFAULT_THROTTLE_S`
+= 1 s, never below :data:`MIN_THROTTLE_S`), a hard per-run request budget it refuses to
+exceed, and an allowlist checked before any I/O. The venue's public historical path answered
+429 after 30 requests at 5 req/s (gmk, 2026-10-27): its unauthenticated limit is undocumented
+and far below the authenticated Basic figure, so the client paces conservatively and ADAPTS.
+
+429 (the venue: token buckets, "no penalty or cooldown", "apply exponential backoff", no
+Retry-After sent today). The client retries THE SAME request after a wait: the response's
+``Retry-After`` (delta-seconds or an HTTP-date) when present and parseable, else
+:func:`backoff_s` (30, 60, 120, 240 s ..., capped at :data:`MAX_BACKOFF_S`). After every 429
+the run's gap doubles (capped at :data:`MAX_GAP_S`, never lowered) for the rest of the run.
+The ``max_429_retries``-th CONSECUTIVE 429 raises :class:`RateLimited` (the run stops; the
+script writes the BACKFILL's own trip file, never the capture's); any non-429 response resets
+the count; a ``Retry-After`` longer than :data:`MAX_BACKOFF_S` also stops (never waited out,
+never cut short). Every GET, a 429'd one included, counts against the budget: a retry the
+budget cannot pay for raises :class:`BudgetExhausted` without waiting (the event is left
+unwritten and redone next run, as at the cap). A run never
 STARTS an event whose worst-case request count (:func:`event_reserve`: every listing page,
 and two candle GETs per live-listed market since a live 404 is followed by the archive)
 exceeds the remaining budget, and asks no candle once the listing shows the event's candles
@@ -134,6 +148,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as dtime
 from decimal import Decimal, InvalidOperation
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit
@@ -152,7 +167,14 @@ from sibyl.research.crypto_determinations import (
 )
 
 SERIES: tuple[str, ...] = ("KXBTC", "KXETH")
-DEFAULT_THROTTLE_S = 0.2
+DEFAULT_THROTTLE_S = 1.0
+#: The run stops at this many CONSECUTIVE 429s (so ``N - 1`` waits and retries).
+DEFAULT_MAX_429_RETRIES = 4
+#: The first no-Retry-After backoff; it doubles per consecutive 429, up to MAX_BACKOFF_S.
+BACKOFF_BASE_S = 30.0
+MAX_BACKOFF_S = 600.0
+#: The adaptive inter-request gap never rises above this (nor below the run's throttle).
+MAX_GAP_S = 10.0
 DEFAULT_MAX_REQUESTS = 2000
 #: The ceiling ``--max-requests`` cannot exceed.
 MAX_REQUESTS_CEILING = 10_000
@@ -209,7 +231,8 @@ class ForbiddenRequest(Exception):
 
 
 class RateLimited(Exception):
-    """The venue answered 429. The run stops at once."""
+    """The venue kept answering 429 (``max_429_retries`` in a row, or a Retry-After longer
+    than :data:`MAX_BACKOFF_S`). The run stops."""
 
 
 class BudgetExhausted(Exception):
@@ -352,13 +375,55 @@ def candles_url(source: str, ticker: str, *, start_ts: int, end_ts: int, period:
     return f"{BASE_URL}{path}?{q}"
 
 
+def backoff_s(n: int) -> float:
+    """The wait after the ``n``-th consecutive 429 (``n >= 1``) that carried no usable
+    Retry-After: 30, 60, 120, 240 s ..., capped at :data:`MAX_BACKOFF_S`."""
+    if n < 1:
+        raise ValueError("n counts 429s from 1")
+    return min(BACKOFF_BASE_S * float(2 ** (n - 1)), MAX_BACKOFF_S)
+
+
+_DELTA_RE = re.compile(r"[0-9]+(?:\.[0-9]+)?")
+
+
+def parse_retry_after(value: Any, *, now: datetime) -> float | None:
+    """Seconds to wait from a ``Retry-After`` value: delta-seconds (``"7"``) or an HTTP-date
+    (``"Wed, 28 Oct 2026 01:00:07 GMT"``, measured from ``now``; a past date is 0). None when
+    absent or unparseable (the caller then backs off exponentially)."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if _DELTA_RE.fullmatch(text):
+        return float(text)
+    try:
+        when = parsedate_to_datetime(text)
+    except (TypeError, ValueError, IndexError):
+        return None
+    if when is None:  # pragma: no cover - older Pythons returned None
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)  # an HTTP-date is GMT
+    return max(0.0, (when - now).total_seconds())
+
+
+def _header(resp: Any, name: str) -> Any:
+    headers = getattr(resp, "headers", None)
+    if headers is None:
+        return None
+    try:
+        got = headers.get(name)
+        return got if got is not None else headers.get(name.lower())
+    except Exception:  # noqa: BLE001 — an odd headers object is "no header"
+        return None
+
+
 class BackfillClient:
     """The ONLY way out: :meth:`get` on an allowlisted URL, one at a time, throttled, inside a
-    hard request budget. No attribute delegation: no write verb of the inner client is
-    reachable through it."""
+    hard request budget, retrying a 429 after a wait (module docstring, TRAFFIC and 429). No
+    attribute delegation: no write verb of the inner client is reachable through it."""
 
-    __slots__ = ("__inner", "__throttle", "__clock", "__sleep", "__last", "max_requests",
-                 "requests")  # fmt: skip
+    __slots__ = ("__inner", "__gap", "__clock", "__sleep", "__wall", "__log", "__last",
+                 "__max_429", "__streak", "max_requests", "requests", "http_429")  # fmt: skip
 
     def __init__(
         self,
@@ -366,46 +431,88 @@ class BackfillClient:
         *,
         throttle_s: float = DEFAULT_THROTTLE_S,
         max_requests: int = DEFAULT_MAX_REQUESTS,
+        max_429_retries: int = DEFAULT_MAX_429_RETRIES,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
+        wall: Callable[[], datetime] = lambda: datetime.now(UTC),
+        log: Callable[[str], None] = lambda _msg: None,
     ) -> None:
         if throttle_s < MIN_THROTTLE_S:
             raise ValueError(f"throttle_s {throttle_s} is below the {MIN_THROTTLE_S} s floor")
         if not 0 <= max_requests <= MAX_REQUESTS_CEILING:
             raise ValueError(f"max_requests must be in 0..{MAX_REQUESTS_CEILING}")
+        if max_429_retries < 1:
+            raise ValueError("max_429_retries must be >= 1")
         self.__inner = inner
-        self.__throttle = throttle_s
+        self.__gap = throttle_s
         self.__clock = clock
         self.__sleep = sleep
+        self.__wall = wall
+        self.__log = log
         self.__last: float | None = None
+        self.__max_429 = max_429_retries
+        self.__streak = 0
         self.max_requests = max_requests
         self.requests = 0
+        self.http_429 = 0
 
     @property
     def remaining(self) -> int:
         return self.max_requests - self.requests
 
+    @property
+    def gap_s(self) -> float:
+        """The current inter-request gap: the throttle, raised after each 429."""
+        return self.__gap
+
     def get(self, url: str) -> tuple[int, Any]:
-        """``(status, body)``; ``body`` is the decoded JSON for a 200, else None. Raises
-        :class:`ForbiddenRequest` (before any I/O), :class:`BudgetExhausted`,
-        :class:`RateLimited`, or :class:`EventError` (transient) on a network error or a 200
-        whose body is not JSON."""
+        """``(status, body)``; ``body`` is the decoded JSON for a 200, else None. A 429 is
+        waited out and the same URL asked again (module docstring, 429). Raises
+        :class:`ForbiddenRequest` (before any I/O), :class:`BudgetExhausted` (also when a retry
+        cannot be paid for), :class:`RateLimited`, or :class:`EventError` (transient) on a
+        network error or a 200 whose body is not JSON."""
         guard_url(url)
-        if self.requests >= self.max_requests:
-            raise BudgetExhausted(f"{self.requests} of {self.max_requests} requests spent")
-        if self.__last is not None:
-            wait = self.__last + self.__throttle - self.__clock()
-            if wait > 0:
-                self.__sleep(wait)
-        self.__last = self.__clock()
-        self.requests += 1
-        try:
-            resp = self.__inner.get(url)
-        except Exception as exc:  # noqa: BLE001 — a network error is an event outcome
-            raise EventError(f"network error: {type(exc).__name__}", transient=True) from exc
-        status = getattr(resp, "status_code", None)
-        if status == 429:
-            raise RateLimited(url)
+        path = urlsplit(url).path
+        while True:
+            if self.requests >= self.max_requests:
+                raise BudgetExhausted(f"{self.requests} of {self.max_requests} requests spent")
+            if self.__last is not None:
+                wait = self.__last + self.__gap - self.__clock()
+                if wait > 0:
+                    self.__sleep(wait)
+            self.__last = self.__clock()
+            self.requests += 1
+            try:
+                resp = self.__inner.get(url)
+            except Exception as exc:  # noqa: BLE001 — a network error is an event outcome
+                raise EventError(f"network error: {type(exc).__name__}", transient=True) from exc
+            status = getattr(resp, "status_code", None)
+            if status != 429:
+                break
+            self.http_429 += 1
+            self.__streak += 1
+            n = self.__streak
+            if n >= self.__max_429:
+                self.__log(f"429 #{n} in a row on {path}: stopping "
+                           f"(max_429_retries={self.__max_429})")  # fmt: skip
+                raise RateLimited(f"{n} consecutive 429s; last on {url}")
+            hinted = parse_retry_after(_header(resp, "Retry-After"), now=self.__wall())
+            if hinted is not None and hinted > MAX_BACKOFF_S:
+                self.__log(f"429 #{n} on {path}: Retry-After {hinted:g}s exceeds "
+                           f"{MAX_BACKOFF_S:g}s; stopping")  # fmt: skip
+                raise RateLimited(f"Retry-After {hinted:g}s on {url}")
+            wait = hinted if hinted is not None else backoff_s(n)
+            self.__gap = max(self.__gap, min(self.__gap * 2, MAX_GAP_S))
+            if self.requests >= self.max_requests:
+                self.__log(f"429 #{n} on {path}: the budget cannot pay for a retry; "
+                           f"gap now {self.__gap:g}s")  # fmt: skip
+                raise BudgetExhausted(f"{self.requests} of {self.max_requests} requests "
+                                      f"spent (the last one a 429)")  # fmt: skip
+            why = "Retry-After" if hinted is not None else "backoff"
+            self.__log(f"429 #{n} on {path}: waiting {wait:g}s ({why}), gap now "
+                       f"{self.__gap:g}s, then the same request again")  # fmt: skip
+            self.__sleep(wait)
+        self.__streak = 0  # any non-429 answer ends the streak
         if not isinstance(status, int):
             raise EventError("response carried no status code", transient=True)
         if status != 200:

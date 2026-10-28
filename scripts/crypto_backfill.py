@@ -6,19 +6,32 @@ and the per-minute candles of the rungs nearest the money, as parquet files unde
 
 Public, unauthenticated GETs on an allowlist of exactly four venue paths (the live and the
 archive listing, the live and the archive candles), one at a time, at least 0.15 s apart
-(default ``--throttle-s`` 0.2). Never an order. No timer is installed by this change.
+(default ``--throttle-s`` 1.0: the public historical path answered 429 after 30 GETs at
+5 req/s on 2026-10-27). Never an order. No timer is installed by this change.
 
-REFUSES TO RUN (exit 8, asking nothing), by the determination capture's own checks
-(``scripts/crypto_capture_determinations.py``, reused, not copied):
-- while ``--trip-file`` exists (default: the CAPTURE's trip file, so one 429 from either job
-  stops both, and both order-book recorders read it as a peer 429);
+ONE-WAY YIELD. The backfill YIELDS to the live jobs; they never yield to it. It has its OWN
+trip file (``--own-trip-file``, default ``<--root>/backfill.429-TRIPPED``), which no
+order-book recorder reads (``configs/book_recorder_series.toml`` ``peer_trip_files`` lists
+only the capture's file; a test pins that). It never writes the capture's trip file (the
+2026-10-27 incident: the backfill wrote it and stopped both live recorders).
+
+REFUSES TO RUN (exit 8, asking nothing):
+- while its own trip file exists (an earlier backfill run was rate limited);
+- while a ``--peer-trip-file`` exists (default: the determination CAPTURE's trip file; a
+  capture 429 also pauses the backfill);
 - while either order-book recorder is stopped by its tripwire (``ExecMainStatus=3``), or its
-  state cannot be read (fail closed). ``--skip-recorder-check`` drops this check (a run off
-  gmk, where no recorder unit exists); the trip file is still honoured.
+  state cannot be read (fail closed), by the capture's own check
+  (``scripts/crypto_capture_determinations.py``, reused, not copied).
+  ``--skip-recorder-check`` drops this check (a run off gmk, where no recorder unit exists);
+  the trip files are still honoured.
 
-A 429 stops the run at once and writes ``--trip-file`` (``<iso> HTTP 429 from the venue
-(crypto backfill)``), exit 7. SINGLE FLIGHT: a non-blocking ``flock`` on
-``<root>/backfill.lock``.
+429: the same request is retried after the response's Retry-After (delta-seconds or an
+HTTP-date), else an exponential backoff (30, 60, 120, 240 s, capped at 600 s); after every
+429 the run's gap between GETs doubles (capped at 10 s). The ``--max-429-retries``-th
+CONSECUTIVE 429 (default 4: three waits) stops the run, writes the OWN trip file only
+(``<iso> HTTP 429 from the venue (crypto backfill)``), exit 7. Any non-429 answer resets
+the count. Every GET, 429s included, counts against ``--max-requests``. SINGLE FLIGHT: a
+non-blocking ``flock`` on ``<root>/backfill.lock``.
 
 Usage::
 
@@ -31,7 +44,8 @@ Exit codes::
     0  ran (or --plan): every event in range is complete, pending, or terminal (unlisted)
     1  BROKEN: the lock, the events log or a parquet write failed, or the log is damaged
     2  REFUSED: a bad argument (throttle below the floor, --max-requests over the ceiling,
-       --end before --start); nothing asked
+       --end before --start, --max-429-retries < 1, the own trip file named as a peer's);
+       nothing asked
     3  the breaker stopped the run (consecutive network/5xx event failures)
     4  CAP: the request budget stopped the run before every event was done; rerun
     5  LOCKED: another run holds the lock; nothing asked
@@ -39,8 +53,10 @@ Exit codes::
        stored, asked again next run), a stored event's partition is ANOMALOUS (stored once,
        logged once), or a stored event holds candles of another --period (left untouched;
        pass --replace-period to swap them)
-    7  RATE LIMITED: the venue answered 429; the run stopped and wrote --trip-file
-    8  TRIPWIRE: --trip-file exists, or a recorder is tripped (or unreadable); nothing asked
+    7  RATE LIMITED: --max-429-retries consecutive 429s (or a Retry-After over 600 s); the
+       run stopped and wrote --own-trip-file (never the capture's trip file)
+    8  TRIPWIRE: --own-trip-file or a --peer-trip-file exists, or a recorder is tripped (or
+       unreadable); nothing asked
 """
 
 from __future__ import annotations
@@ -78,7 +94,11 @@ def _load_capture() -> ModuleType:
 cap = _load_capture()
 
 DEFAULT_ROOT = Path("/home/sibyl/sibyl/data/crypto_backfill")
-DEFAULT_TRIP_FILE: Path = cap.DEFAULT_TRIP_FILE
+#: The backfill's OWN trip file, under ``--root`` (no recorder reads it).
+TRIP_FILE_NAME = "backfill.429-TRIPPED"
+DEFAULT_OWN_TRIP_FILE = DEFAULT_ROOT / TRIP_FILE_NAME
+#: The trip file the backfill YIELDS to and never writes: the determination capture's.
+DEFAULT_PEER_TRIP_FILE: Path = cap.DEFAULT_TRIP_FILE
 TRIP_LINE = "HTTP 429 from the venue (crypto backfill)"
 DEFAULT_MARGIN_MIN = int(cb.DEFAULT_MARGIN.total_seconds() // 60)
 
@@ -154,7 +174,17 @@ def _parser() -> argparse.ArgumentParser:
         "--throttle-s",
         type=float,
         default=cb.DEFAULT_THROTTLE_S,
-        help=f"seconds between GETs (floor {cb.MIN_THROTTLE_S})",
+        help=f"seconds between GETs (default {cb.DEFAULT_THROTTLE_S}, floor "
+        f"{cb.MIN_THROTTLE_S}; doubled after each 429, up to {cb.MAX_GAP_S:g})",
+    )
+    p.add_argument(
+        "--max-429-retries",
+        type=int,
+        default=cb.DEFAULT_MAX_429_RETRIES,
+        metavar="N",
+        help=f"stop at the Nth CONSECUTIVE 429 (default {cb.DEFAULT_MAX_429_RETRIES}: N-1 "
+        f"waits, Retry-After else {cb.BACKOFF_BASE_S:g} s doubling, cap {cb.MAX_BACKOFF_S:g} "
+        "s); a non-429 answer resets the count",
     )
     p.add_argument(
         "--margin-min",
@@ -172,7 +202,22 @@ def _parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--plan", action="store_true", help="print the plan; make ZERO requests")
     p.add_argument("--root", type=Path, default=DEFAULT_ROOT)
-    p.add_argument("--trip-file", type=Path, default=DEFAULT_TRIP_FILE)
+    p.add_argument(
+        "--own-trip-file",
+        type=Path,
+        default=None,
+        help=f"the backfill's OWN 429 trip file: written on exit 7, blocks every later run "
+        f"until removed; no recorder reads it (default <root>/{TRIP_FILE_NAME})",
+    )
+    p.add_argument(
+        "--peer-trip-file",
+        type=Path,
+        action="append",
+        default=None,
+        metavar="PATH",
+        help=f"a trip file whose presence blocks this run; never written (repeatable; default "
+        f"the capture's {DEFAULT_PEER_TRIP_FILE})",
+    )
     p.add_argument(
         "--tripwire-unit",
         action="append",
@@ -183,7 +228,7 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--skip-recorder-check",
         action="store_true",
-        help="skip the recorder-unit check (off gmk); the trip file still blocks",
+        help="skip the recorder-unit check (off gmk); the trip files still block",
     )
     return p
 
@@ -198,6 +243,10 @@ def main(
     sleep: Callable[[float], None] = time.sleep,
 ) -> int:
     args = _parser().parse_args(argv)
+    if args.own_trip_file is None:
+        args.own_trip_file = args.root / TRIP_FILE_NAME
+    if not args.peer_trip_file:
+        args.peer_trip_file = [DEFAULT_PEER_TRIP_FILE]
     why = _refusal(args)
     if why is not None:
         print(f"{_TAG} REFUSED: {why}; nothing asked")
@@ -233,13 +282,30 @@ def _refusal(args: argparse.Namespace) -> str | None:
         return "--rungs-near-money must be >= 0"
     if args.margin_min < 0 or args.max_consecutive_failures < 1:
         return "--margin-min must be >= 0 and --max-consecutive-failures >= 1"
+    if args.max_429_retries < 1:
+        return "--max-429-retries must be >= 1"
+    own = args.own_trip_file.absolute()
+    if any(own == peer.absolute() for peer in args.peer_trip_file):
+        return (
+            f"--own-trip-file {args.own_trip_file} is a --peer-trip-file "
+            "(the backfill never writes a peer's trip file)"
+        )
     return None
 
 
+def _hmm(seconds: float) -> str:
+    """``h:mm``, rounded up to the minute."""
+    minutes = -(-int(round(seconds)) // 60)
+    return f"{minutes // 60}:{minutes % 60:02d}"
+
+
 def _tripwire(args: argparse.Namespace, show: Callable[[str], dict[str, str] | None]) -> str | None:
-    """Why this run must not ask the venue, or None (the capture's checks, reused)."""
-    if args.trip_file.exists():
-        return f"{args.trip_file} exists (a 429 stopped an earlier run)"
+    """Why this run must not ask the venue, or None (the recorder check is the capture's)."""
+    if args.own_trip_file.exists():
+        return f"{args.own_trip_file} exists (a 429 stopped an earlier backfill run)"
+    for peer in args.peer_trip_file:
+        if peer.exists():
+            return f"{peer} exists (a peer job was rate limited)"
     if args.skip_recorder_check:
         return None
     for unit in args.tripwire_unit or cap.DEFAULT_TRIPWIRE_UNITS:
@@ -309,6 +375,11 @@ def _run(
             f"{cb.MARKETS_PER_EVENT} markets per event) total~{p.total} "
             f"max_requests={args.max_requests} fits={p.total <= args.max_requests}"
         )
+        planned = min(p.total, args.max_requests)
+        print(
+            f"{_TAG} PLAN runtime~{_hmm(planned * args.throttle_s)} (h:mm; {planned} requests "
+            f"x throttle_s={args.throttle_s}; EXCLUDES any 429 backoff and raised gap)"
+        )
         return EXIT_OK
 
     why = _tripwire(args, show)
@@ -330,8 +401,10 @@ def _run(
             inner,
             throttle_s=args.throttle_s,
             max_requests=args.max_requests,
+            max_429_retries=args.max_429_retries,
             clock=clock,
             sleep=sleep,
+            log=lambda msg: print(f"{_TAG} {msg}", flush=True),
         )
         try:
             res = cb.backfill(
@@ -353,9 +426,11 @@ def _run(
         if callable(close):
             close()
     if res.rate_limited:
-        args.trip_file.parent.mkdir(parents=True, exist_ok=True)
-        args.trip_file.write_text(f"{datetime.now(UTC).isoformat()} {TRIP_LINE}\n")
-        print(f"{_TAG} RATE LIMITED: wrote {args.trip_file}; remove it after review to resume")
+        own = args.own_trip_file
+        own.parent.mkdir(parents=True, exist_ok=True)
+        own.write_text(f"{datetime.now(UTC).isoformat()} {TRIP_LINE}\n")
+        print(f"{_TAG} RATE LIMITED: wrote {own} (the backfill's own; no recorder reads it); "
+              f"remove it after review to resume")  # fmt: skip
     for o in res.outcomes:
         print(f"{_TAG} {o.outcome.upper()} event={o.event} reason={o.reason}")
     for o in res.anomalies:
@@ -367,7 +442,8 @@ def _run(
         f"rungs_skipped={res.rungs_skipped} failed={len(res.failures)} "
         f"anomalous={len(res.anomalies)} other={len(res.outcomes) - len(res.failures)} "
         f"log_failed={res.log_failed} rate_limited={res.rate_limited} "
-        f"cap_reached={res.cap_reached} breaker={'TRIPPED' if res.breaker_tripped else 'ok'}"
+        f"cap_reached={res.cap_reached} breaker={'TRIPPED' if res.breaker_tripped else 'ok'} "
+        f"http_429={client.http_429} gap_s={client.gap_s:g}"
     )
     if res.log_failed:
         return EXIT_BROKEN
