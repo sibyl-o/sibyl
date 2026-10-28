@@ -20,42 +20,45 @@ from sibyl.domains.equities.data.store import EquityDataStore
 from sibyl.domains.equities.data.universe import EquityUniverse
 from sibyl.domains.equities.ingestion import EquityIngestion
 
-#: Set per test by ``_frozen_session_day``: the ET session day of the frozen instant.
+#: Set per test by ``_frozen_session_day``: the decision session of the frozen instant
+#: (ADR-028 addendum 2026-10-27; the full table is in test_decision_session_day.py).
 TODAY = ""
 
-#: Both sides of UTC midnight. At 23:59Z the UTC and ET days agree; at 00:30Z the UTC day
-#: has rolled and the ET day (20:30 EDT) has not, the window where a host-local or UTC
-#: "today" stamps tomorrow (the tz-utc leg's failure, 2026-10-28 00:11Z).
+#: Both branches of the rule through the real lanes. 14:00Z = 10:00 EDT Tue, before the
+#: close: the same session. 23:59Z = 19:59 EDT Tue and 00:30Z = 20:30 EDT Tue are after
+#: the close: the NEXT session, Wed — on both sides of UTC midnight, the window where a
+#: host-local or UTC "today" disagreed (the tz-utc leg's failure, 2026-10-28 00:11Z).
 _INSTANTS = {
-    "before-utc-midnight": (datetime(2026, 10, 27, 23, 59, tzinfo=UTC), "2026-10-27"),
-    "after-utc-midnight": (datetime(2026, 10, 28, 0, 30, tzinfo=UTC), "2026-10-27"),
+    "pre-close": (datetime(2026, 10, 27, 14, 0, tzinfo=UTC), "2026-10-27"),
+    "before-utc-midnight": (datetime(2026, 10, 27, 23, 59, tzinfo=UTC), "2026-10-28"),
+    "after-utc-midnight": (datetime(2026, 10, 28, 0, 30, tzinfo=UTC), "2026-10-28"),
 }
 
 
 @pytest.fixture(autouse=True, params=sorted(_INSTANTS))
 def _frozen_session_day(request, monkeypatch):
-    instant, et_day = _INSTANTS[request.param]
+    instant, session = _INSTANTS[request.param]
     monkeypatch.setattr(ingestion_mod, "_now_utc", lambda: instant)
-    monkeypatch.setattr(sys.modules[__name__], "TODAY", et_day)
-    return et_day
+    monkeypatch.setattr(sys.modules[__name__], "TODAY", session)
+    return session
 
 
 @pytest.mark.parametrize(
     ("instant", "expected"),
     [
-        (datetime(2026, 10, 27, 23, 59, tzinfo=UTC), "2026-10-27"),
-        (datetime(2026, 10, 28, 0, 30, tzinfo=UTC), "2026-10-27"),  # 20:30 EDT
-        (datetime(2026, 10, 28, 3, 59, tzinfo=UTC), "2026-10-27"),  # 23:59 EDT
-        (datetime(2026, 10, 28, 4, 0, tzinfo=UTC), "2026-10-28"),  # 00:00 EDT
-        (datetime(2026, 11, 2, 4, 59, tzinfo=UTC), "2026-11-01"),  # 23:59 EST
-        (datetime(2026, 11, 2, 5, 0, tzinfo=UTC), "2026-11-02"),  # 00:00 EST
+        (datetime(2026, 10, 27, 23, 59, tzinfo=UTC), "2026-10-28"),  # 19:59 EDT Tue
+        (datetime(2026, 10, 28, 0, 30, tzinfo=UTC), "2026-10-28"),  # 20:30 EDT Tue
+        (datetime(2026, 10, 28, 3, 59, tzinfo=UTC), "2026-10-28"),  # 23:59 EDT Tue
+        (datetime(2026, 10, 28, 4, 0, tzinfo=UTC), "2026-10-28"),  # 00:00 EDT Wed
+        (datetime(2026, 11, 2, 4, 59, tzinfo=UTC), "2026-11-02"),  # 23:59 EST Sun
+        (datetime(2026, 11, 2, 5, 0, tzinfo=UTC), "2026-11-02"),  # 00:00 EST Mon
     ],
 )
-def test_the_snapshot_day_is_the_et_session_day(monkeypatch, instant, expected):
-    """The anchor is the ET day of the instant: the evening ET hours that are already
-    tomorrow in UTC stay today, and both sides of the EDT and EST midnights hold."""
+def test_et_midnight_is_not_a_boundary(monkeypatch, instant, expected):
+    """The boundary is the session close, not the ET midnight: the evening and the
+    following pre-open both inform the next session, across the EDT and EST midnights."""
     monkeypatch.setattr(ingestion_mod, "_now_utc", lambda: instant)
-    assert ingestion_mod._session_day() == expected
+    assert ingestion_mod._decision_session_day() == expected
 
 
 @pytest.fixture
