@@ -336,6 +336,47 @@ def test_a_subpenny_quote_is_dropped_and_counted_not_refused(side: str) -> None:
     assert v.census["missing_grid_quote"] == clean.census.get("missing_grid_quote", 0) + 1
 
 
+@pytest.mark.parametrize(
+    ("fields", "refused"),
+    [
+        ({"yes_bid_close_dollars": "abc", "yes_ask_close_dollars": "0.4550"}, True),
+        ({"yes_bid_close_dollars": "0.4100", "yes_ask_close_dollars": "0.4550"}, False),
+        ({"has_bid": "true", "yes_ask_close_dollars": "0.4550"}, True),
+    ],
+)
+def test_a_malformed_side_next_to_a_subcent_side_refuses(fields, refused) -> None:
+    """Review of #2743 (tau): both sides are validated before the sub-cent drop, so a
+    malformed side (or flag) is refused, never hidden as a ``subpenny_quote``; a
+    well-formed pair with a sub-cent ask is the plain drop (the other side of the bound)."""
+    candles = _at(CANDLES, f"{EV1}-B80450", PUBLIC1, **fields)
+    if refused:
+        with pytest.raises(SpecRefused):
+            _view(candles=candles)
+    else:
+        assert _view(candles=candles).census["subpenny_quote"] == 1
+
+
+@pytest.mark.parametrize(
+    ("fields", "refused"),
+    [
+        ({"period_interval": 5}, True),
+        ({"period_interval": 1}, False),
+        ({"event_ticker": f"{EV0}"}, True),
+        ({"event_ticker": f"{EV1}"}, False),
+    ],
+)
+def test_a_subcent_candle_with_a_bad_shape_refuses(fields, refused) -> None:
+    """Stricter than main (review of #2743, accepted): an in-population sub-cent candle is
+    shape-checked (period_interval 1, keyed under its own event) BEFORE the sub-cent drop,
+    so a malformed one refuses instead of being dropped silently. Both sides pinned."""
+    candles = _at(CANDLES, f"{EV1}-B80450", PUBLIC1, yes_ask_close_dollars="0.4550", **fields)
+    if refused:
+        with pytest.raises(SpecRefused):
+            _view(candles=candles)
+    else:
+        assert _view(candles=candles).census["subpenny_quote"] == 1
+
+
 def test_an_out_of_population_subpenny_candle_is_not_counted() -> None:
     """``subpenny_quote`` counts in-population, distinct candles only (#2742 follow-up,
     tau): a sub-cent candle of a rung outside the population is an out-of-population

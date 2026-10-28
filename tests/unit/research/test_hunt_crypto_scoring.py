@@ -199,6 +199,32 @@ def test_domain_is_a_required_keyword(fn: str) -> None:
         calls[fn]()
 
 
+@pytest.mark.parametrize("fn", ["judge", "controls_ab", "rule_fills"])
+@pytest.mark.parametrize("domain", [None, "", "Crypto", "polymarket"])
+def test_a_domain_outside_hunt_domains_refuses(fn: str, domain) -> None:
+    """Review of #2743 (tau): an EXPLICIT domain=None (or any non-hunt domain) refuses,
+    never a silent per-rung score."""
+    book, kw = _book(), {"quote_max_age_s": 120, "pick_one": "nearest_mid", "domain": domain}
+    calls = {
+        "judge": lambda: hunt.judge(buy_every_rung, book, TRUTH, test="bootstrap_t",
+                                    alpha=0.05, b=200, lb_gt_c=0.0, **kw),
+        "controls_ab": lambda: hunt.controls_ab(book, TRUTH, test="bootstrap_t", b=200, **kw),
+        "rule_fills": lambda: hunt.rule_fills(buy_every_rung, book, census={}, **kw),
+    }  # fmt: skip
+    with pytest.raises(hunt.SpecRefused, match="not a hunt domain"):
+        calls[fn]()
+
+
+def test_every_hunt_domain_passes_the_domain_gate() -> None:
+    """The other side of the bound: no listed domain is refused by the gate itself."""
+    for d in sorted(hunt.HUNT_DOMAINS):
+        try:
+            hunt.rule_fills(buy_every_rung, _book(), census={}, quote_max_age_s=120, domain=d,
+                            pick_one="nearest_mid")  # fmt: skip
+        except hunt.SpecRefused as exc:
+            assert "not a hunt domain" not in str(exc), d
+
+
 def test_the_exposure_flag_is_every_pick_one_domain() -> None:
     assert frozenset({"crypto"}) == hunt.EXPOSURE_SCORING_DOMAINS
     # a domain that must declare pick_one is a domain scored one exposure unit per event

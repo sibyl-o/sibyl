@@ -422,15 +422,17 @@ _QUOTE_VALUES = (("yes_bid_close_dollars", "has_bid"), ("yes_ask_close_dollars",
 
 def is_subpenny(c: Mapping[str, Any]) -> bool:
     """The quote carries a real side (its ``has_*`` flag exactly True) whose ``*_dollars``
-    value is a well-formed dollar decimal that is not a whole cent (``'0.4550'``). A
-    malformed value is NOT subpenny (the view still refuses it); a placeholder side's value
-    is never read."""
-    for key, flag in _QUOTE_VALUES:
-        raw = c.get(key)
-        if c.get(flag) is not True or not isinstance(raw, str):
-            continue
-        if _DOLLARS_RE.fullmatch(raw) is None:
-            continue  # malformed: not a sub-cent value (``_snapshot`` refuses it)
+    value is a well-formed dollar decimal that is not a whole cent (``'0.4550'``). BOTH
+    sides are validated first: a malformed flag or real-side value anywhere in the candle
+    means NOT subpenny, so the view refuses it rather than dropping it as sub-cent (review
+    of #2743); a placeholder side's value is never read."""
+    if any(type(c.get(flag)) is not bool for _, flag in _QUOTE_VALUES):
+        return False  # a malformed flag: not a sub-cent drop (``_snapshot`` refuses it)
+    raws = [c.get(key) for key, flag in _QUOTE_VALUES if c.get(flag) is True]
+    good = [r for r in raws if isinstance(r, str) and _DOLLARS_RE.fullmatch(r) is not None]
+    if len(good) != len(raws):
+        return False  # a malformed real side: not a sub-cent drop (``_snapshot`` refuses it)
+    for raw in good:
         cents = Decimal(raw) * 100
         if cents != cents.to_integral_value():
             return True

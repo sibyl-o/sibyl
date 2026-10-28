@@ -529,7 +529,7 @@ def run_rule(
 def rule_fills(
     rule: Rule, book: Book, *, quote_max_age_s: float, census: dict[str, int],
     buffer: int = SLIPPAGE_BUFFER_CENTS, declared_size: int | None = None,
-    size_unverified: bool = False, fill_at_trigger: bool = False, domain: str | None,
+    size_unverified: bool = False, fill_at_trigger: bool = False, domain: str,
     pick_one: str | None = None,
 ) -> list[Fill]:  # fmt: skip
     """THE scoring path: every site that scores a rule calls this, never :func:`run_rule`
@@ -541,6 +541,8 @@ def rule_fills(
     still fills twice. A domain that needs ``pick_one`` but is not listed refuses (fail
     closed: never scored per rung). ``domain`` is REQUIRED (no default, here and in
     :func:`judge` / :func:`controls_ab`): an omitted domain was silently scored per rung."""
+    if domain not in HUNT_DOMAINS:  # an explicit None too: never scored per rung by default
+        raise SpecRefused(f"domain {domain!r} is not a hunt domain: unscored")
     scored, event_of = rule, None
     if domain in EXPOSURE_SCORING_DOMAINS:
         from sibyl.research import hunt_crypto  # lazy: hunt_crypto imports hunt
@@ -724,7 +726,7 @@ def judge(
     buffer: int = SLIPPAGE_BUFFER_CENTS,
     size_unverified: bool = False,
     fill_at_trigger: bool = False,
-    domain: str | None,
+    domain: str,
     pick_one: str | None = None,
 ) -> Judgement:
     """Run ``rule`` over ``book`` and judge it at ``alpha``. PASS iff the bound exists and
@@ -1874,7 +1876,7 @@ class ControlResult:
 def controls_ab(
     book: Book, outcomes: Mapping[str, str], *, quote_max_age_s: float, test: str, b: int,
     buffer: int = SLIPPAGE_BUFFER_CENTS, size_unverified: bool = False,
-    fill_at_trigger: bool = False, domain: str | None, pick_one: str | None = None,
+    fill_at_trigger: bool = False, domain: str, pick_one: str | None = None,
 ) -> list[ControlResult]:  # fmt: skip
     """(a) the venue-identity spec makes 0 trades and FAILs; (b) the oracle PASSes. Both at
     alpha 0.05 on the TRAIN slice, with the spec's own test, scored as the spec's own rule
