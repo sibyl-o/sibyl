@@ -88,11 +88,22 @@ def _root_args(root: Path) -> list[str]:
     return ["--data-base", str(root.parent), "--split", str(split)]
 
 
+def _iso_z(t: datetime) -> str:
+    return t.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def _retick(markets: list[dict], src: str, dst: str) -> list[dict]:
+    """``markets`` renamed to ``dst``, its open/close times set the way the venue's are (the
+    probes): the close is ``dst``'s ET wall clock, the open the close of the prior the ticker
+    convention expects (an hourly event 1 h back; the 17:00 ET event at 16:00 ET the previous
+    day, 25 h)."""
     out = copy.deepcopy(markets)
+    close = _iso_z(cb.event_close_utc(dst))
+    opened = _iso_z(cb.event_close_utc(cb.expected_prior(dst)))
     for m in out:
         m["ticker"] = m["ticker"].replace(src, dst, 1)
         m["event_ticker"] = dst
+        m["open_time"], m["close_time"] = opened, close
     return out
 
 
@@ -203,11 +214,12 @@ def client(venue: Venue, *, max_requests: int = 500, clock: Clock | None = None,
 
 
 def seed_prior(root: Path, event: str, value: str | None = "80404.83", *,
-               yes: str | None = None) -> str:  # fmt: skip
+               yes: str | None = None, prior: str | None = None) -> str:  # fmt: skip
     """Store the PRIOR event's ladder (no candles file) so ``event``'s anchor is read from the
     store with zero GETs. ``value``: every market's expiration_value (None: blank everywhere,
-    the YES rung named by ``yes`` suffix)."""
-    prior = cb.prior_candidates(event)[0]
+    the YES rung named by ``yes`` suffix). ``prior``: default the expected prior (the fixture
+    ladders open where it closes, :func:`_retick`)."""
+    prior = prior or cb.expected_prior(event)
     ladder = live_ladder(prior)
     for m in ladder:
         m["expiration_value"] = value if value is not None else ""
@@ -220,11 +232,11 @@ def seed_prior(root: Path, event: str, value: str | None = "80404.83", *,
 
 
 def _seed_all(venue: Venue, root: Path, events: list[str]) -> None:
-    """Seed the 1 h prior of each event the venue lists (at that event's own fixture scalar, so
+    """Seed the expected prior of each event the venue lists (at that event's own fixture scalar, so
     the band sits where the fixture's YES rung is), unless the prior is itself in ``events``."""
     for e in events:
         ladder = venue.live.get(e) or venue.hist.get(e)
-        prior = cb.prior_candidates(e)[0]
+        prior = cb.expected_prior(e)
         if (
             ladder
             and prior not in events
@@ -571,7 +583,7 @@ def test_live_path_stores_the_full_ladder_and_candles_for_the_near_rungs(tmp_pat
     # the selection metadata, one value per event, on every row
     meta = {(r["selection_rule"], r["selection_version"], r["rungs_band"], r["anchor_event"],
              r["anchor_value"], r["anchor_source"], r["anchor_public_ts"]) for r in rows.values()}  # fmt: skip
-    assert meta == {(cb.RULE_PRIOR_BAND, 2, 1, "KXBTC-26OCT2416", "80404.83",
+    assert meta == {(cb.RULE_PRIOR_BAND, 2, 1, "KXBTC-26OCT2316", "80404.83",
                      cb.ANCHOR_PRIOR_VALUE, "2026-10-24T21:02:52.449073Z")}  # fmt: skip
     candles = _candles_file(tmp_path, LIVE_EVENT)
     assert len(candles) == 3 * len(_FIX["live_candles"]["candlesticks"])
@@ -1356,12 +1368,13 @@ def test_cli_plan_makes_zero_requests_and_prints_counts(tmp_path: Path, capsys) 
     assert "chunks=1 events=50 complete=0 terminal_skipped=0 stored_needing_candles=1 new=49" in out
     assert "PLAN CHUNK 2026-10-24..2026-10-25 events=50 complete=0 new=49" in out
     assert f"listing<={49 * cb.LISTING_RESERVE} (upper bound)" in out
-    # every new event's 1 h prior is in the run (listed once either way) or stored, except the
-    # two series' first hour: both candidates of each are asked
-    assert f"prior_listing<={2 * cb.PRIOR_RESERVE} (upper bound" in out
+    # every new event's expected prior is in the run (listed once either way) or stored,
+    # except, per series, the first hour's (23:00 the day before) and the 17:00 event's (the
+    # previous day's 16:00): one prior's listings each
+    assert f"prior_listing<={4 * cb.PRIOR_RESERVE} (upper bound" in out
     assert "candles_exact=2 (stored events)" in out
     assert f"candles_estimate~{49 * 3} (ESTIMATE" in out
-    total = 49 * cb.LISTING_RESERVE + 2 * cb.PRIOR_RESERVE + 2 + 49 * 3
+    total = 49 * cb.LISTING_RESERVE + 4 * cb.PRIOR_RESERVE + 2 + 49 * 3
     assert f"total~{total} max_requests=2000 fits=True" in out
     # the runtime: planned requests x the 3.0 s default throttle, 1401 s -> 0:24 (rounded up)
     assert total == 467
@@ -1494,7 +1507,7 @@ def test_a_symlinked_alias_of_a_peer_cannot_be_the_own_trip_file(tmp_path: Path)
 
 # ── the outcome-blind band: the prior event's anchor ───────────────────────────────────────
 
-PRIOR = "KXBTC-26OCT2416"  # LIVE_EVENT's prior (1 h back)
+PRIOR = "KXBTC-26OCT2316"  # LIVE_EVENT's prior: it closes at LIVE_EVENT's open (25 h event)
 PRIOR_TS = "2026-10-24T21:02:52.449073Z"  # the fixture ladder's settlement_ts
 
 
@@ -1633,32 +1646,115 @@ def test_the_anchor_is_any_markets_value_else_the_yes_rung_midpoint() -> None:
     assert exc.value.transient
 
 
-def test_the_prior_candidates_are_1h_then_24h_back() -> None:
-    assert cb.prior_candidates(LIVE_EVENT) == [PRIOR, "KXBTC-26OCT2317"]
-    assert cb.prior_candidates("KXETH-26NOV0100") == ["KXETH-26OCT3123", "KXETH-26OCT3100"]
-    # across the fall-back hour (01:00 ET repeats on 2026-11-01): 02:00 EST's prior is 01:00
-    assert cb.prior_candidates("KXBTC-26NOV0102")[0] == "KXBTC-26NOV0101"
+@pytest.mark.parametrize(
+    ("event", "prior"),
+    [
+        (LIVE_EVENT, PRIOR),  # 17:00 ET: the previous ET day's 16:00 event
+        ("KXBTC-26OCT2416", "KXBTC-26OCT2415"),  # any other hour: 1 h back
+        ("KXBTC-25JAN1510", "KXBTC-25JAN1509"),  # the probe's hourly event
+        ("KXETH-26NOV0100", "KXETH-26OCT3123"),  # 1 h back across midnight and a month
+        ("KXBTC-25JAN0100", "KXBTC-24DEC3123"),  # ... and a year
+        # the fall-back hour (01:00 ET repeats on 2026-11-01): 02:00 EST's prior is 01:00
+        ("KXBTC-26NOV0102", "KXBTC-26NOV0101"),
+        ("KXBTC-26NOV0101", "KXBTC-26NOV0100"),
+        ("KXBTC-26NOV0217", "KXBTC-26NOV0116"),  # the day after fall-back (25 h)
+        ("KXBTC-26NOV0117", "KXBTC-26OCT3116"),  # fall-back day itself (26 h elapsed)
+        ("KXBTC-26MAR0917", "KXBTC-26MAR0816"),  # the day after spring-forward
+        ("KXBTC-26MAR0817", "KXBTC-26MAR0716"),  # spring-forward day (24 h elapsed)
+        ("KXBTC-26MAR0117", "KXBTC-26FEB2816"),  # month boundary
+        ("KXBTC-26JAN0117", "KXBTC-25DEC3116"),  # year boundary
+        ("KXBTC-28MAR0117", "KXBTC-28FEB2916"),  # leap day
+        ("KXBTC-24OCT2617", "KXBTC-24OCT2516"),  # daily era: an event never listed
+        ("KXETH-24NOV0317", "KXETH-24NOV0216"),
+    ],
+)
+def test_expected_prior_is_the_ticker_conventions_estimate(event: str, prior: str) -> None:
+    assert cb.expected_prior(event) == prior
+
+
+def test_the_17h_events_open_is_the_previous_et_days_16h_close_across_dst() -> None:
+    """The probes: KXBTC-26OCT2417 opens 2026-10-23T20:00Z; the 17:00 event of 2026-11-02 opens
+    at 16:00 EST of 11-01 (21:00Z); that of 2026-03-09 at 16:00 EDT of 03-08 (20:00Z)."""
+    want = {
+        LIVE_EVENT: datetime(2026, 10, 23, 20, tzinfo=UTC),
+        "KXBTC-26NOV0217": datetime(2026, 11, 1, 21, tzinfo=UTC),
+        "KXBTC-26MAR0917": datetime(2026, 3, 8, 20, tzinfo=UTC),
+        "KXBTC-26JAN1517": datetime(2026, 1, 14, 21, tzinfo=UTC),
+        "KXBTC-24DEC0217": datetime(2024, 12, 1, 21, tzinfo=UTC),
+    }
+    for event, opened in want.items():
+        prior = cb.expected_prior(event)
+        assert cb.event_close_utc(prior) == opened
+        assert cb.prior_event(event, opened) == prior
     assert cb.event_close_utc(LIVE_EVENT) == datetime(2026, 10, 24, 21, tzinfo=UTC)
 
 
-@pytest.mark.parametrize(
-    ("event", "daily_prior"),
-    [
-        # fall-back day 2024-11-03 (daily era): 24 ELAPSED hours would name 24NOV0218, an
-        # event that never existed; the same clock hour on the previous ET day is 24NOV0217
-        ("KXBTC-24NOV0317", "KXBTC-24NOV0217"),
-        ("KXETH-24NOV0317", "KXETH-24NOV0217"),
-        ("KXBTC-24NOV0417", "KXBTC-24NOV0317"),  # the day after
-        ("KXBTC-25MAR0917", "KXBTC-25MAR0817"),  # spring-forward (24 h elapsed -> 16:00)
-        ("KXBTC-25MAR0117", "KXBTC-25FEB2817"),  # month boundary
-        ("KXBTC-25JAN0117", "KXBTC-24DEC3117"),  # year boundary
-        ("KXBTC-24MAR0117", "KXBTC-24FEB2917"),  # leap day
-    ],
-)
-def test_the_daily_prior_is_the_same_clock_hour_on_the_previous_et_day(
-    event: str, daily_prior: str
+def _anchor_of(root: Path, event: str) -> set[tuple]:
+    return {(r["anchor_event"], r["anchor_value"], r["anchor_source"], r["anchor_public_ts"])
+            for r in _markets_file(root, event)}  # fmt: skip
+
+
+def _listed(v: Venue) -> list[str]:
+    return [dict(parse_qsl(urlsplit(u).query))["event_ticker"] for u in v.urls
+            if not urlsplit(u).path.endswith("/candlesticks")]  # fmt: skip
+
+
+def test_an_hourly_events_prior_is_1h_back_and_anchors(tmp_path: Path) -> None:
+    ev, prior = "KXBTC-25JAN1510", "KXBTC-25JAN1509"
+    ladder = hist_ladder(ev)
+    assert {(m["open_time"], m["close_time"]) for m in ladder} == {
+        ("2025-01-15T14:00:00Z", "2025-01-15T15:00:00Z")}  # the probe's  # fmt: skip
+    v = Venue(hist={ev: ladder, prior: hist_ladder(prior)})
+    res = run(v, tmp_path, [ev], band=1, seed=False)
+    assert res.completed == 1 and not res.no_anchor
+    assert _listed(v) == [ev, ev, prior, prior]  # live (empty), then the archive, each
+    assert _anchor_of(tmp_path, ev) == {
+        (prior, "64936.59", cb.ANCHOR_PRIOR_VALUE, "2026-07-15T21:03:36.875756Z")}  # fmt: skip
+    assert _selected(tmp_path, ev) == _t("B64625", "B64875", "B65125", event=ev)
+
+
+def test_the_17h_event_anchors_on_the_previous_days_16h_event_never_todays(
+    tmp_path: Path,
 ) -> None:
-    assert cb.prior_candidates(event)[1] == daily_prior
+    """MUST SURVIVE the old rule: today's 16:00 event (26OCT2416, 1 h back) is listed with
+    ANOTHER value; the anchor is still 26OCT2316's, the event closing at 26OCT2417's open."""
+    today = "KXBTC-26OCT2416"
+    v = Venue(live={LIVE_EVENT: live_ladder(), PRIOR: _prior_ladder("80404.83"),
+                    today: _prior_ladder("81100", today),
+                    "KXBTC-26OCT2317": _prior_ladder("79600", "KXBTC-26OCT2317")})  # fmt: skip
+    res = run(v, tmp_path, [LIVE_EVENT], band=1, seed=False)
+    assert res.completed == 1 and not res.no_anchor
+    assert _listed(v) == [LIVE_EVENT, PRIOR]  # neither today's 16:00 nor yesterday's 17:00
+    assert _anchor_of(tmp_path, LIVE_EVENT) == {
+        (PRIOR, "80404.83", cb.ANCHOR_PRIOR_VALUE, PRIOR_TS)}  # fmt: skip
+    assert _selected(tmp_path, LIVE_EVENT) == _t("B80125", "B80375", "B80625")
+
+
+@pytest.mark.parametrize(
+    ("event", "prior", "opened", "decoys"),
+    [
+        # fall-back: 2026-11-02 17:00 EST opens 2026-11-01 16:00 EST (21:00Z)
+        ("KXBTC-26NOV0217", "KXBTC-26NOV0116", "2026-11-01T21:00:00Z",
+         ("KXBTC-26NOV0216", "KXBTC-26NOV0117")),
+        # spring-forward: 2026-03-09 17:00 EDT opens 2026-03-08 16:00 EDT (20:00Z)
+        ("KXBTC-26MAR0917", "KXBTC-26MAR0816", "2026-03-08T20:00:00Z",
+         ("KXBTC-26MAR0916", "KXBTC-26MAR0817")),
+    ],
+)  # fmt: skip
+def test_across_dst_the_17h_event_anchors_on_the_event_closing_at_its_open(
+    tmp_path: Path, event: str, prior: str, opened: str, decoys: tuple[str, ...]
+) -> None:
+    ladder = live_ladder(event)
+    assert {m["open_time"] for m in ladder} == {opened}
+    assert {m["close_time"] for m in live_ladder(prior)} == {opened}
+    live = {event: ladder, prior: _prior_ladder("80404.83", prior)}
+    live.update({d: _prior_ladder("81100", d) for d in decoys})  # the old rules' priors
+    v = Venue(live=live)
+    res = run(v, tmp_path, [event], band=1, seed=False)
+    assert res.completed == 1 and not res.no_anchor
+    assert _listed(v) == [event, prior]
+    assert {r[:3] for r in _anchor_of(tmp_path, event)} == {
+        (prior, "80404.83", cb.ANCHOR_PRIOR_VALUE)}  # fmt: skip
 
 
 def _old_archive(ladder: list[dict]) -> list[dict]:
@@ -1670,36 +1766,132 @@ def _old_archive(ladder: list[dict]) -> list[dict]:
     return ladder
 
 
-def test_the_daily_era_prior_is_24h_back_and_an_old_archived_ladder_anchors(
-    tmp_path: Path,
-) -> None:
-    """Before mid-January 2025 only the 17:00 ET event exists: the 1 h prior is listed nowhere,
-    the 24 h prior is in the archive, its value on the YES rung only."""
-    ev, hour_back, day_back = "KXBTC-24OCT2617", "KXBTC-24OCT2616", "KXBTC-24OCT2517"
-    assert cb.prior_candidates(ev) == [hour_back, day_back]
+def test_the_daily_only_era_has_no_anchor(tmp_path: Path) -> None:
+    """Before mid-January 2025 only the 17:00 ET event exists: nothing closes at 16:00 ET, so
+    KXBTC-24OCT2617's prior (24OCT2516) is listed nowhere and the event gets NO anchor, even
+    though the previous day's 17:00 event is in the archive (it closes at 17:00, not at the
+    open)."""
+    ev, prior, day_back = "KXBTC-24OCT2617", "KXBTC-24OCT2516", "KXBTC-24OCT2517"
     v = Venue(
         hist={ev: _old_archive(hist_ladder(ev)), day_back: _old_archive(hist_ladder(day_back))}
     )
     res = run(v, tmp_path, [ev], band=1, seed=False)
-    assert res.completed == 1 and not res.no_anchor
+    assert res.completed == 1 and [o.event for o in res.no_anchor] == [ev]
+    assert cb.PRIOR_NOT_LISTED in res.no_anchor[0].no_anchor  # a TRAIN log names the reason
     assert v.kinds() == ["live-listing", "hist-listing",  # the event: archived
-                         "live-listing", "hist-listing",  # 1 h back: listed nowhere
-                         "live-listing", "hist-listing",  # 24 h back: the archive
-                         ] + ["hist-candles"] * 3  # fmt: skip
+                         "live-listing", "hist-listing"]  # its prior: listed nowhere  # fmt: skip
+    assert _listed(v) == [ev, ev, prior, prior]
     rows = _markets_file(tmp_path, ev)
-    assert {(r["anchor_event"], r["anchor_value"], r["anchor_source"]) for r in rows} == {
-        (day_back, "64936.59", cb.ANCHOR_PRIOR_VALUE)}  # fmt: skip
-    assert _selected(tmp_path, ev) == _t("B64625", "B64875", "B65125", event=ev)
+    assert len(rows) == 9 and not any(r["candles_pulled"] for r in rows)
+    assert {(r["anchor_event"], r["anchor_value"], r["anchor_source"], r["candle_skip_reason"])
+            for r in rows} == {(None, None, cb.ANCHOR_NONE, cb.SKIP_NO_ANCHOR)}  # fmt: skip
+    assert _candles_file(tmp_path, ev) == []
     # the '' scalars are stored verbatim; the distance column is descriptive
     assert {r["expiration_value"] for r in rows} == {"", "64936.59"}
-    # the 1 h prior is now known unlisted: no later run asks it again
-    assert cb.EventsLog(tmp_path / "events.jsonl").terminal() == {hour_back}
+    # the prior is now known unlisted: no later run asks it again
+    assert cb.EventsLog(tmp_path / "events.jsonl").terminal() == {prior}
+
+
+def test_the_listings_open_time_overrides_the_ticker_convention(tmp_path: Path) -> None:
+    """A listing whose open is 2026-10-24T20:00Z (not the convention's 10-23T20:00Z) anchors
+    on the event closing THEN, 26OCT2416, not on the expected 26OCT2316."""
+    ladder = live_ladder()
+    for m in ladder:
+        m["open_time"] = "2026-10-24T20:00:00Z"
+    today = "KXBTC-26OCT2416"
+    v = Venue(live={LIVE_EVENT: ladder, PRIOR: _prior_ladder("80404.83"),
+                    today: _prior_ladder("81100", today)})  # fmt: skip
+    res = run(v, tmp_path, [LIVE_EVENT], band=1, seed=False)
+    assert res.completed == 1 and not res.no_anchor
+    assert _listed(v) == [LIVE_EVENT, today]
+    assert {r[:3] for r in _anchor_of(tmp_path, LIVE_EVENT)} == {
+        (today, "81100", cb.ANCHOR_PRIOR_VALUE)}  # fmt: skip
+    assert _selected(tmp_path, LIVE_EVENT) == _t("B80875", "B81125", "T91249.99")
+
+
+@pytest.mark.parametrize("stored", [False, True])
+def test_a_prior_closing_at_another_instant_is_no_anchor(tmp_path: Path, stored: bool) -> None:
+    prior_ladder = _prior_ladder("80404.83")
+    for m in prior_ladder:
+        m["close_time"] = "2026-10-23T21:00:00Z"  # 1 h after LIVE_EVENT's open
+    v = Venue(live={LIVE_EVENT: live_ladder()})
+    if stored:
+        rows = [cb._market_row(m, event=PRIOR, source=cb.LIVE, fetched_at="x", verdict="ok",
+                               value=None) for m in prior_ladder]  # fmt: skip
+        cb.BackfillStore(tmp_path).write_markets(PRIOR, rows)
+    else:
+        v.live[PRIOR] = prior_ladder
+    res = run(v, tmp_path, [LIVE_EVENT], band=1, seed=False)
+    assert res.completed == 1 and [o.event for o in res.no_anchor] == [LIVE_EVENT]
+    assert cb.PRIOR_CLOSE_MISMATCH in res.no_anchor[0].no_anchor
+    assert {r[:3] for r in _anchor_of(tmp_path, LIVE_EVENT)} == {(None, None, cb.ANCHOR_NONE)}
+    assert not _selected(tmp_path, LIVE_EVENT) and _candles_file(tmp_path, LIVE_EVENT) == []
+    assert cb.EventsLog(tmp_path / "events.jsonl").terminal() == set()  # listed, not unlisted
+
+
+def test_markets_disagreeing_on_open_time_or_the_priors_close_time_are_drift(
+    tmp_path: Path,
+) -> None:
+    ladder = live_ladder()
+    ladder[3]["open_time"] = "2026-10-23T21:00:00Z"
+    v = Venue(live={LIVE_EVENT: ladder, PRIOR: _prior_ladder("80404.83")})
+    res = run(v, tmp_path / "open", [LIVE_EVENT], band=1, seed=False)
+    assert [o.outcome for o in res.failures] == [cb.OUT_DRIFT]
+    assert "open_time" in res.failures[0].reason and _listed(v) == [LIVE_EVENT]
+    prior = _prior_ladder("80404.83")
+    prior[2]["close_time"] = "2026-10-23T21:00:00Z"
+    v = Venue(live={LIVE_EVENT: live_ladder(), PRIOR: prior})
+    res = run(v, tmp_path / "close", [LIVE_EVENT], band=1, seed=False)
+    assert [o.outcome for o in res.failures] == [cb.OUT_DRIFT]
+    assert "close_time" in res.failures[0].reason
+    assert not cb.BackfillStore(tmp_path / "close").markets_path(LIVE_EVENT).exists()
+    # the same instant written two ways is ONE open (instants, not strings)
+    same = live_ladder()
+    same[3]["open_time"] = "2026-10-23T20:00:00+00:00"
+    assert cb.event_open_utc(same, LIVE_EVENT) == datetime(2026, 10, 23, 20, tzinfo=UTC)
+
+
+def test_the_anchor_fields_are_the_venues_strings_verbatim(tmp_path: Path) -> None:
+    """``anchor_value`` is the prior YES rung's expiration_value string as sent (a trailing zero
+    survives) and ``anchor_public_ts`` its settlement_ts string as sent (never re-formatted)."""
+    ladder = _prior_ladder("95424.78", "KXBTC-24DEC0116")
+    yes = next(m for m in ladder if m["result"] == "yes")
+    yes["expiration_value"] = "95424.780"  # the YES rung FIRST; the others equal as numbers
+    for m in ladder:
+        m["settlement_ts"] = "2024-12-01T21:02:40Z" if m is not yes else (
+            "2024-12-02T22:02:39.063595Z")  # fmt: skip
+    a = cb.anchor_from_prior("KXBTC-24DEC0116", ladder)
+    assert (a.text, a.value, a.public_ts) == ("95424.780", Decimal("95424.78"),
+                                              "2024-12-02T22:02:39.063595Z")  # fmt: skip
+    # the YES rung blank: another market's string, still verbatim; the ts still the YES rung's
+    yes["expiration_value"] = ""
+    for m in ladder:
+        if m is not yes:
+            m["expiration_value"] = "95424.7800"
+    a = cb.anchor_from_prior("KXBTC-24DEC0116", ladder)
+    assert (a.text, a.source, a.public_ts) == (
+        "95424.7800", cb.ANCHOR_PRIOR_VALUE, "2024-12-02T22:02:39.063595Z")  # fmt: skip
+    # end to end: stored byte-for-byte (a 5-digit fraction a datetime round trip would pad)
+    prior = _prior_ladder("80404.83")
+    for m in prior:
+        m["settlement_ts"] = "2026-10-23T21:01:39.18498Z"
+        if m["result"] == "yes":
+            m["expiration_value"] = "80404.830"
+    v = Venue(live={LIVE_EVENT: live_ladder(), PRIOR: prior})
+    res = run(v, tmp_path, [LIVE_EVENT], band=1, seed=False)
+    assert res.completed == 1
+    assert _anchor_of(tmp_path, LIVE_EVENT) == {
+        (PRIOR, "80404.830", cb.ANCHOR_PRIOR_VALUE, "2026-10-23T21:01:39.18498Z")}  # fmt: skip
+    # the stored text is what a re-run (and a widen) reads back
+    assert cb.stored_anchor(_markets_file(tmp_path, LIVE_EVENT)).text == "80404.830"
+    res = run(v, tmp_path, [LIVE_EVENT], band=2, seed=False)
+    assert {r["anchor_value"] for r in _markets_file(tmp_path, LIVE_EVENT)} == {"80404.830"}
 
 
 def test_no_listed_prior_stores_the_ladder_without_candles(tmp_path: Path, capsys) -> None:
     v = Venue(live={LIVE_EVENT: live_ladder()})
     res = run(v, tmp_path, [LIVE_EVENT], band=1, seed=False)
-    assert v.kinds() == ["live-listing"] + ["live-listing", "hist-listing"] * 2
+    assert v.kinds() == ["live-listing"] + ["live-listing", "hist-listing"]
     assert res.completed == 1 and [o.event for o in res.no_anchor] == [LIVE_EVENT]
     rows = _markets_file(tmp_path, LIVE_EVENT)
     assert len(rows) == 9 and not any(r["candles_pulled"] for r in rows)
@@ -1709,8 +1901,8 @@ def test_no_listed_prior_stores_the_ladder_without_candles(tmp_path: Path, capsy
     assert _candles_file(tmp_path, LIVE_EVENT) == []
     log = cb.EventsLog(tmp_path / "events.jsonl").read()
     assert [(r["event"], r["outcome"]) for r in log] == [
-        (PRIOR, cb.OUT_UNLISTED), ("KXBTC-26OCT2317", cb.OUT_UNLISTED),
-        (LIVE_EVENT, cb.OUT_NO_ANCHOR)]  # fmt: skip
+        (PRIOR, cb.OUT_UNLISTED), (LIVE_EVENT, cb.OUT_NO_ANCHOR)]  # fmt: skip
+    assert log[-1]["reason"].startswith(cb.PRIOR_NOT_LISTED)
     # complete: re-asking cannot create the prior
     n = len(v.urls)
     assert run(v, tmp_path, [LIVE_EVENT], band=1, seed=False).skipped_complete == 1
@@ -1933,7 +2125,9 @@ def _week_ladder() -> list[dict]:
 
 def test_an_event_window_over_the_cap_is_pulled_in_consecutive_requests(tmp_path: Path) -> None:
     v = Venue(hist={HIST_EVENT: _week_ladder()})
-    res = run(v, tmp_path, [HIST_EVENT], band=0)
+    # the prior is the event closing at the listed open (2026-07-08T14:00Z = 10:00 EDT)
+    seed_prior(tmp_path, HIST_EVENT, "64936.59", prior="KXBTC-26JUL0810")
+    res = run(v, tmp_path, [HIST_EVENT], band=0, seed=False)
     assert res.completed == 1
     assert v.kinds() == ["live-listing", "hist-listing"] + ["hist-candles"] * 3
     qs = [dict(parse_qsl(urlsplit(u).query)) for u in v.urls[2:]]
@@ -1981,6 +2175,7 @@ def test_cli_logs_each_chunk_and_a_capped_run_resumes(tmp_path: Path, capsys) ->
     v = Venue(live={e: live_ladder(e) for e in events})
     root = tmp_path / "root"
     seed_prior(root, "KXBTC-26OCT2600")
+    seed_prior(root, "KXBTC-26OCT2617")  # its prior is 26OCT2516, outside the run
 
     def main(*extra: str) -> int:
         clock = Clock()
@@ -1995,21 +2190,22 @@ def test_cli_logs_each_chunk_and_a_capped_run_resumes(tmp_path: Path, capsys) ->
     out = capsys.readouterr().out
     lines = [ln for ln in out.splitlines() if " CHUNK " in ln]
     assert lines == ["crypto-backfill CHUNK 2026-10-27..2026-10-27 complete=1/1",
-                     "crypto-backfill CHUNK 2026-10-26..2026-10-26 complete=5/24"]  # fmt: skip
+                     "crypto-backfill CHUNK 2026-10-26..2026-10-26 complete=7/24"]  # fmt: skip
     assert main("--plan") == script.EXIT_OK
     out = capsys.readouterr().out
     assert "PLAN CHUNK 2026-10-27..2026-10-27 events=1 complete=1 new=0" in out
-    assert "PLAN CHUNK 2026-10-26..2026-10-26 events=24 complete=5 new=19" in out
+    assert "PLAN CHUNK 2026-10-26..2026-10-26 events=24 complete=7 new=17" in out
     assert main() == script.EXIT_OK
     lines = [ln for ln in capsys.readouterr().out.splitlines() if " CHUNK " in ln]
     assert lines == ["crypto-backfill CHUNK 2026-10-27..2026-10-27 complete=1/1",
                      "crypto-backfill CHUNK 2026-10-26..2026-10-26 complete=24/24"]  # fmt: skip
     listed = [dict(parse_qsl(urlsplit(u).query))["event_ticker"] for u in v.urls
               if not urlsplit(u).path.endswith("/candlesticks")]  # fmt: skip
-    # every event listed once over both runs, except the capped run's last prior (listed then,
-    # its own turn never came; a run's listings are not kept across runs)
+    # every event listed once over both runs
     again = {e: n for e, n in Counter(listed).items() if n != 1}
-    assert set(listed) == set(events) and again == {"KXBTC-26OCT2618": 2}
+    # (26OCT2617's prior is stored, so the capped run stopped on 26OCT2616's own reserve
+    # before listing it: a prior listed and then left unprocessed would be listed twice)
+    assert set(listed) == set(events) and again == {}
 
 
 # ── the hunt's TRAIN / HOLDOUT split (e2's plan §9.2) ──────────────────────────────────────
@@ -2096,9 +2292,9 @@ def test_a_range_over_train_holdout_and_the_excluded_day_routes_each_event(tmp_p
     assert not [p for p in tmp_path.rglob("*26OCT25*")]
     assert not [u for u in v.urls if "26OCT25" in u and u.split("?")[0].endswith("/candlesticks")]
     asked = [dict(parse_qsl(urlsplit(u).query)).get("event_ticker") for u in v.urls]
-    # an excluded-day event is listed ONLY as a prior (26OCT2617's daily prior; 26OCT2600's
-    # hourly one), never for its own turn
-    assert {e for e in asked if e and "26OCT25" in e} <= {EXCL_EV, "KXBTC-26OCT2523"}
+    # an excluded-day event is listed ONLY as a prior (26OCT2617's: 26OCT2516, closing at its
+    # open; 26OCT2600's: 26OCT2523), never for its own turn
+    assert {e for e in asked if e and "26OCT25" in e} <= {"KXBTC-26OCT2516", "KXBTC-26OCT2523"}
     assert "excluded_day=24 " in out and "train_stored=1 holdout_stored=2 " in out
     assert "EXCLUDED-DAY date=2026-10-25 (the split's excluded holdout day" in out
     assert (train / "events.jsonl").exists() and (hold / "events.jsonl").exists()
@@ -2296,7 +2492,10 @@ def test_no_outcome_of_a_holdout_event_reaches_any_log(tmp_path: Path, kind: str
     r = small_router(tmp_path)
     store = r.holdout if where == "holdout" else r.train
     assert store is not None
-    seed_prior(store.root, event, "80404.83")  # the band sits on the fixture's YES rung
+    # the band sits on the fixture's YES rung; the prior in the root its date routes to
+    prior_store = r.store_for(cb.expected_prior(event))
+    assert prior_store is not None
+    seed_prior(prior_store.root, event, "80404.83")
     day = cb.event_et_date(event).isoformat()
     now = cb.event_close_utc(event) + cb.DEFAULT_MARGIN
     rc = split_cli(tmp_path, _sentinel_venue(event, kind), day, day, "--rungs-band", "1",
@@ -2322,6 +2521,33 @@ def test_no_outcome_of_a_holdout_event_reaches_any_log(tmp_path: Path, kind: str
         assert "80404.83" not in seen  # the anchor value
         if kind == "rate_limited":
             assert f"{event}-*" in cap.out  # the 429 line names the event, cut at the rung
+
+
+@pytest.mark.parametrize("why", [cb.PRIOR_NOT_LISTED, cb.PRIOR_CLOSE_MISMATCH])
+@pytest.mark.parametrize("where", ["holdout", "train"])
+def test_a_no_anchor_reason_is_logged_for_train_and_withheld_for_holdout(
+    tmp_path: Path, where: str, why: str, capsys
+) -> None:
+    event = HOLD_EV if where == "holdout" else TRAIN_EV
+    prior = cb.expected_prior(event)
+    live = {event: live_ladder(event)}
+    if why == cb.PRIOR_CLOSE_MISMATCH:
+        live[prior] = _prior_ladder("80404.83", prior)
+        for m in live[prior]:
+            m["close_time"] = "2020-01-01T00:00:00Z"
+    day = cb.event_et_date(event).isoformat()
+    now = cb.event_close_utc(event) + cb.DEFAULT_MARGIN
+    assert split_cli(tmp_path, Venue(live=live), day, day, now=now) == script.EXIT_OK
+    out = capsys.readouterr().out
+    root = tmp_path / ("hold" if where == "holdout" else "train")
+    rows = [json.loads(x) for x in (root / "events.jsonl").read_text().splitlines()]
+    mine = [r for r in rows if r["event"] == event]
+    assert [r["outcome"] for r in mine] == [cb.OUT_NO_ANCHOR]
+    seen = out + "".join(p.read_text() for p in tmp_path.rglob("events.jsonl"))
+    if where == "train":
+        assert mine[0]["reason"].startswith(why) and why in out
+    else:
+        assert mine[0]["reason"] == cb.WITHHELD and why not in seen
 
 
 def test_a_withheld_result_keeps_only_the_kind_and_counts() -> None:

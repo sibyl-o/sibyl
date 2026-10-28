@@ -27,11 +27,16 @@ relative to the root, its sha256, event ticker, close), sorted by path; the run 
 manifest's own sha256 for the window record.
 
 OUTCOME-BLIND RUNGS. The candle rungs are the ``--rungs-band`` K rungs on each side of the rung
-holding the PRIOR event's index value (1 h back, else 24 h back; its ``expiration_value``, else
-its YES rung's midpoint), public at the prior's settlement (``anchor_public_ts``). Nothing of
-the event's own result is read. An event with no listed prior is stored without candles
-(``no_anchor``). ``--all-rungs`` pulls every rung. Every markets row records the rule
-(``selection_rule``, ``selection_version`` 2, ``rungs_band``, ``anchor_*``).
+holding the PRIOR event's index value. The prior is the same-series event whose close instant
+equals this event's open (read off its own listing; accepted only when the prior's close_time
+matches exactly): 1 h back for an hourly event, the PREVIOUS ET day's 16:00 event for the 25 h
+17:00 ET event (KXBTC-26OCT2417 -> KXBTC-26OCT2316). The value is the prior YES rung's
+``expiration_value`` string verbatim (else another market's, else its YES rung's midpoint),
+public at that rung's ``settlement_ts``, verbatim (``anchor_public_ts``). Nothing of the
+event's own result is read. An event whose prior is not listed (every event of the daily-only
+era, before ~2025-01-15) or closes elsewhere is stored without candles (``no_anchor``).
+``--all-rungs`` pulls every rung. Every markets row records the rule (``selection_rule``,
+``selection_version`` 2, ``rungs_band``, ``anchor_*``).
 
 LEGACY EVENTS (stored by the earlier outcome-selected rule) are never mixed in: a run reports
 them (exit 9) and leaves them untouched; ``--reselect`` drops their candles and re-pulls them

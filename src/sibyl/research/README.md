@@ -93,11 +93,16 @@ file-backed RAG index over Sibyl's decision history.
   `GET /markets?event_ticker=…`, or `/historical/markets` once archived, plus 1-minute candles
   (`period_interval=1`, yes bid/ask OHLC) for a band of rungs chosen OUTCOME-BLIND, from the
   live or `/historical` candlesticks endpoint. The band (`select_band`, `--rungs-band` K,
-  default 5: up to 11 rungs) is centred on the PRIOR event's index value (1 h back, else 24 h
-  back in the daily-only era; its `expiration_value` on any market, else its YES rung's
-  midpoint), public at the prior's settlement (`anchor_public_ts`: consumers drop decisions
-  before it); nothing of the event's own result is read and its YES rung is not
-  force-included. With no listed prior the ladder is stored without candles (`no_anchor`).
+  default 5: up to 11 rungs) is centred on the PRIOR event's index value. The prior is the
+  same-series event whose close == this event's open (read off its own listing, accepted only
+  when the prior's `close_time` matches exactly): 1 h back for an hourly event, the previous
+  ET day's 16:00 event for the 25 h 17:00 ET event (KXBTC-26OCT2417 -> KXBTC-26OCT2316). The
+  value is the prior YES rung's `expiration_value` string verbatim (else another market's,
+  else its YES rung's midpoint), public at that rung's `settlement_ts`, verbatim
+  (`anchor_public_ts`: consumers drop decisions before it); nothing of the event's own result
+  is read and its YES rung is not force-included. With no matching listed prior the ladder is
+  stored without candles (`no_anchor`): every event of the daily-only era (before
+  ~2025-01-15), where nothing closes at 16:00 ET.
   Every markets row records `selection_rule`, `selection_version` (2), `rungs_band` and
   `anchor_event`/`anchor_value`/`anchor_source`/`anchor_public_ts`. Events stored by the
   earlier outcome-selected rule are LEGACY: a run reports them (exit 9) and leaves them

@@ -133,21 +133,40 @@ rungs get candles is decided from information public BEFORE the event's own resu
 (``outcome_selected_v1``: the rungs nearest the event's OWN settlement scalar plus its YES rung)
 put every stored event's winner in the candle set, so any TRAIN statistic on it was void.
 
-- THE ANCHOR is the PRIOR event's index value. The prior event is the most recent earlier
-  event of the same series that exists: the close 1 h back first (the hourly era), then 24 h
-  back (the daily-only era) (:func:`prior_candidates`). Its value is the ``expiration_value``
-  of ANY of its markets where it is non-empty (``anchor_source`` ``prior_expiration_value``);
-  when it is empty on every market (old archived events carry it on the YES rung only, and a
-  ladder may carry it on none), the midpoint of its YES rung (``between`` ``(floor+cap)/2``,
-  ``less`` ``cap``, ``greater`` ``floor``; ``prior_yes_rung``). The anchor is public at the
-  prior event's ``settlement_ts`` (``anchor_public_ts``): a consumer drops every decision
-  before it. The prior's ladder is read from the store when it is there (zero GETs), else
-  listed (live, then the archive), and those GETs count against the event's reserve and the
-  plan. A prior that neither listing has is logged ``unlisted`` (terminal) like any event.
-- NO ANCHOR. When neither prior is listed (or the prior has no value and no single YES rung),
-  the event's ladder is still stored, its candles are skipped (``candle_skip_reason``
-  ``no_anchor``, ``anchor_source`` ``none``), and the event is logged ``no_anchor`` and
-  counted; it is complete (re-asking cannot create the prior). ``--all-rungs`` needs no anchor.
+- THE PRIOR (e2's rule, the consumer's definition): the SAME-SERIES event whose close
+  instant == THIS event's open instant. The open is read off this event's OWN listing
+  (:func:`event_open_utc`: every market shares it, a disagreement is drift; ``open_time`` is
+  not an outcome field); the prior is named by that instant's ET wall clock
+  (:func:`prior_event`) and ACCEPTED only when its own ladder's ``close_time`` equals that
+  open exactly (as instants; its markets disagreeing on ``close_time`` is drift). Hourly
+  events live 1 h (KXBTC-25JAN1510: open 14:00Z, close 15:00Z), so their prior is 1 h back.
+  The 17:00 ET event lives 25 h and opens at 16:00 ET the PREVIOUS day (KXBTC-26OCT2417:
+  open 2026-10-23T20:00Z, close 2026-10-24T21:00Z), so its prior is KXBTC-26OCT2316, never
+  the same day's 16:00 event (public only in that 25 h market's last hour). Before the
+  plan's first listing the prior is an ESTIMATE from the ticker (:func:`expected_prior`: a
+  17:00 event -> the previous ET day's 16:00 event, any other hour -> 1 h back), used for the
+  reserve and the plan only (:data:`PRIOR_RESERVE`: one prior's listing pages).
+- THE ANCHOR is the prior's index value, VERBATIM (e2's view cross-checks these fields
+  exactly): ``anchor_value`` is the prior YES rung's ``expiration_value`` string exactly as
+  the venue sent it (e.g. ``"95424.78"``) when non-empty (other rungs' values must equal it as
+  numbers or it is drift); only when the YES rung's is empty, another market's non-empty one;
+  only when every market's is empty (a ladder may carry it on none), the midpoint of its YES
+  rung (``between`` ``(floor+cap)/2``, ``less`` ``cap``, ``greater`` ``floor``;
+  ``anchor_source`` ``prior_yes_rung``, else ``prior_expiration_value``). The anchor is public
+  at the prior YES rung's ``settlement_ts``, the string exactly as sent (``anchor_public_ts``,
+  e.g. ``"2024-12-02T22:02:39.063595Z"``): a consumer drops every decision before it. The
+  prior's ladder is read from the store when it is there (zero GETs), else listed (live, then
+  the archive), and those GETs count against the event's reserve and the plan. A prior that
+  neither listing has is logged ``unlisted`` (terminal) like any event.
+- NO ANCHOR. When the prior is listed nowhere (reason ``prior_not_listed``), closes at another
+  instant than this event's open (``prior_close_mismatch``), or has no value and no single
+  YES rung, the event's ladder is still stored, its candles are skipped
+  (``candle_skip_reason`` ``no_anchor``, ``anchor_source`` ``none``), and the event is logged
+  ``no_anchor`` and counted (the reason in TRAIN logs; a holdout log keeps only the kind); it
+  is complete (re-asking cannot create the prior). THE DAILY-ONLY ERA (before ~2025-01-15):
+  nothing closes at 16:00 ET, so a 17:00 event's prior is listed nowhere and EVERY event of
+  that era is ``no_anchor`` (TRAIN v1 starts in the hourly era: e2's ruling). ``--all-rungs``
+  needs no anchor.
 - THE BAND. This event's rungs are ordered by strike position; the rung containing the
   anchor (``between`` ``floor <= v <= cap``, ``less`` ``v < cap``, ``greater`` ``v > floor``;
   else the nearest by Decimal distance) and the ``band`` rungs on each side of it are pulled
@@ -155,18 +174,20 @@ put every stored event's winner in the candle set, so any TRAIN statistic on it 
   (``--all-rungs``) is the full ladder, rule ``all_rungs``.
 - THE ARCHIVE'S DEPTH (probe 2026-10-28). ``/historical/markets`` serves KXBTC/KXETH back to
   the 17:00 ET event of 2024-10-25 (40 markets; 2024-10-23 and 2024-10-20 are not served).
-  Before mid-January 2025 only the daily 17:00 ET event exists (so the prior is 24 h back);
-  by 2025-01-15 hourly events exist (KXBTC-25JAN1510: 75 markets; the prior is 1 h back).
+  Before mid-January 2025 only the daily 17:00 ET event exists (so no event anchors: NO
+  ANCHOR); by 2025-01-15 hourly events exist (KXBTC-25JAN1510: 75 markets; the prior is 1 h
+  back).
   Old archived events carry ``expiration_value`` on the YES rung only (``''`` elsewhere, e.g.
   KXBTC-24DEC0217); recent ones on every rung. The oldest event's 1-minute candles are served.
 
 STORED SELECTION METADATA (every row of ``markets/``, one value per event):
 ``selection_rule`` (``prior_anchor_band`` | ``all_rungs`` | ``outcome_selected_v1``, null on a
 file written before this rule), ``selection_version`` (2; null or 1 = LEGACY), ``rungs_band``
-(K; null for ``all_rungs``), ``anchor_event`` (the prior event's ticker), ``anchor_value`` (a
-decimal string), ``anchor_source`` (``prior_expiration_value`` | ``prior_yes_rung`` | ``none``;
-null when no anchor was looked for, i.e. ``all_rungs``) and ``anchor_public_ts`` (the prior's
-``settlement_ts``, ISO-8601). ``distance_to_settlement`` stays a DESCRIPTIVE column (this
+(K; null for ``all_rungs``), ``anchor_event`` (the prior event's ticker; null with no
+anchor), ``anchor_value`` (the venue's decimal string verbatim), ``anchor_source``
+(``prior_expiration_value`` | ``prior_yes_rung`` | ``none``; null when no anchor was looked
+for, i.e. ``all_rungs``) and ``anchor_public_ts`` (the prior YES rung's ``settlement_ts``,
+verbatim). ``distance_to_settlement`` stays a DESCRIPTIVE column (this
 event's own scalar, null when no market carries one); nothing selects on it.
 
 LEGACY EVENTS. A stored event whose rows have no ``selection_version`` or one below 2 was
@@ -247,7 +268,7 @@ never cut short). Every GET, a 429'd one included, counts against the budget: a 
 budget cannot pay for raises :class:`BudgetExhausted` without waiting (the event is left
 unwritten and redone next run, as at the cap). A run never
 STARTS an event whose worst-case request count (:func:`event_reserve`: every listing page,
-every listing page of the prior events its anchor may need, and two candle GETs per window of
+every listing page of the prior event its anchor needs, and two candle GETs per window of
 a live-listed market since a live 404 is followed by the archive) exceeds the remaining
 budget, and asks no candle once the listing shows the event's candles cannot fit. No auth, no
 signer, no order client: no exchange-client package is imported.
@@ -319,11 +340,11 @@ RULE_LEGACY = "outcome_selected_v1"
 ANCHOR_PRIOR_VALUE = "prior_expiration_value"
 ANCHOR_PRIOR_YES = "prior_yes_rung"
 ANCHOR_NONE = "none"
-#: Where the prior event is looked for, in order: 1 h back (hourly era), then the same ET
-#: clock hour on the previous ET calendar day (daily era). The second is a CALENDAR step, not
-#: 24 elapsed hours: across a DST change 24 h lands on another clock hour (24NOV0317 -> 24NOV0218,
-#: an event that never existed), and the daily event is always 17:00 ET.
-PRIOR_OFFSETS: tuple[timedelta, ...] = (timedelta(hours=1), timedelta(days=1))
+#: The ET clock hour of the 25 h event (it opens at 16:00 ET the previous ET day).
+DAILY_HOUR = 17
+#: No-anchor reasons (TRAIN logs only; a holdout event's reason is WITHHELD).
+PRIOR_NOT_LISTED = "prior_not_listed"
+PRIOR_CLOSE_MISMATCH = "prior_close_mismatch"
 #: The venue's cap on a candlesticks request's RANGE, (end_ts - start_ts) / (60 * period).
 CANDLE_RANGE_MAX = 5000
 #: The longest event life the pre-listing reserve assumes (a daily 17:00 ET event: 25 h).
@@ -337,8 +358,8 @@ PAGE_LIMIT = 200
 MAX_PAGES = 3
 #: Worst-case listing GETs per event: every page of the live path and of the archive path.
 LISTING_RESERVE = 2 * MAX_PAGES
-#: Worst-case listing GETs to find an event's anchor: every prior candidate, both paths.
-PRIOR_RESERVE = len(PRIOR_OFFSETS) * LISTING_RESERVE
+#: Worst-case listing GETs to find an event's anchor: its ONE prior, both paths.
+PRIOR_RESERVE = LISTING_RESERVE
 #: Markets per event, for the full-ladder reserve and the plan's ESTIMATE only (never a
 #: bound on what is stored). KXBTC: 80 on KXBTC-26OCT2417 (the 2026-10-27 probe); the
 #: determination capture quotes 188 (KXBTC) and 300 (KXETH) from the scope's ledger.
@@ -493,28 +514,42 @@ def event_close_utc(event: str) -> datetime:
     return wall.astimezone(UTC)
 
 
-def prior_candidates(event: str) -> list[str]:
-    """The events the anchor is looked for in, in order (:data:`PRIOR_OFFSETS`): the close
-    1 h back, then the same ET clock hour on the previous ET calendar day. A 1 h step that
-    lands on ``event``'s own ticker (the repeated fall-back hour) steps one hour further."""
-    series, close = series_of(event), event_close_utc(event)
-    hourly = _event_ticker(series, close - timedelta(hours=1))
-    if hourly == event:
-        hourly = _event_ticker(series, close - timedelta(hours=2))
-    out = [hourly]
-    daily = _same_hour_previous_day(event)
-    if daily not in out:
-        out.append(daily)
-    return out
-
-
-def _same_hour_previous_day(event: str) -> str:
-    """``<SERIES>-<YY><MON><DD><HH>`` one ET calendar day earlier, same ``HH``: the ticker is
-    the ET wall clock, so the step is done on the ticker's own fields, never in elapsed time."""
+def expected_prior(event: str) -> str:
+    """The prior event the ticker convention EXPECTS (module docstring, THE ANCHOR), for the
+    plan and the reserve only, before any listing: the authoritative prior is the event that
+    closes at this event's LISTED open (:func:`prior_event`). An event at 17:00 ET lives 25 h
+    and opens at 16:00 ET on the previous ET calendar day, so its prior is that day's 16:00
+    event (a CALENDAR step on the ticker's own fields, never elapsed time: DST cannot move
+    it); any other event lives 1 h, so its prior is 1 h back (a step that lands on ``event``'s
+    own ticker, the repeated fall-back hour, steps one hour further)."""
     series, code = event.split("-", 1)
-    day = date(2000 + int(code[:2]), _MONTHS.index(code[2:5]) + 1, int(code[5:7]))
-    prev = day - timedelta(days=1)
-    return f"{series}-{prev.year % 100:02d}{_MONTHS[prev.month - 1]}{prev.day:02d}{code[7:9]}"
+    yy, month, dd, hour, _ = event_sort_key(event)
+    if hour == DAILY_HOUR:
+        prev = date(2000 + yy, month, dd) - timedelta(days=1)
+        return f"{series}-{prev.year % 100:02d}{_MONTHS[prev.month - 1]}{prev.day:02d}16"
+    close = event_close_utc(event)
+    prior = _event_ticker(series, close - timedelta(hours=1))
+    if prior == event:
+        prior = _event_ticker(series, close - timedelta(hours=2))
+    return prior
+
+
+def event_open_utc(markets: Sequence[dict[str, Any]], event: str) -> datetime:
+    """``event``'s open instant, read off its OWN listing (or stored ladder): every market of
+    an event shares it, so a disagreement is :class:`SchemaDrift`. ``open_time`` is not an
+    outcome field."""
+    opens = {_iso(m.get("open_time"), f"{m.get('ticker')}.open_time") for m in markets}
+    if len(opens) != 1:
+        raise SchemaDrift(f"{event}: markets disagree on open_time "
+                          f"{sorted(o.isoformat() for o in opens)}")  # fmt: skip
+    return opens.pop()
+
+
+def prior_event(event: str, open_utc: datetime) -> str:
+    """The AUTHORITATIVE prior: the same-series event whose close instant is ``event``'s open
+    instant, named by its close's ET wall clock (:func:`event_ticker`). It is accepted only
+    when its own listing closes at exactly that instant (:meth:`PriorResolver.resolve`)."""
+    return _event_ticker(series_of(event), open_utc)
 
 
 @dataclass(frozen=True)
@@ -1029,15 +1064,24 @@ def event_scalar(markets: Sequence[dict[str, Any]]) -> Decimal | None:
 class Anchor:
     """Where an event's candle band is centred (module docstring, THE ANCHOR)."""
 
-    event: str | None  # the prior event read, None when no prior was listed
-    value: Decimal | None  # None: no anchor (ANCHOR_NONE)
+    event: str | None  # the prior event read, None when no prior was accepted
+    value: Decimal | None  # None: no anchor (ANCHOR_NONE); what the band is centred on
     source: str  # ANCHOR_PRIOR_VALUE | ANCHOR_PRIOR_YES | ANCHOR_NONE
-    public_ts: str | None  # the prior's settlement_ts: the anchor is public from then
+    public_ts: str | None  # the prior YES rung's settlement_ts, VERBATIM: public from then
     reason: str = ""
+    #: ``anchor_value`` as stored: the venue's ``expiration_value`` string VERBATIM (never
+    #: re-formatted through Decimal); the midpoint's ``str`` for ``prior_yes_rung``.
+    text: str | None = None
 
 
 def no_anchor(reason: str, event: str | None = None) -> Anchor:
     return Anchor(event, None, ANCHOR_NONE, None, reason)
+
+
+def _ev(m: dict[str, Any]) -> str:
+    """A market's ``expiration_value`` as the venue sent it ('' when absent or null)."""
+    v = m.get("expiration_value")
+    return "" if v is None else v if isinstance(v, str) else str(v)
 
 
 def _yes_rung_mid(m: dict[str, Any]) -> Decimal:
@@ -1052,29 +1096,37 @@ def _yes_rung_mid(m: dict[str, Any]) -> Decimal:
 
 
 def anchor_from_prior(prior: str, markets: Sequence[dict[str, Any]]) -> Anchor:
-    """The anchor a FINALIZED prior event gives: the ``expiration_value`` of any market where it
-    is non-empty, else its single YES rung's midpoint; public at that market's
-    ``settlement_ts``. Raises :class:`EventError` (transient) while the prior is not finalized
-    (asked again), :class:`SchemaDrift` when its markets disagree on the value."""
+    """The anchor a FINALIZED prior event gives, its fields VERBATIM (module docstring, THE
+    ANCHOR): ``text`` is the YES rung's ``expiration_value`` string exactly as the venue sent
+    it when non-empty, else any other market's non-empty one, else the YES rung's midpoint
+    (``prior_yes_rung``); ``public_ts`` is the YES rung's ``settlement_ts`` string exactly as
+    sent (the value-carrying market's when there is no single YES rung). Raises
+    :class:`EventError` (transient) while the prior is not finalized (asked again),
+    :class:`SchemaDrift` when its markets disagree on the value."""
     if partition_verdict(list(markets))[0] == PARTITION_PENDING:
         raise EventError(f"prior event {prior} is not finalized yet", transient=True)
     values = _expiration_values(markets)
     if len(values) > 1:
         raise SchemaDrift(f"prior {prior}: markets disagree on expiration_value "
                           f"{sorted(map(str, values))}")  # fmt: skip
-    if values:
-        value = values.pop()
-        src = next(m for m in markets if m.get("expiration_value") not in (None, ""))
-        source = ANCHOR_PRIOR_VALUE
+    yes = [m for m in markets if m.get("result") == "yes"]
+    carrying = sorted((m for m in markets if _ev(m) != ""), key=lambda m: str(m.get("ticker")))
+    if len(yes) == 1 and _ev(yes[0]) != "":  # the YES rung FIRST
+        src, ts_src, source = yes[0], yes[0], ANCHOR_PRIOR_VALUE
+        text = _ev(src)
+    elif carrying:
+        src, source = carrying[0], ANCHOR_PRIOR_VALUE
+        ts_src = yes[0] if len(yes) == 1 else src
+        text = _ev(src)
+    elif len(yes) == 1:
+        src = ts_src = yes[0]
+        text, source = str(_yes_rung_mid(yes[0])), ANCHOR_PRIOR_YES
     else:
-        yes = [m for m in markets if m.get("result") == "yes"]
-        if len(yes) != 1:
-            return no_anchor(f"prior {prior} has no expiration_value and {len(yes)} YES rungs",
-                             prior)  # fmt: skip
-        src, value, source = yes[0], _yes_rung_mid(yes[0]), ANCHOR_PRIOR_YES
-    public = src.get("settlement_ts")
-    _iso(public, f"prior {prior} {src['ticker']}.settlement_ts")
-    return Anchor(prior, value, source, str(public))
+        return no_anchor(f"prior {prior} has no expiration_value and {len(yes)} YES rungs",
+                         prior)  # fmt: skip
+    public = ts_src.get("settlement_ts")
+    _iso(public, f"prior {prior} {ts_src['ticker']}.settlement_ts")
+    return Anchor(prior, to_decimal(text), source, str(public), text=text)
 
 
 _STRIKE_KEYS = ("ticker", "strike_type", "floor_strike", "cap_strike")
@@ -1127,8 +1179,10 @@ def stored_anchor(rows: Sequence[dict[str, Any]]) -> Anchor | None:
     if not rows or rows[0].get("anchor_source") is None:
         return None
     r = rows[0]
-    value = Decimal(r["anchor_value"]) if r.get("anchor_value") else None
-    return Anchor(r.get("anchor_event"), value, r["anchor_source"], r.get("anchor_public_ts"))
+    text = r.get("anchor_value") or None
+    value = Decimal(text) if text else None
+    return Anchor(r.get("anchor_event"), value, r["anchor_source"], r.get("anchor_public_ts"),
+                  text=text)  # fmt: skip
 
 
 def stored_selection(rows: Sequence[dict[str, Any]], band: int | None) -> set[str]:
@@ -1159,10 +1213,18 @@ def stamp_selection(rows: Iterable[dict[str, Any]], *, band: int | None,
             selection_rule=RULE_ALL if band is None else RULE_PRIOR_BAND,
             selection_version=SELECTION_VERSION, rungs_band=band,
             anchor_event=anchor.event if anchor else None,
-            anchor_value=str(anchor.value) if anchor and anchor.value is not None else None,
+            anchor_value=_anchor_text(anchor),
             anchor_source=anchor.source if anchor else None,
             anchor_public_ts=anchor.public_ts if anchor else None,
         )  # fmt: skip
+
+
+def _anchor_text(anchor: Anchor | None) -> str | None:
+    """``anchor_value`` as stored: the verbatim text (``str(value)`` only for an anchor built
+    without one)."""
+    if anchor is None or anchor.value is None:
+        return None
+    return anchor.text if anchor.text is not None else str(anchor.value)
 
 
 # ── the candle range cap ───────────────────────────────────────────────────────────────────
@@ -1632,19 +1694,15 @@ def prior_cost(
     terminal: Collection[str] = (),
     free: Collection[str] = (),
 ) -> int:
-    """The worst-case listing GETs to find ``event``'s anchor: :data:`LISTING_RESERVE` per
-    prior candidate asked before the first one known without a GET (stored, or in ``free``:
-    already listed this run); a candidate known unlisted (``terminal``) costs nothing. A
-    candidate is looked for in the root its date routes to (``store``: a store or a
-    :class:`Router`)."""
-    n = 0
-    for cand in prior_candidates(event):
-        if cand in free or _stored(store, cand) is not None:
-            return n
-        if cand in terminal:
-            continue
-        n += LISTING_RESERVE
-    return n
+    """The listing GETs to find ``event``'s anchor, an ESTIMATE made before any listing from
+    :func:`expected_prior` (the listed open may name another prior): :data:`PRIOR_RESERVE`
+    (one prior's every listing page), or 0 when that prior is known without a GET (stored in
+    the root its date routes to, ``store`` a store or a :class:`Router`; in ``free``: already
+    listed this run) or known unlisted (``terminal``)."""
+    prior = expected_prior(event)
+    if prior in free or prior in terminal or _stored(store, prior) is not None:
+        return 0
+    return PRIOR_RESERVE
 
 
 class PriorResolver:
@@ -1685,28 +1743,44 @@ class PriorResolver:
         self.listings[event] = (source, listed)
         return source, listed
 
-    def resolve(self, event: str) -> Anchor:
-        """The anchor of ``event``, from its first prior candidate that exists. Raises what a
-        listing raises, and :class:`EventError`/:class:`SchemaDrift` from the prior's markets."""
-        tried = prior_candidates(event)
-        for cand in tried:
-            # the root the prior's date routes to; an excluded-day or pre-split prior has no
-            # store and is listed (an in-process read; never logged with a value)
-            where = self.store.store_for(cand)
-            rows = where.read_markets(cand) if where is not None else None
-            if rows is not None:
-                return anchor_from_prior(cand, rows)
-            if cand in self.terminal:
-                continue
-            got = self._listing(cand)
+    def resolve(self, event: str, open_utc: datetime) -> Anchor:
+        """The anchor of ``event`` (open at ``open_utc``, read off its own listing): the prior
+        is the same-series event closing at that instant (:func:`prior_event`), ACCEPTED only
+        when its ladder closes there exactly. Unlisted -> no anchor (``prior_not_listed``);
+        another close -> no anchor (``prior_close_mismatch``). Raises what a listing raises,
+        and :class:`EventError`/:class:`SchemaDrift` from the prior's markets (markets that
+        disagree on ``close_time`` are drift)."""
+        prior = prior_event(event, open_utc)
+        at = open_utc.astimezone(UTC).isoformat()
+        if prior == event:
+            return no_anchor(f"{PRIOR_CLOSE_MISMATCH}: the open {at} names {event} itself")
+        # the root the prior's date routes to; an excluded-day or pre-split prior has no
+        # store and is listed (an in-process read; never logged with a value)
+        where = self.store.store_for(prior)
+        rows: Sequence[dict[str, Any]] | None = (
+            where.read_markets(prior) if where is not None else None
+        )
+        if rows is None and prior not in self.terminal:
+            got = self._listing(prior)
             if got is None:
-                self.terminal.add(cand)
-                self.unlisted.append(cand)
-                continue
-            for m in got[1]:
-                validate_market(m, cand)
-            return anchor_from_prior(cand, got[1])
-        return no_anchor(f"no prior event is listed ({', '.join(tried)})")
+                self.terminal.add(prior)
+                self.unlisted.append(prior)
+            else:
+                for m in got[1]:
+                    validate_market(m, prior)
+                rows = got[1]
+        if rows is None:
+            return no_anchor(f"{PRIOR_NOT_LISTED}: {prior} (closing at {at}) is listed nowhere")
+        closes = {_iso(m.get("close_time"), f"{m.get('ticker')}.close_time") for m in rows}
+        if len(closes) != 1:
+            raise SchemaDrift(f"prior {prior}: markets disagree on close_time "
+                              f"{sorted(c.isoformat() for c in closes)}")  # fmt: skip
+        close = closes.pop()
+        if close != open_utc:
+            closed = close.astimezone(UTC).isoformat()
+            return no_anchor(f"{PRIOR_CLOSE_MISMATCH}: {prior} closes {closed}, "
+                             f"not at the open {at}")  # fmt: skip
+        return anchor_from_prior(prior, rows)
 
 
 def _event_window(rows: Iterable[dict[str, Any]]) -> tuple[int, int]:
@@ -1892,7 +1966,7 @@ def process_event(
     anchor: Anchor | None = None
     if state.legacy:
         rows = [dict(r) for r in state.markets or []]
-        anchor = None if band is None else resolver.resolve(event)
+        anchor = None if band is None else resolver.resolve(event, event_open_utc(rows, event))
         withdrawn = [dict(r, **_RESET, candle_skip_reason=SKIP_RESELECTED,
                           selection_rule=RULE_LEGACY, selection_version=1)
                      for r in rows]  # fmt: skip
@@ -1944,7 +2018,7 @@ def process_event(
         value = event_scalar(listed)  # descriptive only (distance_to_settlement)
         rows = [_market_row(m, event=event, source=source, fetched_at=fetched_at,
                             verdict=verdict, value=value) for m in listed]  # fmt: skip
-        anchor = None if band is None else resolver.resolve(event)
+        anchor = None if band is None else resolver.resolve(event, event_open_utc(listed, event))
         stamp_selection(rows, band=band, anchor=anchor)
         kept = []
         outcome = "complete"
