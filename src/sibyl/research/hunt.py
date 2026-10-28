@@ -1644,7 +1644,8 @@ def _unverified_detail(spec: Mapping[str, Any]) -> dict[str, Any]:
 def _cluster_detail(domain: str, card: Mapping[str, Any]) -> dict[str, Any]:
     """What a weather or crypto charge row adds for the card's cluster partition (the
     packet data card's ``cluster_partition`` block): ``{"cluster_partition": {name, file,
-    sha256}}``, re-read from the committed map (crypto's sha256 also pins the block length).
+    sha256}}``, re-read from the committed map (crypto's sha256 also pins the block length,
+    and a crypto map whose ``certified`` is false refuses: its 24 is a placeholder).
     A charge is irrevocable, so such a card naming no partition, a map changed since the
     packet, or any partition but the domain's :data:`hunt_clusters.FREEZE_PARTITIONS` entry
     refuses (a look under it could only refuse, or would count a unit nobody pre-committed).
@@ -1663,6 +1664,11 @@ def _cluster_detail(domain: str, card: Mapping[str, Any]) -> dict[str, Any]:
         raise SpecRefused(
             f"the card's cluster_partition {partition.name!r} is not the freeze partition"
             f" {freeze!r} (others are respec sensitivity only)"
+        )
+    if partition.certified is False:
+        raise SpecRefused(
+            f"the card's cluster_partition {partition.name!r} block_h {partition.block_h} is not"
+            " certified (scripts/hunt/crypto_block_rho.py): no fallback block length"
         )
     return {"cluster_partition": hunt_clusters.record(partition)}
 

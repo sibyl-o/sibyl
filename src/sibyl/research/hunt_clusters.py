@@ -24,9 +24,12 @@ block_h)>'``, blocks aligned to ET midnight, the ET hour read off the venue ``cl
 aware timestamp; a naive one refuses), never off the ticker. Its committed map
 (``crypto_blocks.json``) holds the series -> group map (BTC and ETH pooled) AND ``block_h``,
 so the map's sha256 pins the block length L. L is the pre-registered rho script's L*
-(``scripts/hunt/crypto_block_rho.py``) once TRAIN certifies one; until then it is 24, the
-honest fallback (plan §8 A2). ``block_h`` must divide 24 and lie in
-:data:`ELIGIBLE_BLOCK_H` (L=1 is not eligible).
+(``scripts/hunt/crypto_block_rho.py``) once TRAIN certifies one. The map also says whether
+it is: ``certified`` (a required bool). Until a CERTIFIED report is committed it is
+``certified: false`` with ``block_h`` 24 as a PLACEHOLDER, not a fallback (tau's #2739 review:
+no L certifies under cross-day dependence, 24 included), and a crypto charge under it refuses
+(``hunt._cluster_detail``). ``block_h`` must divide 24 and lie in :data:`ELIGIBLE_BLOCK_H`
+(L=1 is not eligible).
 
 Each domain has its own partitions (:data:`DOMAIN_PARTITIONS`) and its own pre-committed
 freeze partition (:data:`FREEZE_PARTITIONS`); :data:`PARTITIONS` stays weather's three.
@@ -89,6 +92,7 @@ class Partition:
     file: str | None = None
     sha256: str | None = None
     block_h: int | None = None  # crypto_block only: the block length L, pinned by the map
+    certified: bool | None = None  # crypto_block only: block_h is the rho script's certified L*
 
     def key(self, row: Mapping[str, Any]) -> str:
         """``row``'s cluster key under this partition."""
@@ -125,6 +129,8 @@ class Partition:
             )
         if self.block_h is not None:
             out["block_h"] = self.block_h
+        if self.certified is not None:
+            out["certified"] = self.certified
         return out
 
 
@@ -139,6 +145,13 @@ def close_et(value: Any) -> datetime | None:
     if not isinstance(value, datetime) or value.tzinfo is None:
         return None
     return value.astimezone(ET)
+
+
+def _certified(doc: Mapping[str, Any], file: str) -> bool:
+    c = doc.get("certified")
+    if type(c) is not bool:
+        raise ClusterKeyError(f"{file}: certified {c!r} is not a bool")
+    return c
 
 
 def _block_h(doc: Mapping[str, Any], file: str) -> int:
@@ -170,6 +183,7 @@ def load(name: str, map_dir: Path = MAP_DIR) -> Partition:
         file,
         hashlib.sha256(data).hexdigest(),
         _block_h(doc, file) if name in DOMAIN_PARTITIONS["crypto"] else None,
+        _certified(doc, file) if name in DOMAIN_PARTITIONS["crypto"] else None,
     )
 
 

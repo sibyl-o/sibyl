@@ -18,7 +18,9 @@ failure refuses the whole run (exit 2, printing tickers and dates, never a value
 - every row's ``selection_rule`` must be outcome-blind (``prior_anchor_band`` or
   ``all_rungs``): a legacy ``outcome_selected_v1`` file chose its rungs with the outcome.
 
-Exit codes: 0 report written; 2 refused (the guard, a missing root, no events).
+Exit codes: 0 report written, L* CERTIFIED; 3 report written, NOT certified (the status says
+why: ``UNCERTIFIED_CROSS_DAY`` or ``UNCERTIFIED_NO_L``; there is no fallback L, so the crypto
+hunt fails closed); 2 refused (the guard, a missing root, no events; no report).
 """
 
 from __future__ import annotations
@@ -46,7 +48,7 @@ from sibyl.research.hunt_crypto_split import (
 )
 from sibyl.research.hunt_crypto_terms import close_et_date
 
-EXIT_OK, EXIT_REFUSED = 0, 2
+EXIT_OK, EXIT_REFUSED, EXIT_UNCERTIFIED = 0, 2, 3
 OUTCOME_BLIND_RULES = frozenset({"prior_anchor_band", "all_rungs"})
 CANDLE_COLUMNS = ["ticker", "end_period_ts", "yes_bid_close_dollars", "yes_ask_close_dollars",
                   "has_bid", "has_ask"]  # fmt: skip
@@ -172,13 +174,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"REFUSED: {exc}", file=sys.stderr)
         return EXIT_REFUSED
     _write_json(args.out, report)
-    status = "certified" if report["certified"] else "NOT certified: fallback"
     print(
-        f"L* = {report['l_star']} ({status});"
+        f"{report['status']}: L* = {report['l_star']};"
         f" {sum(report['n_events'].values())} events over {report['span']['n_days']} ET days;"
         f" census {report['census']}; report {args.out}"
     )
-    return EXIT_OK
+    return EXIT_OK if report["certified"] else EXIT_UNCERTIFIED
 
 
 if __name__ == "__main__":

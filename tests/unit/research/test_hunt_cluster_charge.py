@@ -13,6 +13,7 @@ look could only refuse) and any partition but the pre-committed
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -145,11 +146,32 @@ def test_a_non_weather_freeze_is_unchanged_by_any_partition_block(
 # reaches the partition; these drive ``_cluster_detail``, the step freeze runs it at.
 
 
-def test_a_crypto_charge_records_the_cards_crypto_block_partition() -> None:
-    p = hk.load("crypto_block")
+def _certified_map(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, block_h: int) -> hk.Partition:
+    """A certified crypto map in ``tmp_path``, the one ``_cluster_detail`` re-reads."""
+    doc = json.loads((hk.MAP_DIR / "crypto_blocks.json").read_text(encoding="utf-8"))
+    (tmp_path / "crypto_blocks.json").write_text(
+        json.dumps({**doc, "block_h": block_h, "certified": True})
+    )
+    real = hk.from_record
+    monkeypatch.setattr(hk, "from_record", lambda rec: real(rec, tmp_path))
+    return hk.load("crypto_block", tmp_path)
+
+
+def test_a_crypto_charge_records_a_certified_crypto_block_partition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    p = _certified_map(tmp_path, monkeypatch, 4)
     rec = hunt._cluster_detail("crypto", {"cluster_partition": p.card()})["cluster_partition"]
     assert rec == {"name": "crypto_block", "file": "crypto_blocks.json", "sha256": p.sha256}
-    assert hk.from_record(rec) == p and hk.from_record(rec).block_h == p.block_h
+    assert hk.from_record(rec) == p and p.block_h == 4 and p.certified is True
+
+
+def test_a_crypto_charge_refuses_the_uncertified_placeholder_map() -> None:
+    """The committed map's 24 is a placeholder until a CERTIFIED report: no fallback L."""
+    p = hk.load("crypto_block")
+    assert p.certified is False
+    with pytest.raises(SpecRefused, match="not certified"):
+        hunt._cluster_detail("crypto", {"cluster_partition": p.card()})
 
 
 @pytest.mark.parametrize("name", [n for n in hk.ALL_PARTITIONS if n != "crypto_block"])

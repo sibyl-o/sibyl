@@ -81,14 +81,18 @@ def test_a_train_week_writes_the_report(tmp_path: Path, capsys: pytest.CaptureFi
     _write_event(tmp_path, LAST_TRAIN.replace(hour=23))
     out = tmp_path / "report" / "rho.json"
     rc, text = _run(tmp_path, out, capsys)
-    assert rc == cbr.EXIT_OK, text
+    assert rc == cbr.EXIT_UNCERTIFIED, text
     rep = json.loads(out.read_text())
     assert rep["split_sha256"] == SPLIT.sha256 and rep["inputs"]["market_files"] == 57
     assert rep["census"] == {"used": 57}
     assert rep["n_events"] == {"KXBTC": 29, "KXETH": 28}
-    # 7 days is far below MIN_DAYS: honest fallback, never certified
-    assert (rep["l_star"], rep["certified"]) == (24, False)
-    assert "NOT certified" in text
+    # 7 days is far below MIN_DAYS: NOT certified, and no fallback L
+    assert (rep["status"], rep["l_star"], rep["certified"]) == (
+        "UNCERTIFIED_CROSS_DAY",
+        None,
+        False,
+    )
+    assert "UNCERTIFIED_CROSS_DAY: L* = None" in text
 
 
 def test_a_holdout_dated_row_refuses_the_whole_run(
@@ -109,7 +113,7 @@ def test_the_bound_is_the_et_date_not_the_utc_date(
     2026-06-22 03:00Z: a UTC date would refuse TRAIN's last hour and misdate the holdout."""
     _week(tmp_path, LAST_TRAIN)
     _write_event(tmp_path, LAST_TRAIN.replace(hour=23), series="KXETH")
-    assert _run(tmp_path, tmp_path / "a.json", capsys)[0] == cbr.EXIT_OK
+    assert _run(tmp_path, tmp_path / "a.json", capsys)[0] == cbr.EXIT_UNCERTIFIED  # read
     _write_event(tmp_path, datetime(2026, 6, 22, 1, tzinfo=ET), series="KXETH")
     assert _run(tmp_path, tmp_path / "b.json", capsys)[0] == cbr.EXIT_REFUSED
 

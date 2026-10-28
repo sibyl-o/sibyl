@@ -146,13 +146,14 @@ def _block(tmp_path: Path, block_h: Any) -> hk.Partition:
     return hk.load("crypto_block", tmp_path)
 
 
-def test_the_committed_crypto_map_pools_btc_and_eth_at_the_24h_fallback() -> None:
+def test_the_committed_crypto_map_is_an_uncertified_24h_placeholder() -> None:
     part = hk.load("crypto_block")
     assert part.groups == {"KXBTC": "crypto", "KXETH": "crypto"}
-    assert part.block_h == 24  # until the rho script certifies an L* on TRAIN
+    assert (part.block_h, part.certified) == (24, False)  # until a CERTIFIED rho report
     assert part.key(CROW) == "2026-06-15|crypto|B0"
     card = part.card()
-    assert card["block_h"] == 24 and card["file"] == "crypto_blocks.json"
+    assert card["block_h"] == 24 and card["certified"] is False
+    assert card["file"] == "crypto_blocks.json"
     file = hk.MAP_DIR / "crypto_blocks.json"
     assert card["sha256"] == hashlib.sha256(file.read_bytes()).hexdigest()
 
@@ -240,3 +241,21 @@ def test_a_changed_block_length_is_a_changed_map(tmp_path: Path) -> None:
     _block(tmp_path, 4)
     with pytest.raises(hk.ClusterMapChanged):
         hk.from_record(rec, tmp_path)
+
+
+@pytest.mark.parametrize("certified", [None, "false", 0, 1, "true"])
+def test_the_block_map_refuses_a_certified_flag_that_is_not_a_bool(
+    tmp_path: Path, certified: Any
+) -> None:
+    doc = json.loads((hk.MAP_DIR / "crypto_blocks.json").read_text(encoding="utf-8"))
+    body = {k: v for k, v in doc.items() if k != "certified"}
+    if certified is not None:
+        body["certified"] = certified
+    (tmp_path / "crypto_blocks.json").write_text(json.dumps(body))
+    with pytest.raises(hk.ClusterKeyError, match="certified"):
+        hk.load("crypto_block", tmp_path)
+
+
+def test_a_weather_partition_carries_no_certified_flag() -> None:
+    for name in hk.PARTITIONS:
+        assert hk.load(name).certified is None and "certified" not in hk.load(name).card()

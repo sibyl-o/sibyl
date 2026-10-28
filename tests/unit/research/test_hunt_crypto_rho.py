@@ -44,17 +44,143 @@ def synth(days: int, *, phi: float = 0.0, day_sd: float = 0.0, only: str | None 
     return out
 
 
-def test_independent_events_certify_the_smallest_eligible_l() -> None:
+def day_regime(days: int, *, phi: float, sigma: float, seed: int) -> list[hr.EventObs]:
+    """tau's #2739 probe: every hour of every day, BTC + ETH; ``z = r_day + N(0, 1)`` with
+    ``r_day`` a day-level AR(1) (``phi``, innovation sd ``sigma``, started stationary); every
+    other quantity i.i.d. N(0, 1). ``phi = 0`` is the i.i.d. control."""
+    rng = np.random.default_rng(seed)
+    t0 = datetime(2025, 1, 1, tzinfo=ET)
+    r = rng.normal() * sigma / np.sqrt(1 - phi**2)
+    out: list[hr.EventObs] = []
+    for d in range(days):
+        r = phi * r + sigma * rng.normal()
+        for h in range(24):
+            close = (t0 + timedelta(days=d)).replace(hour=h)
+            for s in ("KXBTC", "KXETH"):
+                vals = {q: rng.normal() for q in hr.QUANTITIES}
+                vals["z"] += r
+                out.append(hr.EventObs(f"{s}-{d}-{h}", s, close, vals))
+    return out
+
+
+def within(r: dict[str, object]) -> int | None:
+    """The L the within-day gates alone would certify (monotone), whatever the cross-day
+    gate said."""
+    by_l = r["by_l"]
+    assert isinstance(by_l, dict)
+    return hr.choose_l({int(k): v["passes"] for k, v in by_l.items()})
+
+
+def first_passing(r: dict[str, object]) -> int | None:
+    """The smallest L whose OWN within-day verdict passes. The 400-day panels below are too
+    short for the cross-day statistics (L=24's lag-1 is one), so they pin the per-L gates;
+    monotonicity is pinned by ``choose_l`` and the 3000-day control."""
+    by_l = r["by_l"]
+    assert isinstance(by_l, dict)
+    return next((int(k) for k, v in by_l.items() if v["passes"]), None)
+
+
+# ── the cross-day gate (tau's #2739 review) ─────────────────────────────────────────────
+# Both sides at ONE span: 3000 days, where the i.i.d. control passes, so a refusal of the probe
+# is the gate SEEING the regime, not the gate lacking the days to certify anything.
+
+CROSS_DAYS = 3000
+
+
+def test_the_iid_control_certifies_l2() -> None:
+    r = hr.measure(day_regime(CROSS_DAYS, phi=0.0, sigma=0.0, seed=100), n_boot=N_BOOT)
+    assert (r["status"], r["l_star"], r["certified"]) == (hr.STATUS_CERTIFIED, 2, True)
+    assert r["cross_day"]["passes"]
+
+
+@pytest.mark.parametrize("seed", [1, 2])
+def test_a_day_level_regime_is_uncertified_cross_day_with_no_fallback(seed: int) -> None:
+    """tau's probe: phi 0.99, sigma 0.005. The old rule certified L=2 with the true variance
+    of the mean ~10x the naive one; now NO L certifies, 24 included."""
+    r = hr.measure(day_regime(CROSS_DAYS, phi=0.99, sigma=0.005, seed=seed), n_boot=N_BOOT)
+    assert (r["status"], r["l_star"], r["certified"]) == (hr.STATUS_CROSS_DAY, None, False)
+    z = r["cross_day"]["quantities"]["z"]
+    assert not z["passes"] and z["vr"]["upper"] > hr.VR_BOUND
+    assert all(r["cross_day"]["quantities"][q]["passes"] for q in hr.QUANTITIES if q != "z")
+    assert within(r) is not None  # the within-day gates alone would have certified an L
+
+
+def test_a_cross_day_lag_alone_refuses() -> None:
+    """Day sums correlated at lag 7 only (a weekly echo): VR(7) and lags 1..6 see little,
+    the lag-7 bound refuses."""
+    rng = np.random.default_rng(9)
+    y = rng.normal(size=CROSS_DAYS)
+    y[7:] += 0.5 * y[:-7]
+    order = hr.day_order(CROSS_DAYS, N_BOOT)
+    gate = hr.cross_day(y, order)
+    assert not gate["passes"]
+    assert gate["acf"]["7"]["upper"] > hr.ACF_BOUND
+    assert all(gate["acf"][str(k)]["upper"] <= hr.ACF_BOUND for k in range(1, 7))
+
+
+def test_the_cross_day_bounds_pin_both_sides() -> None:
+    rng = np.random.default_rng(11)
+    order = hr.day_order(CROSS_DAYS, N_BOOT)
+    gate = hr.cross_day(rng.normal(size=CROSS_DAYS), order)
+    assert gate["passes"]
+    assert gate["vr"]["upper"] <= hr.VR_BOUND
+    assert max(v["upper"] for v in gate["acf"].values()) <= hr.ACF_BOUND
+
+
+def test_the_variance_ratio_reads_a_known_series() -> None:
+    order = hr.day_order(9, 5)
+    y = np.array([1.0, -1, 1, -1, 1, -1, 1, -1, 1])  # alternating: 7-day sums are +-1
+    vr = hr.variance_ratio(y, order)
+    var_w = np.var([1.0, -1, 1], ddof=1)
+    assert vr.point == pytest.approx(var_w / (7 * np.var(y, ddof=1))) and vr.n == 3
+    y[4] = np.nan  # every window touching day 4 is dropped
+    assert hr.variance_ratio(y, order).n == 0
+
+
+def test_the_moving_block_bootstrap_keeps_runs_of_days() -> None:
+    order = hr.day_order(100, 20, block=hr.MBB_BLOCK_DAYS)
+    assert (order[0] == np.arange(100)).all() and order.shape == (21, 100)
+    steps = np.diff(order[1:], axis=1) % 100
+    assert (steps[:, : hr.MBB_BLOCK_DAYS - 1] == 1).all()  # the first run is consecutive
+    assert (hr.day_counts(order).sum(axis=1) == 100).all()
+    assert hr.MBB_BLOCK_DAYS >= 7
+
+
+# ── monotonicity ──────────────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("passes", "l_star"),
+    [
+        ({2: True, 3: True, 4: True, 6: True, 8: True, 12: True, 24: True}, 2),
+        # tau's reproduction: 2/3/8 pass, 4/6/12/24 fail -> nothing certifies
+        ({2: True, 3: True, 4: False, 6: False, 8: True, 12: False, 24: False}, None),
+        ({2: True, 3: False, 4: True, 6: True, 8: True, 12: True, 24: True}, 4),
+        ({2: True, 3: True, 4: True, 6: True, 8: True, 12: True, 24: False}, None),
+        ({2: False, 3: False, 4: False, 6: False, 8: False, 12: False, 24: True}, 24),
+        ({2: True, 3: True, 4: True, 6: True, 8: True, 12: True}, None),  # 24 missing
+    ],
+)
+def test_a_fine_l_certifies_only_with_every_coarser_l(
+    passes: dict[int, bool], l_star: int | None
+) -> None:
+    assert hr.choose_l(passes) == l_star
+
+
+# ── the within-day gates ──────────────────────────────────────────────────────────────────
+
+
+def test_independent_events_pass_the_smallest_eligible_l_within_day() -> None:
     r = hr.measure(synth(400), n_boot=N_BOOT)
-    assert (r["l_star"], r["certified"]) == (2, True)
+    assert first_passing(r) == 2
     assert r["by_l"]["2"]["rho_max_upper"] <= hr.RHO_BOUND
 
 
 def test_injected_lag1_correlation_pushes_l_up() -> None:
     """AR(1) at phi 0.5: consecutive 2-h block sums correlate ~0.375, 4-h ~0.21, 8-h ~0.10,
-    so the rule must climb past them (the seed lands on 12)."""
+    so the rule must climb past them. 8-h sits AT the bound, so 8 or 12, never below."""
     r = hr.measure(synth(400, phi=0.5), n_boot=N_BOOT)
-    assert r["certified"] and r["l_star"] == 12
+    assert first_passing(r) in (8, 12)
     for small in ("2", "3", "4", "6"):
         assert not r["by_l"][small]["passes"]
         assert r["by_l"][small]["rho_max_point"] > hr.RHO_BOUND
@@ -62,7 +188,6 @@ def test_injected_lag1_correlation_pushes_l_up() -> None:
 
 def test_a_day_level_component_fails_every_sub_day_l_on_both_gates() -> None:
     r = hr.measure(synth(400, day_sd=0.5), n_boot=N_BOOT)
-    assert (r["l_star"], r["certified"]) == (24, True)
     for small in ("2", "3", "4", "6", "8", "12"):
         q = r["by_l"][small]["quantities"]["z"]
         assert q["design_effect"]["upper"] > hr.DE_BOUND and not q["passes"]
@@ -72,7 +197,7 @@ def test_the_rule_takes_the_max_over_quantities_never_a_mean() -> None:
     """Only |z| carries the hourly dependence (as §2's |return| autocorrelation suggests);
     five clean quantities must not outvote it."""
     r = hr.measure(synth(400, phi=0.5, only="a"), n_boot=N_BOOT)
-    assert r["l_star"] > 2
+    assert (first_passing(r) or 0) > 2
     two = r["by_l"]["2"]
     lag1 = {q: v["lag1"] for q, v in two["quantities"].items()}
     clean = [q for q in hr.QUANTITIES if q != "a"]
@@ -104,7 +229,6 @@ def test_the_design_effect_alone_can_refuse_an_l_the_lag1_gate_passes() -> None:
     assert six["rho_max_upper"] <= hr.RHO_BOUND  # the lag-1 gate alone would take L=6
     assert not six["passes"]
     assert all(q["design_effect"]["upper"] > hr.DE_BOUND for q in six["quantities"].values())
-    assert r["l_star"] == 24
 
 
 @pytest.mark.parametrize(("n_days", "ok"), [(hr.MIN_DAYS - 1, False), (hr.MIN_DAYS, True)])
@@ -115,9 +239,9 @@ def test_a_bound_counts_only_on_min_days(n_days: int, ok: bool) -> None:
     assert not hr.Bound(0.0, None, n_days, 10_000).ok(hr.RHO_BOUND)
 
 
-def test_too_few_days_certify_nothing_and_fall_back_to_24() -> None:
+def test_too_few_days_certify_nothing_and_never_fall_back() -> None:
     r = hr.measure(synth(hr.MIN_DAYS - 5), n_boot=N_BOOT)
-    assert (r["l_star"], r["certified"]) == (hr.FALLBACK_L, False)
+    assert (r["status"], r["l_star"], r["certified"]) == (hr.STATUS_CROSS_DAY, None, False)
     assert not any(v["passes"] for v in r["by_l"].values())
 
 
@@ -135,6 +259,10 @@ def test_the_report_is_deterministic_and_states_its_rule() -> None:
     assert a["rule"]["seed"] == hr.SEED and a["rule"]["upper_quantile"] == 0.95
     assert set(a["cross_hour"]) == {"1", "2", "3", "4", "5", "6"}
     assert set(a["same_hour_cross_series"]) == set(hr.QUANTITIES)
+    assert a["rule"]["vr_bound"] == 1.2 and a["rule"]["acf_bound"] == 0.10
+    assert a["rule"]["acf_lags"] == [1, 2, 3, 4, 5, 6, 7] and a["rule"]["vr_window"] == 7
+    assert a["rule"]["mbb_block_days"] == hr.MBB_BLOCK_DAYS
+    assert set(a["cross_day"]["quantities"]) == set(hr.QUANTITIES)
 
 
 def test_the_same_hour_cross_series_correlation_sees_a_shared_factor() -> None:

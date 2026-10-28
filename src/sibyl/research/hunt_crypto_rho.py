@@ -33,27 +33,49 @@ events are counted (``winner_below_band`` / ``winner_above_band``). A missing bi
 and a missing ask as 100 in a mid (the venue's own bounds); a strategy needs a real quote on its
 side and an ask strictly inside (0, 100), else that event has no value for it.
 
+THE BOOTSTRAP (one scheme for every bound; tau's #2739 review: a bound must come from a
+bootstrap that respects the dependence it tests). The resampling unit is the ET calendar day,
+drawn as a CIRCULAR MOVING-BLOCK bootstrap: each replicate concatenates runs of
+:data:`MBB_BLOCK_DAYS` consecutive days (28, so most of a 7-day window or a lag <= 7 lies inside
+one run; a 7-day run would break nearly every 7-day window at a join and bias the cross-day
+statistics toward independence), starting at uniform days, wrapping past the last day, cut to
+the span's length. :data:`N_BOOT` replicates from :data:`SEED`, the SAME replicates for every
+quantity, every L and every gate. A within-day statistic (a sum of per-day terms) reads a
+replicate as each day's draw count; a cross-day statistic reads it as the resampled day order.
+Every upper bound is the :data:`UPPER_Q` quantile of the replicates (the upper end of a
+two-sided 90% interval, the plan's ρ̂ + 1.645·SE).
+
 THE ESTIMATORS (each per quantity; values are centred by their (series, quantity) mean, and a
-block's value is the SUM of its events' centred values; an ET calendar day is the bootstrap's
-resampling unit, :data:`N_BOOT` draws from :data:`SEED`, the SAME draws for every quantity
-and L):
+block's value is the SUM of its events' centred values):
 
 1. Same-hour cross-series: corr(BTC hour h, ETH hour h). Reported, not a gate (the partition
    pools BTC and ETH, dro/tau; the 0.866 spot correlation makes pooling the safe side).
 2. Cross-hour: corr(hour h, hour h + k), k = 1..6, both series summed. Reported, not a gate.
 3. Batch means, THE GATE: for each L in :data:`ELIGIBLE_L`, the lag-1 correlation of
    consecutive L-hour blocks (aligned to ET midnight; block 24/L − 1 of one day and block 0 of
-   the next are consecutive), with its upper bound = the :data:`UPPER_Q` quantile of the
-   day-cluster bootstrap (the upper end of a two-sided 90% interval, the plan's ρ̂ + 1.645·SE).
+   the next are consecutive), upper-bounded as above.
 4. The design effect, ALSO A GATE (§8 A2): over complete ET days (every block present),
-   ``Var(day sum) / Σ_b Var(block b)``; independent blocks give 1. Its upper bound is the same
-   bootstrap quantile.
+   ``Var(day sum) / Σ_b Var(block b)``; independent blocks give 1.
+5. The CROSS-DAY gate (tau's #2739 review): checks 3 and 4 cannot see dependence BETWEEN ET
+   days (a slow day-level regime certified L=2 with the true variance ~10x the naive one), and
+   every day-keyed partition, L=24 included, assumes days independent. On each quantity's
+   series of ET-day sums: the variance ratio ``VR(7) = Var(7-day sum) / (7 · Var(day sum))``
+   (overlapping windows of 7 consecutive days, all present), upper bound <= :data:`VR_BOUND`;
+   and ``|corr(day t, day t + k)|`` for k in :data:`ACF_LAGS`, each upper bound <=
+   :data:`ACF_BOUND`.
 
-THE DECISION RULE (pre-registered; the forward duration never enters it): L* is the smallest L
-in :data:`ELIGIBLE_L` such that, for EVERY quantity (the MAX over them, never a mean), the lag-1
-upper bound is <= :data:`RHO_BOUND` AND the design-effect upper bound is <= :data:`DE_BOUND`,
-each measured on at least :data:`MIN_DAYS` days. L = 1 is not eligible. If no L passes, L* =
-:data:`FALLBACK_L` (24: one cluster per ET day) and the report says it is NOT certified.
+THE DECISION RULE (pre-registered; amended by tau's #2739 review before any TRAIN look; the
+forward duration never enters it). Every gate takes the MAX over the quantities (each must
+pass; never a mean) and needs at least :data:`MIN_DAYS` days.
+
+- If the cross-day gate fails: ``UNCERTIFIED_CROSS_DAY``. NO L certifies, 24 included, and
+  there is no fallback: the crypto hunt fails closed pending a design decision (week clusters
+  or HAC inference).
+- Otherwise L passes when its lag-1 upper bound is <= :data:`RHO_BOUND` AND its design-effect
+  upper bound is <= :data:`DE_BOUND`; L CERTIFIES only if it AND every coarser L in
+  :data:`ELIGIBLE_L` pass (monotone: a fine L that passes beside a coarser one that fails is
+  noise, not independence). L* is the smallest certified L (``CERTIFIED``); none:
+  ``UNCERTIFIED_NO_L``. L = 1 is not eligible.
 
 KNOWN LIMITS. The partition is fixed on these reference quantities; a rule's own correlation
 can be higher (the sd guard is the backstop, plan §2). The lead is one instant, so a rule
@@ -82,14 +104,24 @@ from sibyl.research.hunt import SLIPPAGE_BUFFER_CENTS
 #: The lead: the ladder is read at the last candle at or before close - LEAD_S (30 min).
 LEAD_S = 1800
 ELIGIBLE_L = hunt_clusters.ELIGIBLE_BLOCK_H
-FALLBACK_L = 24
 RHO_BOUND = 0.10
 DE_BOUND = 1.2
+#: The cross-day gate: VR over VR_WINDOW-day sums, and |autocorrelation| of day sums at ACF_LAGS.
+VR_WINDOW = 7
+VR_BOUND = 1.2
+ACF_LAGS = (1, 2, 3, 4, 5, 6, 7)
+ACF_BOUND = 0.10
+#: The moving-block bootstrap's run length, in days (>= 7, tau's review; module docstring).
+MBB_BLOCK_DAYS = 28
+STATUS_CERTIFIED = "CERTIFIED"
+STATUS_CROSS_DAY = "UNCERTIFIED_CROSS_DAY"
+STATUS_NO_L = "UNCERTIFIED_NO_L"
 #: The bootstrap quantile an upper bound is read at (the top of a two-sided 90% interval).
 UPPER_Q = 0.95
 N_BOOT = 2000
 SEED = 20261028
-#: The fewest days (with a lag-1 pair; complete days for the design effect) a bound counts on.
+#: The fewest days (with a pair; complete days for the design effect; present days for the
+#: cross-day gate) a bound counts on.
 MIN_DAYS = 30
 U_CLIP = 0.001
 CROSS_HOUR_LAGS = (1, 2, 3, 4, 5, 6)
@@ -345,12 +377,31 @@ def panel(
 # ── the bootstrap ─────────────────────────────────────────────────────────────────────────
 
 
-def day_weights(n_days: int, n_boot: int = N_BOOT, seed: int = SEED) -> npt.NDArray[np.int64]:
-    """Row 0: every day once (the point estimate); rows 1..n_boot: a day-cluster bootstrap
-    (``n_days`` days drawn with replacement)."""
+Ints = npt.NDArray[np.int64]
+
+
+def day_order(n_days: int, n_boot: int = N_BOOT, seed: int = SEED,
+              block: int = MBB_BLOCK_DAYS) -> Ints:  # fmt: skip
+    """Row 0: the days in order (the point estimate); rows 1..n_boot: a circular moving-block
+    bootstrap of the days (module docstring, THE BOOTSTRAP), each row ``n_days`` long."""
     rng = np.random.default_rng(seed)
-    draws = rng.multinomial(n_days, np.full(n_days, 1.0 / n_days), size=n_boot)
-    return np.vstack([np.ones((1, n_days), dtype=np.int64), draws.astype(np.int64)])
+    runs = -(-n_days // block)
+    starts = rng.integers(0, n_days, size=(n_boot, runs))
+    rows = ((starts[:, :, None] + np.arange(block)) % n_days).reshape(n_boot, -1)[:, :n_days]
+    return np.vstack([np.arange(n_days, dtype=np.int64)[None, :], rows.astype(np.int64)])
+
+
+def day_counts(order: Ints) -> Ints:
+    """Each replicate's draw count per day (a within-day statistic's weights)."""
+    n_rep, n_days = order.shape
+    counts = np.zeros((n_rep, n_days), dtype=np.int64)
+    np.add.at(counts, (np.repeat(np.arange(n_rep), n_days), order.reshape(-1)), 1)
+    return counts
+
+
+def day_weights(n_days: int, n_boot: int = N_BOOT, seed: int = SEED) -> Ints:
+    """:func:`day_counts` of :func:`day_order`."""
+    return day_counts(day_order(n_days, n_boot, seed))
 
 
 @dataclass(frozen=True)
@@ -425,6 +476,65 @@ def design_effect(x: Floats, w: npt.NDArray[np.int64]) -> Bound:
     return _bound(de, int(full.sum()), int(full.sum()))
 
 
+def _masked_var(v: Floats, ok: npt.NDArray[np.bool_]) -> tuple[Floats, Floats]:
+    """Per-row sample variance of ``v`` over ``ok``, and the per-row count."""
+    n = ok.sum(axis=1).astype(np.float64)
+    v0 = np.where(ok, v, 0.0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        mean = v0.sum(axis=1) / n
+        var = ((v0 * v0).sum(axis=1) - n * mean * mean) / (n - 1)
+    return var, n
+
+
+def variance_ratio(y: Floats, order: Ints, window: int = VR_WINDOW) -> Bound:
+    """``Var(window-day sum) / (window · Var(day sum))`` of the day series ``y`` (NaN: no
+    value that day), over overlapping windows of consecutive days, all present."""
+    ys = y[order]
+    ok = np.isfinite(ys)
+    zero = np.zeros((ys.shape[0], 1))
+    cs = np.hstack([zero, np.cumsum(np.where(ok, ys, 0.0), axis=1)])
+    cn = np.hstack([zero, np.cumsum(ok, axis=1)])
+    sums, full = cs[:, window:] - cs[:, :-window], (cn[:, window:] - cn[:, :-window]) == window
+    var_w, n_w = _masked_var(sums, full)
+    var_d, _ = _masked_var(ys, ok)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        vr = np.where((n_w >= 3) & (var_d > 0), var_w / (window * var_d), np.nan)
+    return _bound(vr, int(np.isfinite(y).sum()), int(n_w[0]))
+
+
+def day_acf(y: Floats, lag: int, order: Ints) -> Bound:
+    """``|corr(day t, day t + lag)|`` of the day series ``y`` over the pairs both present."""
+    ys = y[order]
+    a, b = ys[:, :-lag], ys[:, lag:]
+    ok = np.isfinite(a) & np.isfinite(b)
+    a0, b0 = np.where(ok, a, 0.0), np.where(ok, b, 0.0)
+    n = ok.sum(axis=1).astype(np.float64)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        sa, sb = a0.sum(axis=1), b0.sum(axis=1)
+        cov = (a0 * b0).sum(axis=1) - sa * sb / n
+        va, vb = (a0 * a0).sum(axis=1) - sa * sa / n, (b0 * b0).sum(axis=1) - sb * sb / n
+        r = np.where((n >= 3) & (va > 0) & (vb > 0), np.abs(cov / np.sqrt(va * vb)), np.nan)
+    return _bound(r, int(np.isfinite(y).sum()), int(n[0]))
+
+
+def cross_day(y: Floats, order: Ints) -> dict[str, Any]:
+    """The cross-day gate on one quantity's day-sum series (module docstring, 5)."""
+    vr = variance_ratio(y, order)
+    acf = {k: day_acf(y, k, order) for k in ACF_LAGS}
+    passes = vr.ok(VR_BOUND) and all(b.ok(ACF_BOUND) for b in acf.values())
+    return {"vr": vr.record(), "acf": {str(k): b.record() for k, b in acf.items()},
+            "passes": passes}  # fmt: skip
+
+
+def choose_l(passes: Mapping[int, bool]) -> int | None:
+    """The smallest L in :data:`ELIGIBLE_L` that passes with EVERY coarser L (monotone), or
+    None. A missing verdict is a failure."""
+    for i, block_h in enumerate(ELIGIBLE_L):
+        if all(passes.get(coarser, False) for coarser in ELIGIBLE_L[i:]):
+            return block_h
+    return None
+
+
 # ── the rule ──────────────────────────────────────────────────────────────────────────────
 
 
@@ -434,9 +544,12 @@ def measure(obs: Sequence[EventObs], *, n_boot: int = N_BOOT, seed: int = SEED) 
         raise ValueError("no events: nothing to measure")
     lo, hi = min(o.day for o in obs), max(o.day for o in obs)
     n_days = (hi - lo).days + 1
-    w = day_weights(n_days, n_boot, seed)
+    order = day_order(n_days, n_boot, seed)
+    w = day_counts(order)
+    days = panel(obs, 24, span=(lo, hi))
+    cross = {q: cross_day(days.x[q][:, 0], order) for q in QUANTITIES}
+    cross_ok = all(v["passes"] for v in cross.values())
     by_l: dict[str, Any] = {}
-    l_star: int | None = None
     for block_h in ELIGIBLE_L:
         p = panel(obs, block_h, span=(lo, hi))
         per_q: dict[str, Any] = {}
@@ -454,8 +567,11 @@ def measure(obs: Sequence[EventObs], *, n_boot: int = N_BOOT, seed: int = SEED) 
             "rho_max_upper": None if None in uppers else max(uppers),
             "quantities": per_q,
         }
-        if passes and l_star is None:
-            l_star = block_h
+    l_star = choose_l({int(k): v["passes"] for k, v in by_l.items()}) if cross_ok else None
+    if not cross_ok:
+        status = STATUS_CROSS_DAY
+    else:
+        status = STATUS_NO_L if l_star is None else STATUS_CERTIFIED
     hourly = {s: panel(obs, 1, series=s, span=(lo, hi)) for s in sorted({o.series for o in obs})}
     pooled = panel(obs, 1, span=(lo, hi))
     cross_series: dict[str, Any] = {}
@@ -467,9 +583,14 @@ def measure(obs: Sequence[EventObs], *, n_boot: int = N_BOOT, seed: int = SEED) 
     return {
         "rule": {
             "eligible_l": list(ELIGIBLE_L),
-            "fallback_l": FALLBACK_L,
             "rho_bound": RHO_BOUND,
             "design_effect_bound": DE_BOUND,
+            "vr_window": VR_WINDOW,
+            "vr_bound": VR_BOUND,
+            "acf_lags": list(ACF_LAGS),
+            "acf_bound": ACF_BOUND,
+            "bootstrap": f"circular moving-block over ET days, runs of {MBB_BLOCK_DAYS}",
+            "mbb_block_days": MBB_BLOCK_DAYS,
             "upper_quantile": UPPER_Q,
             "n_boot": n_boot,
             "seed": seed,
@@ -483,8 +604,10 @@ def measure(obs: Sequence[EventObs], *, n_boot: int = N_BOOT, seed: int = SEED) 
         "n_events": {s: sum(o.series == s for o in obs) for s in sorted({o.series for o in obs})},
         "n_values": {q: sum(q in o.values for o in obs) for q in QUANTITIES},
         "by_l": by_l,
-        "l_star": l_star if l_star is not None else FALLBACK_L,
-        "certified": l_star is not None,
+        "status": status,
+        "l_star": l_star,
+        "certified": status == STATUS_CERTIFIED,
+        "cross_day": {"passes": cross_ok, "quantities": cross},
         "same_hour_cross_series": cross_series,
         "cross_hour": cross_hour,
     }
