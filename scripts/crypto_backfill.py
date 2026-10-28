@@ -23,8 +23,10 @@ venue's 400 on a longer range); a longer window is split.
 
 Public, unauthenticated GETs on an allowlist of exactly four venue paths (the live and the
 archive listing, the live and the archive candles), one at a time, at least 0.15 s apart
-(default ``--throttle-s`` 1.0: the public historical path answered 429 after 30 GETs at
-5 req/s on 2026-10-27). Never an order. No timer is installed by this change.
+(default ``--throttle-s`` 3.0: on gmk the public historical path answered 429 after 30 GETs at
+5 req/s on 2026-10-27, and the public live-candles endpoint after about 75 GETs at 1 req/s
+on 2026-10-28, while 8-10 s gaps drew only rare 429s). Never an order. No timer is installed
+by this change.
 
 ONE-WAY YIELD. The backfill YIELDS to the live jobs; they never yield to it. It has its OWN
 trip file (``--own-trip-file``, default ``<--root>/backfill.429-TRIPPED``), which no

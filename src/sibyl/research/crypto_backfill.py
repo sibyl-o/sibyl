@@ -181,10 +181,12 @@ OUTCOMES (``events.jsonl``, one JSON line each, append-only, a torn last line ig
 
 TRAFFIC. GET only through :class:`BackfillClient`: one request in flight, at least the run's
 gap between the starts of two requests (``throttle_s``, default :data:`DEFAULT_THROTTLE_S`
-= 1 s, never below :data:`MIN_THROTTLE_S`), a hard per-run request budget it refuses to
-exceed, and an allowlist checked before any I/O. The venue's public historical path answered
-429 after 30 requests at 5 req/s (gmk, 2026-10-27): its unauthenticated limit is undocumented
-and far below the authenticated Basic figure, so the client paces conservatively and ADAPTS.
+= 3 s, never below :data:`MIN_THROTTLE_S`), a hard per-run request budget it refuses to
+exceed, and an allowlist checked before any I/O. The venue's unauthenticated limit is
+undocumented and far below the authenticated Basic figure: on gmk the public historical path
+answered 429 after 30 requests at 5 req/s (2026-10-27, run 1), and the public live-candles
+endpoint after about 75 requests at 1 req/s, while 8-10 s gaps drew only rare 429s
+(2026-10-28, run 2). So the client paces conservatively and ADAPTS.
 
 429 (the venue: token buckets, "no penalty or cooldown", "apply exponential backoff", no
 Retry-After sent today). The client retries THE SAME request after a wait: the response's
@@ -238,7 +240,9 @@ from sibyl.research.crypto_determinations import (
 from sibyl.research.crypto_determinations import event_ticker as _event_ticker
 
 SERIES: tuple[str, ...] = ("KXBTC", "KXETH")
-DEFAULT_THROTTLE_S = 1.0
+#: 3 s, measured (gmk, run 2, 2026-10-28): the public live-candles endpoint answered 429 after
+#: about 75 requests at 1 req/s, while 8-10 s gaps drew only rare 429s.
+DEFAULT_THROTTLE_S = 3.0
 #: How many times a 429 is waited out and retried in a row; the next 429 stops the run.
 DEFAULT_MAX_429_RETRIES = 4
 #: The first no-Retry-After backoff; it doubles per consecutive 429, up to MAX_BACKOFF_S.

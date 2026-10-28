@@ -1185,7 +1185,7 @@ def test_cli_a_429_streak_writes_only_the_backfills_own_trip_file(tmp_path: Path
     assert not cb.BackfillStore(tmp_path / "root").markets_path(CLI_EVENT).exists()
     out = capsys.readouterr().out
     assert "429 #1 on /trade-api/v2/series/KXBTC/markets/" in out
-    assert "waiting 30s (backoff), gap now 2s" in out and "waiting 240s (backoff)" in out
+    assert "waiting 30s (backoff), gap now 6s" in out and "waiting 240s (backoff)" in out
     assert f"429 #{n + 1} in a row" in out and "http_429=5 gap_s=10" in out
     # tau 10-27: every 429 names its endpoint class and the request count since start
     assert "HTTP 429 on live-candles (/trade-api/v2/series/KXBTC/markets/" in out
@@ -1204,7 +1204,7 @@ def test_the_default_trip_files_are_decoupled() -> None:
     assert script.DEFAULT_OWN_TRIP_FILE != capture
     assert script.cap.RECORDER_TRIPPED_STATUS == "3"
     args = script._parser().parse_args(["--start", "2026-10-25", "--end", "2026-10-25"])
-    assert args.throttle_s == cb.DEFAULT_THROTTLE_S == 1.0
+    assert args.throttle_s == cb.DEFAULT_THROTTLE_S == 3.0
     assert args.max_429_retries == cb.DEFAULT_MAX_429_RETRIES == 4
     assert args.own_trip_file is None and args.peer_trip_file is None  # resolved in main()
 
@@ -1330,9 +1330,9 @@ def test_cli_plan_makes_zero_requests_and_prints_counts(tmp_path: Path, capsys) 
     assert f"candles_estimate~{49 * 3} (ESTIMATE" in out
     total = 49 * cb.LISTING_RESERVE + 2 * cb.PRIOR_RESERVE + 2 + 49 * 3
     assert f"total~{total} max_requests=2000 fits=True" in out
-    # the runtime: planned requests x the 1.0 s default throttle, 467 s -> 0:08 (rounded up)
+    # the runtime: planned requests x the 3.0 s default throttle, 1401 s -> 0:24 (rounded up)
     assert total == 467
-    assert ("PLAN runtime~0:08 (h:mm; 467 requests x throttle_s=1.0; EXCLUDES any 429 "
+    assert ("PLAN runtime~0:24 (h:mm; 467 requests x throttle_s=3.0; EXCLUDES any 429 "
             "backoff and raised gap)") in out  # fmt: skip
     assert script.main([*argv, "--throttle-s", "8"], now=CLI_NOW, client_factory=boom,
                        systemctl_show=show) == 0  # fmt: skip
@@ -1340,7 +1340,7 @@ def test_cli_plan_makes_zero_requests_and_prints_counts(tmp_path: Path, capsys) 
     # a plan over the budget estimates the run the cap allows
     assert script.main([*argv, "--max-requests", "120"], now=CLI_NOW, client_factory=boom,
                        systemctl_show=show) == 0  # fmt: skip
-    assert "PLAN runtime~0:02 (h:mm; 120 requests x" in capsys.readouterr().out
+    assert "PLAN runtime~0:06 (h:mm; 120 requests x" in capsys.readouterr().out
 
 
 def test_cli_cap_exit_and_newest_first(tmp_path: Path) -> None:

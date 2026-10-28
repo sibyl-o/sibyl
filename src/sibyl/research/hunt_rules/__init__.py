@@ -18,8 +18,15 @@ harness :data:`~sibyl.research.hunt.Rule` (``rows -> [(ticker, side, size)]``) w
 closure holds the validated values, so the harness's rule identity
 (:func:`~sibyl.research.hunt.rule_ast_digest`: the docstring-blind AST of the rule and of
 its whole module + closure cells + the same-module helpers it reaches) fingerprints the
-parameters. Anything it cannot bind (an unknown name, a missing, extra or ill-typed
-parameter, an inverted band) is refused with :class:`~sibyl.research.hunt.SpecRefused`;
+parameters. ONE RULE PER MODULE (#2716): each entry's rule is written in its own module
+(``hunt_rules/<name>.py``) and the shared helpers in ``hunt_rules._common``, so the
+identity of a rule is its own module's text plus the shared helper modules it imports
+(their code joins it, tau ruling 2026-10-27), never another rule's module or this one.
+Adding a rule adds a module and one ``_ENTRIES`` line here: no existing rule re-keys. A
+rule module must never import this ``__init__`` (it changes with every addition).
+
+Anything it cannot bind (an unknown name, a missing, extra or ill-typed parameter, an
+inverted band) is refused with :class:`~sibyl.research.hunt.SpecRefused`;
 nothing is defaulted or ignored. It is pure: no I/O, no clock, no database.
 ``scripts/hunt/run_spec.py`` loads a ``sibyl.research.hunt_rules:<name>`` ``--rule``
 through this same function, so the cycle and the freeze bind a spec identically.
@@ -42,12 +49,16 @@ from __future__ import annotations
 
 import copy
 import math
-import re
-from collections.abc import Callable, Mapping, Sequence
-from datetime import datetime
+from collections.abc import Callable, Mapping
 from typing import Any
 
-from sibyl.research.hunt import SIDES, DecisionRow, Rule, Snapshot, SpecRefused
+from sibyl.research.hunt import RULE_PACKAGES, SIDES, Rule, SpecRefused
+from sibyl.research.hunt_rules import band_ttc_side, tail_geometry_side
+from sibyl.research.hunt_rules._common import is_threshold_strike, ttc_hours, two_sided
+
+#: Re-exported: the shared helpers live in ``_common`` (one rule per module, #2716).
+__all__ = ["MODULE", "PROBLEM_CODE", "catalog", "is_threshold_strike", "lookup", "rule_for",
+           "ttc_hours", "two_sided"]  # fmt: skip
 
 #: The module a catalog ``rule_ref`` names: ``f"{MODULE}:{name}"``.
 MODULE = "sibyl.research.hunt_rules"
@@ -55,6 +66,8 @@ MODULE = "sibyl.research.hunt_rules"
 #: code ``hunt_spec`` V7 uses for ``signal.rule_ref``. A refusal while a bound rule RUNS
 #: (a decision with neither ``ttc_h`` nor ``close_ts``) is a run refusal: no code.
 PROBLEM_CODE = "RULE_REF"
+if MODULE not in RULE_PACKAGES:  # the harness's one-rule-per-module identity (#2716)
+    raise ImportError(f"{MODULE} is not in hunt.RULE_PACKAGES {sorted(RULE_PACKAGES)}")
 
 
 def _refuse(reason: str) -> SpecRefused:
@@ -74,113 +87,6 @@ _TWO = {
     "type": "bool",
     "doc": "trade only a two-sided visible book (yes_bid >= 1, yes_ask <= 99, ask > bid)",
 }  # fmt: skip
-
-
-def two_sided(q: Snapshot) -> bool:
-    """The sandbox's ``two_sided``: ``yes_bid >= 1 AND yes_ask <= 99 AND yes_ask > yes_bid``."""
-    return (
-        q.yes_bid is not None and q.yes_ask is not None
-        and q.yes_bid >= 1 and q.yes_ask <= 99 and q.yes_ask > q.yes_bid
-    )  # fmt: skip
-
-
-_THRESHOLD = re.compile(r"T\d+(?:\.\d+)?")
-
-
-def is_threshold_strike(ticker: str) -> bool:
-    """A Kalshi threshold (``T``) strike: the ticker's LAST ``-`` segment, after at least
-    two others, is ``T<number>`` (``KXHIGHCHI-26OCT21-T74``). The letter says nothing about
-    the tail's direction (``T74`` can be "73 or below"): both tails match."""
-    parts = ticker.split("-")
-    return len(parts) >= 3 and _THRESHOLD.fullmatch(parts[-1]) is not None
-
-
-def _close(row: DecisionRow) -> datetime:
-    raw = row.features.get("close_ts")
-    if raw is None:
-        raise SpecRefused(
-            f"band_ttc_side: decision {row.decision_id} has neither features['ttc_h']"
-            f"[{row.ticker!r}] nor features['close_ts'] (the view must stamp each"
-            " decision's time to close)"
-        )
-    if isinstance(raw, datetime):
-        t = raw
-    else:
-        try:
-            if not isinstance(raw, str):
-                raise ValueError(raw)
-            t = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-        except ValueError:
-            raise SpecRefused(
-                f"band_ttc_side: features['close_ts'] {raw!r} is not an ISO timestamp"
-            ) from None
-    if t.tzinfo is None:
-        raise SpecRefused(f"band_ttc_side: features['close_ts'] {raw!r} has no zone")
-    return t
-
-
-def ttc_hours(row: DecisionRow) -> float:
-    """The decision's time to close in hours. The view's OWN ``features["ttc_h"][ticker]``
-    when it stamps one (weather: the sandbox's ``ttc_h``, the quantity the generator's kill
-    query bands; one derivation, so the rule and the query agree by construction), else
-    ``features["close_ts"]`` minus the visible quote's ``observed_at``. A ``ttc_h`` that is
-    not a ticker -> hours mapping, or whose value for this ticker is not a finite number,
-    refuses the run; another ticker's entry is never read. Neither: refuses the run."""
-    by_ticker = row.features.get("ttc_h")
-    if by_ticker is not None:
-        if not isinstance(by_ticker, Mapping):
-            raise SpecRefused(
-                f"band_ttc_side: decision {row.decision_id} features['ttc_h'] {by_ticker!r}"
-                " is not a mapping of ticker -> hours"
-            )
-        if row.ticker in by_ticker:
-            raw = by_ticker[row.ticker]
-            real = isinstance(raw, int | float) and not isinstance(raw, bool)
-            if not (real and math.isfinite(raw)):
-                raise SpecRefused(
-                    f"band_ttc_side: decision {row.decision_id} features['ttc_h']"
-                    f"[{row.ticker!r}] {raw!r} is not a finite number of hours"
-                )
-            return float(raw)
-    return (_close(row) - row.quote.observed_at).total_seconds() / 3600.0
-
-
-def _band_ttc_side(
-    side: str, ask_lo_c: int, ask_hi_c: int, ttc_lo_h: float, ttc_hi_h: float,
-    require_two_sided: bool, size: int,
-) -> Rule:  # fmt: skip
-    def band_ttc_side(rows: Sequence[DecisionRow]) -> list[tuple[str, str, int]]:
-        out: list[tuple[str, str, int]] = []
-        for r in rows:
-            ask, _ = r.quote.ask(side)
-            if ask is None or not ask_lo_c <= ask <= ask_hi_c:
-                continue
-            if require_two_sided and not two_sided(r.quote):
-                continue
-            if ttc_lo_h <= ttc_hours(r) < ttc_hi_h:
-                out.append((r.ticker, side, size))
-        return out
-
-    return band_ttc_side
-
-
-def _tail_geometry_side(
-    side: str, ask_lo_c: int, ask_hi_c: int, require_two_sided: bool, size: int
-) -> Rule:
-    def tail_geometry_side(rows: Sequence[DecisionRow]) -> list[tuple[str, str, int]]:
-        out: list[tuple[str, str, int]] = []
-        for r in rows:
-            if not is_threshold_strike(r.ticker):
-                continue
-            ask, _ = r.quote.ask(side)
-            if ask is None or not ask_lo_c <= ask <= ask_hi_c:
-                continue
-            if require_two_sided and not two_sided(r.quote):
-                continue
-            out.append((r.ticker, side, size))
-        return out
-
-    return tail_geometry_side
 
 
 def _ask_band(p: Mapping[str, Any]) -> list[str]:
@@ -221,7 +127,7 @@ _ENTRIES: dict[str, _Entry] = {
             "require_two_sided": _TWO,
         },  # fmt: skip
         _ttc_band,
-        _band_ttc_side,
+        band_ttc_side._band_ttc_side,
     ),
     "tail_geometry_side": (
         "Buy `side` on every visible THRESHOLD-strike ticker (last segment T<number>, "
@@ -230,7 +136,7 @@ _ENTRIES: dict[str, _Entry] = {
         "(G3): NO, 81-95c (NO's ask = 100 - yes_bid).",
         {"side": _SIDE, "ask_lo_c": _ASK_LO, "ask_hi_c": _ASK_HI, "require_two_sided": _TWO},
         _ask_band,
-        _tail_geometry_side,
+        tail_geometry_side._tail_geometry_side,
     ),
 }
 
