@@ -86,6 +86,9 @@ def true_vr(phi: float, sigma: float, m: int, n_e: int = 48) -> float:
 TRAIN_DAYS = 522
 
 
+# Measured on the Mac: ~10 s quiet, 15.1 s at load average 9 (16 x measure() at the
+# rule's 2000 replicates); CI's runners share gmk's cores, so the global 60 s is tight.
+@pytest.mark.timeout(120)
 def test_iid_at_train_length_certifies_at_least_14_of_16_seeds() -> None:
     """At the rule's own 2000 replicates (κ is a 0.99 quantile; 400 would be noisy)."""
     reports = [hr.measure(day_regime(TRAIN_DAYS, phi=0.0, sigma=0.0, seed=200 + s),
@@ -327,6 +330,7 @@ def test_the_report_is_deterministic_and_states_its_rule() -> None:
     assert set(a["cross_hour"]) == {"1", "2", "3", "4", "5", "6"}
     assert set(a["same_hour_cross_series"]) == set(hr.QUANTITIES)
     assert a["rule"]["vr_windows"] == [7, 14]
+    assert a["span"] == {"first_day": "2025-01-01", "last_day": "2025-02-09", "n_days": 40}
     assert a["rule"]["kappa_floor"] == 1.0 and a["rule"]["kappa_cap"] == 2.0
     assert a["rule"]["mbb_block_days"] == hr.MBB_BLOCK_DAYS
     assert set(a["cross_day"]["quantities"]) == set(hr.QUANTITIES)
@@ -553,9 +557,35 @@ def test_kappas_vr_upper_bound_covers_at_train_length(phi: float) -> None:
     hits = {7: 0, 14: 0}
     for _ in range(CALIBRATION_RUNS):
         y = _ar1(rng, TRAIN_DAYS, phi)
+        bounds = hr.variance_ratios(y, order, tuple(hits))  # one gather for both windows
         for m in hits:
-            upper = hr.variance_ratio(y, order, m).upper
+            upper = bounds[m].upper
             assert upper is not None
             hits[m] += upper >= _true_vr_ar1(phi, m)
     coverage = {m: h / CALIBRATION_RUNS for m, h in hits.items()}
     assert min(coverage.values()) >= 0.92, coverage
+
+
+def test_variance_ratios_is_variance_ratio_per_window() -> None:
+    """The shared-gather form returns, per window, exactly the single-window bound."""
+    order = hr.day_order(200, 300)
+    y = np.random.default_rng(4).normal(size=200)
+    y[[3, 50]] = np.nan
+    both = hr.variance_ratios(y, order, (7, 14))
+    for m in (7, 14):
+        assert both[m] == hr.variance_ratio(y, order, m)
+
+
+def test_a_series_panel_is_the_panel_of_that_series_alone() -> None:
+    """Centring is per (series, quantity), so ETH's panel within the pooled events equals the
+    panel of ETH's events alone; and a block no event reaches is NaN, never 0."""
+    obs = synth(5)
+    eth = [o for o in obs if o.series == "KXETH"]
+    for block_h in (1, 6, 24):
+        mixed = hr.panel(obs, block_h, series="KXETH")
+        alone = hr.panel(eth, block_h)
+        for q in hr.QUANTITIES:
+            np.testing.assert_array_equal(mixed.x[q], alone.x[q])
+    hourly = hr.panel(obs, 1)
+    assert np.isnan(hourly.x["z"][:, 17]).all()  # the 17:00 slot has no event
+    assert not np.isnan(hourly.x["z"][:, 16]).any()

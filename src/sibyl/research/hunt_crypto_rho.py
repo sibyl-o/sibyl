@@ -149,6 +149,8 @@ QUANTITIES = ("z", "a", *STRATEGIES)
 
 _NORMAL = NormalDist()
 Floats = npt.NDArray[np.float64]
+#: Day-draw weights per bootstrap row (counts; float64 in :func:`measure`, converted once).
+Weights = npt.NDArray[np.int64] | npt.NDArray[np.float64]
 
 
 @dataclass(frozen=True)
@@ -380,17 +382,60 @@ def panel(
         raise ValueError(f"block_h {block_h} does not divide 24")
     if not obs:
         raise ValueError("no events")
-    lo, hi = span or (min(o.day for o in obs), max(o.day for o in obs))
-    n_days, blocks = (hi - lo).days + 1, 24 // block_h
-    x = {q: np.full((n_days, blocks), np.nan) for q in QUANTITIES}
-    for o, cv in zip(obs, _centred(obs), strict=True):
-        if series is not None and o.series != series:
-            continue
-        d, b = (o.day - lo).days, o.close.hour // block_h
-        for q, v in cv.items():
-            cell = x[q][d, b]
-            x[q][d, b] = v if math.isnan(cell) else cell + v
-    return Panel(lo, n_days, blocks, x)
+    return _panel(_prepare(obs, span), block_h, series=series)
+
+
+@dataclass(frozen=True)
+class _Prepared:
+    """``obs`` centred ONCE (:func:`_centred`) and indexed: each event's day offset from
+    ``lo``, its ET close hour and series, and per quantity the events that have it (in
+    ``obs`` order) with their centred values. Every panel of one measurement reads it."""
+
+    lo: date
+    n_days: int
+    day: Ints
+    hour: Ints
+    series: npt.NDArray[np.str_]
+    values: Mapping[str, tuple[Ints, Floats]]
+
+
+def _prepare(obs: Sequence[EventObs], span: tuple[date, date] | None) -> _Prepared:
+    days = [o.day for o in obs]
+    lo, hi = span or (min(days), max(days))
+    cvs = _centred(obs)
+    values = {}
+    for q in QUANTITIES:
+        idx = [i for i, cv in enumerate(cvs) if q in cv]
+        values[q] = (np.asarray(idx, dtype=np.int64),
+                     np.asarray([cvs[i][q] for i in idx], dtype=np.float64))  # fmt: skip
+    return _Prepared(
+        lo, (hi - lo).days + 1,
+        np.asarray([(d - lo).days for d in days], dtype=np.int64),
+        np.asarray([o.close.hour for o in obs], dtype=np.int64),
+        np.asarray([o.series for o in obs]),
+        values,
+    )  # fmt: skip
+
+
+def _panel(prep: _Prepared, block_h: int, *, series: str | None = None) -> Panel:
+    """The panel of :func:`panel` from a :class:`_Prepared`. Each cell is the SUM of its
+    events' centred values accumulated in ``obs`` order from 0.0 (``np.add.at`` is
+    sequential; 0.0 + v is v exactly), so it is bit-for-bit the event-by-event sum; a cell
+    no event reaches is NaN."""
+    blocks = 24 // block_h
+    x = {}
+    for q in QUANTITIES:
+        idx, v = prep.values[q]
+        if series is not None:
+            keep = prep.series[idx] == series
+            idx, v = idx[keep], v[keep]
+        cell = (prep.day[idx], prep.hour[idx] // block_h)
+        acc = np.zeros((prep.n_days, blocks))
+        hits = np.zeros((prep.n_days, blocks), dtype=np.int64)
+        np.add.at(acc, cell, v)
+        np.add.at(hits, cell, 1)
+        x[q] = np.where(hits > 0, acc, np.nan)
+    return Panel(prep.lo, prep.n_days, blocks, x)
 
 
 # ── the bootstrap ─────────────────────────────────────────────────────────────────────────
@@ -448,7 +493,7 @@ def _bound(values: Floats, n_days_used: int, n: int, q: float = UPPER_Q) -> Boun
 
 
 def _corr(a: Floats, b: Floats, day: npt.NDArray[np.int64], n_days: int,
-          w: npt.NDArray[np.int64]) -> Bound:  # fmt: skip
+          w: Weights) -> Bound:  # fmt: skip
     ok = np.isfinite(a) & np.isfinite(b)
     a, b, day = a[ok], b[ok], day[ok]
     stats = np.stack([np.bincount(day, weights=s, minlength=n_days)
@@ -461,7 +506,7 @@ def _corr(a: Floats, b: Floats, day: npt.NDArray[np.int64], n_days: int,
     return _bound(r, int(np.unique(day).size), int(a.size))
 
 
-def lag_corr(x: Floats, lag: int, w: npt.NDArray[np.int64]) -> Bound:
+def lag_corr(x: Floats, lag: int, w: Weights) -> Bound:
     """The lag-``lag`` correlation of the time-ordered blocks of ``x`` (days x blocks; the
     last block of a day precedes the first of the next), each pair dated by its first block."""
     n_days, blocks = x.shape
@@ -470,14 +515,14 @@ def lag_corr(x: Floats, lag: int, w: npt.NDArray[np.int64]) -> Bound:
     return _corr(flat[:-lag], flat[lag:], day, n_days, w)
 
 
-def same_cell_corr(x: Floats, y: Floats, w: npt.NDArray[np.int64]) -> Bound:
+def same_cell_corr(x: Floats, y: Floats, w: Weights) -> Bound:
     """corr(x, y) over the cells both have (same day, same block)."""
     n_days, blocks = x.shape
     day = (np.arange(x.size) // blocks).astype(np.int64)
     return _corr(x.reshape(-1), y.reshape(-1), day, n_days, w)
 
 
-def design_effect(x: Floats, w: npt.NDArray[np.int64]) -> Bound:
+def design_effect(x: Floats, w: Weights) -> Bound:
     """``Var(day sum) / Σ_b Var(block b)`` over the complete days of ``x``."""
     n_days, blocks = x.shape
     full: npt.NDArray[np.bool_] = np.asarray(np.isfinite(x).all(axis=1))
@@ -508,23 +553,34 @@ def _masked_var(v: Floats, ok: npt.NDArray[np.bool_]) -> tuple[Floats, Floats]:
 def variance_ratio(y: Floats, order: Ints, window: int) -> Bound:
     """``Var(window-day sum) / (window · Var(day sum))`` of the day series ``y`` (NaN: no
     value that day), over overlapping windows of consecutive days, all present."""
+    return variance_ratios(y, order, (window,))[window]
+
+
+def variance_ratios(y: Floats, order: Ints, windows: Sequence[int]) -> dict[int, Bound]:
+    """:func:`variance_ratio` at each of ``windows``, from ONE gather of the replicates and
+    one cumulative sum (the same arithmetic per window)."""
     ys = y[order]
     ok = np.isfinite(ys)
     zero = np.zeros((ys.shape[0], 1))
     cs = np.hstack([zero, np.cumsum(np.where(ok, ys, 0.0), axis=1)])
     cn = np.hstack([zero, np.cumsum(ok, axis=1)])
-    sums, full = cs[:, window:] - cs[:, :-window], (cn[:, window:] - cn[:, :-window]) == window
-    var_w, n_w = _masked_var(sums, full)
     var_d, _ = _masked_var(ys, ok)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        vr = np.where((n_w >= 3) & (var_d > 0), var_w / (window * var_d), np.nan)
-    return _bound(vr, int(np.isfinite(y).sum()), int(n_w[0]), KAPPA_UPPER_Q)
+    present = int(np.isfinite(y).sum())
+    out = {}
+    for window in windows:
+        sums = cs[:, window:] - cs[:, :-window]
+        full = (cn[:, window:] - cn[:, :-window]) == window
+        var_w, n_w = _masked_var(sums, full)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            vr = np.where((n_w >= 3) & (var_d > 0), var_w / (window * var_d), np.nan)
+        out[window] = _bound(vr, present, int(n_w[0]), KAPPA_UPPER_Q)
+    return out
 
 
 def cross_day(y: Floats, order: Ints) -> dict[str, Any]:
     """One quantity's VR bounds and its κ (the max upper bound; None if any is undefined or
     rests on fewer than :data:`MIN_DAYS` days)."""
-    vrs = {m: variance_ratio(y, order, m) for m in VR_WINDOWS}
+    vrs = variance_ratios(y, order, VR_WINDOWS)
     ups = [b.upper if b.upper is not None and b.n_days >= MIN_DAYS else None for b in vrs.values()]
     kappa = None if None in ups else max(u for u in ups if u is not None)
     return {"vr": {str(m): b.record() for m, b in vrs.items()}, "kappa": kappa}
@@ -561,17 +617,18 @@ def measure(obs: Sequence[EventObs], *, n_boot: int = N_BOOT, seed: int = SEED) 
     """Every estimator and the pre-registered L*, as a JSON-able report."""
     if not obs:
         raise ValueError("no events: nothing to measure")
-    lo, hi = min(o.day for o in obs), max(o.day for o in obs)
-    n_days = (hi - lo).days + 1
+    prep = _prepare(obs, None)  # each event's ET day, computed once
+    lo, n_days = prep.lo, prep.n_days
+    hi = date.fromordinal(lo.toordinal() + n_days - 1)
     order = day_order(n_days, n_boot, seed)
-    w = day_counts(order)
-    days = panel(obs, 24, span=(lo, hi))
+    w = day_counts(order).astype(np.float64)  # once, not in each of ~130 products
+    days = _panel(prep, 24)
     cross = {q: cross_day(days.x[q][:, 0], order) for q in QUANTITIES}
     kappa = kappa_of(cross)
     cross_ok = kappa is not None and kappa <= KAPPA_CAP
     by_l: dict[str, Any] = {}
     for block_h in ELIGIBLE_L:
-        p = panel(obs, block_h, span=(lo, hi))
+        p = _panel(prep, block_h)
         per_q: dict[str, Any] = {}
         passes = True
         for q in QUANTITIES:
@@ -606,8 +663,8 @@ def measure(obs: Sequence[EventObs], *, n_boot: int = N_BOOT, seed: int = SEED) 
     de_ub = None
     if l_star is not None:
         de_ub = max(DE_FLOOR, by_l[str(l_star)]["de_max_upper"])
-    hourly = {s: panel(obs, 1, series=s, span=(lo, hi)) for s in sorted({o.series for o in obs})}
-    pooled = panel(obs, 1, span=(lo, hi))
+    hourly = {s: _panel(prep, 1, series=s) for s in sorted({o.series for o in obs})}
+    pooled = _panel(prep, 1)
     cross_series: dict[str, Any] = {}
     if len(hourly) == 2:
         (_, a), (_, b) = hourly.items()
