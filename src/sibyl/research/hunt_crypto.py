@@ -43,14 +43,23 @@ in :func:`build_view`, no clock, no database, no venue.
   population.
 * **Decisions.** One per (event, grid instant): ``T`` a multiple of ``cadence_s`` on the
   UTC epoch with ``open < T < close``, at ``decision_ts = features_as_of = T``, listing the
-  in-population rungs that have a candle ending at ``T``. Instants before the prior event's
-  ``settlement_ts`` are dropped and counted (its value is not public before then).
+  in-population rungs that have a candle ending at ``T``. The prior's anchor is public at
+  the prior's ``close_time`` + :data:`ANCHOR_PUBLIC_LAG_S` (900 s; tau ruling 2026-10-28,
+  B2: ONE fixed rule for TRAIN and FORWARD, which captures no settlement instant): instants
+  strictly before it are dropped (``dropped_before_anchor_public``), an instant AT it is
+  kept. Where the prior's rows carry its real ``settlement_ts`` (TRAIN) and it is LATER
+  than that public time, the whole event is dropped (``dropped_event:anchor_settled_late``:
+  a partial drop would make the TRAIN and FORWARD populations differ); where they carry
+  none (FORWARD) the fixed rule alone applies.
   ``features = {"ttc_h": {ticker: hours to close}, "series", "et_date" (the venue close's
   Kalshi ET day), "close_ts"}``. The cluster is the event's ``cluster_key`` as the packet
   builder stamps it on its market rows (a row without one refuses), as weather's.
 * **Candles.** A candle with ``end_period_ts = T`` covers ``(T - 60, T]``; the grid row at
   ``T`` is the candle ending at ``T``, its ``yes_bid_close_dollars`` / ``yes_ask_close_dollars``
-  in exact cents (``crypto_backfill.dollars_to_cents_exact``). The candle ending at or after
+  in exact cents (``crypto_backfill.dollars_to_cents_exact``). A quote whose read
+  ``*_dollars`` value is not a whole cent is dropped (that quote is no row) and counted
+  ``subpenny_quote`` (:func:`drop_subpenny`, tau ruling 2026-10-28, B3; idempotent, so a
+  FORWARD source may drop first); a malformed value still refuses. The candle ending at or after
   ``close_time`` is EXCLUDED (it overlaps the venue's 60 s settlement average) and counted.
   A missing minute is no row (counted ``missing_grid_quote``), never forward-filled; the
   book holds only the snapshots its decisions list. A placeholder side (``has_bid`` /
@@ -65,9 +74,13 @@ in :func:`build_view`, no clock, no database, no venue.
   keeps ONE of the rule's trades (the fillable ones only: an ask in (0, 100) at the trigger
   quote, the harness's own no-ask test), by the mode, ties to the lowest ticker; and it lets
   at most one trade per event over the whole event (the first decision that yields a
-  fillable trade wins). :func:`run_rule` runs it through ``hunt.run_rule`` and refuses
-  ``PARTITION_EXPOSURE`` if two fills ever land on one event. The catalog rules, the
-  statistic and ``hunt.run_rule`` are untouched: the adapter lives here, keyed by the view.
+  fillable trade wins). ``hunt.rule_fills`` (the ONE scoring path every hunt site uses:
+  freeze's TRAIN checks, controls (a)/(b), VALIDATE, FORWARD, the readiness census; tau
+  ruling 2026-10-28, B1) applies it for every domain in ``hunt.EXPOSURE_SCORING_DOMAINS``,
+  reading each decision's event off its id (:func:`book_event_of`), and refuses
+  ``PARTITION_EXPOSURE`` if two fills ever land on one event (:func:`one_fill_per_event`);
+  :func:`run_rule` is that path on a view. The catalog rules, the statistic and
+  ``hunt.run_rule`` are untouched: the adapter lives here.
 * **Outcomes.** ``venue_result`` ``yes`` / ``no`` -> ``YES`` / ``NO`` (``venue_determination``
   rows, ``domain='crypto'``); anything else is unsettled and counted.
   ``build_view(..., verdicts=None)`` is outcome-blind: it reads the PRIOR event's settled
@@ -77,9 +90,10 @@ in :func:`build_view`, no clock, no database, no venue.
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
@@ -113,6 +127,14 @@ CADENCE_S_DEFAULT = 300
 CANDLE_PERIOD_S = 60
 #: The refusal code of a second trade on one event (one exposure unit per event).
 PARTITION_EXPOSURE = "PARTITION_EXPOSURE"
+#: The prior anchor is public at the prior event's ``close_time`` + this (tau ruling
+#: 2026-10-28, B2): ONE fixed rule for TRAIN and FORWARD (FORWARD captures no venue
+#: settlement instant). A TRAIN event whose prior really settled later is dropped whole
+#: (``anchor_settled_late``), so the two populations are the same rule.
+ANCHOR_PUBLIC_LAG_S = 900
+#: The census key of a quote dropped for a sub-cent ``*_dollars`` value (tau ruling
+#: 2026-10-28, B3): that quote is no row; the view is still built.
+SUBPENNY_QUOTE = "subpenny_quote"
 _SIDES = {"yes": "YES", "no": "NO"}
 _STRIKES = {"between": ("floor_strike", "cap_strike"), "less": ("cap_strike",),
             "greater": ("floor_strike",)}  # fmt: skip
@@ -142,7 +164,9 @@ class Anchor:
     """The prior event's settlement: its scalar and when it was published."""
 
     value: Decimal
-    settled_at: datetime
+    #: The prior YES rung's ``settlement_ts``; None where the rows carry none (a FORWARD
+    #: source): the fixed rule (:data:`ANCHOR_PUBLIC_LAG_S`) alone then applies.
+    settled_at: datetime | None
 
 
 @dataclass(frozen=True)
@@ -243,20 +267,44 @@ def _events(markets: Iterable[Mapping[str, Any]]) -> dict[str, _Event]:
 
 
 def prior_anchor(prior_markets: Sequence[Mapping[str, Any]]) -> Anchor | str:
-    """The prior event's anchor from its ONE YES rung (``expiration_value`` and
-    ``settlement_ts``), or the reason it has none: ``anchor_yes_not_one`` (zero or several
-    YES rungs) or ``anchor_unparsable``. Never read from any other rung."""
+    """The prior event's anchor from its ONE YES rung (``expiration_value`` and, when the
+    rows carry one, ``settlement_ts``), or the reason it has none: ``anchor_yes_not_one``
+    (zero or several YES rungs) or ``anchor_unparsable`` (no parsable value, or a
+    ``settlement_ts`` present but not an instant). An absent ``settlement_ts`` (None or
+    ``''``) is ``settled_at`` None. Never read from any other rung."""
     yes = [m for m in prior_markets if str(m.get("result") or "").strip().lower() == "yes"]
     if len(yes) != 1:
         return "anchor_yes_not_one"
     value = _dec(yes[0].get("expiration_value"))
     if value is None:
         return "anchor_unparsable"
+    raw = yes[0].get("settlement_ts")
+    if raw is None or raw == "":
+        return Anchor(value, None)
     try:
-        settled = _ts(yes[0].get("settlement_ts"), "settlement_ts")
+        settled = _ts(raw, "settlement_ts")
     except hunt.SpecRefused:
         return "anchor_unparsable"
     return Anchor(value, settled)
+
+
+def anchor_public_at(prior_close: datetime) -> datetime:
+    """When the prior's anchor is public, for TRAIN and FORWARD alike: its close +
+    :data:`ANCHOR_PUBLIC_LAG_S`."""
+    return prior_close + timedelta(seconds=ANCHOR_PUBLIC_LAG_S)
+
+
+def anchor_settled_late(anchor: Anchor, prior_close: datetime) -> bool:
+    """The prior REALLY settled after :func:`anchor_public_at` (its ``settlement_ts`` is
+    strictly later): the fixed rule would read a value not yet public, so the whole event is
+    dropped. False where no ``settlement_ts`` is known (the fixed rule alone applies)."""
+    return anchor.settled_at is not None and anchor.settled_at > anchor_public_at(prior_close)
+
+
+def before_anchor_public(t: datetime, prior_close: datetime) -> bool:
+    """A decision at ``t`` precedes the anchor's public time (dropped): ``t`` strictly
+    before :func:`anchor_public_at`; a decision AT it is kept."""
+    return t < anchor_public_at(prior_close)
 
 
 def _contains(r: Rung, v: Decimal) -> bool:
@@ -325,7 +373,7 @@ def _writer_anchor_problem(stamp: Mapping[str, Any], prior: str, anchor: Anchor,
         public = _ts(stamp["anchor_public_ts"], "anchor_public_ts")
     except hunt.SpecRefused:
         return "anchor_public_ts_mismatch"
-    if public != anchor.settled_at:
+    if anchor.settled_at is None or public != anchor.settled_at:
         return "anchor_public_ts_mismatch"
     band = stamp["rungs_band"]
     if not (type(band) is int and band == k_bands):
@@ -355,6 +403,46 @@ def _snapshot(c: Mapping[str, Any], ticker: str, at: datetime) -> hunt.Snapshot:
         except ValueError as exc:
             raise hunt.SpecRefused(f"candle {ticker}@{at.isoformat()} {side}: {exc}") from None
     return hunt.Snapshot(ticker, at, sides["yes_bid"], sides["yes_ask"])
+
+
+#: The candle values the view converts to cents, each read only when its flag is True.
+#: ``crypto_backfill.dollars_to_cents_exact``'s accepted form (a non-negative decimal).
+_DOLLARS_RE = re.compile(r"[0-9]+(?:\.[0-9]+)?")
+_QUOTE_VALUES = (("yes_bid_close_dollars", "has_bid"), ("yes_ask_close_dollars", "has_ask"))
+
+
+def is_subpenny(c: Mapping[str, Any]) -> bool:
+    """The quote carries a real side (its ``has_*`` flag exactly True) whose ``*_dollars``
+    value is a well-formed dollar decimal that is not a whole cent (``'0.4550'``). A
+    malformed value is NOT subpenny (the view still refuses it); a placeholder side's value
+    is never read."""
+    for key, flag in _QUOTE_VALUES:
+        raw = c.get(key)
+        if c.get(flag) is not True or not isinstance(raw, str):
+            continue
+        if _DOLLARS_RE.fullmatch(raw) is None:
+            continue  # malformed: not a sub-cent value (``_snapshot`` refuses it)
+        cents = Decimal(raw) * 100
+        if cents != cents.to_integral_value():
+            return True
+    return False
+
+
+def drop_subpenny(
+    candles: Iterable[Mapping[str, Any]], census: dict[str, int]
+) -> list[Mapping[str, Any]]:
+    """``candles`` without the sub-cent quotes (:func:`is_subpenny`), each counted
+    :data:`SUBPENNY_QUOTE` (tau ruling 2026-10-28, B3): that quote is no row (a missing
+    minute, never rounded); the view is still built. The ONE rule: :func:`build_view` runs it
+    on TRAIN's candles and a FORWARD source may run it first; a second pass drops and counts
+    nothing (idempotent)."""
+    out: list[Mapping[str, Any]] = []
+    for c in candles:
+        if is_subpenny(c):
+            _count(census, SUBPENNY_QUOTE)
+            continue
+        out.append(c)
+    return out
 
 
 def _int(raw: Any, what: str, lo: int) -> int:
@@ -415,6 +503,9 @@ def build_view(
         if problem is not None:
             _count(census, f"dropped_event:{problem}")
             continue
+        if anchor_settled_late(anchor, priors[0].close_ts):
+            _count(census, "dropped_event:anchor_settled_late")
+            continue
         pop = population(e.rungs, anchor.value, k)
         if isinstance(pop, str):
             _count(census, f"dropped_event:{pop}")
@@ -426,12 +517,13 @@ def build_view(
         if banded and pulled != pop:
             _count(census, "dropped_event:pulled_set_mismatch")
             continue
-        kept[name] = (e, pop, anchor.settled_at)
+        kept[name] = (e, pop, priors[0].close_ts)
     census["events"] = len(kept)
 
     grid: dict[tuple[str, datetime], hunt.Snapshot] = {}
     seen: dict[tuple[str, int], Mapping[str, Any]] = {}
-    for c in sorted(candles, key=lambda r: (str(r["ticker"]), int(r["end_period_ts"]))):
+    kept_candles = drop_subpenny(candles, census)
+    for c in sorted(kept_candles, key=lambda r: (str(r["ticker"]), int(r["end_period_ts"]))):
         ticker, end = str(c["ticker"]), int(c["end_period_ts"])
         owner = event_of.get(ticker)
         if owner is None or owner not in kept or ticker not in kept[owner][1]:
@@ -466,7 +558,7 @@ def build_view(
     decisions: list[hunt.Decision] = []
     used: list[hunt.Snapshot] = []
     for name in sorted(kept):
-        e, pop, settled_at = kept[name]
+        e, pop, prior_close = kept[name]
         t_epoch = (int(e.open_ts.timestamp()) // cadence + 1) * cadence
         while t_epoch < e.close_ts.timestamp():
             t = datetime.fromtimestamp(t_epoch, tz=UTC)
@@ -475,8 +567,8 @@ def build_view(
             if not tickers:
                 _count(census, "grid_instant_no_quote")
                 continue
-            if t < settled_at:
-                _count(census, "dropped_before_prior_settlement")
+            if before_anchor_public(t, prior_close):
+                _count(census, "dropped_before_anchor_public")
                 continue
             _count(census, "missing_grid_quote", len(pop) - len(tickers))
             for tk in tickers:
@@ -588,28 +680,50 @@ def exposure_rule(
     return one_exposure_per_event
 
 
-def run_rule(
-    spec: Mapping[str, Any], rule: hunt.Rule, view: CryptoView, *, census: dict[str, int]
-) -> list[hunt.Fill]:
-    """Every fill of ``rule`` on the view, one exposure unit per event (:func:`exposure_rule`
-    under the spec's ``pick_one``), through ``hunt.run_rule`` at the spec's freshness cap,
-    buffer, size and trigger fill. Refuses ``PARTITION_EXPOSURE`` if any event fills twice."""
-    check_spec(spec)
-    pick = str(spec["trade_rule"]["pick_one"])
-    fills = hunt.run_rule(
-        exposure_rule(rule, view.event_of, pick, census), view.book,
-        quote_max_age_s=hunt.quote_max_age(spec), census=census, buffer=hunt.spec_buffer(spec),
-        declared_size=hunt.declared_size(spec), size_unverified=hunt.size_unverified(spec),
-        fill_at_trigger=hunt.fills_at_trigger(spec),
-    )  # fmt: skip
+def book_event_of(book: hunt.Book) -> dict[str, str]:
+    """ticker -> event for every ticker a decision lists, read off the decision itself: the
+    view's ``decision_id`` is ``<event_ticker>@<instant>`` (:func:`build_view`), and it
+    survives ``write_view`` / ``run_spec.load_book``, so a loaded book carries its own
+    exposure units. Refuses ``PARTITION_EXPOSURE`` on an id without ``@`` or a ticker listed
+    under two events (never guessed from the ticker's text)."""
+    out: dict[str, str] = {}
+    for d in book.decisions:
+        event, at, _ = d.decision_id.rpartition("@")
+        if not at or not event:
+            raise hunt.SpecRefused(
+                f"{PARTITION_EXPOSURE}: decision {d.decision_id!r} does not name its event"
+            )
+        for ticker in d.tickers:
+            if out.setdefault(ticker, event) != event:
+                raise hunt.SpecRefused(
+                    f"{PARTITION_EXPOSURE}: {ticker} is listed under {out[ticker]} and {event}"
+                )
+    return out
+
+
+def one_fill_per_event(fills: Sequence[hunt.Fill], event_of: Mapping[str, str]) -> None:
+    """The partition belt: refuses ``PARTITION_EXPOSURE`` if any event fills twice."""
     per_event: dict[str, int] = {}
     for f in fills:
-        event = view.event_of.get(f.ticker, f.ticker)
+        event = event_of.get(f.ticker, f.ticker)
         per_event[event] = per_event.get(event, 0) + 1
     twice = sorted(e for e, n in per_event.items() if n > 1)
     if twice:
         raise hunt.SpecRefused(f"{PARTITION_EXPOSURE}: events {twice} fill more than once")
-    return fills
+
+
+def run_rule(
+    spec: Mapping[str, Any], rule: hunt.Rule, view: CryptoView, *, census: dict[str, int]
+) -> list[hunt.Fill]:
+    """Every fill of ``rule`` on the view, one exposure unit per event: ``hunt.rule_fills``
+    at the spec's own terms (the ONE scoring path every hunt site uses: :func:`exposure_rule`
+    under the spec's ``pick_one``, refusing ``PARTITION_EXPOSURE`` if any event fills
+    twice), after the view's own ticker -> event map is checked against the book's."""
+    check_spec(spec)
+    for ticker, event in book_event_of(view.book).items():
+        if view.event_of.get(ticker) != event:
+            raise hunt.SpecRefused(f"{PARTITION_EXPOSURE}: {ticker} is not in {event} here")
+    return hunt.rule_fills(rule, view.book, census=census, **hunt.spec_scoring(spec))
 
 
 def write_view(view: CryptoView, out_dir: Path, *, with_outcomes: bool = False) -> dict[str, Path]:

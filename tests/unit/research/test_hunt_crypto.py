@@ -141,6 +141,8 @@ def _minutes(event: str, open_ts: datetime, suffixes: Sequence[str], *, bid: int
 
 POP = ("B80350", "B80450", "B80550")  # K=1 ladder positions around B80450 (80435.70)
 SETTLE0 = OPEN1 + timedelta(seconds=300)
+#: EV0's anchor is public at its close (OPEN1) + ANCHOR_PUBLIC_LAG_S: 15:15Z (tau B2).
+PUBLIC1 = OPEN1 + timedelta(seconds=hunt_crypto.ANCHOR_PUBLIC_LAG_S)
 ANCHOR1 = (EV0, "80435.70", _us(SETTLE0))
 MARKETS = _ladder(EV0, OPEN1 - timedelta(hours=1), yes="B80450", expval="80435.70",
                   settle=SETTLE0) + _ladder(
@@ -225,26 +227,26 @@ def test_any_other_spec_is_refused(over) -> None:
 def test_one_decision_per_event_grid_instant_with_its_features() -> None:
     v = _view()
     ds = v.book.decisions
-    # the prior event settles at OPEN1 + 300 s, so the grid runs 15:05 .. 15:55 (11 instants)
-    assert [d.decision_ts for d in ds] == [OPEN1 + timedelta(seconds=300 * i) for i in range(1, 12)]
+    # the prior's anchor is public at its close + 900 s, so the grid runs 15:15 .. 15:55
+    assert [d.decision_ts for d in ds] == [PUBLIC1 + timedelta(seconds=300 * i) for i in range(9)]
     d = ds[0]
-    t = OPEN1 + timedelta(seconds=300)
+    t = PUBLIC1
     assert d.decision_id == f"{EV1}@{t.isoformat()}" and d.features_as_of == d.decision_ts == t
     assert d.cluster == f"2026-10-25|crypto|{EV1}"
     # in-population rungs WITH a candle at t: B80650 and the T80100 tail have candles but
     # are outside K=1 ladder positions of the rung containing the anchor
     assert d.tickers == tuple(sorted(f"{EV1}-{s}" for s in POP))
     assert d.features == {
-        "ttc_h": {tk: pytest.approx(55 / 60) for tk in d.tickers},
+        "ttc_h": {tk: pytest.approx(45 / 60) for tk in d.tickers},
         "series": S, "et_date": "2026-10-25", "close_ts": (OPEN1 + timedelta(hours=1)).isoformat(),
     }  # fmt: skip
     assert v.event_of[f"{EV1}-B80450"] == EV1
     assert v.census["k_bands"] == 1 and v.census["cadence_s"] == 300
-    assert v.census["decisions"] == 11
+    assert v.census["decisions"] == 9
 
 
 def test_a_grid_row_at_t_uses_the_candle_ending_at_t_and_ignores_off_grid_minutes() -> None:
-    t = OPEN1 + timedelta(seconds=600)
+    t = PUBLIC1 + timedelta(seconds=300)
     tk = f"{EV1}-B80450"
     candles = [c for c in CANDLES if c["ticker"] != tk]
     candles += [_candle(tk, t - timedelta(seconds=60), 10, 12), _candle(tk, t, 30, 33),
@@ -266,16 +268,16 @@ def test_the_candle_ending_at_close_is_excluded_and_close_minus_60_is_kept() -> 
     assert len(_snap_at(v, tk, close - timedelta(seconds=60))) == 1
     # one excluded close candle per candled in-population rung (3), nothing past the close
     assert v.census["close_candle_excluded"] == 3
-    # the grid itself stops before the close: 15:01..15:59 is 59 instants, 4 before the
-    # prior's settlement, 55 decisions, and no instant AT the close (not even an empty one)
-    assert v.census["dropped_before_prior_settlement"] == 4 and v.census["decisions"] == 55
+    # the grid itself stops before the close: 15:01..15:59 is 59 instants, 14 before the
+    # prior's anchor is public (15:15), 45 decisions, and no instant AT the close
+    assert v.census["dropped_before_anchor_public"] == 14 and v.census["decisions"] == 45
     assert "grid_instant_no_quote" not in v.census
     late = [*CANDLES, _candle(tk, close + timedelta(seconds=60), 50, 52)]
     assert _view(markets=None, candles=late, cadence=60).book == v.book
 
 
 def test_a_placeholder_side_is_none_and_a_has_bid_false_no_never_fills() -> None:
-    t = OPEN1 + timedelta(seconds=300)
+    t = PUBLIC1
     tk = f"{EV1}-B80450"
     candles = [c for c in CANDLES if c["ticker"] != tk]
     candles += [_candle(tk, t, 0, 7), _candle(tk, t + timedelta(seconds=300), 3, 100)]
@@ -306,6 +308,70 @@ def test_a_placeholder_side_is_none_and_a_has_bid_false_no_never_fills() -> None
     # and the next fillable decision is the one that fills (YES at 7c would have been at t)
     assert fills[0].decision_id == f"{EV1}@{(t + timedelta(seconds=300)).isoformat()}"
     assert fills[0].ask == 97
+
+
+# ── a sub-cent quote is dropped (that quote) and counted, never a refusal (tau B3) ──
+
+
+def _at(candles, tk: str, t: datetime, **fields: Any) -> list[dict[str, Any]]:
+    """``candles`` with ``fields`` set on ``tk``'s candle ending at ``t``."""
+    end = int(t.timestamp())
+    return [dict(c, **fields) if (c["ticker"], c["end_period_ts"]) == (tk, end) else c
+            for c in candles]  # fmt: skip
+
+
+@pytest.mark.parametrize("side", ["yes_bid", "yes_ask"])
+def test_a_subpenny_quote_is_dropped_and_counted_not_refused(side: str) -> None:
+    t, tk = PUBLIC1, f"{EV1}-B80450"
+    v = _view(candles=_at(CANDLES, tk, t, **{f"{side}_close_dollars": "0.4550"}))
+    assert v.census["subpenny_quote"] == 1
+    assert _snap_at(v, tk, t) == []  # that quote is no row (a missing minute, never rounded)
+    (d,) = [d for d in v.book.decisions if d.decision_ts == t]
+    assert tk not in d.tickers and len(d.tickers) == 2
+    clean = _view()
+    assert "subpenny_quote" not in clean.census
+    assert [x.decision_id for x in v.book.decisions] == [
+        x.decision_id for x in clean.book.decisions
+    ]
+    assert v.census["missing_grid_quote"] == clean.census.get("missing_grid_quote", 0) + 1
+
+
+def test_dropping_subpenny_quotes_twice_is_idempotent() -> None:
+    candles = _at(CANDLES, f"{EV1}-B80450", PUBLIC1, yes_ask_close_dollars="0.4501")
+    first: dict[str, int] = {}
+    once = hunt_crypto.drop_subpenny(candles, first)
+    second: dict[str, int] = {}
+    assert hunt_crypto.drop_subpenny(once, second) == once
+    assert first == {"subpenny_quote": 1} and second == {}
+    assert len(once) == len(candles) - 1
+    # a FORWARD source that already dropped builds the same book as the view dropping it
+    pre, post = _view(candles=once), _view(candles=candles)
+    assert pre.book == post.book
+    assert post.census["subpenny_quote"] == 1 and "subpenny_quote" not in pre.census
+
+
+def test_a_placeholder_side_or_a_malformed_value_is_not_subpenny() -> None:
+    t, tk = PUBLIC1, f"{EV1}-B80450"
+    # a placeholder side's value is never read (has_bid false), whatever it says
+    assert not hunt_crypto.is_subpenny(_candle(tk, t, 0, 45) | {"yes_bid_close_dollars": "0.0050"})
+    assert not hunt_crypto.is_subpenny(_candle(tk, t, 40, 45) | {"yes_ask_close_dollars": None,
+                                                                 "has_ask": False})  # fmt: skip
+    # a malformed value is not a sub-cent one: the view still refuses it
+    for raw in ("0.45x", "-0.4550", "4.55e-1", " 0.4550"):
+        assert not hunt_crypto.is_subpenny(_candle(tk, t, 40, 45) | {"yes_ask_close_dollars": raw})
+        with pytest.raises(SpecRefused, match="yes_ask"):
+            _view(candles=_at(CANDLES, tk, t, yes_ask_close_dollars=raw))
+    # is_subpenny is exactly dollars_to_cents_exact's sub-cent refusal on a well-formed value
+    for raw, sub in (("0.4500", False), ("0.45", False), ("1.0000", False), ("0.4550", True),
+                     ("0.455", True), ("0.4501", True), ("0.00001", True)):  # fmt: skip
+        assert (
+            hunt_crypto.is_subpenny(_candle(tk, t, 40, 45) | {"yes_ask_close_dollars": raw}) is sub
+        )
+        if sub:
+            with pytest.raises(ValueError, match="sub-cent"):
+                hunt_crypto.dollars_to_cents_exact(raw)
+        else:
+            hunt_crypto.dollars_to_cents_exact(raw)
 
 
 def test_a_missing_minute_is_no_row_never_forward_filled() -> None:
@@ -462,18 +528,78 @@ def test_two_yes_rungs_on_the_prior_drop_the_event() -> None:
     assert v.book.decisions == [] and v.census["dropped_event:anchor_yes_not_one"] == 1
 
 
-@pytest.mark.parametrize(("delta_s", "kept"), [(0, True), (1, False), (-1, True)])
-def test_decisions_before_the_priors_settlement_are_dropped(delta_s: int, kept: bool) -> None:
-    t = OPEN1 + timedelta(seconds=600)
-    settle = t + timedelta(seconds=delta_s)
-    markets = [m for m in MARKETS if m["event_ticker"] != EV0] + _ladder(
-        EV0, OPEN1 - timedelta(hours=1), yes="B80450", expval="80435.70", settle=settle
-    )
-    v = _view(markets=_restamp(markets, EV1, anchor_public_ts=_us(settle)))
-    assert any(d.decision_ts == t for d in v.book.decisions) is kept
-    assert all(d.decision_ts >= settle for d in v.book.decisions)
-    # the 15:05 instant always precedes settlement here; 15:10 too when it is later
-    assert v.census["dropped_before_prior_settlement"] == (1 if kept else 2)
+# ── the anchor's public time: prior close + ANCHOR_PUBLIC_LAG_S (tau B2) ───────────
+
+
+def test_the_anchor_public_lag_is_900_s() -> None:
+    assert hunt_crypto.ANCHOR_PUBLIC_LAG_S == 900
+    assert hunt_crypto.anchor_public_at(OPEN1) == OPEN1 + timedelta(seconds=900)
+
+
+@pytest.mark.parametrize(("delta_s", "dropped"), [(-1, True), (0, False), (1, False)])
+def test_a_decision_at_close_plus_900_is_kept_and_at_899_dropped(delta_s, dropped) -> None:
+    t = OPEN1 + timedelta(seconds=900 + delta_s)
+    assert hunt_crypto.before_anchor_public(t, OPEN1) is dropped
+
+
+@pytest.mark.parametrize(("cadence", "first", "before"), [(60, 900, 14), (300, 900, 2)])
+def test_the_view_drops_decisions_before_the_public_time(cadence, first, before) -> None:
+    # EV0 settled at its close + 300 s: the fixed rule (900 s), not the settlement, decides
+    v = _view(cadence=cadence)
+    assert v.book.decisions[0].decision_ts == OPEN1 + timedelta(seconds=first)
+    assert v.census["dropped_before_anchor_public"] == before
+    assert "dropped_event:anchor_settled_late" not in v.census
+
+
+def _prior_settled(delta_s: int | None, *, rule: str = "banded"):
+    """MARKETS with EV0 settled at its close + 900 + ``delta_s`` (None: no settlement_ts on
+    its rows, the FORWARD shape) and EV1 stamped to match (``rule`` "all": all_rungs)."""
+    settle = OPEN1 + timedelta(seconds=900 + (delta_s or 0))
+    prior = _ladder(EV0, OPEN1 - timedelta(hours=1), yes="B80450", expval="80435.70",
+                    settle=settle)  # fmt: skip
+    if delta_s is None:
+        prior = [dict(m, settlement_ts=None) for m in prior]
+    markets = [m for m in MARKETS if m["event_ticker"] != EV0] + prior
+    if rule == "all":
+        return _all_rungs(markets)
+    return _restamp(markets, EV1, anchor_public_ts=_us(settle))
+
+
+@pytest.mark.parametrize("rule", ["banded", "all"])
+@pytest.mark.parametrize(("delta_s", "late"), [(-1, False), (0, False), (1, True)])
+def test_a_prior_settled_after_close_plus_900_drops_the_whole_event(rule, delta_s, late) -> None:
+    v = _view(markets=_prior_settled(delta_s, rule=rule))
+    assert v.census.get("dropped_event:anchor_settled_late", 0) == int(late)
+    if late:  # the WHOLE event, including its decisions after the real settlement
+        assert v.book.decisions == [] and v.census["events"] == 0
+    else:
+        assert v.book.decisions[0].decision_ts == PUBLIC1 and v.census["events"] == 1
+    p = hunt_crypto.prior_anchor([m for m in _prior_settled(delta_s) if m["event_ticker"] == EV0])
+    assert isinstance(p, hunt_crypto.Anchor)
+    assert hunt_crypto.anchor_settled_late(p, OPEN1) is late
+
+
+def test_without_a_settlement_ts_the_fixed_rule_alone_applies() -> None:
+    """The FORWARD shape (all_rungs, no settlement instant on the prior's rows)."""
+    markets = _prior_settled(None, rule="all")
+    (yes,) = [m for m in markets if m["event_ticker"] == EV0 and m["result"] == "yes"]
+    assert yes["settlement_ts"] is None
+    anchor = hunt_crypto.prior_anchor([m for m in markets if m["event_ticker"] == EV0])
+    assert isinstance(anchor, hunt_crypto.Anchor) and anchor.settled_at is None
+    assert not hunt_crypto.anchor_settled_late(anchor, OPEN1)
+    v = _view(markets=markets)
+    assert v.book.decisions[0].decision_ts == PUBLIC1
+    assert "dropped_event:anchor_settled_late" not in v.census
+    # the same as the TRAIN rows whose prior settled before the public time
+    assert v.book == _view(markets=_prior_settled(-600, rule="all")).book
+    # '' is absent too; a present non-instant still refuses the anchor (fail closed)
+    blank = [dict(m, settlement_ts="") if m["event_ticker"] == EV0 else m for m in markets]
+    assert _view(markets=blank).book == v.book
+    junk = [dict(m, settlement_ts="soon") if m["event_ticker"] == EV0 else m for m in markets]
+    assert _view(markets=junk).census["dropped_event:anchor_unparsable"] == 1
+    # a banded stamp needs the real settlement instant to cross-check against
+    banded = _prior_settled(None)
+    assert _view(markets=banded).census["dropped_event:anchor_public_ts_mismatch"] == 1
 
 
 # ── v1 population: hourlies only, anchored on the preceding hourly ──────────────
@@ -712,8 +838,9 @@ def test_the_view_does_not_depend_on_row_order() -> None:
 
 
 def _quotes_view(prices: dict[str, tuple[int, int]]) -> hunt_crypto.CryptoView:
-    """One decision instant (15:05) with the given (bid, ask) per suffix."""
-    t = OPEN1 + timedelta(seconds=300)
+    """One decision instant (15:15, the anchor's public time) with the given (bid, ask)
+    per suffix."""
+    t = PUBLIC1
     candles = [_candle(f"{EV1}-{s}", t, b, a) for s, (b, a) in prices.items()]
     return _view(candles=candles)
 
