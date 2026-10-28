@@ -30,7 +30,9 @@ SIGNING (the venue's spec, re-pinned here, not copied from ``exchanges/kalshi/au
 
 TRIPWIRES (tau, 2026-10-02; round-1 fold 2026-10-06):
 - The recorder's OWN 401/403/429, on REST or on the WS handshake, or WS error code 9 or 27:
-  STOP FOR GOOD (``StopForGood``, exit 3). It may be contributing.
+  STOP FOR GOOD (``OwnVenueStop``, exit 3, the one code the capture blocks on). It may be
+  contributing. Every other stop for good below exits 7 (``StopForGood``, a recorder limit);
+  a peer's stop and the capture's 429 trip file exit 5 (``PeerYield``).
 - SUSPEND REST (discovery + QA) while the WebSocket stays open, on any of:
   - a book-side burst: a new ``BOOK_ERROR_MARKERS`` line in the frozen weather books' journals;
   - the recorder's own REST 5xx. A WS HANDSHAKE 5xx only reconnects;
@@ -150,14 +152,28 @@ class ConfigError(Exception):
 
 
 class StopForGood(Exception):
-    """A tripwire fired. The recorder stops and must not restart until tau reads it.
+    """The recorder stops for good and must not restart until tau reads it.
 
-    ``exit_code`` is the process's exit status and ``headline`` the journal line's prefix. The
-    subclasses below get their own codes so systemd and the determination capture can tell
-    them apart (each unit's ``RestartPreventExitStatus`` lists every code)."""
+    ``exit_code`` is the process's exit status and ``headline`` the journal line's prefix. Each
+    kind of stop has its own code so systemd and the determination capture can tell them apart
+    (each unit's ``RestartPreventExitStatus`` lists every code). The capture blocks ONLY on 3,
+    the recorder's OWN venue answer (``OwnVenueStop``; tau 2026-10-27). This base, 7, is every
+    other stop for good: a recorder LIMIT (more than 3 REST suspensions in an ET day, the
+    re-request or reconnect limits, unreadable book journals, the roll or relist budgets). The
+    capture's 429 trip file is a PEER stop (``PeerYield``, 5), not this."""
+
+    exit_code = 7
+    headline = "STOPPED FOR GOOD"
+
+
+class OwnVenueStop(StopForGood):
+    """The recorder's OWN venue 401/403/429 (REST or the WS handshake) or WS error code 9/27
+    (the WS twins: 9 "Authentication required", 27 "Too many requests"). Exit 3: the ONLY code
+    the determination capture blocks on (one account, one IP: this recorder may be contributing
+    to the limit). The journal line reads ``STOPPED FOR GOOD: own …``, which is what a peer's
+    ``auth_only`` reader keys on (the text, never the exit code)."""
 
     exit_code = 3
-    headline = "STOPPED FOR GOOD"
 
 
 class ByteCapReached(StopForGood):
@@ -171,15 +187,32 @@ class ByteCapReached(StopForGood):
 
 
 class PeerYield(StopForGood):
-    """A ``yield`` recorder (crypto) stopped because its PEER logged a stop for good. Exit 5,
-    not 3: this recorder's own requests drew nothing, so the capture, which blocks only on a
-    recorder's own stop (3), is not left blocked once the peer is fixed."""
+    """A PEER stop: a recorder stopped because its PEER logged a stop (crypto's ``yield``: any
+    weather stop for good; weather's ``auth_only``: crypto's own 401/403/429 or WS 9/27), or
+    because the crypto determination capture's 429 trip file holds an ``HTTP 429`` line (#2706;
+    tau 2026-10-27: the capture's 429, never this recorder's own). Exit 5, not 3: this
+    recorder's own requests drew nothing, so the capture, which blocks only on a recorder's own
+    venue stop (3), is not left blocked by it once the peer is fixed (the peer's own 3 blocks
+    while it is down; the capture refuses on its own trip file). The line still reads
+    ``STOPPED FOR GOOD``."""
 
     exit_code = 5
 
 
+class PartitionStop(StopForGood):
+    """Every enabled series failed its partition check on ``PARTITION_STOP_AFTER`` consecutive
+    discoveries (the crypto profile; a single failure only skips that series until it passes
+    again). Exit 6: a venue GEOMETRY change for tau to read, never a venue limit, so the capture
+    does not block on it. Its line is not a ``STOPPED FOR GOOD`` line."""
+
+    exit_code = 6
+    headline = "STOPPED (partition)"
+
+
 #: Every exit status a ``StopForGood`` can produce; the units list them all.
-STOP_EXIT_CODES = frozenset(c.exit_code for c in (StopForGood, ByteCapReached, PeerYield))
+STOP_EXIT_CODES = frozenset(
+    c.exit_code for c in (StopForGood, OwnVenueStop, ByteCapReached, PeerYield, PartitionStop)
+)
 
 
 class RefusedRequest(Exception):
