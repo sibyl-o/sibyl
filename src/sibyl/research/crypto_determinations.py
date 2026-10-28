@@ -32,7 +32,8 @@ IDEMPOTENT. ``venue_determination`` is append-only and has no natural unique key
 069, the store's docstring). An event is DONE only when the capture's OWN completion log
 (:class:`CompletionLog`, an append-only JSONL under ``data/crypto_forward/`` beside the
 anomaly log) holds its line: ``{"event", "verdict", "completed_at", "settlement_ts",
-"yes_ticker", "yes_settlement_ts"}`` (the last three: SETTLEMENT TIMES below). The marker is NOT a
+"settlement_ts_unparsed", "yes_ticker", "yes_settlement_ts"}`` (the last four: SETTLEMENT
+TIMES below). The marker is NOT a
 ``venue_determination`` row (PM ruling on PR #2704): settlers, the reality decode path,
 calibration and every ``domain='crypto'`` reader read that table, and a marker row reads as a
 market with a NULL result. Nor is it ``research_verdicts`` (the hunt ledger, allowlisted
@@ -66,16 +67,19 @@ evidence. Nothing is fixed up. ``venue_determination`` has no strike columns (an
 adds none), so the strike fields live only in the anomaly record.
 
 SETTLEMENT TIMES (tau 2026-10-28, for the forward source's anchor rule). A completion line
-records each listed market's venue ``settlement_ts`` (``{ticker: string or null}``, the
-venue's string VERBATIM, never parsed), ``yes_ticker`` (the single YES market; null unless
-the partition has exactly one YES) and ``yes_settlement_ts`` (that market's time). It is
+records each listed market's venue ``settlement_ts`` (``{ticker: string or null}``: the
+venue's string VERBATIM when it parses as a tz-aware ISO-8601 instant, else null),
+``settlement_ts_unparsed`` (the sorted tickers whose value was null: missing, not a string,
+empty, naive or unparsable; a venue format change shows here instead of silently dropping
+every forward event), ``yes_ticker`` (the single YES market; null unless the partition has
+exactly one YES) and ``yes_settlement_ts`` (that market's time). It is
 the instant the prior event's verdict became public: a forward event whose prior settled
 after ``close + ANCHOR_PUBLIC_LAG_S`` is dropped the same way TRAIN drops one (#2738 stores
 the same field, verbatim, as ``anchor_public_ts``). A reader that takes the anchor VALUE from
 ``venue_determination`` and the TIME from this line checks that both name the same YES
 market (``yes_ticker``; every rung of an event normally settles at one instant, so a time
 cannot tell rungs apart) and refuses on a mismatch or a missing side, never mixing two
-settlements. Lines written before this change carry none of the three keys: a reader treats
+settlements. Lines written before this change carry none of these keys: a reader treats
 absent as UNKNOWN and drops the dependent event, never guessing. An anomaly record's evidence
 carries each market's ``settlement_ts`` too (:data:`EVIDENCE_EXTRA_KEYS`), outside the
 market's IDENTITY (:func:`market_sha256`), so a stray that settles later is still the same
@@ -393,26 +397,45 @@ def _evidence(markets: list[Any]) -> tuple[dict[str, Any], ...]:
     return tuple({k: m.get(k) for k in keys if k in m} for m in markets if isinstance(m, dict))
 
 
-def settlement_times(
-    markets: list[Any],
-) -> tuple[dict[str, str | None], str | None, str | None]:
-    """``({ticker: settlement_ts}, yes_ticker, yes_settlement_ts)`` of a listed partition
-    (module docstring, SETTLEMENT TIMES): each keyed market's venue string verbatim (None when
-    the venue sent none, or not a string), and the single ``yes`` market's ticker and time
-    (both None unless exactly one market settled ``yes``). A market without a string ticker
-    is skipped (an attachment anomaly)."""
+def is_aware_instant(value: Any) -> bool:
+    """True for a string that parses as a tz-aware ISO-8601 instant (``Z`` or an offset)."""
+    if not isinstance(value, str) or not value:
+        return False
+    try:
+        t = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return t.tzinfo is not None and t.tzinfo.utcoffset(t) is not None
+
+
+@dataclass(frozen=True)
+class SettlementTimes:
+    """A listed partition's settlement times (module docstring, SETTLEMENT TIMES)."""
+
+    times: Mapping[str, str | None]
+    unparsed: tuple[str, ...]
+    yes_ticker: str | None
+    yes_settlement_ts: str | None
+
+
+def settlement_times(markets: list[Any]) -> SettlementTimes:
+    """Each keyed market's venue ``settlement_ts``, VERBATIM when it is a tz-aware ISO-8601
+    instant (:func:`is_aware_instant`), else None and listed in ``unparsed``; and the single
+    ``yes`` market's ticker and time (both None unless exactly one market settled ``yes``).
+    A market without a string ticker is skipped (an attachment anomaly)."""
     times: dict[str, str | None] = {}
     yes: list[str] = []
     for m in markets:
         if not isinstance(m, dict) or not isinstance(m.get("ticker"), str):
             continue
         ts = m.get("settlement_ts")
-        times[m["ticker"]] = ts if isinstance(ts, str) else None
+        times[m["ticker"]] = ts if is_aware_instant(ts) else None
         if m.get("result") == "yes":
             yes.append(m["ticker"])
+    unparsed = tuple(sorted(t for t, v in times.items() if v is None))
     if len(yes) != 1:
-        return times, None, None
-    return times, yes[0], times[yes[0]]
+        return SettlementTimes(times, unparsed, None, None)
+    return SettlementTimes(times, unparsed, yes[0], times[yes[0]])
 
 
 def _determinations(
@@ -532,9 +555,9 @@ class _JsonlLog:
 
 class CompletionLog(_JsonlLog):
     """One JSONL line per COMPLETED event (module docstring, IDEMPOTENT): ``{"event": str,
-    "verdict": str, "completed_at", "settlement_ts": {ticker: str | None}, "yes_ticker": str |
-    None, "yes_settlement_ts": str | None}`` (SETTLEMENT TIMES; a line from before carries
-    none of the three).
+    "verdict": str, "completed_at", "settlement_ts": {ticker: str | None},
+    "settlement_ts_unparsed": [ticker], "yes_ticker": str | None, "yes_settlement_ts": str |
+    None}`` (SETTLEMENT TIMES; a line from before carries none of these).
     Read by the tail-only rule of :func:`_scan`."""
 
     @staticmethod
@@ -547,16 +570,15 @@ class CompletionLog(_JsonlLog):
             out.setdefault(rec["event"], rec["verdict"])
         return out
 
-    def mark(
-        self, event: str, verdict: str, settlement_ts: Mapping[str, str | None] | None = None,
-        yes_ticker: str | None = None, yes_settlement_ts: str | None = None,
-    ) -> bool:  # fmt: skip
+    def mark(self, event: str, verdict: str, settlement: SettlementTimes | None = None) -> bool:
         """Append ``event``'s line unless the log already holds one. True when the event is
         marked (now or before); False when the log could not be read or appended to. The
         settlement times (:func:`settlement_times`) are always written, null when unknown."""
+        st = settlement or SettlementTimes({}, (), None, None)
         rec = {"completed_at": datetime.now(UTC).isoformat(), "event": event,
-               "verdict": verdict, "settlement_ts": dict(settlement_ts or {}),
-               "yes_ticker": yes_ticker, "yes_settlement_ts": yes_settlement_ts}  # fmt: skip
+               "verdict": verdict, "settlement_ts": dict(st.times),
+               "settlement_ts_unparsed": list(st.unparsed), "yes_ticker": st.yes_ticker,
+               "yes_settlement_ts": st.yes_settlement_ts}  # fmt: skip
         try:
             self._append_new([rec], key=lambda r: r["event"])
         except (OSError, CorruptLog):
@@ -765,8 +787,7 @@ def capture(
                 # is a row in the table; otherwise no completion line, asked again.
                 whole = verdict != PARTITION_PENDING and written.n_failed == 0 and not stray
                 if whole and logged:
-                    times, yes_tk, yes_ts = settlement_times(f.markets)
-                    if completions.mark(event, verdict, times, yes_tk, yes_ts):
+                    if completions.mark(event, verdict, settlement_times(f.markets)):
                         result.events_completed += 1
                     else:
                         result.completion_failed += 1
