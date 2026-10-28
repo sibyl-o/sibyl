@@ -237,6 +237,17 @@ def detect() -> list[str]:
     for p in test_files:
         test_ids |= _import_ids(p)
 
+    # A package `__init__.py` is never a runtime file (`_is_nonruntime`), but a
+    # submodule it imports runs whenever the package is imported: the hunt_rules
+    # catalog `__init__` imports one module per rule, and only the package is
+    # imported by name (run_spec). Count those submodules as wired, but only when
+    # a runtime file imports the package itself.
+    package_imports: dict[Path, set[str]] = {
+        p.parent: _import_ids(p)
+        for p in src_files
+        if p.name == "__init__.py" and p.parent.name in runtime_ids
+    }
+
     deploy_text = ""
     if DEPLOY.exists():
         for p in _tracked_files(DEPLOY, suffix=None):
@@ -252,6 +263,8 @@ def detect() -> list[str]:
         syms = _public_symbols(p)
         if syms & runtime_ids:
             continue  # imported by a runtime file
+        if p.stem in package_imports.get(p.parent, set()):
+            continue  # imported by its package __init__, which a runtime file imports
         if not (syms & test_ids):
             continue  # not tested → not "validated work"; out of scope here
         rel = str(p.relative_to(ROOT))
