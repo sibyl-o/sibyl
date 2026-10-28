@@ -49,11 +49,22 @@ def _z(t: datetime) -> str:
     return t.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _us(t: datetime) -> str:
+    return t.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
 def _ladder(event: str, open_ts: datetime, *, close_ts: datetime | None = None,
             yes: str | None = None, expval: str = "", archive: bool = False,
-            settle: datetime | None = None, series: str = S) -> list[dict[str, Any]]:  # fmt: skip
+            settle: datetime | None = None, series: str = S, rule: str = "all_rungs",
+            band: int | None = None, anchor: tuple[str, str, str] | None = None,
+            pulled: Sequence[str] | None = None) -> list[dict[str, Any]]:  # fmt: skip
     """One event's ladder in MARKET_SCHEMA's columns. ``yes``: the YES rung's suffix;
-    ``archive``: expiration_value only on the YES rung ('' elsewhere), as old archive rows."""
+    ``archive``: expiration_value only on the YES rung ('' elsewhere), as old archive rows.
+    The outcome-blind writer's selection stamp (crypto_backfill's STORED SELECTION METADATA,
+    ``selection_version`` 2): ``rule`` (``all_rungs`` by default: every rung pulled),
+    ``band`` (``rungs_band``), ``anchor`` = (``anchor_event``, ``anchor_value``,
+    ``anchor_public_ts``) with ``anchor_source`` ``prior_expiration_value``, and ``pulled``
+    the suffixes with ``candles_pulled`` true (None: every rung)."""
     close_ts = close_ts or open_ts + timedelta(hours=1)
     settle = settle or close_ts + timedelta(seconds=152, microseconds=413922)
     rungs = [("T80100", "less", None, "80100")]
@@ -71,8 +82,26 @@ def _ladder(event: str, open_ts: datetime, *, close_ts: datetime | None = None,
             "settlement_ts": settle.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
             "open_time": _z(open_ts), "close_time": _z(close_ts), "source": "live",
             "cluster_key": f"2026-10-25|crypto|{event}",
+            "selection_rule": rule, "selection_version": 2, "rungs_band": band,
+            "anchor_event": anchor[0] if anchor else None,
+            "anchor_value": anchor[1] if anchor else None,
+            "anchor_source": "prior_expiration_value" if anchor else None,
+            "anchor_public_ts": anchor[2] if anchor else None,
+            "candles_pulled": pulled is None or suffix in pulled,
+            "candle_skip_reason": None if pulled is None or suffix in pulled else "outside_band",
         })  # fmt: skip
     return out
+
+
+def _restamp(markets, event: str, **fields: Any) -> list[dict[str, Any]]:
+    """``markets`` with ``fields`` set on every row of ``event``."""
+    return [dict(m, **fields) if m["event_ticker"] == event else m for m in markets]
+
+
+def _pulled(markets, event: str, suffixes: Sequence[str]) -> list[dict[str, Any]]:
+    """``markets`` with ``candles_pulled`` true on exactly ``suffixes`` of ``event``."""
+    return [dict(m, candles_pulled=m["ticker"].rsplit("-", 1)[1] in suffixes)
+            if m["event_ticker"] == event else m for m in markets]  # fmt: skip
 
 
 def _dollars(cents: int) -> str:
@@ -110,10 +139,13 @@ def _minutes(event: str, open_ts: datetime, suffixes: Sequence[str], *, bid: int
     return out
 
 
-POP = ("B80350", "B80450", "B80550", "T80100", "T80699.99")  # K=1 around B80450 + tails
+POP = ("B80350", "B80450", "B80550")  # K=1 ladder positions around B80450 (80435.70)
+SETTLE0 = OPEN1 + timedelta(seconds=300)
+ANCHOR1 = (EV0, "80435.70", _us(SETTLE0))
 MARKETS = _ladder(EV0, OPEN1 - timedelta(hours=1), yes="B80450", expval="80435.70",
-                  settle=OPEN1 + timedelta(seconds=300)) + _ladder(
-    EV1, OPEN1, yes="B80550", expval="80532.45")  # fmt: skip
+                  settle=SETTLE0) + _ladder(
+    EV1, OPEN1, yes="B80550", expval="80532.45", rule="prior_anchor_band", band=1,
+    anchor=ANCHOR1, pulled=POP)  # fmt: skip
 CANDLES = _minutes(EV1, OPEN1, ("B80350", "B80450", "B80550", "B80650", "T80100"))
 
 
@@ -199,11 +231,9 @@ def test_one_decision_per_event_grid_instant_with_its_features() -> None:
     t = OPEN1 + timedelta(seconds=300)
     assert d.decision_id == f"{EV1}@{t.isoformat()}" and d.features_as_of == d.decision_ts == t
     assert d.cluster == f"2026-10-25|crypto|{EV1}"
-    # in-population rungs WITH a candle at t: B80650 has candles but is outside K=1;
-    # T80699.99 is in population (a tail) but has no candle
-    assert d.tickers == tuple(
-        sorted(f"{EV1}-{s}" for s in ("B80350", "B80450", "B80550", "T80100"))
-    )
+    # in-population rungs WITH a candle at t: B80650 and the T80100 tail have candles but
+    # are outside K=1 ladder positions of the rung containing the anchor
+    assert d.tickers == tuple(sorted(f"{EV1}-{s}" for s in POP))
     assert d.features == {
         "ttc_h": {tk: pytest.approx(55 / 60) for tk in d.tickers},
         "series": S, "et_date": "2026-10-25", "close_ts": (OPEN1 + timedelta(hours=1)).isoformat(),
@@ -234,8 +264,8 @@ def test_the_candle_ending_at_close_is_excluded_and_close_minus_60_is_kept() -> 
     assert all(d.decision_ts < close for d in v.book.decisions)
     assert v.book.decisions[-1].decision_ts == close - timedelta(seconds=60)
     assert len(_snap_at(v, tk, close - timedelta(seconds=60))) == 1
-    # one excluded close candle per candled in-population rung (4), nothing past the close
-    assert v.census["close_candle_excluded"] == 4
+    # one excluded close candle per candled in-population rung (3), nothing past the close
+    assert v.census["close_candle_excluded"] == 3
     # the grid itself stops before the close: 15:01..15:59 is 59 instants, 4 before the
     # prior's settlement, 55 decisions, and no instant AT the close (not even an empty one)
     assert v.census["dropped_before_prior_settlement"] == 4 and v.census["decisions"] == 55
@@ -287,7 +317,7 @@ def test_a_missing_minute_is_no_row_never_forward_filled() -> None:
     v = _view(candles=candles)
     assert _snap_at(v, tk, t) == []
     (d,) = [d for d in v.book.decisions if d.decision_ts == t]
-    assert tk not in d.tickers and len(d.tickers) == 3
+    assert tk not in d.tickers and len(d.tickers) == 2
     assert v.census["missing_grid_quote"] == _view().census.get("missing_grid_quote", 0) + 1
     # an instant with NO in-population quote is no decision at all
     pop = {f"{EV1}-{s}" for s in POP}
@@ -334,7 +364,7 @@ def _tickers(view) -> set[str]:
 
 def test_the_population_ignores_this_events_outcome_and_follows_the_priors() -> None:
     base = _view()
-    assert _tickers(base) == {f"{EV1}-{s}" for s in ("B80350", "B80450", "B80550", "T80100")}
+    assert _tickers(base) == {f"{EV1}-{s}" for s in POP}
     rng = random.Random(7)
     for _ in range(5):
         markets = copy.deepcopy(MARKETS)
@@ -353,23 +383,40 @@ def test_the_population_ignores_this_events_outcome_and_follows_the_priors() -> 
              for m in MARKETS]  # fmt: skip
     moved = [dict(m, result="yes" if m["ticker"].endswith("B80250") else "no")
              if m["event_ticker"] == EV0 else m for m in moved]  # fmt: skip
+    # (the writer, anchored on the moved prior, stamped and pulled the moved band)
+    moved = _pulled(_restamp(moved, EV1, anchor_value="80250.00"), EV1,
+                    ("B80150", "B80250", "B80350"))  # fmt: skip
     candles = _minutes(EV1, OPEN1, ("B80150", "B80250", "B80350", "B80450", "T80100"))
     assert _tickers(_view(markets=moved, candles=candles)) == {
-        f"{EV1}-{s}" for s in ("B80150", "B80250", "B80350", "T80100")
+        f"{EV1}-{s}" for s in ("B80150", "B80250", "B80350")
     }
-    assert _tickers(_view(candles=candles)) == {
-        f"{EV1}-{s}" for s in ("B80350", "B80450", "T80100")
-    }
+    assert _tickers(_view(candles=candles)) == {f"{EV1}-{s}" for s in ("B80350", "B80450")}
 
 
-def test_k_bands_widens_the_population_and_tails_are_always_in() -> None:
+def _all_rungs(markets, event: str = EV1) -> list[dict[str, Any]]:
+    """``event`` restamped as the writer's full-ladder pull (``--all-rungs``)."""
+    return _restamp(markets, event, selection_rule="all_rungs", rungs_band=None,
+                    anchor_event=None, anchor_value=None, anchor_source=None,
+                    anchor_public_ts=None, candles_pulled=True,
+                    candle_skip_reason=None)  # fmt: skip
+
+
+def test_k_bands_counts_ladder_positions_and_a_tail_is_in_only_within_k() -> None:
+    # the ladder by strike position: T80100 B80150 B80250 B80350 [B80450] B80550 B80650
+    # T80699.99; the anchor 80435.70 is in B80450 (position 4)
     candles = _minutes(EV1, OPEN1, ("B80150", "B80250", "B80350", "B80450", "B80550",
                                     "B80650", "T80100", "T80699.99"))  # fmt: skip
-    k0 = _tickers(_view(candles=candles, k=0))
-    assert k0 == {f"{EV1}-{s}" for s in ("B80450", "T80100", "T80699.99")}
-    k2 = _tickers(_view(candles=candles, k=2))
-    assert k2 == {f"{EV1}-{s}" for s in ("B80250", "B80350", "B80450", "B80550", "B80650",
-                                         "T80100", "T80699.99")}  # fmt: skip
+    full = _all_rungs(MARKETS)
+    k0 = _tickers(_view(markets=full, candles=candles, k=0))
+    assert k0 == {f"{EV1}-B80450"}
+    k2 = _tickers(_view(markets=full, candles=candles, k=2))
+    assert k2 == {f"{EV1}-{s}" for s in ("B80250", "B80350", "B80450", "B80550", "B80650")}
+    k3 = _tickers(_view(markets=full, candles=candles, k=3))
+    assert k3 == {f"{EV1}-{s}" for s in ("B80150", "B80250", "B80350", "B80450", "B80550",
+                                         "B80650", "T80699.99")}  # fmt: skip
+    k4 = _tickers(_view(markets=full, candles=candles, k=4))
+    assert k4 == {f"{EV1}-{s}" for s in ("T80100", "B80150", "B80250", "B80350", "B80450",
+                                         "B80550", "B80650", "T80699.99")}  # fmt: skip
     for bad in (-1, True, 1.0):
         with pytest.raises(SpecRefused, match="k_bands"):
             _view(k=bad)
@@ -382,7 +429,7 @@ def test_strikes_come_from_the_market_fields_never_the_ticker() -> None:
     lie = [dict(m, floor_strike="80400", cap_strike="80499.99")
            if m["ticker"] == f"{EV1}-B80150" else m for m in lie]  # fmt: skip
     candles = _minutes(EV1, OPEN1, ("B80150", "B80450"))
-    assert _tickers(_view(markets=lie, candles=candles)) == {f"{EV1}-B80150"}
+    assert _tickers(_view(markets=_all_rungs(lie), candles=candles)) == {f"{EV1}-B80150"}
 
 
 def test_the_anchor_is_the_priors_yes_rung_in_archive_rows() -> None:
@@ -422,7 +469,7 @@ def test_decisions_before_the_priors_settlement_are_dropped(delta_s: int, kept: 
     markets = [m for m in MARKETS if m["event_ticker"] != EV0] + _ladder(
         EV0, OPEN1 - timedelta(hours=1), yes="B80450", expval="80435.70", settle=settle
     )
-    v = _view(markets=markets)
+    v = _view(markets=_restamp(markets, EV1, anchor_public_ts=_us(settle)))
     assert any(d.decision_ts == t for d in v.book.decisions) is kept
     assert all(d.decision_ts >= settle for d in v.book.decisions)
     # the 15:05 instant always precedes settlement here; 15:10 too when it is later
@@ -445,30 +492,178 @@ def test_dailies_and_weeklies_are_excluded_and_counted() -> None:
     assert v.census["excluded_event:not_hourly"] == 2
 
 
-def test_the_anchor_is_the_preceding_hourly_never_a_daily_and_a_gap_drops() -> None:
-    # the hourly that opens at the daily's close has no hourly predecessor: dropped
+def test_the_1800_hourly_is_anchored_on_the_1700_daily_that_closes_at_its_open() -> None:
+    # KXBTC-26OCT2517: the 17:00 ET daily, 25 h, opens 20:00Z the day before, closes 21:00Z
     d_close = datetime(2026, 10, 25, 21, tzinfo=UTC)
-    daily = _ladder(f"{S}-26OCT2517", d_close - timedelta(hours=25), close_ts=d_close,
-                    yes="B80450", expval="80435.70")  # fmt: skip
-    after = f"{S}-26OCT2518"
-    markets = [*MARKETS, *daily, *_ladder(after, d_close, yes="B80450", expval="80400.00")]
-    candles = [*CANDLES, *_minutes(after, d_close, ("B80450",))]
-    v = _view(markets=markets, candles=candles)
-    assert not any(d.decision_id.startswith(after) for d in v.book.decisions)
-    # EV0 (the first hourly of the slice) has no predecessor either
-    assert v.census["dropped_event:no_prior_hourly"] == 2
-    # a gap: EV2 opens an hour after EV1 closes -> no hourly closes at its open
+    daily_ev, after = f"{S}-26OCT2517", f"{S}-26OCT2518"
+    d_settle = d_close + timedelta(seconds=150)
+    daily = _ladder(daily_ev, d_close - timedelta(hours=25), close_ts=d_close,
+                    yes="B80250", expval="80222.10", settle=d_settle)  # fmt: skip
+    hourly = _ladder(after, d_close, yes="B80450", expval="80400.00", rule="prior_anchor_band",
+                     band=1, anchor=(daily_ev, "80222.10", _us(d_settle)),
+                     pulled=("B80150", "B80250", "B80350"))  # fmt: skip
+    candles = [*CANDLES, *_minutes(after, d_close, ("B80150", "B80250", "B80350", "B80450"))]
+    v = _view(markets=[*MARKETS, *daily, *hourly], candles=candles)
+    mine = [d for d in v.book.decisions if d.decision_id.startswith(after)]
+    assert mine and {t for d in mine for t in d.tickers} == {
+        f"{after}-{s}" for s in ("B80150", "B80250", "B80350")
+    }
+    # the daily itself is not a decision event, and EV0 has no prior (the slice's first)
+    assert v.census["excluded_event:not_hourly"] == 1
+    assert v.census["dropped_event:no_prior"] == 1
+    # a weekly closing at the same instant is never a prior (else the daily is ambiguous)
+    weekly = _ladder(f"{S}-26OCT2517W", d_close - timedelta(days=7), close_ts=d_close,
+                     yes="B80650", expval="80655.00")  # fmt: skip
+    w = _view(markets=[*MARKETS, *daily, *weekly, *hourly], candles=candles)
+    assert [d for d in w.book.decisions if d.decision_id.startswith(after)] == mine
+    assert "dropped_event:prior_ambiguous" not in w.census
+
+
+def test_a_daily_only_era_hourly_is_never_anchored_24h_back() -> None:
+    # the only event before it is a daily that closed 24 h before this hourly opens
+    d_close = datetime(2026, 10, 24, 21, tzinfo=UTC)
+    daily_ev, late = f"{S}-26OCT2417", f"{S}-26OCT2518"
+    d_settle = d_close + timedelta(seconds=150)
+    daily = _ladder(daily_ev, d_close - timedelta(hours=25), close_ts=d_close,
+                    yes="B80450", expval="80435.70", settle=d_settle)  # fmt: skip
+    hourly = _ladder(late, d_close + timedelta(hours=24), yes="B80450", expval="80400.00",
+                     rule="prior_anchor_band", band=1,
+                     anchor=(daily_ev, "80435.70", _us(d_settle)), pulled=POP)  # fmt: skip
+    candles = _minutes(late, d_close + timedelta(hours=24), POP)
+    v = _view(markets=[*daily, *hourly], candles=candles)
+    assert v.book.decisions == [] and v.census["dropped_event:no_prior"] == 1
+    # and a daily 24 h after a daily is not a decision event at all
+    nxt = _ladder(f"{S}-26OCT2517", d_close + timedelta(hours=-1), close_ts=d_close
+                  + timedelta(hours=24), yes="B80450", expval="80435.70")  # fmt: skip
+    assert _view(markets=[*daily, *nxt], candles=[]).census["excluded_event:not_hourly"] == 2
+
+
+def test_a_gap_or_another_series_is_no_prior() -> None:
+    # a gap: EV2 opens an hour after EV1 closes -> nothing closes at its open
     gap = [*MARKETS, *_ladder(EV2, OPEN1 + timedelta(hours=2), yes="B80450", expval="1")]
     g = _view(
         markets=gap, candles=[*CANDLES, *_minutes(EV2, OPEN1 + timedelta(hours=2), ("B80450",))]
     )
     assert {d.decision_id.split("@")[0] for d in g.book.decisions} == {EV1}
-    assert g.census["dropped_event:no_prior_hourly"] == 2
+    assert g.census["dropped_event:no_prior"] == 2
     # another series' hourly closing at the open is not a prior
     eth = [m for m in MARKETS if m["event_ticker"] == EV1] + _ladder(
         "KXETH-26OCT2511", OPEN1 - timedelta(hours=1), yes="B80450", expval="80435.70",
         settle=OPEN1, series="KXETH")  # fmt: skip
     assert _view(markets=eth).book.decisions == []
+
+
+# ── the store's selection provenance: only the outcome-blind writer's rows ──────
+
+
+def _strip_stamp(markets, event: str | None = None) -> list[dict[str, Any]]:
+    """Rows as written before the outcome-blind writer: no stamp columns at all."""
+    keys = ("selection_rule", "selection_version", "rungs_band", "anchor_event",
+            "anchor_value", "anchor_source", "anchor_public_ts")  # fmt: skip
+    return [{k: v for k, v in m.items() if k not in keys}
+            if event is None or m["event_ticker"] == event else m for m in markets]  # fmt: skip
+
+
+def test_a_store_without_the_selection_stamp_yields_no_decision() -> None:
+    # today's gmk store: outcome-selected candles (the YES rung always pulled, far rungs
+    # not_near_money), and no stamp column at all
+    legacy = [dict(m, candles_pulled=m["result"] == "yes" or m["ticker"].endswith("B80450"),
+                   candle_skip_reason=None if m["result"] == "yes" else "not_near_money")
+              for m in _strip_stamp(MARKETS)]  # fmt: skip
+    v = _view(markets=legacy)
+    assert v.book.decisions == [] and v.book.snapshots == {}
+    # EVERY event is counted under the one reason, before any other check
+    assert v.census["dropped_event:selection_not_outcome_blind"] == 2
+    assert not [k for k, n in v.census.items()
+                if n and k.startswith(("dropped_event:no", "excluded"))]  # fmt: skip
+    assert v.census["events"] == 0
+
+
+@pytest.mark.parametrize(
+    "stamp",
+    [{"selection_version": None}, {"selection_version": 1}, {"selection_version": "2"},
+     {"selection_version": True}, {"selection_version": 3}, {"selection_rule": None},
+     {"selection_rule": "outcome_selected_v1"}, {"selection_rule": "PRIOR_ANCHOR_BAND"}],
+)  # fmt: skip
+def test_a_legacy_or_unknown_stamp_drops_the_event(stamp) -> None:
+    v = _view(markets=_restamp(MARKETS, EV1, **stamp))
+    assert v.book.decisions == []
+    assert v.census["dropped_event:selection_not_outcome_blind"] == 1
+    # one event's missing stamp drops that event only
+    assert _view(markets=_strip_stamp(MARKETS, EV1)).census[
+        "dropped_event:selection_not_outcome_blind"] == 1  # fmt: skip
+    # the prior's own stamp does not gate the event it anchors (its value is public)
+    assert _view(markets=_strip_stamp(MARKETS, EV0)).book == _view().book
+
+
+def test_rows_of_one_event_with_different_stamps_drop_it() -> None:
+    one = [dict(m, rungs_band=2) if m["ticker"] == f"{EV1}-T80100" else m for m in MARKETS]
+    v = _view(markets=one)
+    assert v.book.decisions == [] and v.census["dropped_event:selection_mixed"] == 1
+
+
+@pytest.mark.parametrize(
+    ("fields", "reason"),
+    [({"anchor_event": f"{S}-26OCT2510"}, "anchor_event_mismatch"),
+     ({"anchor_event": None}, "anchor_event_mismatch"),
+     ({"anchor_value": "80435.71"}, "anchor_value_mismatch"),
+     ({"anchor_value": None}, "anchor_value_mismatch"),
+     ({"anchor_value": "x"}, "anchor_value_mismatch"),
+     ({"anchor_source": "prior_yes_rung"}, "anchor_source_not_settlement"),
+     ({"anchor_source": "none"}, "anchor_source_not_settlement"),
+     ({"anchor_source": None}, "anchor_source_not_settlement"),
+     ({"anchor_public_ts": _us(SETTLE0 + timedelta(microseconds=1))},
+      "anchor_public_ts_mismatch"),
+     ({"anchor_public_ts": None}, "anchor_public_ts_mismatch"),
+     ({"rungs_band": 2}, "rungs_band_mismatch"), ({"rungs_band": None}, "rungs_band_mismatch")],
+)  # fmt: skip
+def test_the_writers_anchor_and_band_must_be_the_views(fields, reason) -> None:
+    v = _view(markets=_restamp(MARKETS, EV1, **fields))
+    assert v.book.decisions == [] and v.census[f"dropped_event:{reason}"] == 1
+    # the same digits are the same anchor; the same instant is the same public time
+    same = _restamp(MARKETS, EV1, anchor_value="80435.7",
+                    anchor_public_ts=SETTLE0.isoformat())  # fmt: skip
+    assert _view(markets=same).book == _view().book
+
+
+def test_an_in_population_rung_not_pulled_drops_the_event() -> None:
+    # the writer's band, one rung short: the pulled set is not the view's population
+    short = _pulled(MARKETS, EV1, ("B80350", "B80450"))
+    v = _view(markets=short)
+    assert v.book.decisions == [] and v.census["dropped_event:candles_not_pulled"] == 1
+    # one rung more than the population is not the writer's selection either
+    extra = _pulled(MARKETS, EV1, (*POP, "T80100"))
+    v = _view(markets=extra)
+    assert v.book.decisions == [] and v.census["dropped_event:pulled_set_mismatch"] == 1
+    # a full-ladder pull with an in-population rung unpulled drops; an unpulled rung
+    # OUTSIDE the population changes nothing
+    full = _all_rungs(MARKETS)
+    hole = [dict(m, candles_pulled=False) if m["ticker"] == f"{EV1}-B80550" else m
+            for m in full]  # fmt: skip
+    h = _view(markets=hole)
+    assert h.book.decisions == [] and h.census["dropped_event:candles_not_pulled"] == 1
+    far = [dict(m, candles_pulled=False) if m["ticker"] == f"{EV1}-B80650" else m
+           for m in full]  # fmt: skip
+    assert _view(markets=far).book == _view(markets=full).book
+    # candles_pulled must be the bool True (a truthy junk value is not a pull)
+    junk = [dict(m, candles_pulled=1) if m["ticker"] == f"{EV1}-B80450" else m for m in full]
+    assert _view(markets=junk).census["dropped_event:candles_not_pulled"] == 1
+
+
+def test_an_anchor_in_no_rung_drops_the_event() -> None:
+    # 80199.995 is in the gap between B80150's cap 80199.99 and B80250's floor 80200
+    gap = _restamp([dict(m, expiration_value="80199.995") if m["event_ticker"] == EV0 else m
+                    for m in MARKETS], EV1, anchor_value="80199.995")  # fmt: skip
+    v = _view(markets=_all_rungs(gap))
+    assert v.book.decisions == [] and v.census["dropped_event:anchor_in_no_rung"] == 1
+    # a value in a tail anchors on that tail: K=1 is the tail and its neighbour
+    low = [dict(m, expiration_value="80050.00", result="yes" if m["ticker"].endswith("T80100")
+                else "no") if m["event_ticker"] == EV0 else m for m in MARKETS]  # fmt: skip
+    candles = _minutes(EV1, OPEN1, ("T80100", "B80150", "B80250"))
+    assert _tickers(_view(markets=_all_rungs(low), candles=candles)) == {
+        f"{EV1}-T80100",
+        f"{EV1}-B80150",
+    }
 
 
 # ── outcomes ────────────────────────────────────────────────────────────────────
@@ -586,6 +781,7 @@ def test_a_later_decision_trades_when_the_earlier_ones_trade_nothing() -> None:
 def test_each_event_is_its_own_exposure_unit() -> None:
     markets = [*MARKETS, *_ladder(EV2, OPEN1 + timedelta(hours=1), yes="B80450", expval="1",
                                   settle=OPEN1 + timedelta(hours=2, seconds=150))]  # fmt: skip
+    # (EV2 is the writer's full-ladder pull: its anchor is EV1's moved value below)
     markets = [dict(m, expiration_value="80550.10") if m["ticker"] == f"{EV1}-B80550" else m
                for m in markets]  # fmt: skip
     candles = [*CANDLES, *_minutes(EV2, OPEN1 + timedelta(hours=1), ("B80550",))]

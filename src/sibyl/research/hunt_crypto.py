@@ -7,19 +7,40 @@ outcomes, the analogue of :func:`sibyl.research.hunt_weather.build_view`, and wr
 the three JSONL files ``scripts/hunt/run_spec.py`` loads (:func:`write_view`). Pure: no I/O
 in :func:`build_view`, no clock, no database, no venue.
 
+* **Selection provenance (the store must be outcome-blind).** The store's writer
+  (``crypto_backfill``) decides which rungs get candles; its old rule picked them from THIS
+  event's own settlement (an un-pulled rung near the money then reads as a quiet minute and
+  a decision's ticker list encodes the outcome). So every event's market rows must carry the
+  outcome-blind writer's stamp, ONE value per event (:data:`STAMP_KEYS`):
+  ``selection_version == 2`` and ``selection_rule`` in :data:`ACCEPTED_RULES`
+  (``prior_anchor_band``: ±``rungs_band`` ladder positions around the rung containing the
+  writer's anchor; ``all_rungs``: the full ladder). Anything else (no stamp column at all,
+  null, 1, ``outcome_selected_v1``) drops the event, counted
+  ``dropped_event:selection_not_outcome_blind``, before any other check; rows of one event
+  that disagree are ``selection_mixed``. For ``prior_anchor_band`` the writer's anchor must
+  be the view's: ``anchor_source == "prior_expiration_value"`` (a YES-rung midpoint is not
+  the settlement print), ``anchor_event`` the prior the view found, ``anchor_value`` the
+  view's anchor (as a Decimal), ``anchor_public_ts`` the prior YES rung's ``settlement_ts``
+  (as an instant) and ``rungs_band == k_bands``; each mismatch drops and counts. Every
+  in-population rung must have ``candles_pulled`` True (``candles_not_pulled``), and for
+  ``prior_anchor_band`` the pulled set must BE the population (``pulled_set_mismatch``).
+  For ``all_rungs`` the writer's anchor fields are not read (no anchor steered its pull).
 * **Population (v1: hourlies only, §8 A6).** An event is in the view only when its venue
   ``close_time - open_time`` is exactly one hour (the 17:00 daily and the weekly are
   excluded and counted). Its rungs are chosen from the PRIOR event's settlement only
-  (§8 A4): the immediately preceding HOURLY event of the same series whose ``close_time`` is
-  this event's ``open_time`` (none, or several: the event is dropped and counted; never
-  anchored on a daily 24 h back). The anchor is the prior's ``expiration_value`` read from
-  its ONE YES rung (old archive rows carry it on the YES rung only, ``''`` elsewhere); zero
-  or several YES rungs, or an unparsable value, drop the event (fail closed). The rungs kept
-  are the ``between`` bands within ``k_bands`` bands of the anchor (:func:`population`) plus
-  both tails, always. Strikes and ``close_time`` are the venue market object's own fields,
-  never parsed from the ticker. :func:`population` receives this event's strike GEOMETRY
-  only (:class:`Rung` has no result or settlement field), so this event's outcome cannot
-  move its population.
+  (§8 A4): the same-series event, an hourly OR the 17:00 ET daily (never a weekly), whose
+  ``close_time`` is this event's ``open_time`` (so the 18:00 ET hourly is anchored on the
+  17:00 daily; none, or several: the event is dropped and counted; never anchored 24 h
+  back, whose close is not this open). The anchor is the prior's ``expiration_value`` read
+  from its ONE YES rung (old archive rows carry it on the YES rung only, ``''`` elsewhere);
+  zero or several YES rungs, or an unparsable value, drop the event (fail closed). The rungs
+  kept are ``k_bands`` LADDER POSITIONS on each side of the rung containing the anchor
+  (:func:`population`, the writer's ``select_band`` order: by lower bound, a ``less`` tail by
+  its cap; a tail is in only when within ``k_bands`` positions); an anchor in no rung drops
+  the event. Strikes and ``close_time`` are the venue market object's own fields, never
+  parsed from the ticker. :func:`population` receives this event's strike GEOMETRY only
+  (:class:`Rung` has no result or settlement field), so this event's outcome cannot move its
+  population.
 * **Decisions.** One per (event, grid instant): ``T`` a multiple of ``cadence_s`` on the
   UTC epoch with ``open < T < close``, at ``decision_ts = features_as_of = T``, listing the
   in-population rungs that have a candle ending at ``T``. Instants before the prior event's
@@ -62,6 +83,7 @@ from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from sibyl.research import hunt, hunt_weather
 from sibyl.research.crypto_backfill import dollars_to_cents_exact
@@ -71,6 +93,20 @@ Row = dict[str, Any]
 DOMAIN = "crypto"
 #: v1 population: an event whose venue close - open is exactly this (§8 A6).
 HOURLY_S = 3600
+#: A prior may also be the 17:00 ET daily (25 h; 24-26 h across a DST change), never longer.
+DAILY_MAX_S = 26 * 3600
+DAILY_CLOSE_ET_HOUR = 17
+_ET = ZoneInfo("America/New_York")
+#: The outcome-blind writer's selection stamp (``crypto_backfill`` STORED SELECTION
+#: METADATA, one value per event on every ``markets/`` row): the contract with that writer.
+STAMP_KEYS = ("selection_rule", "selection_version", "rungs_band", "anchor_event",
+              "anchor_value", "anchor_source", "anchor_public_ts")  # fmt: skip
+SELECTION_VERSION = 2
+RULE_PRIOR_BAND = "prior_anchor_band"
+RULE_ALL = "all_rungs"
+ACCEPTED_RULES = frozenset({RULE_PRIOR_BAND, RULE_ALL})
+ANCHOR_SOURCE_SETTLEMENT = "prior_expiration_value"
+_TYPE_RANK = {"less": 0, "between": 1, "greater": 2}
 #: The proposed grid (v4's 5-minute grid, plan §1).
 CADENCE_S_DEFAULT = 300
 #: One-minute candles: ``end_period_ts = T`` covers (T - 60, T].
@@ -223,24 +259,87 @@ def prior_anchor(prior_markets: Sequence[Mapping[str, Any]]) -> Anchor | str:
     return Anchor(value, settled)
 
 
-def population(rungs: Sequence[Rung], anchor: Decimal, k_bands: int) -> frozenset[str]:
-    """The tickers in population: both tails, always, and each ``between`` band at most
-    ``k_bands`` bands from the anchor (the band containing it is 0; the nearest band wholly
-    below or wholly above it is 1). A function of the strike geometry and the PRIOR
-    event's anchor only."""
-    bands = sorted((r for r in rungs if r.strike_type == "between"),
-                   key=lambda r: (r.floor, r.ticker))  # fmt: skip
-    below = [r for r in bands if r.cap is not None and r.cap < anchor]
-    above = [r for r in bands if r.floor is not None and r.floor > anchor]
-    keep = {r.ticker for r in rungs if r.strike_type != "between"}
-    for i, r in enumerate(reversed(below), start=1):
-        if i <= k_bands:
-            keep.add(r.ticker)
-    for i, r in enumerate(above, start=1):
-        if i <= k_bands:
-            keep.add(r.ticker)
-    keep |= {r.ticker for r in bands if r not in below and r not in above}
-    return frozenset(keep)
+def _contains(r: Rung, v: Decimal) -> bool:
+    """``between`` ``floor <= v <= cap``; ``less`` ``v < cap``; ``greater`` ``v > floor``."""
+    if r.strike_type == "between":
+        return r.floor is not None and r.cap is not None and r.floor <= v <= r.cap
+    if r.strike_type == "less":
+        return r.cap is not None and v < r.cap
+    return r.floor is not None and v > r.floor
+
+
+def _ladder(rungs: Sequence[Rung]) -> list[Rung]:
+    """The rungs by strike position: lower bound (a ``less`` tail by its cap, first among
+    equals), then ticker: ``crypto_backfill.strike_order``'s order."""
+
+    def key(r: Rung) -> tuple[Decimal, int, str]:
+        bound = r.cap if r.strike_type == "less" else r.floor
+        assert bound is not None  # _rung refuses a rung without its bound
+        return (bound, _TYPE_RANK[r.strike_type], r.ticker)
+
+    return sorted(rungs, key=key)
+
+
+def population(rungs: Sequence[Rung], anchor: Decimal, k_bands: int) -> frozenset[str] | str:
+    """The tickers in population: the rung containing the anchor (the first in strike order
+    when several do) and the ``k_bands`` rungs on each side of it in ladder order (a tail
+    only when within ``k_bands`` positions), or ``anchor_in_no_rung``. A function of the
+    strike geometry and the PRIOR event's anchor only."""
+    order = _ladder(rungs)
+    inside = [i for i, r in enumerate(order) if _contains(r, anchor)]
+    if not inside:
+        return "anchor_in_no_rung"
+    at = inside[0]
+    return frozenset(r.ticker for r in order[max(0, at - k_bands) : at + k_bands + 1])
+
+
+def selection_stamp(markets: Sequence[Mapping[str, Any]]) -> dict[str, Any] | str:
+    """The event's outcome-blind selection stamp (:data:`STAMP_KEYS`, one value per event),
+    or why it has none: ``selection_mixed`` (its rows disagree) or
+    ``selection_not_outcome_blind`` (no stamp, a legacy or unknown version or rule)."""
+    out: dict[str, Any] = {}
+    for key in STAMP_KEYS:
+        vals = {(type(m.get(key)), m.get(key)) for m in markets}
+        if len(vals) != 1:
+            return "selection_mixed"
+        out[key] = vals.pop()[1]
+    version = out["selection_version"]
+    if not (type(version) is int and version == SELECTION_VERSION):
+        return "selection_not_outcome_blind"
+    if out["selection_rule"] not in ACCEPTED_RULES:
+        return "selection_not_outcome_blind"
+    return out
+
+
+def _writer_anchor_problem(stamp: Mapping[str, Any], prior: str, anchor: Anchor,
+                           k_bands: int) -> str | None:  # fmt: skip
+    """Why a ``prior_anchor_band`` stamp's anchor or band is not the view's, else None."""
+    if stamp["anchor_source"] != ANCHOR_SOURCE_SETTLEMENT:
+        return "anchor_source_not_settlement"
+    if stamp["anchor_event"] != prior:
+        return "anchor_event_mismatch"
+    value = _dec(stamp["anchor_value"])
+    if value is None or value != anchor.value:
+        return "anchor_value_mismatch"
+    try:
+        public = _ts(stamp["anchor_public_ts"], "anchor_public_ts")
+    except hunt.SpecRefused:
+        return "anchor_public_ts_mismatch"
+    if public != anchor.settled_at:
+        return "anchor_public_ts_mismatch"
+    band = stamp["rungs_band"]
+    if not (type(band) is int and band == k_bands):
+        return "rungs_band_mismatch"
+    return None
+
+
+def _may_anchor(e: _Event) -> bool:
+    """An hourly, or the 17:00 ET daily (at most :data:`DAILY_MAX_S`): never a weekly."""
+    span = (e.close_ts - e.open_ts).total_seconds()
+    if span == HOURLY_S:
+        return True
+    et = e.close_ts.astimezone(_ET)
+    return span <= DAILY_MAX_S and (et.hour, et.minute, et.second) == (DAILY_CLOSE_ET_HOUR, 0, 0)
 
 
 def _snapshot(c: Mapping[str, Any], ticker: str, at: datetime) -> hunt.Snapshot:
@@ -284,27 +383,50 @@ def build_view(
     events = _events(markets)
     event_of = {r.ticker: e.event for e in events.values() for r in e.rungs}
 
-    hourly = {n: e for n, e in events.items()
-              if (e.close_ts - e.open_ts).total_seconds() == HOURLY_S}  # fmt: skip
-    _count(census, "excluded_event:not_hourly", len(events) - len(hourly))
+    stamps: dict[str, dict[str, Any]] = {}
+    for name in sorted(events):
+        stamp = selection_stamp(events[name].markets)
+        if isinstance(stamp, str):
+            _count(census, f"dropped_event:{stamp}")
+            continue
+        stamps[name] = stamp
+    hourly = {n: events[n] for n in stamps
+              if (events[n].close_ts - events[n].open_ts).total_seconds() == HOURLY_S}  # fmt: skip
+    _count(census, "excluded_event:not_hourly", len(stamps) - len(hourly))
+    # a prior's own stamp does not matter: only its settled YES rung is read
     closing: dict[tuple[str, datetime], list[_Event]] = {}
-    for e in hourly.values():
-        closing.setdefault((e.series, e.close_ts), []).append(e)
+    for e in events.values():
+        if _may_anchor(e):
+            closing.setdefault((e.series, e.close_ts), []).append(e)
 
     kept: dict[str, tuple[_Event, frozenset[str], datetime]] = {}
     for name in sorted(hourly):
-        e = hourly[name]
+        e, stamp = hourly[name], stamps[name]
         priors = closing.get((e.series, e.open_ts), [])
         if len(priors) != 1:
-            _count(
-                census, f"dropped_event:{'no_prior_hourly' if not priors else 'prior_ambiguous'}"
-            )
+            _count(census, f"dropped_event:{'no_prior' if not priors else 'prior_ambiguous'}")
             continue
         anchor = prior_anchor(priors[0].markets)
         if isinstance(anchor, str):
             _count(census, f"dropped_event:{anchor}")
             continue
-        kept[name] = (e, population(e.rungs, anchor.value, k), anchor.settled_at)
+        banded = stamp["selection_rule"] == RULE_PRIOR_BAND
+        problem = _writer_anchor_problem(stamp, priors[0].event, anchor, k) if banded else None
+        if problem is not None:
+            _count(census, f"dropped_event:{problem}")
+            continue
+        pop = population(e.rungs, anchor.value, k)
+        if isinstance(pop, str):
+            _count(census, f"dropped_event:{pop}")
+            continue
+        pulled = {str(m["ticker"]) for m in e.markets if m.get("candles_pulled") is True}
+        if not pop <= pulled:
+            _count(census, "dropped_event:candles_not_pulled")
+            continue
+        if banded and pulled != pop:
+            _count(census, "dropped_event:pulled_set_mismatch")
+            continue
+        kept[name] = (e, pop, anchor.settled_at)
     census["events"] = len(kept)
 
     grid: dict[tuple[str, datetime], hunt.Snapshot] = {}
