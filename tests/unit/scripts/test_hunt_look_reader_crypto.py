@@ -37,6 +37,8 @@ OPEN = datetime(2026, 11, 2, 16, 0, tzinfo=UTC)
 REG = "2026-11-02T16:20:00.500000+00:00"
 LO, HI = "2026-11-02", "2026-11-08"
 LOOK_AT = datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
+#: the extract's last UTC date folder: HI (2026-11-08 ET) runs into 2026-11-09 UTC
+EX_END = "2026-11-09"
 VALUE = "80312.47"  # the prior's settlement scalar: in B80350 = [80300, 80399.99]
 EVENT_REC = hk.record(hk.load("event"))
 SRC = {"kind": hunt.QUOTE_SOURCE_CRYPTO_REPLAY, "cadence_s": 300, "k_bands": 1,
@@ -107,7 +109,7 @@ def _extract(tmp: Path) -> Path:
     """The REAL remote program over the synthetic root, gzipped as write_extract does."""
     _parquet(tmp / "root", _markets())
     proc = subprocess.run(
-        [sys.executable, "-c", cx.remote_program(), str(tmp / "root"), LO, LO, "300",
+        [sys.executable, "-c", cx.remote_program(), str(tmp / "root"), LO, EX_END, "300",
          "KXBTC,KXETH"], capture_output=True, text=True, check=True, cwd=tmp,
     )  # fmt: skip
     out = tmp / "crypto.csv.gz"
@@ -231,21 +233,113 @@ def test_a_weather_charge_given_a_crypto_extract_refuses() -> None:
     assert exc.value.code == "QUOTE_SOURCE_MISMATCH"
 
 
-def test_no_crypto_look_until_the_harness_scores_one_exposure_per_event(monkeypatch) -> None:
+def _hdr(tmp: Path, **over: Any) -> Path:
+    """An extract holding only its S line: the range the driver writes, with ``over``
+    (a None value: the field is absent)."""
+    stats = {"snapshots": 1, "extract_start": LO, "extract_end": EX_END, "grid_s": 300}
+    stats.update(over)
+    stats = {k: v for k, v in stats.items() if v is not None}
+    path = tmp / f"h{abs(hash(json.dumps(stats, sort_keys=True)))}.csv.gz"
+    with gzip.open(path, "wt", encoding="utf-8") as fh:
+        fh.write("S," + json.dumps(stats) + "\n")
+    return path
+
+
+def test_no_crypto_look_until_the_harness_scores_one_exposure_per_event(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """tau B1: until every scoring site routes crypto fills through the exposure adapter
     (it lists the domain in hunt.EXPOSURE_SCORING_DOMAINS), a crypto look refuses; the
     weather look is untouched."""
     bounds = lr.look_bounds([_charge()], FP, "forward", domain="crypto")
+    ex = _hdr(tmp_path)
     monkeypatch.delattr(hunt, "EXPOSURE_SCORING_DOMAINS", raising=False)
     with pytest.raises(lr.LookRefused) as exc:
-        lr.look_source(bounds, None, Path("c.csv.gz"))
+        lr.look_source(bounds, None, ex, at=LOOK_AT)
     assert exc.value.code == "EXPOSURE_SCORING_ABSENT"
     monkeypatch.setattr(hunt, "EXPOSURE_SCORING_DOMAINS", frozenset({"weather"}), raising=False)
     with pytest.raises(lr.LookRefused):
-        lr.look_source(bounds, None, Path("c.csv.gz"))
+        lr.look_source(bounds, None, ex, at=LOOK_AT)
     assert lr.exposure_scoring_problem("weather") is None
     monkeypatch.setattr(hunt, "EXPOSURE_SCORING_DOMAINS", frozenset({"crypto"}), raising=False)
-    assert lr.look_source(bounds, None, Path("c.csv.gz")).k_bands == 1
+    assert lr.look_source(bounds, None, ex, at=LOOK_AT).k_bands == 1
+
+
+# ---- EXTRACT_RANGE_*: a short extract refuses BEFORE the look (tau 2026-10-28) ---------
+def _src(tmp: Path, charge: dict[str, Any] | None = None, at: datetime = LOOK_AT,
+         **over: Any) -> Any:  # fmt: skip
+    bounds = lr.look_bounds([charge or _charge()], FP, "forward", domain="crypto")
+    return lr.look_source(bounds, None, _hdr(tmp, **over), at=at)
+
+
+def _code(tmp: Path, **kw: Any) -> str | None:
+    try:
+        _src(tmp, **kw)
+    except lr.LookRefused as exc:
+        return exc.code
+    return None
+
+
+@pytest.mark.parametrize("field", ["extract_start", "extract_end", "grid_s"])
+def test_an_extract_that_names_no_range_refuses(tmp_path: Path, field: str) -> None:
+    """Fail closed on ABSENT: an older or hand-built extract never skips the check."""
+    assert _code(tmp_path, **{field: None}) == "EXTRACT_RANGE_UNKNOWN"
+    junk = {"grid_s": "300"} if field == "grid_s" else {field: "yesterday"}
+    assert _code(tmp_path, **junk) == "EXTRACT_RANGE_UNKNOWN"
+    assert _code(tmp_path) is None
+
+
+def test_the_grid_must_be_the_charges_cadence(tmp_path: Path) -> None:
+    assert _code(tmp_path, grid_s=600) == "EXTRACT_GRID_MISMATCH"
+    assert _code(tmp_path, grid_s=60) == "EXTRACT_GRID_MISMATCH"
+    assert _code(tmp_path, grid_s=300) is None
+
+
+def test_the_start_bound_from_both_sides(tmp_path: Path) -> None:
+    assert _code(tmp_path, extract_start="2026-11-03") == "EXTRACT_RANGE_SHORT"  # a day late
+    assert _code(tmp_path, extract_start=LO) is None  # exactly the span's first day
+    assert _code(tmp_path, extract_start="2026-11-01") is None
+
+
+def test_the_end_bound_of_a_closed_span_from_both_sides(tmp_path: Path) -> None:
+    """Looked at after the span: the extract must reach the UTC day after its last ET day."""
+    assert _code(tmp_path, extract_end="2026-11-08") == "EXTRACT_RANGE_SHORT"  # a day short
+    assert _code(tmp_path, extract_end=EX_END) is None  # exactly HI + 1
+    assert _code(tmp_path, extract_end="2026-11-20") is None
+
+
+def test_the_end_bound_during_the_span_is_the_look_day(tmp_path: Path) -> None:
+    at = datetime(2026, 11, 5, 12, 0, tzinfo=UTC)
+    assert _code(tmp_path, at=at, extract_end="2026-11-04") == "EXTRACT_RANGE_SHORT"
+    assert _code(tmp_path, at=at, extract_end="2026-11-05") is None
+
+
+def test_the_end_bound_of_an_open_span_is_the_look_day(tmp_path: Path) -> None:
+    charge = _charge()
+    charge["reason_detail"]["clock_end"] = None
+    charge["bar"]["span"]["end"] = None
+    assert _code(tmp_path, charge=charge, extract_end="2026-11-19") == "EXTRACT_RANGE_SHORT"
+    assert _code(tmp_path, charge=charge, extract_end="2026-11-20") is None
+
+
+def test_a_missing_extract_refuses_before_the_look(tmp_path: Path) -> None:
+    bounds = lr.look_bounds([_charge()], FP, "forward", domain="crypto")
+    with pytest.raises(lr.LookRefused) as exc:
+        lr.look_source(bounds, None, tmp_path / "absent.csv.gz", at=LOOK_AT)
+    assert exc.value.code == "EXTRACT_UNREADABLE"
+    two = tmp_path / "two.csv.gz"
+    with gzip.open(two, "wt", encoding="utf-8") as fh:
+        fh.write('S,{"grid_s": 300}\nS,{"grid_s": 300}\n')
+    with pytest.raises(lr.LookRefused) as exc:
+        lr.look_source(bounds, None, two, at=LOOK_AT)
+    assert exc.value.code == "EXTRACT_UNREADABLE"
+
+
+def test_the_driver_writes_its_range(tmp_path: Path) -> None:
+    from sibyl.research import hunt_crypto_forward as hcf
+
+    stats = hcf.extract_stats(_extract(tmp_path))
+    assert (stats["extract_start"], stats["extract_end"], stats["grid_s"]) == (LO, EX_END, 300)
 
 
 def test_the_ledger_read_is_one_domains_rows() -> None:
@@ -352,6 +446,18 @@ def test_run_spec_dry_runs_a_crypto_charge_through_the_crypto_view(
     assert [c[0] for c in gmk.calls] == [lr.LEDGER_QUERY, lr.LEDGER_QUERY,
                                          hunt.VERDICT_SQL_CRYPTO]  # fmt: skip
     assert all("domain = 'crypto'" in c[1] for c in gmk.calls[:2])
+
+
+def test_run_spec_dry_run_refuses_a_short_extract_before_any_data(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The dry run refuses as the look would: readiness is never under-counted from a
+    short extract."""
+    short = _hdr(tmp_path, extract_end="2026-11-08")
+    rc, seen, gmk = _dispatch(tmp_path, monkeypatch, "--crypto-quotes", str(short))
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 2 and out["refused"].startswith("EXTRACT_RANGE_SHORT"), out
+    assert seen == {} and [c[0] for c in gmk.calls] == [lr.LEDGER_QUERY]
 
 
 def test_run_spec_refuses_a_crypto_charge_read_from_a_v4_extract(

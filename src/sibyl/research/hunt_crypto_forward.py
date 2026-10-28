@@ -126,10 +126,25 @@ def parse_extract(lines: Iterable[str]) -> Extract:
             elif tag == "C":
                 ex.checks.setdefault(str(obj.get("event_ticker")), []).append(obj)
             else:
+                if ex.stats:
+                    raise ExtractError(f"line {n}: a second S line")
                 ex.stats = obj
         else:
             raise ExtractError(f"line {n}: unknown line tag {tag!r}")
     return ex
+
+
+def extract_stats(path: Path) -> dict[str, Any]:
+    """The extract's ``S`` line (its counters and range) without parsing the rest; ``{}``
+    when it has none. ExtractError on a malformed or second ``S`` line."""
+    found: list[dict[str, Any]] = []
+    with gzip.open(path, "rt", encoding="utf-8") as fh:
+        for line in fh:
+            if line.startswith("S,"):
+                found.append(parse_extract([line]).stats)
+    if len(found) > 1:
+        raise ExtractError(f"{len(found)} S lines")
+    return found[0] if found else {}
 
 
 def read_extract(path: Path) -> Extract:

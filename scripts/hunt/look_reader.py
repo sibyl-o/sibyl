@@ -72,7 +72,7 @@ import importlib.util
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -326,10 +326,44 @@ def exposure_scoring_problem(domain: str) -> str | None:
             " (hunt.EXPOSURE_SCORING_DOMAINS)")  # fmt: skip
 
 
+def extract_range_problem(
+    stats: Mapping[str, Any], bounds: LookBounds, cadence_s: int, at: datetime
+) -> tuple[str, str] | None:
+    """``(code, detail)`` unless the extract's own range covers the look, else None. A
+    short extract would not refuse: the look would read fewer decisions and spend its one
+    bit on a shortfall (ADR-032 A10), so this runs before the look. The extract must name
+    its ``extract_start`` / ``extract_end`` (UTC date folders) and ``grid_s``, or it refuses
+    (EXTRACT_RANGE_UNKNOWN: an older or hand-built extract never skips the check); start
+    on or before the span's first day; end on or after the look instant's UTC day, or the
+    UTC day after the span's last ET day when that is earlier (an ET day's quotes run into
+    the next UTC date); ``grid_s`` the charge's ``cadence_s``."""
+    raw = {k: stats.get(k) for k in ("extract_start", "extract_end", "grid_s")}
+    try:
+        start = date.fromisoformat(str(raw["extract_start"]))
+        end = date.fromisoformat(str(raw["extract_end"]))
+    except ValueError:
+        return "EXTRACT_RANGE_UNKNOWN", f"the extract names no date range: {raw}"
+    grid = raw["grid_s"]
+    if type(grid) is not int:
+        return "EXTRACT_RANGE_UNKNOWN", f"the extract names no grid_s: {raw}"
+    if grid != cadence_s:
+        return "EXTRACT_GRID_MISMATCH", f"grid_s {grid} is not the charge's cadence_s {cadence_s}"
+    lo = date.fromisoformat(bounds.lo)
+    if start > lo:
+        return "EXTRACT_RANGE_SHORT", f"the extract starts {start}, after the look's {lo}"
+    need = at.astimezone(UTC).date()
+    if bounds.hi != hunt.OPEN_END:
+        need = min(need, date.fromisoformat(bounds.hi) + timedelta(days=1))
+    if end < need:
+        return "EXTRACT_RANGE_SHORT", f"the extract ends {end}, before {need}"
+    return None
+
+
 def _crypto_source(bounds: LookBounds, wx_quotes_v4: Path | None,
-                   crypto_quotes: Path | None) -> LookSource:  # fmt: skip
+                   crypto_quotes: Path | None, at: datetime) -> LookSource:  # fmt: skip
     """A crypto charge's recorded source, checked: ``crypto_book_replay`` with today's
-    anchor rule, and the crypto verdict export; the look's extract is ``crypto_quotes``."""
+    anchor rule, and the crypto verdict export; the look's extract is ``crypto_quotes``,
+    whose range must cover the look at ``at`` (:func:`extract_range_problem`)."""
     q, v = bounds.quotes_source, bounds.verdicts_source
     if q is None or v is None:
         raise LookRefused("NO_QUOTE_SOURCE", "the charge records no crypto_quotes_source /"
@@ -360,17 +394,26 @@ def _crypto_source(bounds: LookBounds, wx_quotes_v4: Path | None,
     problem = exposure_scoring_problem(bounds.domain)
     if problem:
         raise LookRefused("EXPOSURE_SCORING_ABSENT", problem)
+    try:
+        stats = hcf.extract_stats(Path(crypto_quotes))
+    except (OSError, ValueError, EOFError) as exc:
+        raise LookRefused("EXTRACT_UNREADABLE", f"{crypto_quotes}: {exc}") from None
+    short = extract_range_problem(stats, bounds, cadence, at)
+    if short:
+        raise LookRefused(*short)
     return LookSource(hunt.QUOTE_SOURCE_CRYPTO_REPLAY, hunt.VERDICT_SQL_CRYPTO,
                       extract=Path(crypto_quotes), cadence_s=cadence, k_bands=k)  # fmt: skip
 
 
 def look_source(
-    bounds: LookBounds, wx_quotes_v4: Path | None, crypto_quotes: Path | None = None
-) -> LookSource:
+    bounds: LookBounds, wx_quotes_v4: Path | None, crypto_quotes: Path | None = None, *,
+    at: datetime | None = None,
+) -> LookSource:  # fmt: skip
     """The charge's recorded sources, checked against what this look would read. Matched on
-    the KIND, the build parameters and the verdict export, never the extract's sha256."""
+    the KIND, the build parameters and the verdict export, never the extract's sha256.
+    ``at``: the look instant (default: the hunt clock), which a crypto extract must cover."""
     if bounds.domain == "crypto":
-        return _crypto_source(bounds, wx_quotes_v4, crypto_quotes)
+        return _crypto_source(bounds, wx_quotes_v4, crypto_quotes, at or hunt._utcnow())
     if crypto_quotes is not None:
         raise LookRefused("QUOTE_SOURCE_MISMATCH",
                           "a weather charge does not read the crypto recorder")  # fmt: skip
@@ -621,7 +664,7 @@ def read_look_rows(
     if bounds.after is not None and not at > bounds.after:
         raise LookRefused("LOOK_BEFORE_REGISTRATION", f"{at} is not after {bounds.after}")
     partition = look_partition(bounds)  # before any data query
-    source = look_source(bounds, wx_quotes_v4, crypto_quotes)  # and so are the sources
+    source = look_source(bounds, wx_quotes_v4, crypto_quotes, at=at)  # and so are the sources
     as_of = at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     variables = {
         "domain": "weather",

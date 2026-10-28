@@ -24,7 +24,9 @@ CSV on stdout, gzipped locally into ``--out``:
   venue's own fields, never parsed from a ticker;
 * ``C,<json>``: each distinct ``partition_check`` the recorder made (its ``series``,
   ``event_ticker``, ``ok``, ``reason`` and the event's full ``tickers`` ladder);
-* ``S,<json>``: the replay's counters and the discovery counts.
+* ``S,<json>``: the replay's counters, the discovery counts, and the extract's own range:
+  ``extract_start`` / ``extract_end`` (the UTC date folders read) and ``grid_s``. A look
+  refuses an extract whose range does not cover it (``look_reader``: EXTRACT_RANGE_*).
 
 No venue call is made. The local reader is :mod:`sibyl.research.hunt_crypto_forward`.
 """
@@ -109,7 +111,8 @@ for _kind, _x in run(iter_parquet(_paths), grid_s=_grid, start_ns=_s, end_ns=_e,
         _q = (_x.ticker, _x.at_ns, _f(_x.yes_bid), _f(_x.yes_ask), _x.changed_ns)
         _w("G,%s,%d,%s,%s,%d\n" % _q)
     elif _kind == "stats":
-        _w("S," + _json.dumps({**_x, **_disc}, sort_keys=True) + "\n")
+        _rng = {"extract_start": _start, "extract_end": _end, "grid_s": _grid}
+        _w("S," + _json.dumps({**_x, **_disc, **_rng}, sort_keys=True) + "\n")
 """.replace("__FIELDS__", repr(MARKET_FIELDS))
 
 

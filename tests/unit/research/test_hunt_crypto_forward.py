@@ -276,3 +276,8 @@ def test_the_extract_refuses_two_venue_objects_for_one_ticker_and_junk() -> None
 def test_strike_text_is_kept_exactly() -> None:
     ex = hcf.parse_extract(['M,{"ticker": "X-B1", "floor_strike": 70049.990}\n'])
     assert ex.markets["X-B1"]["floor_strike"] == "70049.990"
+
+
+def test_a_second_stats_line_refuses() -> None:
+    with pytest.raises(hcf.ExtractError, match="second S line"):
+        hcf.parse_extract(['S,{"grid_s": 300}\n', 'S,{"grid_s": 60}\n'])
