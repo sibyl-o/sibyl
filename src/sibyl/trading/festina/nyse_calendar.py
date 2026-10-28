@@ -30,6 +30,20 @@ except Exception:  # pragma: no cover — only on systems without tzdata
     # produces a worse result than the pre-fix UTC-midnight snap).
     _NY = timezone(timedelta(hours=-5))
 
+#: The last date whose holidays and half days are listed below. Past it,
+#: ``is_trading_day`` knows weekends only and would silently treat a holiday as a
+#: session. Extend the tables, then move this date, before it lapses:
+#: ``tests/unit/trading/festina/test_nyse_calendar_coverage.py`` fails from
+#: ``COVERAGE_WARN_DAYS`` before it, and equities ingestion logs a WARNING.
+COVERAGE_END = date(2027, 12, 31)
+COVERAGE_WARN_DAYS = 90
+
+
+def coverage_days_left(today: date) -> int:
+    """Days from ``today`` (an ET civil day) to ``COVERAGE_END``; negative once past."""
+    return (COVERAGE_END - today).days
+
+
 # NYSE-closed days (full holidays). All dates are in ET.
 _FULL_HOLIDAYS: frozenset[date] = frozenset(
     {

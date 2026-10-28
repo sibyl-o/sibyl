@@ -32,9 +32,31 @@ from sibyl.domains.equities.data.pit_availability import next_trading_day
 from sibyl.domains.equities.data.store import EquityDataStore
 from sibyl.domains.equities.data.universe import EquityUniverse
 from sibyl.monitoring.freshness_sidecar import write_last_check_sidecar
-from sibyl.trading.festina.nyse_calendar import is_trading_day, session_close_hour_et
+from sibyl.trading.festina.nyse_calendar import (
+    COVERAGE_WARN_DAYS,
+    coverage_days_left,
+    is_trading_day,
+    session_close_hour_et,
+)
 
 logger = logging.getLogger(__name__)
+
+
+def _warn_if_calendar_lapsing(now_utc: datetime | None = None) -> bool:
+    """Log a WARNING, and return True, once the NYSE holiday table is within
+    ``COVERAGE_WARN_DAYS`` of its last covered date. Past it every snapshot's decision
+    session would be computed with weekends only, so a holiday would misdate rows."""
+    instant = _now_utc() if now_utc is None else now_utc
+    left = coverage_days_left(civil_day(instant, Basis.NYSE_SESSION))
+    if left > COVERAGE_WARN_DAYS:
+        return False
+    logger.warning(
+        "NYSE holiday calendar covers only %d more day(s) (sibyl/trading/festina/"
+        "nyse_calendar.py COVERAGE_END): extend it, or snapshot rows will misdate "
+        "around holidays",
+        left,
+    )
+    return True
 
 
 def _now_utc() -> datetime:
@@ -439,6 +461,7 @@ class EquityIngestion:
 
         ticker_list = tickers or self._universe.get_tickers()
         counts: dict[str, int] = {}
+        _warn_if_calendar_lapsing()
 
         if source == "all":
             # 6 lanes by upstream host. Each lane keeps its internal serial
