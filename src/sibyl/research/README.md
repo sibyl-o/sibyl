@@ -91,8 +91,28 @@ file-backed RAG index over Sibyl's decision history.
 - `crypto_backfill.py` (#2724, #2731) backfills settled KXBTC/KXETH hourly events for the
   hunt's TRAIN data: each event's FULL ladder (venue strike fields, result, settlement) from
   `GET /markets?event_ticker=…`, or `/historical/markets` once archived, plus 1-minute candles
-  (`period_interval=1`, yes bid/ask OHLC) for the rungs nearest the money (`select_rungs`; the
-  YES rung always included), from the live or `/historical` candlesticks endpoint.
+  (`period_interval=1`, yes bid/ask OHLC) for a band of rungs chosen OUTCOME-BLIND, from the
+  live or `/historical` candlesticks endpoint. The band (`select_band`, `--rungs-band` K,
+  default 5: up to 11 rungs) is centred on the PRIOR event's index value. The prior is the
+  same-series event whose close == this event's open (read off its own listing, accepted only
+  when the prior's `close_time` matches exactly): 1 h back for an hourly event, the previous
+  ET day's 16:00 event for the 25 h 17:00 ET event (KXBTC-26OCT2417 -> KXBTC-26OCT2316). The
+  value is the prior YES rung's `expiration_value` string verbatim (else another market's,
+  else its YES rung's midpoint), public at that rung's `settlement_ts`, verbatim
+  (`anchor_public_ts`: consumers drop decisions before it); nothing of the event's own result
+  is read and its YES rung is not force-included. With no matching listed prior the ladder is
+  stored without candles (`no_anchor`): every event of the daily-only era (before
+  ~2025-01-15), where nothing closes at 16:00 ET.
+  Every markets row records `selection_rule`, `selection_version` (2), `rungs_band` and
+  `anchor_event`/`anchor_value`/`anchor_source`/`anchor_public_ts`. Events stored by the
+  earlier outcome-selected rule are LEGACY: a run reports them (exit 9) and leaves them
+  untouched; `--reselect` re-pulls their candles under the new rule (claims withdrawn first,
+  then candles, then markets). A candlesticks request never spans more than 5000 periods
+  (`CANDLE_RANGE_MAX`, the venue's 400 on a 10140-minute range); a longer window is split.
+  The range runs in `--chunk-days` chunks (default 7, newest first), each logging
+  `CHUNK <start>..<end> complete=<n>/<m>`. Archive depth (probe 2026-10-28): served back to
+  the 17:00 ET event of 2024-10-25; only the daily 17:00 event exists before mid-January 2025
+  (hourly by 2025-01-15); old events carry `expiration_value` on the YES rung only.
   `BackfillClient` is the only way out: a GET-only allowlist (`guard_url`), a hard request
   budget, 3.0 s between GETs (measured on gmk: 1 req/s drew a 429 after about 75 live-candle
   requests), and a 429 waited out (Retry-After, else exponential backoff) and
@@ -105,3 +125,17 @@ file-backed RAG index over Sibyl's decision history.
   Driven by `scripts/crypto_backfill.py` (no timer). A rate-limited run writes only the
   backfill's own trip file and yields to the capture's file and to a recorder stopped at
   exit 3; it never stops a live recorder.
+  THE SPLIT (e2's plan §9.2, `configs/hunt/crypto_split.toml`, parsed only by
+  `hunt_crypto_split.py`: `load_crypto_split` fails closed; `manifest_line` /
+  `parse_manifest`): each event routes by its close's ET date to the TRAIN root
+  (`data/crypto_backfill`) or the HOLDOUT root (`data/crypto_holdout`), each with its own
+  store and `events.jsonl`, both under `--data-base`; an excluded holdout day (2026-07-15) goes
+  to neither (no GET, not stored, counted and printed by date only); the script refuses a range
+  before `train_start` or reaching `forward_start` (exit 2, nothing asked), and refuses a
+  missing or broken split. Each store refuses a mis-routed write (`MisroutedWrite`). NO LEAK:
+  for a holdout event every log line, the SUMMARY and the holdout's events log carry only the
+  ticker or date, the outcome kind and counts (`EventResult.withheld`, `LogGate`). After a run
+  that wrote under the holdout root, its `MANIFEST.jsonl` (relative path, sha256, event,
+  close; sorted by path) is rewritten atomically and its sha256 printed. This writer and e2's
+  holdout loader are the only two readers/writers of the holdout root (a static test pins
+  the files that may name it).

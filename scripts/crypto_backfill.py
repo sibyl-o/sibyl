@@ -1,8 +1,79 @@
 #!/usr/bin/env python3
 """Backfill settled Kalshi crypto hourly events (KXBTC, KXETH): the full ladder of every event
-and the per-minute candles of the rungs nearest the money, as parquet files under ``--root``
-(research only: the ADR-032 hunt's TRAIN data). Logic and the full contract:
-``sibyl.research.crypto_backfill``.
+and the per-minute candles of a band of rungs chosen OUTCOME-BLIND, as parquet files under the
+hunt's TRAIN root or its HOLDOUT root (research only: the ADR-032 hunt's data). Logic and the
+full contract: ``sibyl.research.crypto_backfill``.
+
+THE SPLIT (e2's plan §9.2; ``--split``, default ``configs/hunt/crypto_split.toml``, parsed by
+``sibyl.research.hunt_crypto_split``, the only parser). The script loads it first and REFUSES
+(exit 2, nothing asked) when it is missing or broken, when ``--start`` is before its
+``train_start``, or when ``--end`` is on or after its ``forward_start`` (the forward family is
+not this writer's). Each event goes by its close's ET date: a TRAIN date to the TRAIN root, a
+HOLDOUT date to the HOLDOUT root (both the split's relative roots under ``--data-base``, each
+with its own ``events.jsonl``), an EXCLUDED holdout day to neither (no GET, not stored, counted
+and printed by date only). The stores refuse a mis-routed write themselves. The prior event's
+anchor is read from the root its date routes to, else listed (an in-process read, never
+logged). This writer and e2's holdout reader are the only two readers/writers of the holdout
+root.
+
+NO LEAK. For a holdout event (and an excluded day) stdout, the SUMMARY and its events log carry
+only the event ticker or date, the outcome kind and counts: every reason is
+``withheld (holdout)`` and a 429 line names no rung. Never a result, an ``expiration_value``,
+a settlement field, the anchor, a distance, a candle value or the YES rung.
+
+THE MANIFEST. The HOLDOUT root's ``MANIFEST.jsonl`` (the split's ``holdout_manifest``: one
+line per parquet file, path relative to the root, its sha256, event ticker, close; sorted by
+path) is a PURE FUNCTION of the root's files: every run (not ``--plan``) regenerates it by
+rescanning the root, atomically, at its START (a stale or missing manifest left by an earlier
+broken run is repaired before anything reads the store; printed only then) and at its END,
+whatever the exit: OK, BROKEN, rate limited, cap, drift, tripwire, legacy, refused by the
+startup check, or an unexpected exception. A regeneration that fails is reported (BROKEN) and
+never masks the run's own exit: an OK run then exits 1, any other code is kept (a failure at
+the start stops the run, exit 1, nothing asked). The end line prints the manifest's sha256
+for the window record. An empty-but-existing root gets an empty manifest; a missing root
+gets none and no directory is created. ``--rebuild-manifest`` loads the split, regenerates
+the manifest under the run lock, prints its sha256 and file count, asks nothing and touches
+nothing else (no ``--start``/``--end``).
+
+THE STARTUP CHECK (before any GET, after the lock and the start regeneration). The run
+REFUSES (exit 2, nothing asked) when a file under the TRAIN root is dated (its event's close
+ET date) on or after the split's ``holdout_start`` (those paths listed), when a file under
+the HOLDOUT root is dated outside the holdout range or on an excluded day (counts and dates
+only), or when a LEGACY markets file is under the TRAIN root, unless ``--reselect`` (the
+remedy) is given. ``--plan`` stays read-only: it prints whether a run would refuse.
+
+THE STAMP. Each event's ``selection_rule``/``rungs_band`` is what the candle set it HOLDS
+after the write IS: every rung held -> ``all_rungs``; else the smallest band around the
+stored anchor containing the held set, which must EQUAL that band. A narrower run never drops
+candles or narrows the stamp (``--all-rungs`` then ``--rungs-band 3`` stays ``all_rungs``); a
+hole inside the held band is pulled by the next run.
+
+OUTCOME-BLIND RUNGS. The candle rungs are the ``--rungs-band`` K rungs on each side of the rung
+holding the PRIOR event's index value. The prior is the same-series event whose close instant
+equals this event's open (read off its own listing; accepted only when the prior's close_time
+matches exactly): 1 h back for an hourly event, the PREVIOUS ET day's 16:00 event for the 25 h
+17:00 ET event (KXBTC-26OCT2417 -> KXBTC-26OCT2316). The value is the prior YES rung's
+``expiration_value`` string verbatim (else another market's, else its YES rung's midpoint),
+public at that rung's ``settlement_ts``, verbatim (``anchor_public_ts``). Nothing of the
+event's own result is read. An event whose prior is not listed (every event of the daily-only
+era, before ~2025-01-15) or closes elsewhere is stored without candles (``no_anchor``).
+``--all-rungs`` pulls every rung. Every markets row records the rule (``selection_rule``,
+``selection_version`` 2, ``rungs_band``, ``anchor_*``).
+
+LEGACY EVENTS (stored by the earlier outcome-selected rule) are never mixed in: one under the
+TRAIN root refuses the run (THE STARTUP CHECK, exit 2); one under the HOLDOUT root is reported
+(exit 9) and left untouched; ``--reselect`` drops their candles and re-pulls them under the
+new rule (markets claims withdrawn first, candles, then markets; a crash is redone by the
+next ``--reselect`` run).
+
+A BAD PRIOR (an ``expiration_value`` that is not a finite decimal, a bad settlement field or
+timestamp, no value and no single YES rung) fails THAT event as drift (exit 6 at the end) and
+the run goes on; the message names the prior, the ticker and the field, never the value.
+
+CHUNKS. The range is processed in ``--chunk-days`` slices (default 7), newest first with
+``--order newest``; each slice logs ``CHUNK <start>..<end> complete=<n>/<m>``, and ``--plan``
+prints each slice's counts. A candlesticks request never spans more than 5000 periods (the
+venue's 400 on a longer range); a longer window is split.
 
 Public, unauthenticated GETs on an allowlist of exactly four venue paths (the live and the
 archive listing, the live and the archive candles), one at a time, at least 0.15 s apart
@@ -12,7 +83,7 @@ on 2026-10-28, while 8-10 s gaps drew only rare 429s). Never an order. No timer 
 by this change.
 
 ONE-WAY YIELD. The backfill YIELDS to the live jobs; they never yield to it. It has its OWN
-trip file (``--own-trip-file``, default ``<--root>/backfill.429-TRIPPED``), which no
+trip file (``--own-trip-file``, default ``<TRAIN root>/backfill.429-TRIPPED``), which no
 order-book recorder reads (``configs/book_recorder_series.toml`` ``peer_trip_files`` lists
 only the capture's file; a test pins that). It never writes the capture's trip file (the
 2026-10-27 incident: the backfill wrote it and stopped both live recorders).
@@ -34,21 +105,29 @@ RETRIES: the (N+1)-th CONSECUTIVE 429 (default 4 retries: waits 30, 60, 120, 240
 the 5th 429) stops the run, writes the OWN trip file only
 (``<iso> HTTP 429 from the venue (crypto backfill)``), exit 7. Any non-429 answer resets
 the count. Every GET, 429s included, counts against ``--max-requests``. SINGLE FLIGHT: a
-non-blocking ``flock`` on ``<root>/backfill.lock``.
+non-blocking ``flock`` on ``<TRAIN root>/backfill.lock`` (ONE lock for both roots: this
+script is their only writer, so the TRAIN root's lock serializes the holdout's too, and a
+TRAIN-only run never creates the holdout root).
 
 Usage::
 
-    crypto_backfill.py --start 2026-07-01 --end 2026-10-25 --plan
-    crypto_backfill.py --start 2026-07-01 --end 2026-10-25 --max-requests 2000
-    crypto_backfill.py --start 2026-10-20 --end 2026-10-20 --series KXBTC --all-rungs
+    crypto_backfill.py --start 2026-06-01 --end 2026-10-19 --plan
+    crypto_backfill.py --start 2026-06-01 --end 2026-10-19 --max-requests 2000
+    crypto_backfill.py --start 2026-10-19 --end 2026-10-19 --series KXBTC --all-rungs
+    crypto_backfill.py --start 2026-06-01 --end 2026-06-21 --reselect --plan
+    crypto_backfill.py --rebuild-manifest
 
 Exit codes::
 
-    0  ran (or --plan): every event in range is complete, pending, or terminal (unlisted)
-    1  BROKEN: the lock, the events log or a parquet write failed, or the log is damaged
+    0  ran (or --plan, or --rebuild-manifest): every event in range is complete, pending, or
+       terminal (unlisted)
+    1  BROKEN: the lock, an events log, a parquet write or the manifest regeneration failed
+       (at the end: only an otherwise-OK run becomes 1), a log is damaged, or a store refused
+       a mis-routed write
     2  REFUSED: a bad argument (throttle below the floor, --max-requests over the ceiling,
-       --end before --start, --max-429-retries < 1, the own trip file named as a peer's);
-       nothing asked
+       --end before --start, a missing --start/--end, --max-429-retries < 1, the own trip
+       file named as a peer's), a missing or broken --split, --start before its train_start
+       or --end on or after its forward_start, or THE STARTUP CHECK; nothing asked
     3  the breaker stopped the run (consecutive network/5xx event failures)
     4  CAP: the request budget stopped the run before every event was done; rerun
     5  LOCKED: another run holds the lock; nothing asked
@@ -60,6 +139,10 @@ Exit codes::
        run stopped and wrote --own-trip-file (never the capture's trip file)
     8  TRIPWIRE: --own-trip-file or a --peer-trip-file exists, or a recorder is tripped (or
        unreadable); nothing asked
+    9  LEGACY: the run was otherwise clean, but stored HOLDOUT events selected by the old
+       outcome-selected rule were left untouched (nothing asked for them); rerun with
+       --reselect (a TRAIN-root legacy file refuses the run instead, exit 2). Exits 1, 7,
+       3, 4 and 6 take precedence, in that order.
 """
 
 from __future__ import annotations
@@ -76,6 +159,7 @@ from types import ModuleType
 from typing import Any
 
 from sibyl.research import crypto_backfill as cb
+from sibyl.research import hunt_crypto_split as hcs
 
 _CAPTURE_PATH = Path(__file__).resolve().parent / "crypto_capture_determinations.py"
 
@@ -96,10 +180,13 @@ def _load_capture() -> ModuleType:
 
 cap = _load_capture()
 
-DEFAULT_ROOT = Path("/home/sibyl/sibyl/data/crypto_backfill")
-#: The backfill's OWN trip file, under ``--root`` (no recorder reads it).
+#: gmk's repo: the split's relative roots are joined to it (``--data-base``).
+DEFAULT_DATA_BASE = Path("/home/sibyl/sibyl")
+#: The TRAIN root under the default data base (a test pins it to the committed split's).
+DEFAULT_TRAIN_ROOT = DEFAULT_DATA_BASE / "data" / "crypto_backfill"
+#: The backfill's OWN trip file, under the TRAIN root (no recorder reads it).
 TRIP_FILE_NAME = "backfill.429-TRIPPED"
-DEFAULT_OWN_TRIP_FILE = DEFAULT_ROOT / TRIP_FILE_NAME
+DEFAULT_OWN_TRIP_FILE = DEFAULT_TRAIN_ROOT / TRIP_FILE_NAME
 #: The trip file the backfill YIELDS to and never writes: the determination capture's.
 DEFAULT_PEER_TRIP_FILE: Path = cap.DEFAULT_TRIP_FILE
 TRIP_LINE = "HTTP 429 from the venue (crypto backfill)"
@@ -114,6 +201,7 @@ EXIT_LOCKED = 5
 EXIT_FAILED = 6
 EXIT_RATE_LIMITED = 7
 EXIT_TRIPWIRE = 8
+EXIT_LEGACY = 9
 
 _TAG = "crypto-backfill"
 
@@ -129,8 +217,18 @@ def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="crypto_backfill.py", description=(__doc__ or "").split("\n\n")[0]
     )
-    p.add_argument("--start", type=_date, required=True, help="first ET civil date (YYYY-MM-DD)")
-    p.add_argument("--end", type=_date, required=True, help="last ET civil date, inclusive")
+    p.add_argument(
+        "--start",
+        type=_date,
+        default=None,
+        help="first ET civil date (YYYY-MM-DD); required unless --rebuild-manifest",
+    )
+    p.add_argument(
+        "--end",
+        type=_date,
+        default=None,
+        help="last ET civil date, inclusive; required unless --rebuild-manifest",
+    )
     p.add_argument(
         "--series",
         action="append",
@@ -146,14 +244,28 @@ def _parser() -> argparse.ArgumentParser:
     )
     rung = p.add_mutually_exclusive_group()
     rung.add_argument(
-        "--rungs-near-money",
+        "--rungs-band",
         type=int,
-        default=cb.DEFAULT_RUNGS,
-        metavar="N",
-        help=f"pull candles for the N rungs nearest the settlement value, plus "
-        f"the YES rung (default {cb.DEFAULT_RUNGS}; 0 = every rung)",
+        default=cb.DEFAULT_RUNGS_BAND,
+        metavar="K",
+        help=f"pull candles for the rung holding the PRIOR event's value and the K rungs on "
+        f"each side of it (default {cb.DEFAULT_RUNGS_BAND}: up to "
+        f"{2 * cb.DEFAULT_RUNGS_BAND + 1} rungs); never reads the event's own outcome",
     )
     rung.add_argument("--all-rungs", action="store_true", help="pull candles for every rung")
+    p.add_argument(
+        "--reselect",
+        action="store_true",
+        help="re-pull the candles of events stored under the old outcome-selected rule "
+        "under the new rule (default: report them, exit 9, leave them untouched)",
+    )
+    p.add_argument(
+        "--chunk-days",
+        type=int,
+        default=cb.DEFAULT_CHUNK_DAYS,
+        metavar="D",
+        help=f"process the range in D-day chunks, in --order (default {cb.DEFAULT_CHUNK_DAYS})",
+    )
     p.add_argument(
         "--period",
         type=int,
@@ -204,13 +316,35 @@ def _parser() -> argparse.ArgumentParser:
         help="ask again events an earlier run found in neither listing",
     )
     p.add_argument("--plan", action="store_true", help="print the plan; make ZERO requests")
-    p.add_argument("--root", type=Path, default=DEFAULT_ROOT)
+    p.add_argument(
+        "--rebuild-manifest",
+        action="store_true",
+        help="load the split, regenerate the HOLDOUT root's manifest from the files there, "
+        "print its sha256 and file count; make ZERO requests and touch nothing else "
+        "(--start/--end not needed)",
+    )
+    p.add_argument(
+        "--split",
+        type=Path,
+        default=hcs.DEFAULT_SPLIT_PATH,
+        metavar="PATH",
+        help="the hunt's TRAIN/HOLDOUT split (default configs/hunt/crypto_split.toml); a "
+        "missing or broken file refuses the run",
+    )
+    p.add_argument(
+        "--data-base",
+        type=Path,
+        default=DEFAULT_DATA_BASE,
+        metavar="DIR",
+        help=f"the directory the split's relative TRAIN and HOLDOUT roots are under (default "
+        f"{DEFAULT_DATA_BASE})",
+    )
     p.add_argument(
         "--own-trip-file",
         type=Path,
         default=None,
         help=f"the backfill's OWN 429 trip file: written on exit 7, blocks every later run "
-        f"until removed; no recorder reads it (default <root>/{TRIP_FILE_NAME})",
+        f"until removed; no recorder reads it (default <TRAIN root>/{TRIP_FILE_NAME})",
     )
     p.add_argument(
         "--peer-trip-file",
@@ -246,18 +380,26 @@ def main(
     sleep: Callable[[float], None] = time.sleep,
 ) -> int:
     args = _parser().parse_args(argv)
+    try:
+        split = hcs.load_crypto_split(args.split)
+    except hcs.CryptoSplitError as exc:
+        print(f"{_TAG} REFUSED: the split cannot be loaded: {exc}; nothing asked")
+        return EXIT_REFUSED
+    router = cb.open_router(split, args.data_base)
+    if args.rebuild_manifest:
+        return _rebuild_manifest(args, router)
     if args.own_trip_file is None:
-        args.own_trip_file = args.root / TRIP_FILE_NAME
+        args.own_trip_file = router.train.root / TRIP_FILE_NAME
     # ADDITIVE, never a replacement: the backfill yields to the capture's trip file whatever
     # else is named, so an extra --peer-trip-file cannot drop that one-way yield.
     peers = [DEFAULT_PEER_TRIP_FILE, *(args.peer_trip_file or [])]
     args.peer_trip_file = list(dict.fromkeys(peers))
-    why = _refusal(args)
+    why = _refusal(args, split)
     if why is not None:
         print(f"{_TAG} REFUSED: {why}; nothing asked")
         return EXIT_REFUSED
     with ExitStack() as held:
-        lock = args.root / "backfill.lock"
+        lock = router.train.root / "backfill.lock"  # one lock for both roots
         try:
             held.enter_context(cap.single_flight(lock))
         except cap.LockHeld:
@@ -266,25 +408,151 @@ def main(
         except OSError as exc:
             print(f"{_TAG} BROKEN: cannot take the lock {lock}: {exc}")
             return EXIT_BROKEN
-        return _run(
-            args,
-            now=now or datetime.now(UTC),
-            client_factory=client_factory,
-            show=systemctl_show or cap.systemctl_show,
-            clock=clock,
-            sleep=sleep,
+
+        def body() -> int:
+            why = _startup_refusal(router, args)
+            if why is not None and not args.plan:
+                print(f"{_TAG} REFUSED: {why}; nothing asked")
+                return EXIT_REFUSED
+            if args.plan:  # the plan is read-only: it says what a run would do
+                verdict = "ok" if why is None else f"a run would refuse (exit 2): {why}"
+                print(f"{_TAG} PLAN startup-check: {verdict}")
+            return _run(
+                args,
+                router=router,
+                now=now or datetime.now(UTC),
+                client_factory=client_factory,
+                show=systemctl_show or cap.systemctl_show,
+                clock=clock,
+                sleep=sleep,
+            )
+
+        if args.plan:  # read-only: no manifest is written
+            return body()
+        # THE MANIFEST is a pure function of the holdout root: regenerated at the START (a
+        # stale one from an earlier broken run is repaired before anything reads the store)
+        # and at the END of every run, whatever its exit (the original exit code is kept
+        # unless it was OK; an exception still propagates).
+        if not _regenerate_manifest(router, when="start"):
+            return EXIT_BROKEN
+        try:
+            code = body()
+        except BaseException:
+            _regenerate_manifest(router, when="end")
+            raise
+        if not _regenerate_manifest(router, when="end") and code == EXIT_OK:
+            return EXIT_BROKEN
+        return code
+
+
+def _regenerate_manifest(router: cb.Router, *, when: str) -> bool:
+    """Regenerate the holdout manifest (:func:`sibyl.research.crypto_backfill.
+    regenerate_manifest`); print it (at the end always, at the start only when it was stale
+    or missing). Never raises: False when it failed (reported; the exception's message only for
+    the expected I/O and manifest errors, which carry paths and line numbers, not values)."""
+    if router.holdout is None:
+        return True
+    try:
+        got = cb.regenerate_manifest(router.holdout)
+    except (OSError, ValueError, hcs.CryptoSplitError) as exc:
+        print(f"{_TAG} BROKEN: the holdout manifest was not regenerated ({when}): {exc}")
+        return False
+    except Exception as exc:  # noqa: BLE001 — never masks the run's own exit
+        print(f"{_TAG} BROKEN: the holdout manifest was not regenerated ({when}): "
+              f"{type(exc).__name__} (message withheld)")  # fmt: skip
+        return False
+    if got is None:  # no holdout root: no manifest, and no directory created
+        return True
+    if when == "end" or got.changed:
+        note = "" if when == "end" else " (regenerated at start: the manifest was stale or missing)"
+        print(f"{_TAG} MANIFEST {got.path} files={got.files} sha256={got.sha256}{note}")
+    return True
+
+
+def _rebuild_manifest(args: argparse.Namespace, router: cb.Router) -> int:
+    """``--rebuild-manifest``: regenerate the manifest under the run lock, print it, ask
+    nothing. A missing holdout root has no manifest: nothing is created (not even the lock)."""
+    assert router.holdout is not None  # a split router always has one
+    if not router.holdout.root.is_dir():
+        print(f"{_TAG} REBUILD-MANIFEST: no holdout root {router.holdout.root}; no manifest "
+              f"(nothing asked, nothing written)")  # fmt: skip
+        return EXIT_OK
+    with ExitStack() as held:
+        lock = router.train.root / "backfill.lock"
+        try:
+            held.enter_context(cap.single_flight(lock))
+        except cap.LockHeld:
+            print(f"{_TAG} LOCKED: another run holds {lock}; nothing rebuilt")
+            return EXIT_LOCKED
+        except OSError as exc:
+            print(f"{_TAG} BROKEN: cannot take the lock {lock}: {exc}")
+            return EXIT_BROKEN
+        try:
+            got = cb.regenerate_manifest(router.holdout)
+        except (OSError, ValueError, hcs.CryptoSplitError) as exc:
+            print(f"{_TAG} BROKEN: the holdout manifest was not rebuilt: {exc}")
+            return EXIT_BROKEN
+        if got is None:  # removed while the lock was taken
+            print(f"{_TAG} REBUILD-MANIFEST: no holdout root {router.holdout.root}; no manifest")
+            return EXIT_OK
+        print(f"{_TAG} MANIFEST {got.path} files={got.files} sha256={got.sha256} (rebuilt; "
+              f"{'rewritten' if got.changed else 'unchanged'}; nothing asked)")  # fmt: skip
+        return EXIT_OK
+
+
+#: At most this many TRAIN-root paths are listed in a startup refusal (the count is exact).
+_MAX_LISTED = 20
+
+
+def _startup_refusal(router: cb.Router, args: argparse.Namespace) -> str | None:
+    """THE STARTUP CHECK (before any GET): why this run must refuse, or None. TRAIN-root
+    paths are listed; HOLDOUT-root findings are counts and dates only."""
+    found = cb.startup_check(router)
+    split = router.split
+    why: list[str] = []
+    if found.train_forward and split is not None:
+        shown = ", ".join(str(p) for p in found.train_forward[:_MAX_LISTED])
+        more = len(found.train_forward) - _MAX_LISTED
+        why.append(
+            f"{len(found.train_forward)} files under the TRAIN root are dated on or after the "
+            f"split's holdout_start {split.holdout_start}: {shown}"
+            + (f" (and {more} more)" if more > 0 else "")
         )
+    if found.holdout_outside and split is not None:
+        n = sum(c for _, c in found.holdout_outside)
+        dates = ", ".join(f"{d}={c}" for d, c in found.holdout_outside)
+        why.append(
+            f"{n} files under the HOLDOUT root are dated outside {split.holdout_start}.."
+            f"{split.holdout_end} or on an excluded day (date=files: {dates})"
+        )
+    if found.train_legacy and not args.reselect:
+        why.append(
+            f"{found.train_legacy} markets files under the TRAIN root are LEGACY (selected by "
+            f"the old outcome-selected rule); pass --reselect to re-pull them"
+        )
+    return "; ".join(why) or None
 
 
-def _refusal(args: argparse.Namespace) -> str | None:
+def _refusal(args: argparse.Namespace, split: hcs.CryptoSplit) -> str | None:
+    if args.start is None or args.end is None:
+        return "--start and --end are required (unless --rebuild-manifest)"
+    if args.start < split.train_start:
+        return (f"--start {args.start} is before the split's train_start {split.train_start} "
+                f"(no root holds it)")  # fmt: skip
+    if args.end >= split.forward_start:
+        return (f"--end {args.end} is on or after the split's forward_start "
+                f"{split.forward_start} (the boundary: dates from it on belong to the forward "
+                f"family, never to this backfill)")  # fmt: skip
     if args.throttle_s < cb.MIN_THROTTLE_S:
         return f"--throttle-s {args.throttle_s} < {cb.MIN_THROTTLE_S}"
     if not 1 <= args.max_requests <= cb.MAX_REQUESTS_CEILING:
         return f"--max-requests {args.max_requests} is outside 1..{cb.MAX_REQUESTS_CEILING}"
     if args.end < args.start:
         return f"--end {args.end} is before --start {args.start}"
-    if args.rungs_near_money < 0:
-        return "--rungs-near-money must be >= 0"
+    if args.rungs_band < 0:
+        return "--rungs-band must be >= 0"
+    if args.chunk_days < 1:
+        return "--chunk-days must be >= 1"
     if args.margin_min < 0 or args.max_consecutive_failures < 1:
         return "--margin-min must be >= 0 and --max-consecutive-failures >= 1"
     if args.max_429_retries < 1:
@@ -327,56 +595,78 @@ def _tripwire(args: argparse.Namespace, show: Callable[[str], dict[str, str] | N
 def _run(
     args: argparse.Namespace,
     *,
+    router: cb.Router,
     now: datetime,
     client_factory: Callable[[], Any] | None,
     show: Callable[[str], dict[str, str] | None],
     clock: Callable[[], float],
     sleep: Callable[[float], None],
 ) -> int:
-    rungs: int | None = (
-        None if args.all_rungs or args.rungs_near_money == 0 else args.rungs_near_money
-    )
+    band: int | None = None if args.all_rungs else args.rungs_band
     series = tuple(dict.fromkeys(args.series or cb.SERIES))
-    events = cb.events_in_range(
+    chunks = cb.chunks_in_range(
         series,
         start=args.start,
         end=args.end,
         now=now,
         margin=timedelta(minutes=args.margin_min),
         order=args.order,
+        chunk_days=args.chunk_days,
     )
-    store = cb.BackfillStore(args.root)
-    log = cb.EventsLog(args.root / "events.jsonl")
-    filt = f"rungs={rungs if rungs is not None else 'all'} period={args.period}"
-    try:
-        log.read()
-    except cb.CorruptLog as exc:
-        print(f"{_TAG} BROKEN: the events log is damaged before its tail: {exc}")
-        return EXIT_BROKEN
-    except OSError as exc:
-        print(f"{_TAG} BROKEN: cannot read the events log {log.path}: {exc}")
-        return EXIT_BROKEN
+    events = [e for c in chunks for e in c.events]
+    filt = (
+        f"rungs={'all' if band is None else f'band{band}'} period={args.period} "
+        f"chunk_days={args.chunk_days} reselect={args.reselect}"
+    )
+    for log in router.logs():
+        try:
+            log.read()
+        except cb.CorruptLog as exc:
+            print(f"{_TAG} BROKEN: an events log is damaged before its tail: {exc}")
+            return EXIT_BROKEN
+        except OSError as exc:
+            print(f"{_TAG} BROKEN: cannot read the events log {log.path}: {exc}")
+            return EXIT_BROKEN
 
     if args.plan:
-        p = cb.plan(
-            events,
-            store=store,
-            log=log,
-            rungs=rungs,
-            period=args.period,
-            retry_unlisted=args.retry_unlisted,
-            replace_period=args.replace_period,
-        )
+        p = cb.Plan()
+        for c in chunks:
+            cp = cb.plan(
+                c.events,
+                router=router,
+                band=band,
+                period=args.period,
+                retry_unlisted=args.retry_unlisted,
+                replace_period=args.replace_period,
+                reselect=args.reselect,
+                run_events=events,
+            )
+            print(
+                f"{_TAG} PLAN CHUNK {c.start}..{c.end} events={cp.events} "
+                f"complete={cp.complete} new={cp.new} stored_needing_candles={cp.stored_partial} "
+                f"legacy={cp.legacy} reselect={cp.reselect} terminal_skipped={cp.terminal} "
+                f"period_mismatch={cp.period_mismatch} requests~{cp.total} "
+                f"train={cp.train_events} holdout={cp.holdout_events} "
+                f"excluded_day={cp.excluded_day}"
+            )
+            p.add(cp)
         print(
             f"{_TAG} PLAN start={args.start} end={args.end} series={','.join(series)} "
-            f"order={args.order} {filt} events={p.events} complete={p.complete} "
-            f"terminal_skipped={p.terminal} stored_needing_candles={p.stored_partial} "
-            f"new={p.new} period_mismatch={p.period_mismatch}"
+            f"order={args.order} {filt} chunks={len(chunks)} events={p.events} "
+            f"complete={p.complete} terminal_skipped={p.terminal} "
+            f"stored_needing_candles={p.stored_partial} new={p.new} "
+            f"period_mismatch={p.period_mismatch} legacy={p.legacy} reselect={p.reselect}"
+        )
+        print(
+            f"{_TAG} PLAN roots: train_events={p.train_events} "
+            f"holdout_events={p.holdout_events} excluded_day={p.excluded_day} (never asked) "
+            f"forward_start={router.split.forward_start if router.split else '-'} (refused)"
         )
         print(
             f"{_TAG} PLAN requests: listing<={p.listing_upper} (upper bound) "
+            f"prior_listing<={p.prior_listing_upper} (upper bound: the anchors' prior events) "
             f"candles_exact={p.candles_exact} (stored events) "
-            f"candles_estimate~{p.candles_estimate} (ESTIMATE: new events, "
+            f"candles_estimate~{p.candles_estimate} (ESTIMATE: new and reselected events, "
             f"{cb.MARKETS_PER_EVENT} markets per event) total~{p.total} "
             f"max_requests={args.max_requests} fits={p.total <= args.max_requests}"
         )
@@ -385,6 +675,12 @@ def _run(
             f"{_TAG} PLAN runtime~{_hmm(planned * args.throttle_s)} (h:mm; {planned} requests "
             f"x throttle_s={args.throttle_s}; EXCLUDES any 429 backoff and raised gap)"
         )
+        if p.legacy:
+            print(
+                f"{_TAG} PLAN LEGACY: {p.legacy} stored events were selected by the old "
+                f"outcome-selected rule; a run leaves them untouched (exit {EXIT_LEGACY}) "
+                f"unless --reselect"
+            )
         return EXIT_OK
 
     why = _tripwire(args, show)
@@ -398,9 +694,14 @@ def _run(
 
         inner = httpx.Client(timeout=30.0, headers={"User-Agent": "sibyl-research-backfill"})
     print(
-        f"{_TAG} START events={len(events)} {filt} max_requests={args.max_requests} "
-        f"throttle_s={args.throttle_s} root={args.root}"
+        f"{_TAG} START events={len(events)} chunks={len(chunks)} {filt} "
+        f"max_requests={args.max_requests} throttle_s={args.throttle_s} "
+        f"train={router.train.root} holdout={router.holdout.root if router.holdout else '-'} "
+        f"split_sha256={router.split.sha256 if router.split else '-'}"
     )
+    # Every line a run prints while it works goes through ONE gate: it names no rung while a
+    # holdout event is in hand (sibyl.research.crypto_backfill, NO LEAK).
+    gate = cb.LogGate(lambda msg: print(f"{_TAG} {msg}", flush=True))
     try:
         client = cb.BackfillClient(
             inner,
@@ -409,22 +710,27 @@ def _run(
             max_429_retries=args.max_429_retries,
             clock=clock,
             sleep=sleep,
-            log=lambda msg: print(f"{_TAG} {msg}", flush=True),
+            log=gate,
         )
         try:
-            res = cb.backfill(
-                events,
+            res = cb.backfill_chunks(
+                chunks,
                 client=client,
-                store=store,
-                log=log,
-                rungs=rungs,
+                router=router,
+                gate=gate,
+                band=band,
                 period=args.period,
                 retry_unlisted=args.retry_unlisted,
                 max_consecutive_failures=args.max_consecutive_failures,
                 replace_period=args.replace_period,
+                reselect=args.reselect,
+                say=gate,
             )
         except OSError as exc:
             print(f"{_TAG} BROKEN: a store write failed: {exc}")
+            return EXIT_BROKEN
+        except cb.MisroutedWrite as exc:
+            print(f"{_TAG} BROKEN: a store refused a mis-routed write: {exc}")
             return EXIT_BROKEN
     finally:
         close = getattr(inner, "close", None)
@@ -440,12 +746,21 @@ def _run(
         print(f"{_TAG} {o.outcome.upper()} event={o.event} reason={o.reason}")
     for o in res.anomalies:
         print(f"{_TAG} ANOMALOUS-PARTITION event={o.event} reason={o.reason} (stored)")
+    for o in res.no_anchor:
+        print(f"{_TAG} NO-ANCHOR event={o.event} reason={o.no_anchor} (ladder stored, no candles)")
+    for d in sorted(res.excluded_dates):
+        print(f"{_TAG} EXCLUDED-DAY date={d} (the split's excluded holdout day: nothing asked, "
+              f"nothing stored)")  # fmt: skip
     print(
         f"{_TAG} SUMMARY events={res.planned} requests={res.requests} "
         f"skipped_complete={res.skipped_complete} skipped_terminal={res.skipped_terminal} "
-        f"stored={res.completed} candle_markets={res.candles_pulled} "
+        f"stored={res.completed} train_stored={res.stored_by_root[cb.ROUTE_TRAIN]} "
+        f"holdout_stored={res.stored_by_root[cb.ROUTE_HOLDOUT]} "
+        f"excluded_day={res.excluded_day} candle_markets={res.candles_pulled} "
         f"rungs_skipped={res.rungs_skipped} failed={len(res.failures)} "
-        f"anomalous={len(res.anomalies)} other={len(res.outcomes) - len(res.failures)} "
+        f"anomalous={len(res.anomalies)} no_anchor={len(res.no_anchor)} "
+        f"legacy={len(res.legacy)} reselected={res.reselected} "
+        f"other={len(res.outcomes) - len(res.failures) - len(res.legacy)} "
         f"log_failed={res.log_failed} rate_limited={res.rate_limited} "
         f"cap_reached={res.cap_reached} breaker={'TRIPPED' if res.breaker_tripped else 'ok'} "
         f"http_429={client.http_429} gap_s={client.gap_s:g} "
@@ -462,8 +777,29 @@ def _run(
         return EXIT_CAP
     if res.failures or res.anomalies:
         return EXIT_FAILED
+    if res.legacy:
+        return EXIT_LEGACY
     return EXIT_OK
 
 
+def cli() -> int:
+    """The entry point. An UNEXPECTED exception (not the handled drift/error/429 paths) prints
+    its type and its stack frames, never its message: a message can carry a value from the
+    event being processed, and that event may be in the HOLDOUT (plan §9.2: no holdout outcome
+    in any log). The frames name files, lines and code, not data."""
+    try:
+        return main()
+    except Exception as exc:  # noqa: BLE001 — the last line of the no-leak rule
+        import traceback
+
+        print(
+            f"{_TAG} CRASH {type(exc).__name__}: message withheld (it may carry holdout "
+            "values); frames follow",
+            file=sys.stderr,
+        )
+        traceback.print_tb(exc.__traceback__, file=sys.stderr)
+        return EXIT_BROKEN
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(cli())
