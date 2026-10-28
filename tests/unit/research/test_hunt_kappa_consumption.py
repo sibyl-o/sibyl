@@ -1,7 +1,9 @@
 """A crypto charge CONSUMES its cluster map's measured dependence (#2739's κ · DE_ub): the
-50-cluster floor counts ``n / (κ · DE_ub)`` and the live bound's SE is inflated by
-``√(κ · DE_ub)``. Every other domain's inflation is exactly 1.0, and its paths are the ones
-they were: the hashed statistic code is untouched (its digests are pinned below)."""
+50-cluster floor counts ``n / (κ · DE_ub)``, the live bound's SE is inflated by
+``√(κ · DE_ub)``, and the (c) size and (d) power checks simulate that same inflated test at
+the real n. Every other domain's inflation is exactly 1.0 and runs exactly the uninflated
+test (the statistic digest moved, so cached index-path checks re-simulate once; the count
+path is untouched)."""
 
 from __future__ import annotations
 
@@ -17,12 +19,15 @@ from sibyl.research.hunt import SpecRefused
 from unit.research.test_hunt import (
     CARD,
     REG,
+    RULE_REF,
     _book,
+    _buy_yes,
     _Db,
     _freeze,
     _oracle,
     _set_clock,
     _spec,
+    _train_heavy,
     _validate,
     no_sd_guard,
 )
@@ -42,19 +47,18 @@ def calibrated(monkeypatch: pytest.MonkeyPatch) -> None:
 
 # ── weather (and every non-crypto domain) is unchanged ─────────────────────────────────────
 
-#: The calibration cache's code digests at #2739's head 225ee085b, before consumption: the
-#: consumption wraps the live test and never edits a hashed function, so every weather
-#: calibration key and cached check is the one it was.
-DIGESTS = {
-    "statistic_code_digest": "36a475650b0dbf06172b971a50a2e848e7c41036e4e3f51d3e90fef122d9d112",
-    "count_code_digest": "cd75abdfccc35cb298706020d6c19734625115bbe27d51be45a388b5e68c9fc3",
-    "design_code_digest": "2b219a7a2872fa0ef55445c36c8f45ba2a77eee751de13cdd35523e87ac34caa",
-}
+#: The count path is untouched (an inflated key runs the index path): its digest is the one
+#: every multinomial cache entry was written under. The statistic and design digests DO move
+#: (the simulations now run the inflated live test), so cached index-path checks re-simulate
+#: once; no verdict changes (I = 1 runs exactly the uninflated test, below).
+COUNT_DIGEST = "cd75abdfccc35cb298706020d6c19734625115bbe27d51be45a388b5e68c9fc3"
 
 
-@pytest.mark.parametrize("name", sorted(DIGESTS))
-def test_the_hashed_statistic_code_is_untouched(name: str) -> None:
-    assert getattr(hunt, name)() == DIGESTS[name]
+def test_the_count_path_is_untouched_and_the_statistic_digest_covers_the_inflation() -> None:
+    assert hunt.count_code_digest() == COUNT_DIGEST
+    import inspect
+
+    assert "_code_text(inflated_live_bound)" in inspect.getsource(hunt.statistic_code_digest)
 
 
 def test_only_crypto_is_inflated() -> None:
@@ -270,3 +274,145 @@ def test_a_crypto_look_without_a_recorded_inflation_refuses_before_any_read(
     with pytest.raises(SpecRefused, match="records no variance_inflation"):
         _validate(db, r, holdout=(book, truth), rule=rule)
     assert "read" not in db.log
+
+
+# ── the power and size checks simulate the inflated test (tau's #2744 MAJOR) ──────────────
+
+PROBE = {"test": hunt.BOOTSTRAP_TEST, "n": 250, "price": 50, "size": 1, "rho": 0.0,
+         "alpha": 0.25, "reps": 150, "seed": 1}  # fmt: skip
+
+
+def test_the_same_n_passes_power_at_i1_and_fails_at_i24() -> None:
+    """tau's probe, at a test-sized alpha: the 5c target at n = 250 is recovered 0.847 of the
+    time by the uninflated test and 0.733 by the I = 2.4 one (floor 0.80). (At alpha 0.05,
+    400 reps: n = 600 gives 0.802 / 0.605 / 0.500 at I = 1 / 1.65 / 2.4.)"""
+    one = hunt.power_check(**PROBE, trades_per_cluster=1, target_c=5.0)
+    infl = hunt.power_check(**PROBE, trades_per_cluster=1, target_c=5.0, inflation=2.4)
+    assert one.ok and not infl.ok and infl.rate < one.rate
+    sized_one = hunt.sized_power_check(**PROBE, cluster_sizes=((1, 1),), target_c=5.0)
+    sized_infl = hunt.sized_power_check(**PROBE, cluster_sizes=((1, 1),), target_c=5.0,
+                                        inflation=2.4)  # fmt: skip
+    assert sized_one.ok and not sized_infl.ok
+
+
+def test_at_inflation_one_every_check_is_the_uninflated_test(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """I = 1 routes through inflated_live_bound, which IS live_bound there: the rate equals
+    a run whose wrapper is replaced by the plain live test."""
+    one = hunt.power_check(**PROBE, trades_per_cluster=1, target_c=5.0)
+    size = hunt.size_check(**{**PROBE, "reps": 100}, trades_per_cluster=1)
+    monkeypatch.setattr(hunt, "inflated_live_bound",
+                        lambda t, g, c, m, a, i: hunt.live_bound(t, g, c, m, a))  # fmt: skip
+    assert hunt.power_check(**PROBE, trades_per_cluster=1, target_c=5.0) == one
+    assert hunt.size_check(**{**PROBE, "reps": 100}, trades_per_cluster=1) == size
+
+
+def test_an_inflated_size_check_rejects_less_often_on_both_designs() -> None:
+    """The (c) size check runs the inflated test too: on the same boundary nulls it rejects
+    0.143 of the time at I = 2.4 against 0.27 at I = 1 (alpha 0.25, n = 250, 300 reps)."""
+    kw = {**PROBE, "reps": 300}
+    one = hunt.size_check(**kw, trades_per_cluster=1)
+    assert hunt.size_check(**kw, trades_per_cluster=1, inflation=2.4).rate < one.rate
+    sized = hunt.sized_size_check(**kw, cluster_sizes=((1, 1),))
+    assert hunt.sized_size_check(**kw, cluster_sizes=((1, 1),), inflation=2.4).rate < sized.rate
+
+
+# ── the key ───────────────────────────────────────────────────────────────────────────────
+
+
+def test_the_inflation_is_its_own_key_and_absent_at_one() -> None:
+    one = hunt.calibration_key(_spec(), 60, cluster_sizes=((1, 60),))
+    infl = hunt.calibration_key(_spec(), 60, cluster_sizes=((1, 60),), inflation=2.4)
+    assert "inflation" not in one.text() and one.inflation == 1.0  # weather's text, as was
+    assert '"inflation":2.4' in infl.text().replace(" ", "") and infl.text() != one.text()
+    # an inflated key runs the index path: it runs the live test itself, inflated
+    fixed = hunt.calibration_key(_spec(), 60)
+    assert fixed.size_method == hunt.SIZE_METHOD_MULTINOMIAL  # tpc 1: the count path at I = 1
+    assert dataclasses_replace(fixed, inflation=2.4).size_method == hunt.SIZE_METHOD_INDEX
+
+
+def dataclasses_replace(key: Any, **kw: Any) -> Any:
+    import dataclasses
+
+    return dataclasses.replace(key, **kw)
+
+
+def test_calibrate_runs_each_check_at_the_keys_inflation(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[tuple[str, Any]] = []
+    ok = hunt.SimCheck("power", 0.03, 1, 1, 1.0, 0.8, 1, True)
+
+    def power(**k: Any) -> Any:
+        seen.append(("power", k.get("inflation")))
+        return ok
+
+    def size(**k: Any) -> Any:
+        seen.append(("size", k.get("inflation")))
+        return ok
+
+    monkeypatch.setattr(hunt, "sized_power_check", power)
+    monkeypatch.setattr(hunt, "sized_size_check", size)
+    key = hunt.calibration_key(_spec(), 60, cluster_sizes=((1, 60),), inflation=1.8)
+    hunt.calibrate(key, alpha=0.05, target_c=5.0, cache=None)
+    assert seen and all(i == 1.8 for _, i in seen)
+    assert {k for k, _ in seen} == {"power", "size"}
+
+
+def test_freeze_calibrates_the_real_n_at_the_inflation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _as_crypto(monkeypatch, 1.15)
+    keys: list[Any] = []
+    ok = [hunt.SimCheck("power", 0.03, 1, 1, 1.0, 0.8, 1, True)]
+    monkeypatch.setattr(hunt, "calibrate", lambda key, **kw: keys.append(key) or ok)
+    effects = [{"n_clusters": 58, "decidable": True, "date_reached": "2026-12-30"}]
+    _freeze(_Db(), spec=_spec(detectable_effect=effects))
+    assert [(k.n, k.inflation) for k in keys] == [(58, 1.15)]  # the charged n, the inflated test
+
+
+def test_preflight_calibrates_at_the_inflation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """tau's MINOR (1): dropping preflight's inflation= used to survive every test."""
+    _as_crypto(monkeypatch, 1.15)
+    keys: list[Any] = []
+    ok = [hunt.SimCheck("power", 0.03, 1, 1, 1.0, 0.8, 1, True)]
+    monkeypatch.setattr(hunt, "calibrate", lambda key, **kw: keys.append(key) or ok)
+    tr, yes = _train_heavy()
+    effects = [{"n_clusters": 58, "decidable": True, "date_reached": "2026-12-30"}]
+    hunt.preflight(_spec(detectable_effect=effects), CARD, _buy_yes, train=tr,
+                   train_outcomes=yes, cache=None, rule_ref=RULE_REF)  # fmt: skip
+    assert [(k.n, k.inflation) for k in keys] == [(58, 1.15)]
+
+
+# ── placement, not presence (tau's MINOR (2)) ─────────────────────────────────────────────
+
+
+def _calls(fn: Any) -> set[str]:
+    import ast
+    import inspect
+    import textwrap
+
+    tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
+    out = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            f = node.func
+            out.add(f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", ""))
+    return out
+
+
+@pytest.mark.parametrize(
+    ("fn", "must", "never"),
+    [
+        ("_judge_once", {"inflated_live_bound", "charge_inflation"}, {"live_bound"}),
+        ("_simulated_rate", {"inflated_live_bound"}, {"live_bound"}),
+        ("_sized_rate", {"inflated_live_bound"}, {"live_bound"}),
+        ("inflated_live_bound", {"live_bound", "inflated_se"}, set()),
+        ("freeze_problems", {"effective_clusters", "floor_inflation"}, set()),
+        ("declared_ns", {"effective_clusters"}, set()),
+        ("_size_n", {"declared_ns", "calibration_key"}, set()),
+    ],
+)
+def test_each_site_calls_the_inflated_path(fn: str, must: set[str], never: set[str]) -> None:
+    calls = _calls(getattr(hunt, fn))
+    assert must <= calls, (fn, must - calls)
+    assert not (never & calls), (fn, never & calls)

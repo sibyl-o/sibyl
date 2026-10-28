@@ -1967,6 +1967,7 @@ def statistic_code_digest() -> str:
         _code_text(clopper_pearson_upper),
         _code_text(exact_failure_bound),
         _code_text(live_bound),
+        _code_text(inflated_live_bound),
         _code_text(simulate_cluster_gains),
         _code_text(breakeven_p),
         _code_text(size_check),
@@ -2220,6 +2221,7 @@ def size_limit(alpha: float) -> float:
 def _simulated_rate(
     *, test: str, n: int, price: int, size: int, rho: float, trades_per_cluster: int,
     alpha: float, p_win: float, reps: int, seed: int, buffer: int = SLIPPAGE_BUFFER_CENTS,
+    inflation: float = 1.0,
 ) -> tuple[float, int]:  # fmt: skip
     """The live test's pass rate over ``reps`` simulated datasets. The test is a function
     of the sorted cluster gains, so it runs ONCE per distinct multiset (memoized): the
@@ -2236,7 +2238,7 @@ def _simulated_rate(
         key = g[order].tobytes() + m[order].tobytes()
         hit = memo.get(key)
         if hit is None:
-            lb = live_bound(test, g, c, m, alpha)
+            lb = inflated_live_bound(test, g, c, m, alpha, inflation)
             hit = memo[key] = lb is not None and lb > 0.0
         passes += int(hit)
     return passes / reps, len(memo)
@@ -2245,7 +2247,7 @@ def _simulated_rate(
 def size_check(
     *, test: str, n: int, price: int, size: int, rho: float, trades_per_cluster: int,
     alpha: float, reps: int | None = None, smoke: bool = False, seed: int = 0,
-    buffer: int = SLIPPAGE_BUFFER_CENTS,
+    buffer: int = SLIPPAGE_BUFFER_CENTS, inflation: float = 1.0,
 ) -> SimCheck:  # fmt: skip
     """(c) the LIVE test's size at ``alpha`` on boundary nulls (net EV exactly 0, Bernoulli
     with a shared latent), at the spec's declared n: observed size <= alpha*(1 + 2/sqrt(2000))
@@ -2255,6 +2257,7 @@ def size_check(
     rate, distinct = _simulated_rate(
         test=test, n=n, price=price, size=size, rho=rho, trades_per_cluster=trades_per_cluster,
         alpha=alpha, p_win=breakeven_p(price, size, buffer), reps=reps, seed=seed, buffer=buffer,
+        inflation=inflation,
     )  # fmt: skip
     limit = size_limit(alpha)
     return SimCheck("size_smoke" if smoke else "size", alpha, live_b(alpha), reps, rate, limit,
@@ -2264,7 +2267,7 @@ def size_check(
 def power_check(
     *, test: str, n: int, price: int, size: int, rho: float, trades_per_cluster: int,
     alpha: float, target_c: float, reps: int = POWER_REPS, seed: int = 1,
-    buffer: int = SLIPPAGE_BUFFER_CENTS,
+    buffer: int = SLIPPAGE_BUFFER_CENTS, inflation: float = 1.0,
 ) -> SimCheck:  # fmt: skip
     """(d) the spec's OWN capped target effect (``target_c`` cents per contract, <= 5¢,
     ADR-032 §6) planted at its declared n is recovered in at least 80% of ``reps`` at the
@@ -2278,6 +2281,7 @@ def power_check(
     rate, distinct = _simulated_rate(
         test=test, n=n, price=price, size=size, rho=rho, trades_per_cluster=trades_per_cluster,
         alpha=alpha, p_win=p1, reps=reps, seed=seed, buffer=buffer,
+        inflation=inflation,
     )  # fmt: skip
     return SimCheck("power", alpha, live_b(alpha), reps, rate, POWER_FLOOR, distinct,
                     rate >= POWER_FLOOR, price)  # fmt: skip
@@ -2286,6 +2290,7 @@ def power_check(
 def _sized_rate(
     *, test: str, n: int, price: int, size: int, rho: float, cluster_sizes: ClusterSizes,
     alpha: float, p_win: float, reps: int, seed: int, buffer: int = SLIPPAGE_BUFFER_CENTS,
+    inflation: float = 1.0,
 ) -> tuple[float, int]:  # fmt: skip
     """:func:`_simulated_rate` under the TRAIN-sizes design: the live test (memoized per
     sorted (gain, contracts) multiset, exactly as there) over ``reps`` datasets of
@@ -2302,7 +2307,7 @@ def _sized_rate(
         key = g[order].tobytes() + m[order].tobytes()
         hit = memo.get(key)
         if hit is None:
-            lb = live_bound(test, g, c, m, alpha)
+            lb = inflated_live_bound(test, g, c, m, alpha, inflation)
             hit = memo[key] = lb is not None and lb > 0.0
         passes += int(hit)
     return passes / reps, len(memo)
@@ -2311,7 +2316,7 @@ def _sized_rate(
 def sized_size_check(
     *, test: str, n: int, price: int, size: int, rho: float, cluster_sizes: ClusterSizes,
     alpha: float, reps: int | None = None, smoke: bool = False, seed: int = 0,
-    buffer: int = SLIPPAGE_BUFFER_CENTS,
+    buffer: int = SLIPPAGE_BUFFER_CENTS, inflation: float = 1.0,
 ) -> SimCheck:  # fmt: skip
     """:func:`size_check` (the same nulls, reps, limit and pass rule) under the TRAIN-sizes
     design, by index resampling."""
@@ -2319,6 +2324,7 @@ def sized_size_check(
     rate, distinct = _sized_rate(
         test=test, n=n, price=price, size=size, rho=rho, cluster_sizes=cluster_sizes,
         alpha=alpha, p_win=breakeven_p(price, size, buffer), reps=reps, seed=seed, buffer=buffer,
+        inflation=inflation,
     )  # fmt: skip
     limit = size_limit(alpha)
     return SimCheck("size_smoke" if smoke else "size", alpha, live_b(alpha), reps, rate, limit,
@@ -2329,7 +2335,7 @@ def sized_size_check(
 def sized_power_check(
     *, test: str, n: int, price: int, size: int, rho: float, cluster_sizes: ClusterSizes,
     alpha: float, target_c: float, reps: int = POWER_REPS, seed: int = 1,
-    buffer: int = SLIPPAGE_BUFFER_CENTS,
+    buffer: int = SLIPPAGE_BUFFER_CENTS, inflation: float = 1.0,
 ) -> SimCheck:  # fmt: skip
     """:func:`power_check` (the same planted target, reps and floor) under the TRAIN-sizes
     design."""
@@ -2340,6 +2346,7 @@ def sized_power_check(
     rate, distinct = _sized_rate(
         test=test, n=n, price=price, size=size, rho=rho, cluster_sizes=cluster_sizes,
         alpha=alpha, p_win=p1, reps=reps, seed=seed, buffer=buffer,
+        inflation=inflation,
     )  # fmt: skip
     return SimCheck("power", alpha, live_b(alpha), reps, rate, POWER_FLOOR, distinct,
                     rate >= POWER_FLOOR, price, SIZE_METHOD_INDEX, 0, DESIGN_TRAIN_SIZES,
@@ -2831,10 +2838,16 @@ class CalibrationKey:
     #: the fixed design. Never in :meth:`text`: :func:`calibrate` keys a TRAIN-sizes check
     #: by its design, its :func:`cluster_sizes_digest` and :func:`design_code_digest`.
     cluster_sizes: ClusterSizes = ()
+    #: The live test's variance inflation (κ · DE_ub, :func:`inflated_live_bound`): every
+    #: check simulates the inflated test the look will run. Not in :meth:`text` at 1.0, so a
+    #: weather key reads as it did; any other I is its own key (never I = 1's entry).
+    inflation: float = 1.0
 
     def text(self) -> str:
-        """The fixed design's key text, byte for byte the one written before #2670."""
-        return _canonical({k: v for k, v in self.__dict__.items() if k != "cluster_sizes"})
+        """The fixed design's key text, byte for byte the one written before #2670 (and
+        before the inflation, at I = 1)."""
+        skip = {"cluster_sizes"} | ({"inflation"} if self.inflation == 1.0 else set())
+        return _canonical({k: v for k, v in self.__dict__.items() if k not in skip})
 
     @property
     def design(self) -> str:
@@ -2849,7 +2862,11 @@ class CalibrationKey:
         """The (c) size checks' method (:func:`size_method`): derived from the key's own
         test and trades per cluster, so it is not a field and the key text is unchanged
         (an index-method entry's cache key is the one written before the count path).
-        Under the TRAIN-sizes design, :func:`sized_size_method` at the key's n."""
+        Under the TRAIN-sizes design, :func:`sized_size_method` at the key's n. An inflated
+        key always runs the index path: it runs the live test itself, inflated (the count
+        path computes the uninflated bound from class counts)."""
+        if self.inflation != 1.0:
+            return SIZE_METHOD_INDEX
         if self.cluster_sizes:
             return sized_size_method(self.test, self.cluster_sizes, self.n)
         return size_method(self.test, self.trades_per_cluster)
@@ -2919,7 +2936,11 @@ def declared_ns(spec: Mapping[str, Any], inflation: float = 1.0) -> list[int]:
 
 
 def calibration_key(
-    spec: Mapping[str, Any], n: int | None = None, *, cluster_sizes: ClusterSizes | None = None
+    spec: Mapping[str, Any],
+    n: int | None = None,
+    *,
+    cluster_sizes: ClusterSizes | None = None,
+    inflation: float = 1.0,
 ) -> CalibrationKey:
     """The cache key of a spec's (c)/(d) checks, from its ``calibration`` block
     (``price_band`` [lo, hi] in cents, latent ``rho``, ``trades_per_cluster``), its trade
@@ -2948,6 +2969,7 @@ def calibration_key(
         payoff_digest=payoff_digest(pb, size, tpc, buffer),
         buffer=buffer,
         cluster_sizes=() if cluster_sizes is None else as_cluster_sizes(cluster_sizes),
+        inflation=inflation,
     )
 
 
@@ -3046,6 +3068,8 @@ def calibrate(
     common: dict[str, Any] = {
         "test": key.test, "n": key.n, "size": key.size, "rho": key.rho, **design_kw,
         "buffer": key.buffer,
+        # an inflated key runs only the index path, whose checks take it (size_method)
+        **({} if key.inflation == 1.0 else {"inflation": key.inflation}),
     }  # fmt: skip
     dtag = (
         f"|design={DESIGN_TRAIN_SIZES}|sizes={key.sizes_digest}|sim={design_code_digest()}"
@@ -3490,7 +3514,8 @@ def _size_n(
     does not fit is skipped, never calibrated, so a larger reachable n is still tried.
     Returns n (None if none passes), its checks, every calibrated n's checks (A26), and
     why each skipped n did not fit. Every check simulates the spec's TRAIN
-    ``cluster_sizes`` (#2670; required, never the fixed design)."""
+    ``cluster_sizes`` (#2670; required, never the fixed design), through the live test at
+    ``inflation`` (:func:`inflated_live_bound`): the test the look will run, at the real n."""
     sizes = as_cluster_sizes(cluster_sizes)
     target = float(spec["target_effect_c"])
     last: list[SimCheck] = []
@@ -3501,7 +3526,7 @@ def _size_n(
         if why:
             short.append(why)
             continue
-        key = calibration_key(spec, n, cluster_sizes=sizes)
+        key = calibration_key(spec, n, cluster_sizes=sizes, inflation=inflation)
         last = calibrate(key, alpha=alpha, target_c=target, cache=cache)
         tried.append({"n": n, "checks": [c.__dict__ for c in last]})
         if all(c.ok for c in last):
