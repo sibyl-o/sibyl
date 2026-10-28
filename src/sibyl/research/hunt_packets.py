@@ -35,6 +35,16 @@ Packet layout: ``<out>/<week>/<domain>/``
     ``status`` is ``rules_primary`` when venue rules text was read, or
     :data:`TERMS_UNVERIFIED` when none exists as of ``as_of`` (and, for NFL, when
     :func:`nfl_terms_problems` finds a gap).
+    A CRYPTO card (:func:`build_crypto_terms`; ``crypto`` is a :data:`TERMS_DOMAINS` member
+    but not yet a :data:`PACKET_DOMAINS` one) is built from the backfill's stored venue
+    market objects, not SQL; its term is ``{id, ..., values{series, n, td_first, td_last,
+    key, ...}}`` and the card adds ``reality[]`` (the R1-R3 results of
+    :mod:`sibyl.research.hunt_crypto_terms`, each ``X of N`` with the ``max_close_date`` it
+    ran under; the card, and :func:`assert_cards_train_only`, refuse one after ``train_end``,
+    one without a date, and, at the card, one with ``N == 0``). It is
+    :data:`TERMS_UNVERIFIED` when any of R1-R3 is missing or fails, or while any
+    :data:`_CRYPTO_ALWAYS_DEPENDED` item (the fee multiplier) is still unverified
+    (:func:`crypto_terms_problems`).
 ``anomalies.json`` (``hunt-anomalies-1``)
     ``{schema, domain, week, train_end, as_of, header, anomalies[]}``; each is
     ``{id: "A###", text, values{}, query}``. Anomalies are PROMPTS, not citable facts.
@@ -91,6 +101,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 
+from sibyl.research import hunt_crypto_terms as hct
 from sibyl.research.hunt_nfl_props import ANCHOR_HOURS, ANCHOR_MAX_AGE_HOURS
 from sibyl.research.hunt_sandbox import TrainSandbox
 from sibyl.research.hunt_spec import QUOTE_MAX_AGE_S_DEFAULT
@@ -105,6 +116,9 @@ GRAVEYARD_DIGEST_SCHEMA = "hunt-graveyard-digest-1"
 #: Packet domains this builder knows (each is a member of ADR-032's HUNT_DOMAINS;
 #: NFL props are the domain ``nfl``).
 PACKET_DOMAINS = ("weather", "nfl")
+#: Domains :func:`terms_card` can build. ``crypto`` has a terms card (crypto plan step 2)
+#: before it has packets (step 5 adds it to PACKET_DOMAINS); every other builder refuses it.
+TERMS_DOMAINS = (*PACKET_DOMAINS, "crypto")
 
 #: The committed graveyard seed: rows #1-#4 (crossed rungs, H1, H3, H5).
 SEED_PATH = Path(__file__).resolve().parent / "data" / "hunt_graveyard_seed.json"
@@ -226,6 +240,34 @@ _WEATHER_TERMS_UNVERIFIED = [
     "[UNVERIFIED: rules_secondary not stored] rounding of the reported high",
     "[UNVERIFIED: rules_secondary not stored] revision and late-report policy",
     "[UNVERIFIED] whether The Weather Company republishes the NWS CLI value for the station",
+]
+#: The fee multiplier: every crypto spec's net P&L depends on it. Authority (tau's ruling):
+#: the venue's published fee schedule cross-checked with the series object; neither is
+#: readable from the hunt's data (the stored market object has no ``fee*`` key).
+_CRYPTO_FEE_ITEM = (
+    "[UNVERIFIED: no fee field in the venue market object] the fee multiplier for KXBTC / "
+    "KXETH (kalshi_fee_cents assumes 0.07); authority: the venue's published fee schedule "
+    "cross-checked with the series object"
+)
+_CRYPTO_TERMS_UNVERIFIED = [
+    _CRYPTO_FEE_ITEM,
+    "[UNVERIFIED] can_close_early=true on every market: when the venue closes one early",
+    "[UNVERIFIED] which UTC close the repeated ET hour carries on a DST fall-back day",
+    "[UNVERIFIED] CF Benchmarks' BRTI / ERTI publication and revision policy",
+]
+#: Unverified items every crypto spec depends on: while any is listed, the card is
+#: TERMS_UNVERIFIED (hunt_spec then refuses every crypto spec).
+_CRYPTO_ALWAYS_DEPENDED = (_CRYPTO_FEE_ITEM,)
+_CRYPTO_TERMS_NOTES = [
+    "Venue terms: the stored venue market objects (raw_json) of the crypto backfill store, "
+    "markets/<SERIES>/<EVENT>.parquet; no SQL (venue_determination stores rules_primary only, "
+    "without rules_secondary or custom_strike).",
+    "Reality contact (ADR-031): R1 derived vs venue result per rung, R2 backfill vs "
+    "venue_determination, R3 the masked rules template and the 0.01 value grid; each X of N.",
+    "Every reality check refuses a row closing after its max_close_date (train_end here): "
+    "the hook the holdout split (crypto plan step 1b) plugs into.",
+    "R1-R3 read the full stored ladder and the venue verdicts, never candles, so they do not "
+    "depend on which rungs have candles (the stored candles are outcome-selected, plan §0).",
 ]
 _NFL_TERMS_NOTES = [
     "No venue terms text was read for NFL props: nfl_prop_market_terms (migration 075) "
@@ -469,6 +511,10 @@ def assert_cards_train_only(cards: Mapping[str, Mapping[str, Any]], train_end: s
             nullable = card == "data_card"
             assert_train_only([vals], keys[0], train_end, what=f"{card}.{path}[{i}]",
                               allow_null=nullable)  # fmt: skip
+    # A crypto terms card's R1-R3 results: each carries the max_close_date it ran under.
+    for i, item in enumerate(cards["terms_card"].get("reality") or ()):
+        assert_train_only([item], "max_close_date", train_end,
+                          what=f"terms_card.reality[{i}]")  # fmt: skip
 
 
 def _check_columns(rows: Sequence[Mapping[str, Any]], expected: Iterable[str], what: str) -> None:
@@ -813,13 +859,25 @@ def build_terms(
 
 
 def terms_card(
-    domain: str, week: str, train_end: str, as_of: str, terms: Sequence[Fact]
+    domain: str,
+    week: str,
+    train_end: str,
+    as_of: str,
+    terms: Sequence[Fact],
+    *,
+    reality: Sequence[hct.CheckResult] | None = None,
 ) -> dict[str, Any]:
     """A card with no venue-rules rows is :data:`TERMS_UNVERIFIED` (fail closed). An NFL
     card is also UNVERIFIED when any template lacks a :data:`NFL_REQUIRED_CLAUSES` clause,
     its threshold check fails on any ticker, or its text mentions a settlement source or
-    correction word (:func:`nfl_terms_problems`)."""
-    _domain_ok(domain)
+    correction word (:func:`nfl_terms_problems`). A crypto card is also UNVERIFIED on any
+    :func:`crypto_terms_problems` (``reality`` is crypto's R1-R3 and only crypto's)."""
+    if domain not in TERMS_DOMAINS:
+        raise PacketRefused("BAD_DOMAIN", f"{domain!r} not in {TERMS_DOMAINS}")
+    if domain == "crypto":
+        return _crypto_terms_card(week, train_end, as_of, terms, reality)
+    if reality is not None:
+        raise PacketRefused("BAD_REALITY", f"{domain} has no reality-contact input")
     status = "rules_primary" if terms else TERMS_UNVERIFIED
     unverified = list(_WEATHER_TERMS_UNVERIFIED) if domain == "weather" else []
     notes: list[str] = []
@@ -839,6 +897,106 @@ def terms_card(
         "status": status,
         "unverified_items": unverified,
         "notes": notes,
+        "terms": [t.to_json() for t in terms],
+    }
+
+
+# ---- crypto terms --------------------------------------------------------------------
+def build_crypto_terms(
+    week: str, rows: Sequence[Mapping[str, Any]], *, train_end: str
+) -> list[Fact]:
+    """Crypto T### terms from stored venue market rows (``raw_json`` + the store's columns):
+    :func:`hunt_crypto_terms.term_items`, numbered in its order. A row closing after
+    ``train_end`` is refused (``ROW_AFTER_TRAIN_END``)."""
+    try:
+        items = hct.term_items(rows, max_close_date=train_end)
+    except hct.RealityRefused as exc:
+        raise PacketRefused("ROW_AFTER_TRAIN_END" if exc.code == "ROW_AFTER_MAX_CLOSE_DATE"
+                            else exc.code, exc.detail) from exc  # fmt: skip
+    out: list[Fact] = []
+    for n, item in enumerate(items, start=1):
+        tid = f"T{n:03d}"
+        values = {k: _value(v) for k, v in {**item["values"], "key": item["key"]}.items()}
+        out.append(
+            Fact(
+                id=tid,
+                domain="crypto",
+                week=week,
+                text=f"{tid} {item['text']}",
+                values=values,
+                query="crypto_backfill:markets/<SERIES>/<EVENT>.parquet raw_json",
+                pid=_short_id("crypto", str(item["series"]), str(item["key"])),
+            )
+        )
+    assert_train_only([t.values for t in out], "td_last", train_end, what="crypto terms")
+    return out
+
+
+def crypto_terms_problems(
+    terms: Sequence[Fact], reality: Sequence[hct.CheckResult] | None
+) -> list[str]:
+    """Why a crypto terms card cannot lift the gate (empty: it can): no terms; any of
+    R1-R3 missing or failing; any :data:`_CRYPTO_ALWAYS_DEPENDED` item still unverified."""
+    problems: list[str] = []
+    if not terms:
+        problems.append("[UNVERIFIED] no crypto venue terms were read")
+    got = {r.check: r for r in reality or ()}
+    for check in ("R1", "R2", "R3"):
+        r = got.get(check)
+        if r is None:
+            problems.append(f"[UNVERIFIED] reality contact {check} was not run")
+        elif not r.passed:
+            head = "; ".join(r.failures[:3])
+            problems.append(f"[UNVERIFIED] reality contact {check} failed: {r.x_of_n} "
+                            f"{r.unit} ({len(r.failures)} failures: {head})")  # fmt: skip
+    problems += [f"[UNVERIFIED] always depended on: {i}" for i in _CRYPTO_ALWAYS_DEPENDED
+                 if i in _CRYPTO_TERMS_UNVERIFIED]  # fmt: skip
+    return problems
+
+
+def assert_reality_train_only(reality: Sequence[hct.CheckResult], train_end: str) -> None:
+    """Refuse a reality result a card dated ``train_end`` cannot carry: one with no
+    ``YYYY-MM-DD`` ``max_close_date`` (``REALITY_UNDATED``), one whose ``max_close_date`` is
+    after ``train_end`` (``REALITY_AFTER_TRAIN_END``: its rows, and its failure strings, may
+    hold later venue verdicts), or one over zero items (``REALITY_EMPTY``). Raised, never
+    marked: the failure strings must not reach the card."""
+    te = _parse_date(train_end)
+    if te is None:
+        raise PacketRefused("BAD_TRAIN_END", repr(train_end))
+    for i, r in enumerate(reality):
+        cap = _parse_date(r.max_close_date)
+        if cap is None:
+            raise PacketRefused(
+                "REALITY_UNDATED", f"reality[{i}] {r.check}: max_close_date={r.max_close_date!r}"
+            )
+        if cap > te:
+            raise PacketRefused(
+                "REALITY_AFTER_TRAIN_END",
+                f"reality[{i}] {r.check}: max_close_date {cap} > train_end {te}",
+            )
+        if r.n < 1:
+            raise PacketRefused("REALITY_EMPTY", f"reality[{i}] {r.check}: N={r.n} {r.unit}")
+
+
+def _crypto_terms_card(
+    week: str,
+    train_end: str,
+    as_of: str,
+    terms: Sequence[Fact],
+    reality: Sequence[hct.CheckResult] | None,
+) -> dict[str, Any]:
+    assert_reality_train_only(reality or (), train_end)
+    problems = crypto_terms_problems(terms, reality)
+    return {
+        "schema": TERMS_CARD_SCHEMA,
+        "domain": "crypto",
+        "week": week,
+        "train_end": train_end,
+        "as_of": as_of,
+        "status": TERMS_UNVERIFIED if problems else "rules_primary",
+        "unverified_items": [*problems, *_CRYPTO_TERMS_UNVERIFIED],
+        "notes": list(_CRYPTO_TERMS_NOTES),
+        "reality": [r.to_json() for r in reality or ()],
         "terms": [t.to_json() for t in terms],
     }
 
@@ -1275,6 +1433,12 @@ def write_packet(
     return digest
 
 
+def card_is_unverified(terms_card_json: Mapping[str, Any]) -> bool:
+    """The gate bit :class:`PacketIndex` reads off a terms card (``hunt_spec`` refuses every
+    spec of a domain whose card is unverified)."""
+    return terms_card_json.get("status") == TERMS_UNVERIFIED
+
+
 class PacketIndex:
     """Citable ids, terms status and sandbox tables of one packet directory
     (``packets/<week>/<domain>/``) or of every domain under a week directory.
@@ -1358,7 +1522,7 @@ class PacketIndex:
         for a in anoms["anomalies"]:
             fact = Fact.from_json(a)
             self.anomalies[(domain, fact.id)] = fact
-        self.terms_unverified[domain] = terms.get("status") == TERMS_UNVERIFIED
+        self.terms_unverified[domain] = card_is_unverified(terms)
 
     # ---- queries -----------------------------------------------------------------
     @property
