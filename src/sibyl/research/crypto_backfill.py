@@ -1,5 +1,6 @@
 """Historical backfill of settled Kalshi crypto hourly events (KXBTC, KXETH): the full ladder
-and per-minute candles, as parquet files (research only; the ADR-032 hunt's TRAIN data).
+and per-minute candles, as parquet files (research only; the ADR-032 hunt's TRAIN and HOLDOUT
+data, each under its own root).
 
 WHY. The forward recorder and the determination capture only see events from the day they
 were switched on. The hunt needs months of settled ladders with the book's path through each
@@ -44,12 +45,53 @@ placeholder inside a minute whose close has a real quote. The verbatim values ar
 missing or null ``yes_bid``/``yes_ask`` object (or sub-key) is never read as "no quote": it is
 :class:`SchemaDrift`.
 
-THE STORE (``root``; the script's ``--root`` default is gmk's ``data/crypto_backfill``)::
+THE SPLIT (e2's plan §9.2; ``configs/hunt/crypto_split.toml``, parsed ONLY by
+:mod:`sibyl.research.hunt_crypto_split`). A run with a :class:`Router` routes each event by its
+close's ET date (:func:`event_et_date`, read off the ticker; the day the split is defined on):
+a TRAIN date to the TRAIN root, a HOLDOUT date to the HOLDOUT root (the split's relative
+roots under the script's ``--data-base``, gmk's repo checkout), an EXCLUDED holdout
+day (``excluded_holdout_days``: an outcome already read) to NEITHER: no GET for its own
+listing or candles, nothing stored, counted (``excluded_day``) and printed by date only. A
+forward date (on or after ``forward_start``) or one before ``train_start`` is refused: the
+script refuses such a range (exit 2) before any GET, and the run raises
+:class:`~sibyl.research.hunt_crypto_split.CryptoSplitError` if one reaches it anyway. Each
+root has its own :class:`BackfillStore` and ``events.jsonl``; ONE lock (the script's, under the
+TRAIN root) serializes both, since this writer is their only writer. GUARD: a store built for
+a root refuses (:class:`MisroutedWrite`, before a byte is written) any event whose date does
+not route to it, so a routing bug cannot put a holdout-dated event under TRAIN or a train-dated
+(or excluded-day) one under HOLDOUT. The PRIOR's anchor is read from the root the prior's date
+routes to; an excluded-day, pre-split or unstored prior is listed (an in-process read, §9.2's
+machine read; its value is never logged for a holdout event). This writer and e2's
+``hunt_crypto.load_holdout`` are the only two readers/writers of the holdout root (a static test
+pins the files that may name it). Without a router (the unit tests) everything is one TRAIN
+store, as before the split.
+
+NO LEAK (holdout events, excluded days included). Stdout, the SUMMARY, the HOLDOUT root's own
+``events.jsonl`` and every anomaly or drift line carry ONLY the event ticker or date, the
+outcome kind and counts: never a result, ``expiration_value``, settlement field, anchor value,
+strike-to-settlement distance, candle value or the YES rung's ticker. Structural, in two
+places: (1) :meth:`EventResult.withheld` is applied to a holdout event's result (an
+:class:`EventError` included) at ONE point in :func:`backfill_chunks`, before it is logged or
+returned, so every reason reads :data:`WITHHELD`; (2) :class:`LogGate`, the run's one free-text
+path (the client's 429 lines, the chunk lines), cuts every market ticker to its event while a
+holdout event is in hand. A TRAIN event's lines are unchanged.
+
+THE MANIFEST (:func:`write_manifest`). After a run that wrote under the HOLDOUT root, the
+split's ``holdout_manifest`` (``MANIFEST.jsonl``) under that root is rewritten atomically: one
+:func:`~sibyl.research.hunt_crypto_split.manifest_line` per parquet file under ``markets/``
+and ``candles/`` (temp files, the lock, the events log and the manifest itself excluded), path
+RELATIVE to the root, sorted by path, ``event_ticker`` read from the file, ``close_ts`` the
+event's close (ISO UTC); it round-trips through ``parse_manifest`` before it is written. The
+script prints its sha256 for the window record.
+
+THE STORE (one per root: TRAIN ``data/crypto_backfill``, HOLDOUT ``data/crypto_holdout`` under
+gmk's repo, per the split)::
 
     markets/<SERIES>/<EVENT>.parquet   one row per listed market: the FULL ladder, always
     candles/<SERIES>/<EVENT>.parquet   one row per (ticker, end_period_ts) pulled
     events.jsonl                       non-complete outcomes and partition anomalies
-    backfill.lock                      the single-flight lock (the script's)
+    backfill.lock                      the single-flight lock (the script's; TRAIN root only)
+    MANIFEST.jsonl                     the holdout manifest (HOLDOUT root only)
 
 Each file is written atomically (a temp file in the same directory, fsync, ``os.replace``).
 The candles file is written FIRST and the markets file LAST, so the markets file's presence
@@ -156,7 +198,8 @@ stays checkable; each row says ``candles_pulled`` and, when false, ``candle_skip
 (``outside_band``, ``no_anchor``, ``reselected``, ``period_replaced``, ``candles_unverified``;
 ``not_near_money`` on legacy rows).
 
-OUTCOMES (``events.jsonl``, one JSON line each, append-only, a torn last line ignored):
+OUTCOMES (each root's ``events.jsonl``, one JSON line each, append-only, a torn last line
+ignored; a holdout event's reason is :data:`WITHHELD`):
 - ``pending``: a listed market is not ``finalized`` yet. Nothing written; asked again.
 - ``unlisted``: neither listing has the event. TERMINAL: later runs skip it unless asked to
   retry (an hour the venue never listed does not appear later).
@@ -178,6 +221,9 @@ OUTCOMES (``events.jsonl``, one JSON line each, append-only, a torn last line ig
   written once, when the event is stored.
 - ``legacy_selection``: the event was stored under the outcome-selected rule (LEGACY EVENTS
   above). Zero requests, nothing written; refused every run until ``--reselect``.
+- ``excluded_day``: the event is on one of the split's excluded holdout days (THE SPLIT). Zero
+  requests, nothing written, NOT logged per event (its date is printed once per run and the
+  run counts it); it is skipped on every run, by date, never by a log record.
 
 TRAFFIC. GET only through :class:`BackfillClient`: one request in flight, at least the run's
 gap between the starts of two requests (``throttle_s``, default :data:`DEFAULT_THROTTLE_S`
@@ -209,6 +255,7 @@ signer, no order client: no exchange-client package is imported.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -222,7 +269,7 @@ from datetime import time as dtime
 from decimal import Decimal, InvalidOperation
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
 import pyarrow as pa
@@ -238,6 +285,15 @@ from sibyl.research.crypto_determinations import (
     planned_events,
 )
 from sibyl.research.crypto_determinations import event_ticker as _event_ticker
+from sibyl.research.hunt_crypto_split import (
+    ROUTE_FORWARD,
+    ROUTE_HOLDOUT,
+    ROUTE_TRAIN,
+    CryptoSplit,
+    CryptoSplitError,
+    manifest_line,
+    parse_manifest,
+)
 
 SERIES: tuple[str, ...] = ("KXBTC", "KXETH")
 #: 3 s, measured (gmk, run 2, 2026-10-28): the public live-candles endpoint answered 429 after
@@ -316,6 +372,12 @@ OUT_PERIOD_MISMATCH = "period_mismatch"
 OUT_NO_ANCHOR = "no_anchor"
 OUT_LEGACY = "legacy_selection"
 OUT_RESELECTED = "reselected"
+#: An event on one of the split's ``excluded_holdout_days``: never asked, never stored.
+OUT_EXCLUDED = "excluded_day"
+#: An event's route that is neither root (module docstring, THE SPLIT).
+ROUTE_EXCLUDED = OUT_EXCLUDED
+#: What every free-text field of a holdout event's result reads (module docstring, NO LEAK).
+WITHHELD = "withheld (holdout)"
 
 #: Legacy rows only (the outcome-selected rule's skip reason).
 SKIP_NOT_NEAR = "not_near_money"
@@ -364,6 +426,12 @@ class CorruptLog(Exception):
     """A line of the events log other than its last is not a record."""
 
 
+class MisroutedWrite(Exception):
+    """A write of an event into the root its ET date does not route to (a holdout-dated event
+    under the TRAIN root, a train-dated or excluded-day event under the HOLDOUT root). The
+    store's own guard (module docstring, THE SPLIT): never an event outcome, the run stops."""
+
+
 # ── the calendar ───────────────────────────────────────────────────────────────────────────
 
 
@@ -408,6 +476,13 @@ def event_sort_key(event: str) -> tuple[int, int, int, int, str]:
 
 def series_of(event: str) -> str:
     return event.split("-", 1)[0]
+
+
+def event_et_date(event: str) -> date:
+    """The ET civil date of ``<S>-<YY><MON><DD><HH>``'s close, read off the ticker (the ticker
+    IS the ET wall clock): the day the split is defined on."""
+    yy, month, day, _, _ = event_sort_key(event)
+    return date(2000 + yy, month, day)
 
 
 def event_close_utc(event: str) -> datetime:
@@ -1141,11 +1216,15 @@ CANDLE_SCHEMA = pa.schema(
 
 
 def _atomic_write(table: pa.Table, path: Path) -> None:
+    _atomic_replace(path, lambda fh: pq.write_table(table, fh))
+
+
+def _atomic_replace(path: Path, write: Callable[[Any], None]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     try:
         with os.fdopen(fd, "wb") as fh:
-            pq.write_table(table, fh)
+            write(fh)
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp, path)
@@ -1182,10 +1261,45 @@ class EventState:
 
 
 class BackfillStore:
-    """The parquet files under ``root`` (module docstring, THE STORE)."""
+    """The parquet files under ``root`` (module docstring, THE STORE). With a ``split`` it is
+    one ROOT of it (``role`` ``"train"`` or ``"holdout"``) and every write is GUARDED: an event
+    whose ET date does not route to ``role`` raises :class:`MisroutedWrite` before any byte is
+    written (module docstring, THE SPLIT). ``writes`` counts the files it wrote."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, *, split: CryptoSplit | None = None,
+                 role: str | None = None) -> None:  # fmt: skip
+        if (split is None) != (role is None) or role not in (None, ROUTE_TRAIN, ROUTE_HOLDOUT):
+            raise ValueError("a split store needs both split and role ('train' or 'holdout')")
         self.root = Path(root)
+        self.split = split
+        self.role = role
+        self.writes = 0
+
+    def store_for(self, event: str) -> BackfillStore | None:
+        """Where ``event``'s ladder is stored: this store (a store is its own one-root router;
+        :class:`Router` routes by the split)."""
+        return self
+
+    def _guard(self, event: str) -> None:
+        split = self.split
+        if split is None:
+            return
+        d = event_et_date(event)
+        try:
+            route = split.route(d)
+        except CryptoSplitError as exc:
+            raise MisroutedWrite(f"{event}: {exc}") from exc
+        if self.role == ROUTE_TRAIN and route == ROUTE_TRAIN:
+            return
+        if (
+            self.role == ROUTE_HOLDOUT
+            and route == ROUTE_HOLDOUT
+            and (d not in split.excluded_holdout_days)
+        ):
+            return
+        raise MisroutedWrite(f"{event} (ET date {d}, route {route}"
+                             f"{', an excluded day' if d in split.excluded_holdout_days else ''})"
+                             f" may not be written under the {self.role} root")  # fmt: skip
 
     def markets_path(self, event: str) -> Path:
         return self.root / "markets" / series_of(event) / f"{event}.parquet"
@@ -1210,10 +1324,14 @@ class BackfillStore:
         return pq.read_table(p).to_pylist() if p.exists() else []
 
     def write_markets(self, event: str, rows: list[dict[str, Any]]) -> None:
+        self._guard(event)
         _atomic_write(pa.Table.from_pylist(rows, schema=MARKET_SCHEMA), self.markets_path(event))
+        self.writes += 1
 
     def write_candles(self, event: str, rows: list[dict[str, Any]]) -> None:
+        self._guard(event)
         _atomic_write(pa.Table.from_pylist(rows, schema=CANDLE_SCHEMA), self.candles_path(event))
+        self.writes += 1
 
     def candle_counts(self, event: str) -> Counter[tuple[str, int]]:
         """Rows of the candles file per ``(ticker, period_interval)``."""
@@ -1306,6 +1424,173 @@ class EventsLog:
             os.fsync(fh.fileno())
 
 
+# ── the split: two roots, one router ───────────────────────────────────────────────────────
+
+EVENTS_LOG_NAME = "events.jsonl"
+
+
+class Router:
+    """Which root an event belongs to (module docstring, THE SPLIT). Without a ``split`` every
+    event is TRAIN and lives in ``train`` (the pre-split behaviour, and the unit tests'). With
+    one: an event routes by its close's ET date (:func:`event_et_date`) to ``train`` or
+    ``holdout`` (each with its own events log); an excluded day routes to NEITHER
+    (:data:`ROUTE_EXCLUDED`); a forward date routes :data:`ROUTE_FORWARD` (no store: a run
+    refuses it); a date before ``train_start`` raises :class:`CryptoSplitError`."""
+
+    def __init__(self, train: BackfillStore, train_log: EventsLog, *,
+                 split: CryptoSplit | None = None, holdout: BackfillStore | None = None,
+                 holdout_log: EventsLog | None = None) -> None:  # fmt: skip
+        if split is not None:
+            if holdout is None or holdout_log is None:
+                raise ValueError("a split router needs the holdout store and its events log")
+            if train.split is not split or holdout.split is not split:
+                raise ValueError("both stores must be guarded by the router's split")
+            if train.role != ROUTE_TRAIN or holdout.role != ROUTE_HOLDOUT:
+                raise ValueError("the stores' roles must be train and holdout")
+            if train.root.resolve() == holdout.root.resolve() or (
+                train_log.path.resolve() == holdout_log.path.resolve()
+            ):
+                raise ValueError("the train and holdout roots (and logs) must differ")
+        elif holdout is not None or holdout_log is not None:
+            raise ValueError("a holdout store needs a split")
+        self.split = split
+        self.train = train
+        self.train_log = train_log
+        self.holdout = holdout
+        self.holdout_log = holdout_log
+
+    def kind(self, event: str) -> str:
+        """:data:`ROUTE_TRAIN`, :data:`ROUTE_HOLDOUT`, :data:`ROUTE_EXCLUDED` or
+        :data:`ROUTE_FORWARD`; raises :class:`CryptoSplitError` before ``train_start``."""
+        if self.split is None:
+            return ROUTE_TRAIN
+        d = event_et_date(event)
+        route = self.split.route(d)
+        if route == ROUTE_HOLDOUT and d in self.split.excluded_holdout_days:
+            return ROUTE_EXCLUDED
+        return route
+
+    def withheld(self, event: str) -> bool:
+        """True for an event whose details never leave the process (NO LEAK): holdout-dated,
+        excluded days included."""
+        try:
+            return self.kind(event) in (ROUTE_HOLDOUT, ROUTE_EXCLUDED)
+        except CryptoSplitError:
+            return False
+
+    def store_for(self, event: str) -> BackfillStore | None:
+        """The store ``event``'s date routes to; None for an excluded, forward or pre-split
+        date (such a prior is listed, never read from a store)."""
+        try:
+            kind = self.kind(event)
+        except CryptoSplitError:
+            return None
+        if kind == ROUTE_TRAIN:
+            return self.train
+        return self.holdout if kind == ROUTE_HOLDOUT else None
+
+    def log_for(self, event: str) -> EventsLog:
+        """The events log of ``event``'s root (the holdout's for an excluded day)."""
+        if self.holdout_log is not None and self.withheld(event):
+            return self.holdout_log
+        return self.train_log
+
+    def logs(self) -> list[EventsLog]:
+        return [self.train_log] + ([self.holdout_log] if self.holdout_log is not None else [])
+
+    def terminal(self) -> set[str]:
+        out: set[str] = set()
+        for log in self.logs():
+            out |= log.terminal()
+        return out
+
+
+def open_router(split: CryptoSplit, data_base: Path) -> Router:
+    """The guarded TRAIN and HOLDOUT stores (``data_base`` joined to the split's relative
+    roots), each with its own ``events.jsonl``."""
+    base = Path(data_base)
+    train = BackfillStore(base / split.train_root, split=split, role=ROUTE_TRAIN)
+    holdout = BackfillStore(base / split.holdout_root, split=split, role=ROUTE_HOLDOUT)
+    return Router(train, EventsLog(train.root / EVENTS_LOG_NAME), split=split, holdout=holdout,
+                  holdout_log=EventsLog(holdout.root / EVENTS_LOG_NAME))  # fmt: skip
+
+
+def _as_router(store: BackfillStore | None, log: EventsLog | None,
+               router: Router | None) -> Router:  # fmt: skip
+    if router is not None:
+        if store is not None or log is not None:
+            raise ValueError("pass a router or a store and a log, not both")
+        return router
+    if store is None or log is None:
+        raise ValueError("a store and a log (or a router) are required")
+    return Router(store, log)
+
+
+class LogGate:
+    """The one free-text path out of a run (the client's 429 lines, the chunk lines). While
+    ``withhold`` is set (a holdout event is being processed) every market ticker in a line is
+    cut to its event (``KXBTC-26JUL1617-B64875`` -> ``KXBTC-26JUL1617-*``), so no rung, the
+    YES rung included, is named (module docstring, NO LEAK)."""
+
+    def __init__(self, sink: Callable[[str], None]) -> None:
+        self.sink = sink
+        self.withhold = False
+
+    def __call__(self, msg: str) -> None:
+        self.sink(_TICKER_RE.sub(r"\1-*", msg) if self.withhold else msg)
+
+
+# ── the holdout manifest ───────────────────────────────────────────────────────────────────
+
+
+def close_ts_iso(event: str) -> str:
+    """The event's close as ISO-8601 UTC with a ``Z`` (from the ticker)."""
+    return event_close_utc(event).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def manifest_text(store: BackfillStore) -> tuple[str, int]:
+    """``(text, files)``: one :func:`~sibyl.research.hunt_crypto_split.manifest_line` per
+    parquet file under ``store``'s ``markets/`` and ``candles/`` (temp files excluded), path
+    RELATIVE to the root, sorted by path, ``event_ticker`` read from the file (it must agree
+    with the file name), ``close_ts`` the event's close. Round-trips through
+    :func:`~sibyl.research.hunt_crypto_split.parse_manifest` before it is returned."""
+    entries: list[tuple[str, str]] = []
+    for sub in ("markets", "candles"):
+        base = store.root / sub
+        if not base.is_dir():
+            continue
+        for p in base.rglob("*.parquet"):
+            if p.name.startswith(".") or not p.is_file():
+                continue
+            rel = p.relative_to(store.root).as_posix()
+            event = p.stem
+            if not _EVENT_RE.fullmatch(event):
+                raise ValueError(f"{rel}: not an event file")
+            data = p.read_bytes()
+            named = set(pq.read_table(pa.BufferReader(data), columns=["event_ticker"])
+                        .column("event_ticker").to_pylist())  # fmt: skip
+            if named - {event}:
+                raise ValueError(f"{rel}: holds rows of another event")
+            entries.append((rel, manifest_line(rel, data, event, close_ts_iso(event))))
+    entries.sort()
+    text = "".join(line + "\n" for _, line in entries)
+    parse_manifest(text)
+    return text, len(entries)
+
+
+def write_manifest(store: BackfillStore) -> tuple[Path, str, int]:
+    """(Re)write the HOLDOUT root's manifest atomically: ``(path, sha256 of its bytes,
+    files)``. Only a store that is the split's holdout root has one."""
+    split = store.split
+    if split is None or store.role != ROUTE_HOLDOUT:
+        raise ValueError("only the holdout store has a manifest")
+    text, n = manifest_text(store)
+    data = text.encode()
+    path = store.root / split.holdout_manifest
+    _atomic_replace(path, lambda fh: fh.write(data))
+    return path, hashlib.sha256(data).hexdigest(), n
+
+
 # ── one event ──────────────────────────────────────────────────────────────────────────────
 
 
@@ -1328,19 +1613,33 @@ def fetch_listing(client: BackfillClient, source: str, event: str) -> list[Any]:
     raise EventError(f"{source} listing truncated: cursor still open after {MAX_PAGES} pages")
 
 
+class Stores(Protocol):
+    """Where a prior's stored ladder is looked for: a :class:`BackfillStore` (itself) or a
+    :class:`Router` (the root the prior's date routes to; None: list it)."""
+
+    def store_for(self, event: str) -> BackfillStore | None: ...
+
+
+def _stored(stores: Stores, event: str) -> BackfillStore | None:
+    s = stores.store_for(event)
+    return s if s is not None and s.markets_path(event).exists() else None
+
+
 def prior_cost(
     event: str,
-    store: BackfillStore,
+    store: Stores,
     *,
     terminal: Collection[str] = (),
     free: Collection[str] = (),
 ) -> int:
     """The worst-case listing GETs to find ``event``'s anchor: :data:`LISTING_RESERVE` per
     prior candidate asked before the first one known without a GET (stored, or in ``free``:
-    already listed this run); a candidate known unlisted (``terminal``) costs nothing."""
+    already listed this run); a candidate known unlisted (``terminal``) costs nothing. A
+    candidate is looked for in the root its date routes to (``store``: a store or a
+    :class:`Router`)."""
     n = 0
     for cand in prior_candidates(event):
-        if cand in free or store.markets_path(cand).exists():
+        if cand in free or _stored(store, cand) is not None:
             return n
         if cand in terminal:
             continue
@@ -1356,7 +1655,7 @@ class PriorResolver:
 
     CACHE = 256
 
-    def __init__(self, client: BackfillClient, store: BackfillStore, *,
+    def __init__(self, client: BackfillClient, store: Stores, *,
                  terminal: set[str] | None = None) -> None:  # fmt: skip
         self.client = client
         self.store = store
@@ -1391,7 +1690,10 @@ class PriorResolver:
         listing raises, and :class:`EventError`/:class:`SchemaDrift` from the prior's markets."""
         tried = prior_candidates(event)
         for cand in tried:
-            rows = self.store.read_markets(cand)
+            # the root the prior's date routes to; an excluded-day or pre-split prior has no
+            # store and is listed (an in-process read; never logged with a value)
+            where = self.store.store_for(cand)
+            rows = where.read_markets(cand) if where is not None else None
             if rows is not None:
                 return anchor_from_prior(cand, rows)
             if cand in self.terminal:
@@ -1537,6 +1839,14 @@ class EventResult:
     candles_pulled: int = 0  # markets whose candles this run pulled
     rungs_skipped: int = 0  # markets left without candles by the filter
     no_anchor: str = ""  # stored with no anchor: why (module docstring, NO ANCHOR)
+
+    def withheld(self) -> EventResult:
+        """This result with every free-text field replaced by :data:`WITHHELD` (an empty one
+        stays empty, so ``no_anchor`` keeps its truth value): what a HOLDOUT event's result
+        becomes before anything reads it (module docstring, NO LEAK)."""
+        return EventResult(self.event, self.outcome, WITHHELD if self.reason else "",
+                           self.candles_pulled, self.rungs_skipped,
+                           WITHHELD if self.no_anchor else "")  # fmt: skip
 
 
 _RESET = {"candles_pulled": False, "candle_period": None, "candle_source": None,
@@ -1719,6 +2029,11 @@ class RunResult:
     no_anchor: list[EventResult] = field(default_factory=list)  # stored without candles
     chunks: list[ChunkResult] = field(default_factory=list)
     log_failed: int = 0
+    #: Events stored this run per root (``train``, ``holdout``).
+    stored_by_root: Counter[str] = field(default_factory=Counter)
+    #: Events on the split's excluded days: never asked, never stored (their ET dates).
+    excluded_day: int = 0
+    excluded_dates: set[date] = field(default_factory=set)
 
     @property
     def failures(self) -> list[EventResult]:
@@ -1748,8 +2063,10 @@ def backfill_chunks(
     chunks: Sequence[Chunk],
     *,
     client: BackfillClient,
-    store: BackfillStore,
-    log: EventsLog,
+    store: BackfillStore | None = None,
+    log: EventsLog | None = None,
+    router: Router | None = None,
+    gate: LogGate | None = None,
     band: int | None = DEFAULT_RUNGS_BAND,
     period: int = DEFAULT_PERIOD,
     retry_unlisted: bool = False,
@@ -1760,16 +2077,21 @@ def backfill_chunks(
 ) -> RunResult:
     """Process each chunk's events in order, chunk by chunk, saying each dated chunk's
     ``CHUNK <start>..<end> complete=<n>/<m>`` when it ends (or the run stops in it). See the
-    module docstring."""
+    module docstring. With a ``router`` (instead of ``store`` and ``log``) each event goes to
+    the root its date routes to; an excluded day is counted and never asked; a forward or
+    pre-split date raises :class:`CryptoSplitError`; a holdout event's result is
+    :meth:`EventResult.withheld` before it is logged or returned, and ``gate`` (the client's
+    and ``say``'s line path) withholds tickers while it is processed (NO LEAK)."""
     _check_args(band, period, max_consecutive_failures)
+    router = _as_router(store, log, router)
     result = RunResult(planned=sum(len(c.events) for c in chunks))
-    terminal = set() if retry_unlisted else log.terminal()
-    resolver = PriorResolver(client, store, terminal=terminal)
+    terminal = set() if retry_unlisted else router.terminal()
+    resolver = PriorResolver(client, router, terminal=terminal)
     consecutive = 0
 
     def note(event: str, outcome: str, reason: str) -> None:
         try:
-            log.append(event, outcome, reason)
+            router.log_for(event).append(event, outcome, reason)
         except (OSError, CorruptLog):
             result.log_failed += 1
 
@@ -1781,8 +2103,20 @@ def backfill_chunks(
     stop = False
     for chunk in chunks:
         done = 0
+        excluded = sum(router.kind(e) == ROUTE_EXCLUDED for e in chunk.events)
         for event in chunk.events:
-            state = store.state(event, band=band, period=period)
+            kind = router.kind(event)
+            if kind == ROUTE_EXCLUDED:
+                result.excluded_day += 1
+                result.excluded_dates.add(event_et_date(event))
+                continue
+            ev_store = router.store_for(event)
+            if kind == ROUTE_FORWARD or ev_store is None:  # the script refuses such a range
+                raise CryptoSplitError(f"{event} is dated on or after the split's "
+                                       f"forward_start; the backfill never writes the forward "
+                                       f"family")  # fmt: skip
+            withhold = router.withheld(event)
+            state = ev_store.state(event, band=band, period=period)
             if state.complete:
                 result.skipped_complete += 1
                 done += 1
@@ -1805,7 +2139,9 @@ def backfill_chunks(
                     result.cap_reached = stop = True
                     break
             try:
-                res = process_event(client, store, event, state, band=band, period=period,
+                if gate is not None:
+                    gate.withhold = withhold
+                res = process_event(client, ev_store, event, state, band=band, period=period,
                                     replace_period=replace_period, reselect=reselect,
                                     resolver=resolver)  # fmt: skip
                 if not refused:
@@ -1820,10 +2156,15 @@ def backfill_chunks(
                 res = EventResult(event, exc.outcome, exc.reason)
                 consecutive = consecutive + 1 if exc.transient else 0
             finally:
+                if gate is not None:
+                    gate.withhold = False
                 drain()
+            if withhold:  # THE one place a holdout result is cut (NO LEAK)
+                res = res.withheld()
             if res.outcome in STORED_OUTCOMES:
                 done += 1
                 result.completed += 1
+                result.stored_by_root[kind] += 1
                 result.reselected += res.outcome == OUT_RESELECTED
                 result.candles_pulled += res.candles_pulled
                 result.rungs_skipped += res.rungs_skipped
@@ -1842,7 +2183,7 @@ def backfill_chunks(
             if consecutive >= max_consecutive_failures:
                 result.breaker_tripped = stop = True
                 break
-        cr = ChunkResult(chunk.start, chunk.end, len(chunk.events), done)
+        cr = ChunkResult(chunk.start, chunk.end, len(chunk.events) - excluded, done)
         result.chunks.append(cr)
         if chunk.start is not None:
             say(cr.line())
@@ -1869,6 +2210,9 @@ class Plan:
     prior_listing_upper: int = 0  # the anchors' prior listings (upper bound)
     candles_exact: int = 0  # for stored events
     candles_estimate: int = 0  # for unstored and reselected events: an ESTIMATE
+    train_events: int = 0  # events routed to the TRAIN root
+    holdout_events: int = 0  # events routed to the HOLDOUT root
+    excluded_day: int = 0  # events on an excluded day: never asked
 
     @property
     def total(self) -> int:
@@ -1883,8 +2227,9 @@ class Plan:
 def plan(
     events: Sequence[str],
     *,
-    store: BackfillStore,
-    log: EventsLog,
+    store: BackfillStore | None = None,
+    log: EventsLog | None = None,
+    router: Router | None = None,
     band: int | None,
     period: int,
     retry_unlisted: bool = False,
@@ -1895,12 +2240,27 @@ def plan(
     """What a run would ask, read from the store alone (no client exists here). Candle counts
     are MARKETS per request window (one GET each, two for a live-listed market whose live
     candles 404). A prior that is stored, or is itself one of ``run_events`` (the whole run's
-    events; default ``events``), is counted free: the run lists it once either way."""
+    events; default ``events``), is counted free: the run lists it once either way. With a
+    ``router`` each event is read from the root its date routes to and counted per root; an
+    excluded day is counted and asks nothing; a forward or pre-split date raises
+    :class:`CryptoSplitError`."""
+    router = _as_router(store, log, router)
     p = Plan(events=len(events))
-    terminal = set() if retry_unlisted else log.terminal()
+    terminal = set() if retry_unlisted else router.terminal()
     free = set(run_events if run_events is not None else events)
     for event in events:
-        state = store.state(event, band=band, period=period)
+        kind = router.kind(event)
+        if kind == ROUTE_EXCLUDED:
+            p.excluded_day += 1
+            continue
+        ev_store = router.store_for(event)
+        if kind == ROUTE_FORWARD or ev_store is None:
+            raise CryptoSplitError(f"{event} is dated on or after the split's forward_start")
+        if kind == ROUTE_HOLDOUT:
+            p.holdout_events += 1
+        else:
+            p.train_events += 1
+        state = ev_store.state(event, band=band, period=period)
         if state.complete:
             p.complete += 1
         elif state.legacy and not reselect:
@@ -1909,7 +2269,7 @@ def plan(
             p.reselect += 1
             rows = state.markets or []
             if band is not None:
-                p.prior_listing_upper += prior_cost(event, store, terminal=terminal, free=free)
+                p.prior_listing_upper += prior_cost(event, router, terminal=terminal, free=free)
             n = len(rows) if band is None else min(2 * band + 1, len(rows))
             p.candles_estimate += n * _windows(rows, period)
         elif state.stored and state.other_period and not replace_period:
@@ -1923,7 +2283,7 @@ def plan(
             p.new += 1
             p.listing_upper += LISTING_RESERVE
             if band is not None:
-                p.prior_listing_upper += prior_cost(event, store, terminal=terminal, free=free)
+                p.prior_listing_upper += prior_cost(event, router, terminal=terminal, free=free)
             est = MARKETS_PER_EVENT[series_of(event)]
             p.candles_estimate += min(2 * band + 1, est) if band is not None else est
     return p

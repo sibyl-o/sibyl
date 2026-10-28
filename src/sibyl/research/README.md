@@ -120,3 +120,17 @@ file-backed RAG index over Sibyl's decision history.
   Driven by `scripts/crypto_backfill.py` (no timer). A rate-limited run writes only the
   backfill's own trip file and yields to the capture's file and to a recorder stopped at
   exit 3; it never stops a live recorder.
+  THE SPLIT (e2's plan §9.2, `configs/hunt/crypto_split.toml`, parsed only by
+  `hunt_crypto_split.py`: `load_crypto_split` fails closed; `manifest_line` /
+  `parse_manifest`): each event routes by its close's ET date to the TRAIN root
+  (`data/crypto_backfill`) or the HOLDOUT root (`data/crypto_holdout`), each with its own
+  store and `events.jsonl`, both under `--data-base`; an excluded holdout day (2026-07-15) goes
+  to neither (no GET, not stored, counted and printed by date only); the script refuses a range
+  before `train_start` or reaching `forward_start` (exit 2, nothing asked), and refuses a
+  missing or broken split. Each store refuses a mis-routed write (`MisroutedWrite`). NO LEAK:
+  for a holdout event every log line, the SUMMARY and the holdout's events log carry only the
+  ticker or date, the outcome kind and counts (`EventResult.withheld`, `LogGate`). After a run
+  that wrote under the holdout root, its `MANIFEST.jsonl` (relative path, sha256, event,
+  close; sorted by path) is rewritten atomically and its sha256 printed. This writer and e2's
+  holdout loader are the only two readers/writers of the holdout root (a static test pins
+  the files that may name it).

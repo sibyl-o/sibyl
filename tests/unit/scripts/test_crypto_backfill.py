@@ -57,6 +57,37 @@ def _load_script() -> Any:
 script = _load_script()
 
 
+def write_split(base: Path, *, train_root: str = "root", holdout_root: str | None = None,
+                train_start: str = "2024-10-25", train_end: str = "2026-12-31",
+                holdout_start: str = "2027-01-01", holdout_end: str = "2027-01-31",
+                forward_start: str = "2027-02-01", excluded: tuple[str, ...] = ("2027-01-15",),
+                name: str = "split.toml", drop: str | None = None,
+                extra: str = "") -> Path:  # fmt: skip
+    """A split toml under ``base`` (the default: every 2026 date is TRAIN, so the pre-split
+    CLI tests keep their dates). ``drop``: a key left out; ``extra``: lines appended."""
+    keys = {
+        "train_start": train_start, "train_end": train_end, "holdout_start": holdout_start,
+        "holdout_end": holdout_end, "forward_start": forward_start,
+        "train_root": train_root, "holdout_root": holdout_root or f"{train_root}_holdout",
+        "holdout_manifest": "MANIFEST.jsonl", "forward_backfill_root": "fwd",
+    }  # fmt: skip
+    lines = [f'{k} = "{v}"' for k, v in keys.items() if k != drop]
+    if drop != "excluded_holdout_days":
+        lines.append("excluded_holdout_days = [" + ", ".join(f'"{d}"' for d in excluded) + "]")
+    if drop != "series":
+        lines.append('series = ["KXBTC", "KXETH"]')
+    base.mkdir(parents=True, exist_ok=True)
+    path = base / name
+    path.write_text("\n".join(lines) + "\n" + extra)
+    return path
+
+
+def _root_args(root: Path) -> list[str]:
+    """``--data-base``/``--split`` making ``root`` the TRAIN root (the old ``--root``)."""
+    split = write_split(root.parent, train_root=root.name, name=f"{root.name}.split.toml")
+    return ["--data-base", str(root.parent), "--split", str(split)]
+
+
 def _retick(markets: list[dict], src: str, dst: str) -> list[dict]:
     out = copy.deepcopy(markets)
     for m in out:
@@ -1144,7 +1175,7 @@ def cli(tmp_path: Path, venue: Venue | None, *extra: str, show: Any = None,
 
     clock = Clock()
     argv = ["--start", "2026-10-25", "--end", "2026-10-25", "--series", "KXBTC",
-            "--root", str(tmp_path / "root"), "--own-trip-file", str(tmp_path / "trip"),
+            *_root_args(tmp_path / "root"), "--own-trip-file", str(tmp_path / "trip"),
             "--peer-trip-file", str(tmp_path / "capture"), *extra]  # fmt: skip
     return script.main(argv, now=CLI_NOW, client_factory=factory,
                        systemctl_show=show or (lambda unit: dict(OK_UNIT)),
@@ -1199,8 +1230,10 @@ def test_cli_a_429_streak_writes_only_the_backfills_own_trip_file(tmp_path: Path
 def test_the_default_trip_files_are_decoupled() -> None:
     capture = Path("/home/sibyl/sibyl/data/crypto_forward/crypto_determinations.429-TRIPPED")
     assert script.DEFAULT_PEER_TRIP_FILE == capture == script.cap.DEFAULT_TRIP_FILE
-    assert script.DEFAULT_ROOT == Path("/home/sibyl/sibyl/data/crypto_backfill")
-    assert script.DEFAULT_OWN_TRIP_FILE == script.DEFAULT_ROOT / "backfill.429-TRIPPED"
+    assert script.DEFAULT_TRAIN_ROOT == Path("/home/sibyl/sibyl/data/crypto_backfill")
+    assert script.DEFAULT_TRAIN_ROOT == script.DEFAULT_DATA_BASE / (
+        script.hcs.load_crypto_split().train_root)  # fmt: skip
+    assert script.DEFAULT_OWN_TRIP_FILE == script.DEFAULT_TRAIN_ROOT / "backfill.429-TRIPPED"
     assert script.DEFAULT_OWN_TRIP_FILE != capture
     assert script.cap.RECORDER_TRIPPED_STATUS == "3"
     args = script._parser().parse_args(["--start", "2026-10-25", "--end", "2026-10-25"])
@@ -1227,8 +1260,8 @@ def test_cli_the_own_trip_file_defaults_under_root(tmp_path: Path) -> None:
     clock = Clock()
     root = tmp_path / "elsewhere"
     seed_prior(root, CLI_EVENT)
-    argv = ["--start", "2026-10-25", "--end", "2026-10-25", "--series", "KXBTC", "--root",
-            str(root), "--peer-trip-file", str(tmp_path / "capture"), "--skip-recorder-check"]  # fmt: skip
+    argv = ["--start", "2026-10-25", "--end", "2026-10-25", "--series", "KXBTC",
+            *_root_args(root), "--peer-trip-file", str(tmp_path / "capture"), "--skip-recorder-check"]  # fmt: skip
     rc = script.main(argv, now=CLI_NOW, client_factory=lambda: v, clock=clock.now,
                      sleep=clock.sleep)  # fmt: skip
     assert rc == script.EXIT_RATE_LIMITED
@@ -1311,7 +1344,7 @@ def test_cli_plan_makes_zero_requests_and_prints_counts(tmp_path: Path, capsys) 
         raise AssertionError("plan reads no unit")
 
     argv = ["--start", "2026-10-24", "--end", "2026-10-25", "--series", "KXBTC", "--series",
-            "KXETH", "--root", str(tmp_path / "root"), "--own-trip-file", str(tmp_path / "trip"),
+            "KXETH", *_root_args(tmp_path / "root"), "--own-trip-file", str(tmp_path / "trip"),
             "--rungs-band", "1", "--plan"]  # fmt: skip
 
     def boom() -> None:
@@ -1351,7 +1384,7 @@ def test_cli_cap_exit_and_newest_first(tmp_path: Path) -> None:
     # e0's LADDER is stored (no candles file: not stored as an event), so e1's anchor costs 0
     seed_prior(tmp_path / "root", e1)
     argv = ["--start", "2026-10-25", "--end", "2026-10-25", "--series", "KXBTC",
-            "--root", str(tmp_path / "root"), "--own-trip-file", str(tmp_path / "trip"),
+            *_root_args(tmp_path / "root"), "--own-trip-file", str(tmp_path / "trip"),
             "--peer-trip-file", str(tmp_path / "capture"), "--rungs-band", "1",
             "--max-requests", str(cb.event_reserve("KXBTC", cb.EventState(None), 1)),
             "--skip-recorder-check"]  # fmt: skip
@@ -1374,7 +1407,7 @@ def test_cli_refuses_bad_arguments_asking_nothing(tmp_path: Path, extra: tuple[s
 
 
 def test_cli_end_before_start_is_refused(tmp_path: Path) -> None:
-    argv = ["--start", "2026-10-25", "--end", "2026-10-24", "--root", str(tmp_path)]
+    argv = ["--start", "2026-10-25", "--end", "2026-10-24", *_root_args(tmp_path / "root")]
     assert script.main(argv, now=CLI_NOW, client_factory=None) == script.EXIT_REFUSED
 
 
@@ -1440,7 +1473,7 @@ def test_a_named_peer_is_added_to_the_capture_file_never_replacing_it(
     capture.write_text("2026-10-27T21:31:00+00:00 HTTP 429 from the venue\n")
     monkeypatch.setattr(script, "DEFAULT_PEER_TRIP_FILE", capture)
     rc = script.main(
-        ["--start", "2026-10-20", "--end", "2026-10-21", "--root", str(tmp_path / "root"),
+        ["--start", "2026-10-20", "--end", "2026-10-21", *_root_args(tmp_path / "root"),
          "--peer-trip-file", str(tmp_path / "another"), "--skip-recorder-check"]
     )  # fmt: skip
     assert rc == script.EXIT_TRIPWIRE
@@ -1452,7 +1485,7 @@ def test_a_symlinked_alias_of_a_peer_cannot_be_the_own_trip_file(tmp_path: Path)
     alias = tmp_path / "alias"
     alias.symlink_to(peer)
     rc = script.main(
-        ["--start", "2026-10-20", "--end", "2026-10-21", "--root", str(tmp_path / "root"),
+        ["--start", "2026-10-20", "--end", "2026-10-21", *_root_args(tmp_path / "root"),
          "--own-trip-file", str(alias), "--peer-trip-file", str(peer), "--skip-recorder-check",
          "--plan"]
     )  # fmt: skip
@@ -1952,7 +1985,7 @@ def test_cli_logs_each_chunk_and_a_capped_run_resumes(tmp_path: Path, capsys) ->
     def main(*extra: str) -> int:
         clock = Clock()
         argv = ["--start", "2026-10-26", "--end", "2026-10-27", "--series", "KXBTC",
-                "--root", str(root), "--own-trip-file", str(tmp_path / "trip"),
+                *_root_args(root), "--own-trip-file", str(tmp_path / "trip"),
                 "--peer-trip-file", str(tmp_path / "capture"), "--skip-recorder-check",
                 "--chunk-days", "1", "--rungs-band", "1", *extra]  # fmt: skip
         return script.main(argv, now=now, client_factory=lambda: v, clock=clock.now,
@@ -1977,3 +2010,379 @@ def test_cli_logs_each_chunk_and_a_capped_run_resumes(tmp_path: Path, capsys) ->
     # its own turn never came; a run's listings are not kept across runs)
     again = {e: n for e, n in Counter(listed).items() if n != 1}
     assert set(listed) == set(events) and again == {"KXBTC-26OCT2618": 2}
+
+
+# ── the hunt's TRAIN / HOLDOUT split (e2's plan §9.2) ──────────────────────────────────────
+#
+# A small split: TRAIN 2026-10-01..10-23, HOLDOUT 2026-10-24..10-26 with 10-25 EXCLUDED,
+# FORWARD from 2026-10-27. Roots: <tmp>/train and <tmp>/hold.
+
+from sibyl.research import hunt_crypto_split as hcs  # noqa: E402
+
+TRAIN_EV = "KXBTC-26OCT2317"
+HOLD_EV = "KXBTC-26OCT2417"
+EXCL_EV = "KXBTC-26OCT2517"
+HOLD_EV2 = "KXBTC-26OCT2617"
+SPLIT_NOW = datetime(2026, 10, 27, 12, tzinfo=UTC)
+
+
+def small_split(base: Path) -> Path:
+    return write_split(base, train_root="train", holdout_root="hold", train_start="2026-10-01",
+                       train_end="2026-10-23", holdout_start="2026-10-24",
+                       holdout_end="2026-10-26", forward_start="2026-10-27",
+                       excluded=("2026-10-25",))  # fmt: skip
+
+
+def small_router(base: Path) -> cb.Router:
+    return cb.open_router(hcs.load_crypto_split(small_split(base)), base)
+
+
+def split_cli(base: Path, venue: Venue | None, start: str, end: str, *extra: str,
+              now: datetime = SPLIT_NOW, built: list | None = None,
+              split: Path | None = None) -> int:  # fmt: skip
+    def factory() -> Venue:
+        if venue is None:
+            raise AssertionError("no client may be built")
+        if built is not None:
+            built.append(1)
+        return venue
+
+    clock = Clock()
+    argv = ["--start", start, "--end", end, "--series", "KXBTC", "--data-base", str(base),
+            "--split", str(split or small_split(base)), "--peer-trip-file",
+            str(base / "capture"), "--skip-recorder-check", *extra]  # fmt: skip
+    return script.main(argv, now=now, client_factory=factory, clock=clock.now,
+                       sleep=clock.sleep)  # fmt: skip
+
+
+def _files(root: Path) -> set[str]:
+    return (
+        {p.relative_to(root).as_posix() for p in root.rglob("*.parquet")}
+        if root.exists()
+        else set()
+    )
+
+
+def test_the_router_routes_by_the_close_et_date(tmp_path: Path) -> None:
+    r = small_router(tmp_path)
+    assert r.kind("KXBTC-26OCT2323") == cb.ROUTE_TRAIN
+    assert r.kind("KXBTC-26OCT2400") == cb.ROUTE_HOLDOUT  # 00:00 ET Oct 24 = 04:00Z
+    assert r.kind("KXBTC-26OCT2500") == r.kind(EXCL_EV) == cb.ROUTE_EXCLUDED
+    assert r.kind("KXBTC-26OCT2623") == cb.ROUTE_HOLDOUT
+    assert r.kind("KXBTC-26OCT2700") == cb.ROUTE_FORWARD
+    with pytest.raises(hcs.CryptoSplitError):
+        r.kind("KXBTC-26SEP3023")
+    assert r.store_for(TRAIN_EV) is r.train and r.store_for(HOLD_EV) is r.holdout
+    assert r.store_for(EXCL_EV) is None and r.store_for("KXBTC-26SEP3023") is None
+    assert r.log_for(TRAIN_EV) is r.train_log and r.log_for(HOLD_EV) is r.holdout_log
+    assert r.log_for(EXCL_EV) is r.holdout_log
+    assert r.train.root == tmp_path / "train" and r.holdout is not None
+    assert r.holdout.root == tmp_path / "hold"
+
+
+def test_a_range_over_train_holdout_and_the_excluded_day_routes_each_event(tmp_path: Path,
+                                                                           capsys) -> None:  # fmt: skip
+    events = [TRAIN_EV, HOLD_EV, EXCL_EV, HOLD_EV2]
+    v = Venue(live={e: live_ladder(e) for e in events})
+    rc = split_cli(tmp_path, v, "2026-10-23", "2026-10-26")
+    out = capsys.readouterr().out
+    assert rc == script.EXIT_OK, out
+    train, hold = tmp_path / "train", tmp_path / "hold"
+    assert _files(train) == {f"markets/KXBTC/{TRAIN_EV}.parquet",
+                             f"candles/KXBTC/{TRAIN_EV}.parquet"}  # fmt: skip
+    assert _files(hold) == {f"{k}/KXBTC/{e}.parquet" for k in ("markets", "candles")
+                            for e in (HOLD_EV, HOLD_EV2)}  # fmt: skip
+    # the excluded day: nothing stored anywhere, no candle asked, never listed as itself
+    assert not [p for p in tmp_path.rglob("*26OCT25*")]
+    assert not [u for u in v.urls if "26OCT25" in u and u.split("?")[0].endswith("/candlesticks")]
+    asked = [dict(parse_qsl(urlsplit(u).query)).get("event_ticker") for u in v.urls]
+    # an excluded-day event is listed ONLY as a prior (26OCT2617's daily prior; 26OCT2600's
+    # hourly one), never for its own turn
+    assert {e for e in asked if e and "26OCT25" in e} <= {EXCL_EV, "KXBTC-26OCT2523"}
+    assert "excluded_day=24 " in out and "train_stored=1 holdout_stored=2 " in out
+    assert "EXCLUDED-DAY date=2026-10-25 (the split's excluded holdout day" in out
+    assert (train / "events.jsonl").exists() and (hold / "events.jsonl").exists()
+    held = [json.loads(x) for x in (hold / "events.jsonl").read_text().splitlines()]
+    assert held and all(cb.event_et_date(r["event"]) >= date(2026, 10, 24) for r in held)
+    trained = [json.loads(x) for x in (train / "events.jsonl").read_text().splitlines()]
+    assert trained and all(cb.event_et_date(r["event"]) <= date(2026, 10, 23) for r in trained)
+    # one lock, under TRAIN (the holdout root holds data, its log and its manifest only)
+    assert (train / "backfill.lock").exists() and not (hold / "backfill.lock").exists()
+    # a range reaching forward_start is refused, asking nothing
+    built: list = []
+    assert split_cli(tmp_path, v, "2026-10-26", "2026-10-27", built=built) == script.EXIT_REFUSED
+    assert built == [] and "forward_start 2026-10-27" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("start", "end", "ok"), [
+    ("2026-10-01", "2026-10-26", True),  # train_start .. the last holdout day
+    ("2026-09-30", "2026-10-01", False),  # the day before train_start
+    ("2026-10-26", "2026-10-27", False),  # forward_start
+    ("2026-10-27", "2026-10-27", False),
+])  # fmt: skip
+def test_the_script_refuses_dates_outside_the_split(tmp_path: Path, start: str, end: str,
+                                                    ok: bool, capsys) -> None:  # fmt: skip
+    built: list = []
+    rc = split_cli(tmp_path, None, start, end, "--plan", built=built)
+    out = capsys.readouterr().out
+    assert (rc == script.EXIT_OK) is ok, out
+    assert built == []
+    if not ok:
+        assert rc == script.EXIT_REFUSED and "nothing asked" in out
+        assert ("train_start 2026-10-01" in out) or ("forward_start 2026-10-27" in out)
+
+
+def test_the_plan_counts_per_root_and_asks_nothing(tmp_path: Path, capsys) -> None:
+    rc = split_cli(tmp_path, None, "2026-10-23", "2026-10-26", "--plan")
+    out = capsys.readouterr().out
+    assert rc == script.EXIT_OK, out
+    assert (
+        "PLAN roots: train_events=24 holdout_events=48 excluded_day=24 (never asked) "
+        "forward_start=2026-10-27 (refused)" in out
+    )
+    assert "train=24 holdout=48 excluded_day=24" in out  # the one 7-day chunk
+    assert not (tmp_path / "hold").exists()
+
+
+@pytest.mark.parametrize("broken", ["missing", "not-toml", "no-key", "overlap", "abs-root"])
+def test_the_script_refuses_a_missing_or_broken_split_with_zero_requests(
+    tmp_path: Path, broken: str, capsys
+) -> None:
+    split = {
+        "missing": tmp_path / "absent.toml",
+        "not-toml": tmp_path / "bad.toml",
+        "no-key": write_split(tmp_path, name="nokey.toml", drop="holdout_end"),
+        "overlap": write_split(tmp_path, name="overlap.toml", train_end="2027-01-01"),
+        "abs-root": write_split(tmp_path, name="abs.toml", holdout_root="/abs/hold"),
+    }[broken]
+    if broken == "not-toml":
+        split.write_text("train_start = [\n")
+    built: list = []
+    v = Venue(live={TRAIN_EV: live_ladder(TRAIN_EV)})
+    for extra in ((), ("--plan",)):
+        rc = split_cli(tmp_path, v, "2026-10-23", "2026-10-23", *extra, built=built,
+                       split=split)  # fmt: skip
+        assert rc == script.EXIT_REFUSED
+    assert built == [] and v.urls == []
+    assert "REFUSED: the split cannot be loaded" in capsys.readouterr().out
+    assert not (tmp_path / "train").exists()
+
+
+# ── the mis-route guard ────────────────────────────────────────────────────────────────────
+
+
+def _rows(event: str) -> list[dict]:
+    return [cb._market_row(m, event=event, source=cb.LIVE, fetched_at="x", verdict="ok",
+                           value=None) for m in live_ladder(event)]  # fmt: skip
+
+
+@pytest.mark.parametrize("write", ["write_markets", "write_candles"])
+def test_the_store_refuses_a_misrouted_write_both_ways(tmp_path: Path, write: str) -> None:
+    r = small_router(tmp_path)
+    assert r.holdout is not None
+
+    def put(store: cb.BackfillStore, event: str) -> None:
+        getattr(store, write)(event, _rows(event) if write == "write_markets" else [])
+
+    for store, event in ((r.train, HOLD_EV), (r.train, EXCL_EV), (r.train, "KXBTC-26OCT2700"),
+                         (r.holdout, TRAIN_EV), (r.holdout, EXCL_EV),
+                         (r.holdout, "KXBTC-26OCT2700"), (r.train, "KXBTC-26SEP3023")):  # fmt: skip
+        with pytest.raises(cb.MisroutedWrite):
+            put(store, event)
+    assert _files(tmp_path / "train") == set() and _files(tmp_path / "hold") == set()
+    assert r.train.writes == r.holdout.writes == 0
+    put(r.train, TRAIN_EV)  # the controls: the routed writes land
+    put(r.holdout, HOLD_EV)
+    assert r.train.writes == r.holdout.writes == 1
+
+
+def test_a_deliberately_misrouted_event_raises_and_writes_nothing(tmp_path: Path) -> None:
+    r = small_router(tmp_path)
+    v = Venue(live={HOLD_EV: live_ladder(HOLD_EV)})
+    with pytest.raises(cb.MisroutedWrite):
+        cb.process_event(client(v), r.train, HOLD_EV, cb.EventState(None), band=None, period=1)
+    assert _files(tmp_path / "train") == set()
+
+
+def test_a_split_store_needs_its_split_and_role(tmp_path: Path) -> None:
+    s = hcs.load_crypto_split(small_split(tmp_path))
+    with pytest.raises(ValueError):
+        cb.BackfillStore(tmp_path, split=s)
+    with pytest.raises(ValueError):
+        cb.BackfillStore(tmp_path, role="holdout")
+    with pytest.raises(ValueError):
+        cb.BackfillStore(tmp_path, split=s, role="forward")
+    t = cb.BackfillStore(tmp_path / "a", split=s, role="train")
+    with pytest.raises(ValueError):  # one root for both is refused
+        cb.Router(t, cb.EventsLog(tmp_path / "a/e"), split=s,
+                  holdout=cb.BackfillStore(tmp_path / "a", split=s, role="holdout"),
+                  holdout_log=cb.EventsLog(tmp_path / "b/e"))  # fmt: skip
+
+
+# ── the prior anchor across roots ──────────────────────────────────────────────────────────
+
+
+def test_a_holdout_events_prior_is_read_from_the_train_root(tmp_path: Path) -> None:
+    """KXBTC-26OCT2400's 1 h prior is 26OCT2323 (TRAIN): read there, zero listing GETs."""
+    r = small_router(tmp_path)
+    ev = "KXBTC-26OCT2400"
+    seed_prior(r.train.root, ev)
+    v = Venue(live={ev: live_ladder(ev)})
+    res = cb.backfill([ev], client=client(v), router=r, band=1)
+    assert res.stored_by_root == Counter({cb.ROUTE_HOLDOUT: 1})
+    assert v.kinds() == ["live-listing"] + ["live-candles"] * 3
+    rows = pq.read_table(r.holdout.markets_path(ev)).to_pylist()
+    assert {x["anchor_event"] for x in rows} == {"KXBTC-26OCT2323"}
+
+
+def test_an_excluded_day_prior_is_listed_never_read_from_a_store(tmp_path: Path) -> None:
+    """KXBTC-26OCT2600's prior is 26OCT2523 (EXCLUDED): a ladder planted under either root
+    is NOT read; it is listed (an in-process read)."""
+    r = small_router(tmp_path)
+    ev, prior = "KXBTC-26OCT2600", "KXBTC-26OCT2523"
+    for root in (r.train.root, tmp_path / "hold"):
+        cb.BackfillStore(root).write_markets(prior, _rows(prior))  # planted, unguarded
+    v = Venue(live={ev: live_ladder(ev), prior: live_ladder(prior)})
+    res = cb.backfill([ev], client=client(v), router=r, band=1)
+    assert res.stored_by_root == Counter({cb.ROUTE_HOLDOUT: 1})
+    assert v.kinds()[:2] == ["live-listing", "live-listing"]
+    assert dict(parse_qsl(urlsplit(v.urls[1]).query))["event_ticker"] == prior
+
+
+# ── NO LEAK ────────────────────────────────────────────────────────────────────────────────
+
+SENT_VALUE = "424242.42"
+SENT_RUNG = "B424242"
+SENT_CANDLE = "0.4242"
+
+
+def _sentinel_ladder(event: str, kind: str) -> list[dict]:
+    ladder = live_ladder(event)
+    for m in ladder:
+        m["expiration_value"] = SENT_VALUE
+        if m["result"] == "yes":  # the YES rung's ticker carries a sentinel strike
+            m["ticker"] = f"{event}-{SENT_RUNG}"
+    if kind == "anomaly":  # two YES rungs: stored, logged as anomalous
+        ladder[1]["result"] = "yes"
+    if kind == "value_drift":  # markets disagree on the scalar: drift naming both values
+        ladder[0]["expiration_value"] = "424243.43"
+    return ladder
+
+
+def _sentinel_venue(event: str, kind: str) -> Venue:
+    candles = copy.deepcopy(_FIX["live_candles"])
+    if kind == "candle_drift":  # a float where a decimal string belongs: drift naming it
+        candles["candlesticks"][0]["yes_bid"]["close_dollars"] = float(SENT_CANDLE)
+    status = {"/candlesticks": 429} if kind == "rate_limited" else None
+    return Venue(live={event: _sentinel_ladder(event, kind)}, live_candles=candles,
+                 status=status)  # fmt: skip
+
+
+KIND_SENTINELS = {
+    "anomaly": ("settled yes",),  # the partition detail (counts of YES rungs)
+    "value_drift": (SENT_VALUE, "424243.43"),
+    "candle_drift": (SENT_CANDLE, SENT_RUNG),
+    "rate_limited": (SENT_RUNG,),  # the 429 line's path names the rung
+}
+
+
+@pytest.mark.parametrize("kind", sorted(KIND_SENTINELS))
+@pytest.mark.parametrize("where", ["holdout", "train"])
+def test_no_outcome_of_a_holdout_event_reaches_any_log(tmp_path: Path, kind: str, where: str,
+                                                       capfd) -> None:  # fmt: skip
+    """The holdout event's detail never leaves the process; the SAME event TRAIN-dated shows
+    it where it always did (the must-survive control: the sentinels are reachable)."""
+    event = HOLD_EV if where == "holdout" else TRAIN_EV
+    r = small_router(tmp_path)
+    store = r.holdout if where == "holdout" else r.train
+    assert store is not None
+    seed_prior(store.root, event, "80404.83")  # the band sits on the fixture's YES rung
+    day = cb.event_et_date(event).isoformat()
+    now = cb.event_close_utc(event) + cb.DEFAULT_MARGIN
+    rc = split_cli(tmp_path, _sentinel_venue(event, kind), day, day, "--rungs-band", "1",
+                   now=now)  # fmt: skip
+    expected = {
+        "anomaly": script.EXIT_FAILED,
+        "value_drift": script.EXIT_FAILED,
+        "candle_drift": script.EXIT_FAILED,
+        "rate_limited": script.EXIT_RATE_LIMITED,
+    }
+    assert rc == expected[kind]
+    cap = capfd.readouterr()
+    logs = "".join(p.read_text() for p in tmp_path.rglob("events.jsonl"))
+    seen = cap.out + cap.err + logs
+    assert event in cap.out  # the ticker itself is allowed
+    if where == "train":
+        for s in KIND_SENTINELS[kind]:
+            assert s in seen, (s, seen)
+    else:
+        for s in {*KIND_SENTINELS[kind], SENT_VALUE, SENT_CANDLE, SENT_RUNG}:
+            assert s not in seen, (s, seen)
+        assert cb.WITHHELD in seen or kind == "rate_limited"
+        assert "80404.83" not in seen  # the anchor value
+        if kind == "rate_limited":
+            assert f"{event}-*" in cap.out  # the 429 line names the event, cut at the rung
+
+
+def test_a_withheld_result_keeps_only_the_kind_and_counts() -> None:
+    res = cb.EventResult("E", cb.OUT_DRIFT, f"values {SENT_VALUE}", 3, 4, "why")
+    w = res.withheld()
+    assert (w.event, w.outcome, w.candles_pulled, w.rungs_skipped) == ("E", cb.OUT_DRIFT, 3, 4)
+    assert w.reason == w.no_anchor == cb.WITHHELD
+    assert cb.EventResult("E", "complete").withheld().reason == ""
+
+
+# ── the manifest ───────────────────────────────────────────────────────────────────────────
+
+
+def test_the_manifest_lists_every_holdout_file_and_is_rewritten(tmp_path: Path,
+                                                                capsys) -> None:  # fmt: skip
+    import hashlib
+
+    hold = tmp_path / "hold"
+    v = Venue(live={e: live_ladder(e) for e in (TRAIN_EV, HOLD_EV, HOLD_EV2)})
+    assert split_cli(tmp_path, v, "2026-10-23", "2026-10-23") == script.EXIT_OK
+    out = capsys.readouterr().out
+    assert not hold.exists() and "MANIFEST" not in out  # no holdout write: no manifest
+    assert split_cli(tmp_path, v, "2026-10-24", "2026-10-24") == script.EXIT_OK
+    out = capsys.readouterr().out
+    text = (hold / "MANIFEST.jsonl").read_text()
+    sha = hashlib.sha256(text.encode()).hexdigest()
+    assert f"MANIFEST {hold / 'MANIFEST.jsonl'} files=2 sha256={sha}" in out
+    entries = hcs.parse_manifest(text)
+    assert [e.path for e in entries] == [f"candles/KXBTC/{HOLD_EV}.parquet",
+                                         f"markets/KXBTC/{HOLD_EV}.parquet"]  # fmt: skip
+    for e in entries:
+        assert not Path(e.path).is_absolute()
+        assert e.sha256 == hashlib.sha256((hold / e.path).read_bytes()).hexdigest()
+        assert e.event_ticker == HOLD_EV and e.close_ts == "2026-10-24T21:00:00Z"
+    assert text == "".join(hcs.manifest_line(e.path, (hold / e.path).read_bytes(),
+                                             e.event_ticker, e.close_ts) + "\n"
+                           for e in entries)  # fmt: skip
+    for word in ("result", "expiration", "settlement", "anchor", "yes"):
+        assert word not in text
+    # a stray temp file, the lock and the log are never listed
+    (hold / "markets" / "KXBTC" / ".x.parquet.123.tmp").write_bytes(b"t")
+    # a second run that writes under the holdout rewrites it
+    assert split_cli(tmp_path, v, "2026-10-26", "2026-10-26") == script.EXIT_OK
+    capsys.readouterr()
+    paths = [e.path for e in hcs.parse_manifest((hold / "MANIFEST.jsonl").read_text())]
+    assert paths == sorted(paths) and len(paths) == 4
+    assert f"markets/KXBTC/{HOLD_EV2}.parquet" in paths
+    assert not [p for p in hold.iterdir() if p.name.startswith(".MANIFEST")]  # atomic
+    # a re-run that writes nothing leaves it as it was
+    before = (hold / "MANIFEST.jsonl").read_bytes()
+    assert split_cli(tmp_path, v, "2026-10-26", "2026-10-26") == script.EXIT_OK
+    assert "MANIFEST" not in capsys.readouterr().out
+    assert (hold / "MANIFEST.jsonl").read_bytes() == before
+
+
+def test_only_the_holdout_store_has_a_manifest(tmp_path: Path) -> None:
+    r = small_router(tmp_path)
+    with pytest.raises(ValueError):
+        cb.write_manifest(r.train)
+    with pytest.raises(ValueError):
+        cb.write_manifest(cb.BackfillStore(tmp_path))
+    assert r.holdout is not None
+    path, sha, n = cb.write_manifest(r.holdout)  # an empty root: an empty manifest
+    assert (path.read_text(), n) == ("", 0)

@@ -1,8 +1,30 @@
 #!/usr/bin/env python3
 """Backfill settled Kalshi crypto hourly events (KXBTC, KXETH): the full ladder of every event
-and the per-minute candles of a band of rungs chosen OUTCOME-BLIND, as parquet files under
-``--root`` (research only: the ADR-032 hunt's TRAIN data). Logic and the full contract:
-``sibyl.research.crypto_backfill``.
+and the per-minute candles of a band of rungs chosen OUTCOME-BLIND, as parquet files under the
+hunt's TRAIN root or its HOLDOUT root (research only: the ADR-032 hunt's data). Logic and the
+full contract: ``sibyl.research.crypto_backfill``.
+
+THE SPLIT (e2's plan §9.2; ``--split``, default ``configs/hunt/crypto_split.toml``, parsed by
+``sibyl.research.hunt_crypto_split``, the only parser). The script loads it first and REFUSES
+(exit 2, nothing asked) when it is missing or broken, when ``--start`` is before its
+``train_start``, or when ``--end`` is on or after its ``forward_start`` (the forward family is
+not this writer's). Each event goes by its close's ET date: a TRAIN date to the TRAIN root, a
+HOLDOUT date to the HOLDOUT root (both the split's relative roots under ``--data-base``, each
+with its own ``events.jsonl``), an EXCLUDED holdout day to neither (no GET, not stored, counted
+and printed by date only). The stores refuse a mis-routed write themselves. The prior event's
+anchor is read from the root its date routes to, else listed (an in-process read, never
+logged). This writer and e2's holdout reader are the only two readers/writers of the holdout
+root.
+
+NO LEAK. For a holdout event (and an excluded day) stdout, the SUMMARY and its events log carry
+only the event ticker or date, the outcome kind and counts: every reason is
+``withheld (holdout)`` and a 429 line names no rung. Never a result, an ``expiration_value``,
+a settlement field, the anchor, a distance, a candle value or the YES rung.
+
+THE MANIFEST. After a run that wrote under the HOLDOUT root, the root's ``MANIFEST.jsonl``
+(the split's ``holdout_manifest``) is rewritten atomically: one line per parquet file (path
+relative to the root, its sha256, event ticker, close), sorted by path; the run prints the
+manifest's own sha256 for the window record.
 
 OUTCOME-BLIND RUNGS. The candle rungs are the ``--rungs-band`` K rungs on each side of the rung
 holding the PRIOR event's index value (1 h back, else 24 h back; its ``expiration_value``, else
@@ -29,7 +51,7 @@ on 2026-10-28, while 8-10 s gaps drew only rare 429s). Never an order. No timer 
 by this change.
 
 ONE-WAY YIELD. The backfill YIELDS to the live jobs; they never yield to it. It has its OWN
-trip file (``--own-trip-file``, default ``<--root>/backfill.429-TRIPPED``), which no
+trip file (``--own-trip-file``, default ``<TRAIN root>/backfill.429-TRIPPED``), which no
 order-book recorder reads (``configs/book_recorder_series.toml`` ``peer_trip_files`` lists
 only the capture's file; a test pins that). It never writes the capture's trip file (the
 2026-10-27 incident: the backfill wrote it and stopped both live recorders).
@@ -51,22 +73,26 @@ RETRIES: the (N+1)-th CONSECUTIVE 429 (default 4 retries: waits 30, 60, 120, 240
 the 5th 429) stops the run, writes the OWN trip file only
 (``<iso> HTTP 429 from the venue (crypto backfill)``), exit 7. Any non-429 answer resets
 the count. Every GET, 429s included, counts against ``--max-requests``. SINGLE FLIGHT: a
-non-blocking ``flock`` on ``<root>/backfill.lock``.
+non-blocking ``flock`` on ``<TRAIN root>/backfill.lock`` (ONE lock for both roots: this
+script is their only writer, so the TRAIN root's lock serializes the holdout's too, and a
+TRAIN-only run never creates the holdout root).
 
 Usage::
 
-    crypto_backfill.py --start 2026-07-01 --end 2026-10-25 --plan
-    crypto_backfill.py --start 2026-07-01 --end 2026-10-25 --max-requests 2000
-    crypto_backfill.py --start 2026-10-20 --end 2026-10-20 --series KXBTC --all-rungs
-    crypto_backfill.py --start 2026-07-01 --end 2026-10-25 --reselect --plan
+    crypto_backfill.py --start 2026-06-01 --end 2026-10-19 --plan
+    crypto_backfill.py --start 2026-06-01 --end 2026-10-19 --max-requests 2000
+    crypto_backfill.py --start 2026-10-19 --end 2026-10-19 --series KXBTC --all-rungs
+    crypto_backfill.py --start 2026-06-01 --end 2026-06-21 --reselect --plan
 
 Exit codes::
 
     0  ran (or --plan): every event in range is complete, pending, or terminal (unlisted)
-    1  BROKEN: the lock, the events log or a parquet write failed, or the log is damaged
+    1  BROKEN: the lock, an events log, a parquet write or the manifest failed, a log is
+       damaged, or a store refused a mis-routed write
     2  REFUSED: a bad argument (throttle below the floor, --max-requests over the ceiling,
-       --end before --start, --max-429-retries < 1, the own trip file named as a peer's);
-       nothing asked
+       --end before --start, --max-429-retries < 1, the own trip file named as a peer's), a
+       missing or broken --split, --start before its train_start or --end on or after its
+       forward_start; nothing asked
     3  the breaker stopped the run (consecutive network/5xx event failures)
     4  CAP: the request budget stopped the run before every event was done; rerun
     5  LOCKED: another run holds the lock; nothing asked
@@ -97,6 +123,7 @@ from types import ModuleType
 from typing import Any
 
 from sibyl.research import crypto_backfill as cb
+from sibyl.research import hunt_crypto_split as hcs
 
 _CAPTURE_PATH = Path(__file__).resolve().parent / "crypto_capture_determinations.py"
 
@@ -117,10 +144,13 @@ def _load_capture() -> ModuleType:
 
 cap = _load_capture()
 
-DEFAULT_ROOT = Path("/home/sibyl/sibyl/data/crypto_backfill")
-#: The backfill's OWN trip file, under ``--root`` (no recorder reads it).
+#: gmk's repo: the split's relative roots are joined to it (``--data-base``).
+DEFAULT_DATA_BASE = Path("/home/sibyl/sibyl")
+#: The TRAIN root under the default data base (a test pins it to the committed split's).
+DEFAULT_TRAIN_ROOT = DEFAULT_DATA_BASE / "data" / "crypto_backfill"
+#: The backfill's OWN trip file, under the TRAIN root (no recorder reads it).
 TRIP_FILE_NAME = "backfill.429-TRIPPED"
-DEFAULT_OWN_TRIP_FILE = DEFAULT_ROOT / TRIP_FILE_NAME
+DEFAULT_OWN_TRIP_FILE = DEFAULT_TRAIN_ROOT / TRIP_FILE_NAME
 #: The trip file the backfill YIELDS to and never writes: the determination capture's.
 DEFAULT_PEER_TRIP_FILE: Path = cap.DEFAULT_TRIP_FILE
 TRIP_LINE = "HTTP 429 from the venue (crypto backfill)"
@@ -240,13 +270,28 @@ def _parser() -> argparse.ArgumentParser:
         help="ask again events an earlier run found in neither listing",
     )
     p.add_argument("--plan", action="store_true", help="print the plan; make ZERO requests")
-    p.add_argument("--root", type=Path, default=DEFAULT_ROOT)
+    p.add_argument(
+        "--split",
+        type=Path,
+        default=hcs.DEFAULT_SPLIT_PATH,
+        metavar="PATH",
+        help="the hunt's TRAIN/HOLDOUT split (default configs/hunt/crypto_split.toml); a "
+        "missing or broken file refuses the run",
+    )
+    p.add_argument(
+        "--data-base",
+        type=Path,
+        default=DEFAULT_DATA_BASE,
+        metavar="DIR",
+        help=f"the directory the split's relative TRAIN and HOLDOUT roots are under (default "
+        f"{DEFAULT_DATA_BASE})",
+    )
     p.add_argument(
         "--own-trip-file",
         type=Path,
         default=None,
         help=f"the backfill's OWN 429 trip file: written on exit 7, blocks every later run "
-        f"until removed; no recorder reads it (default <root>/{TRIP_FILE_NAME})",
+        f"until removed; no recorder reads it (default <TRAIN root>/{TRIP_FILE_NAME})",
     )
     p.add_argument(
         "--peer-trip-file",
@@ -282,18 +327,24 @@ def main(
     sleep: Callable[[float], None] = time.sleep,
 ) -> int:
     args = _parser().parse_args(argv)
+    try:
+        split = hcs.load_crypto_split(args.split)
+    except hcs.CryptoSplitError as exc:
+        print(f"{_TAG} REFUSED: the split cannot be loaded: {exc}; nothing asked")
+        return EXIT_REFUSED
+    router = cb.open_router(split, args.data_base)
     if args.own_trip_file is None:
-        args.own_trip_file = args.root / TRIP_FILE_NAME
+        args.own_trip_file = router.train.root / TRIP_FILE_NAME
     # ADDITIVE, never a replacement: the backfill yields to the capture's trip file whatever
     # else is named, so an extra --peer-trip-file cannot drop that one-way yield.
     peers = [DEFAULT_PEER_TRIP_FILE, *(args.peer_trip_file or [])]
     args.peer_trip_file = list(dict.fromkeys(peers))
-    why = _refusal(args)
+    why = _refusal(args, split)
     if why is not None:
         print(f"{_TAG} REFUSED: {why}; nothing asked")
         return EXIT_REFUSED
     with ExitStack() as held:
-        lock = args.root / "backfill.lock"
+        lock = router.train.root / "backfill.lock"  # one lock for both roots
         try:
             held.enter_context(cap.single_flight(lock))
         except cap.LockHeld:
@@ -304,6 +355,7 @@ def main(
             return EXIT_BROKEN
         return _run(
             args,
+            router=router,
             now=now or datetime.now(UTC),
             client_factory=client_factory,
             show=systemctl_show or cap.systemctl_show,
@@ -312,7 +364,14 @@ def main(
         )
 
 
-def _refusal(args: argparse.Namespace) -> str | None:
+def _refusal(args: argparse.Namespace, split: hcs.CryptoSplit) -> str | None:
+    if args.start < split.train_start:
+        return (f"--start {args.start} is before the split's train_start {split.train_start} "
+                f"(no root holds it)")  # fmt: skip
+    if args.end >= split.forward_start:
+        return (f"--end {args.end} is on or after the split's forward_start "
+                f"{split.forward_start} (the boundary: dates from it on belong to the forward "
+                f"family, never to this backfill)")  # fmt: skip
     if args.throttle_s < cb.MIN_THROTTLE_S:
         return f"--throttle-s {args.throttle_s} < {cb.MIN_THROTTLE_S}"
     if not 1 <= args.max_requests <= cb.MAX_REQUESTS_CEILING:
@@ -365,6 +424,7 @@ def _tripwire(args: argparse.Namespace, show: Callable[[str], dict[str, str] | N
 def _run(
     args: argparse.Namespace,
     *,
+    router: cb.Router,
     now: datetime,
     client_factory: Callable[[], Any] | None,
     show: Callable[[str], dict[str, str] | None],
@@ -383,28 +443,26 @@ def _run(
         chunk_days=args.chunk_days,
     )
     events = [e for c in chunks for e in c.events]
-    store = cb.BackfillStore(args.root)
-    log = cb.EventsLog(args.root / "events.jsonl")
     filt = (
         f"rungs={'all' if band is None else f'band{band}'} period={args.period} "
         f"chunk_days={args.chunk_days} reselect={args.reselect}"
     )
-    try:
-        log.read()
-    except cb.CorruptLog as exc:
-        print(f"{_TAG} BROKEN: the events log is damaged before its tail: {exc}")
-        return EXIT_BROKEN
-    except OSError as exc:
-        print(f"{_TAG} BROKEN: cannot read the events log {log.path}: {exc}")
-        return EXIT_BROKEN
+    for log in router.logs():
+        try:
+            log.read()
+        except cb.CorruptLog as exc:
+            print(f"{_TAG} BROKEN: an events log is damaged before its tail: {exc}")
+            return EXIT_BROKEN
+        except OSError as exc:
+            print(f"{_TAG} BROKEN: cannot read the events log {log.path}: {exc}")
+            return EXIT_BROKEN
 
     if args.plan:
         p = cb.Plan()
         for c in chunks:
             cp = cb.plan(
                 c.events,
-                store=store,
-                log=log,
+                router=router,
                 band=band,
                 period=args.period,
                 retry_unlisted=args.retry_unlisted,
@@ -416,7 +474,9 @@ def _run(
                 f"{_TAG} PLAN CHUNK {c.start}..{c.end} events={cp.events} "
                 f"complete={cp.complete} new={cp.new} stored_needing_candles={cp.stored_partial} "
                 f"legacy={cp.legacy} reselect={cp.reselect} terminal_skipped={cp.terminal} "
-                f"period_mismatch={cp.period_mismatch} requests~{cp.total}"
+                f"period_mismatch={cp.period_mismatch} requests~{cp.total} "
+                f"train={cp.train_events} holdout={cp.holdout_events} "
+                f"excluded_day={cp.excluded_day}"
             )
             p.add(cp)
         print(
@@ -425,6 +485,11 @@ def _run(
             f"complete={p.complete} terminal_skipped={p.terminal} "
             f"stored_needing_candles={p.stored_partial} new={p.new} "
             f"period_mismatch={p.period_mismatch} legacy={p.legacy} reselect={p.reselect}"
+        )
+        print(
+            f"{_TAG} PLAN roots: train_events={p.train_events} "
+            f"holdout_events={p.holdout_events} excluded_day={p.excluded_day} (never asked) "
+            f"forward_start={router.split.forward_start if router.split else '-'} (refused)"
         )
         print(
             f"{_TAG} PLAN requests: listing<={p.listing_upper} (upper bound) "
@@ -459,8 +524,13 @@ def _run(
         inner = httpx.Client(timeout=30.0, headers={"User-Agent": "sibyl-research-backfill"})
     print(
         f"{_TAG} START events={len(events)} chunks={len(chunks)} {filt} "
-        f"max_requests={args.max_requests} throttle_s={args.throttle_s} root={args.root}"
+        f"max_requests={args.max_requests} throttle_s={args.throttle_s} "
+        f"train={router.train.root} holdout={router.holdout.root if router.holdout else '-'} "
+        f"split_sha256={router.split.sha256 if router.split else '-'}"
     )
+    # Every line a run prints while it works goes through ONE gate: it names no rung while a
+    # holdout event is in hand (sibyl.research.crypto_backfill, NO LEAK).
+    gate = cb.LogGate(lambda msg: print(f"{_TAG} {msg}", flush=True))
     try:
         client = cb.BackfillClient(
             inner,
@@ -469,24 +539,27 @@ def _run(
             max_429_retries=args.max_429_retries,
             clock=clock,
             sleep=sleep,
-            log=lambda msg: print(f"{_TAG} {msg}", flush=True),
+            log=gate,
         )
         try:
             res = cb.backfill_chunks(
                 chunks,
                 client=client,
-                store=store,
-                log=log,
+                router=router,
+                gate=gate,
                 band=band,
                 period=args.period,
                 retry_unlisted=args.retry_unlisted,
                 max_consecutive_failures=args.max_consecutive_failures,
                 replace_period=args.replace_period,
                 reselect=args.reselect,
-                say=lambda msg: print(f"{_TAG} {msg}", flush=True),
+                say=gate,
             )
         except OSError as exc:
             print(f"{_TAG} BROKEN: a store write failed: {exc}")
+            return EXIT_BROKEN
+        except cb.MisroutedWrite as exc:
+            print(f"{_TAG} BROKEN: a store refused a mis-routed write: {exc}")
             return EXIT_BROKEN
     finally:
         close = getattr(inner, "close", None)
@@ -504,10 +577,24 @@ def _run(
         print(f"{_TAG} ANOMALOUS-PARTITION event={o.event} reason={o.reason} (stored)")
     for o in res.no_anchor:
         print(f"{_TAG} NO-ANCHOR event={o.event} reason={o.no_anchor} (ladder stored, no candles)")
+    for d in sorted(res.excluded_dates):
+        print(f"{_TAG} EXCLUDED-DAY date={d} (the split's excluded holdout day: nothing asked, "
+              f"nothing stored)")  # fmt: skip
+    manifest_broken = False
+    if router.holdout is not None and router.holdout.writes:
+        try:
+            path, sha, n = cb.write_manifest(router.holdout)
+        except (OSError, ValueError, hcs.CryptoSplitError) as exc:
+            print(f"{_TAG} BROKEN: the holdout manifest was not written: {exc}")
+            manifest_broken = True
+        else:
+            print(f"{_TAG} MANIFEST {path} files={n} sha256={sha}")
     print(
         f"{_TAG} SUMMARY events={res.planned} requests={res.requests} "
         f"skipped_complete={res.skipped_complete} skipped_terminal={res.skipped_terminal} "
-        f"stored={res.completed} candle_markets={res.candles_pulled} "
+        f"stored={res.completed} train_stored={res.stored_by_root[cb.ROUTE_TRAIN]} "
+        f"holdout_stored={res.stored_by_root[cb.ROUTE_HOLDOUT]} "
+        f"excluded_day={res.excluded_day} candle_markets={res.candles_pulled} "
         f"rungs_skipped={res.rungs_skipped} failed={len(res.failures)} "
         f"anomalous={len(res.anomalies)} no_anchor={len(res.no_anchor)} "
         f"legacy={len(res.legacy)} reselected={res.reselected} "
@@ -518,7 +605,7 @@ def _run(
         f"requests_by_class={cb._counts(client.requests_by_class)} "
         f"http_429_by_class={cb._counts(client.http_429_by_class)}"
     )
-    if res.log_failed:
+    if res.log_failed or manifest_broken:
         return EXIT_BROKEN
     if res.rate_limited:
         return EXIT_RATE_LIMITED
