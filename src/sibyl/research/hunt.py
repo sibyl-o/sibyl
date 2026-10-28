@@ -224,6 +224,14 @@ DECISION_TIME_SHAPES: dict[str, tuple[str, int, str | None]] = {
 #: event over the whole event). Any other domain must NOT declare it (never applied there).
 PICK_ONE_DOMAINS = frozenset({"crypto"})
 PICK_ONE_MODES = ("nearest_mid", "cheapest_ask", "highest_ask")
+#: The domains :func:`rule_fills` scores as ONE exposure unit per event (tau ruling
+#: 2026-10-28, B1): ``hunt_crypto.exposure_rule`` (``pick_one`` per decision, at most one
+#: trade per event) at EVERY site that scores a rule (freeze's TRAIN checks, controls (a)
+#: and (b), VALIDATE, FORWARD, the forward readiness census). ``look_reader`` refuses a look
+#: in a domain needing it unless the domain is listed here; the static pin
+#: (``test_hunt_crypto_scoring.py``) holds that :func:`rule_fills` is the only caller of
+#: :func:`run_rule`, so the flag cannot be true while a site scores per rung.
+EXPOSURE_SCORING_DOMAINS = frozenset({"crypto"})
 
 
 def hunt_day(instant: datetime) -> str:
@@ -516,6 +524,51 @@ def run_rule(
     return fills
 
 
+def rule_fills(
+    rule: Rule, book: Book, *, quote_max_age_s: float, census: dict[str, int],
+    buffer: int = SLIPPAGE_BUFFER_CENTS, declared_size: int | None = None,
+    size_unverified: bool = False, fill_at_trigger: bool = False, domain: str | None = None,
+    pick_one: str | None = None,
+) -> list[Fill]:  # fmt: skip
+    """THE scoring path: every site that scores a rule calls this, never :func:`run_rule`
+    (tau ruling 2026-10-28, B1). Outside :data:`EXPOSURE_SCORING_DOMAINS` it IS
+    :func:`run_rule` with the same arguments. In one (crypto) the rule is wrapped by
+    ``hunt_crypto.exposure_rule`` under ``pick_one`` (one fillable trade per decision, at
+    most one per event; each decision's event read off the decision,
+    ``hunt_crypto.book_event_of``) and the fills refuse ``PARTITION_EXPOSURE`` if an event
+    still fills twice. A domain that needs ``pick_one`` but is not listed refuses (fail
+    closed: never scored per rung)."""
+    scored, event_of = rule, None
+    if domain in EXPOSURE_SCORING_DOMAINS:
+        from sibyl.research import hunt_crypto  # lazy: hunt_crypto imports hunt
+
+        if pick_one is None:
+            raise SpecRefused(f"trade_rule.pick_one is required to score domain {domain!r}")
+        event_of = hunt_crypto.book_event_of(book)
+        scored = hunt_crypto.exposure_rule(rule, event_of, pick_one, census)
+    elif domain in PICK_ONE_DOMAINS:
+        raise SpecRefused(f"domain {domain!r} needs one exposure unit per event: unscored")
+    fills = run_rule(scored, book, quote_max_age_s=quote_max_age_s, census=census, buffer=buffer,
+                     declared_size=declared_size, size_unverified=size_unverified,
+                     fill_at_trigger=fill_at_trigger)  # fmt: skip
+    if event_of is not None:
+        from sibyl.research import hunt_crypto
+
+        hunt_crypto.one_fill_per_event(fills, event_of)
+    return fills
+
+
+def spec_scoring(spec: Mapping[str, Any]) -> dict[str, Any]:
+    """The spec's own terms for :func:`rule_fills`: its quote age, buffer, declared size,
+    fill mode, domain and ``trade_rule.pick_one``."""
+    trade = spec.get("trade_rule")
+    pick = trade.get("pick_one") if isinstance(trade, Mapping) else None
+    return {"quote_max_age_s": quote_max_age(spec), "buffer": spec_buffer(spec),
+            "declared_size": declared_size(spec), "size_unverified": size_unverified(spec),
+            "fill_at_trigger": fills_at_trigger(spec), "domain": spec.get("domain"),
+            "pick_one": None if pick is None else str(pick)}  # fmt: skip
+
+
 def cluster_pnl(
     fills: Sequence[Fill], outcomes: Mapping[str, str], census: dict[str, int]
 ) -> dict[str, int]:
@@ -668,13 +721,19 @@ def judge(
     buffer: int = SLIPPAGE_BUFFER_CENTS,
     size_unverified: bool = False,
     fill_at_trigger: bool = False,
+    domain: str | None = None,
+    pick_one: str | None = None,
 ) -> Judgement:
     """Run ``rule`` over ``book`` and judge it at ``alpha``. PASS iff the bound exists and
     exceeds ``lb_gt_c``: cents PER CONTRACT for the bootstrap-t (the ratio statistic),
-    per cluster for the exact bound. Zero-trade clusters are excluded and counted."""
+    per cluster for the exact bound. Zero-trade clusters are excluded and counted. Fills
+    are :func:`rule_fills`' (``domain`` / ``pick_one``: one exposure unit per event where
+    the domain needs it)."""
     census: dict[str, int] = {}
-    fills = run_rule(rule, book, quote_max_age_s=quote_max_age_s, census=census, buffer=buffer,
-                     size_unverified=size_unverified, fill_at_trigger=fill_at_trigger)  # fmt: skip
+    fills = rule_fills(rule, book, quote_max_age_s=quote_max_age_s, census=census,
+                       buffer=buffer, size_unverified=size_unverified,
+                       fill_at_trigger=fill_at_trigger, domain=domain,
+                       pick_one=pick_one)  # fmt: skip
     per = cluster_pnl(fills, outcomes, census)
     traded = {d.cluster for d in book.decisions}
     census["zero_trade_clusters"] = len(traded - set(per))
@@ -1845,19 +1904,20 @@ class ControlResult:
 def controls_ab(
     book: Book, outcomes: Mapping[str, str], *, quote_max_age_s: float, test: str, b: int,
     buffer: int = SLIPPAGE_BUFFER_CENTS, size_unverified: bool = False,
-    fill_at_trigger: bool = False,
+    fill_at_trigger: bool = False, domain: str | None = None, pick_one: str | None = None,
 ) -> list[ControlResult]:  # fmt: skip
     """(a) the venue-identity spec makes 0 trades and FAILs; (b) the oracle PASSes. Both at
-    alpha 0.05 on the TRAIN slice, with the spec's own test."""
+    alpha 0.05 on the TRAIN slice, with the spec's own test, scored as the spec's own rule
+    is (:func:`rule_fills` at ``domain`` / ``pick_one``)."""
     a = judge(
         venue_identity_rule, book, outcomes, test=test, alpha=0.05, b=b, lb_gt_c=0.0,
         quote_max_age_s=quote_max_age_s, buffer=buffer, size_unverified=size_unverified,
-        fill_at_trigger=fill_at_trigger,
+        fill_at_trigger=fill_at_trigger, domain=domain, pick_one=pick_one,
     )  # fmt: skip
     o = judge(
         oracle_rule(outcomes), book, outcomes, test=test, alpha=0.05, b=b, lb_gt_c=0.0,
         quote_max_age_s=quote_max_age_s, buffer=buffer, size_unverified=size_unverified,
-        fill_at_trigger=fill_at_trigger,
+        fill_at_trigger=fill_at_trigger, domain=domain, pick_one=pick_one,
     )  # fmt: skip
     return [
         ControlResult(
@@ -3378,12 +3438,9 @@ def _size_n(
 
 def _train_fills(spec: Mapping[str, Any], rule: Rule, train: Book) -> list[Fill]:
     """The spec's own rule once over TRAIN, as freeze runs it: its quote age, buffer,
-    declared size and fill mode (a rule bug raises SpecRefused)."""
-    return run_rule(
-        rule, train, quote_max_age_s=quote_max_age(spec), census={},
-        buffer=spec_buffer(spec), declared_size=declared_size(spec),
-        size_unverified=size_unverified(spec), fill_at_trigger=fills_at_trigger(spec),
-    )  # fmt: skip
+    declared size and fill mode, one exposure unit per event where the domain needs it
+    (:func:`rule_fills`; a rule bug raises SpecRefused)."""
+    return rule_fills(rule, train, census={}, **spec_scoring(spec))
 
 
 def train_cluster_sizes(
@@ -4033,7 +4090,8 @@ def freeze(
     controls = controls_ab(
         train, train_outcomes, quote_max_age_s=quote_max_age(spec), test=test, b=live_b(0.05),
         buffer=spec_buffer(spec), size_unverified=size_unverified(spec),
-        fill_at_trigger=fills_at_trigger(spec),
+        fill_at_trigger=fills_at_trigger(spec), domain=spec_scoring(spec)["domain"],
+        pick_one=spec_scoring(spec)["pick_one"],
     )  # fmt: skip
     bad = [c.name for c in controls if not c.ok]
     if bad:
@@ -4435,11 +4493,7 @@ def _judge_once(
             outcomes = read_outcomes()
             bar = spec["bar"]
             census: dict[str, int] = {}
-            fills = run_rule(
-                rule, book, quote_max_age_s=quote_max_age(spec), census=census,
-                buffer=spec_buffer(spec), declared_size=declared_size(spec),
-                size_unverified=size_unverified(spec), fill_at_trigger=fills_at_trigger(spec),
-            )  # fmt: skip
+            fills = rule_fills(rule, book, census=census, **spec_scoring(spec))
             per = cluster_pnl(fills, outcomes, census)
             # Exactly the declared n (fixed at freeze): the first n clusters in decision order.
             order = list(dict.fromkeys(d.cluster for d in book.decisions))
@@ -4537,11 +4591,7 @@ def forward_readiness(
     counts = _forward_counts(charge, charge_bar)
     counted = Book([d for d in book.decisions if counts(d)], book.snapshots)
     census: dict[str, int] = {}
-    fills = run_rule(
-        rule, counted, quote_max_age_s=quote_max_age(spec), census=census,
-        buffer=spec_buffer(spec), declared_size=declared_size(spec),
-        size_unverified=size_unverified(spec), fill_at_trigger=fills_at_trigger(spec),
-    )  # fmt: skip
+    fills = rule_fills(rule, counted, census=census, **spec_scoring(spec))
     order = list(dict.fromkeys(d.cluster for d in counted.decisions))
     filled = {f.cluster for f in fills}
     ready = {f.cluster for f in fills if f.ticker in settled}
@@ -4690,6 +4740,7 @@ def preflight(
         train, train_outcomes, quote_max_age_s=quote_max_age(spec),
         test=str(spec["bar"]["test"]), b=live_b(0.05), buffer=spec_buffer(spec),
         size_unverified=size_unverified(spec), fill_at_trigger=fills_at_trigger(spec),
+        domain=spec_scoring(spec)["domain"], pick_one=spec_scoring(spec)["pick_one"],
     )  # fmt: skip
     try:
         trained = train_problems(spec, rule, train, train_outcomes)
