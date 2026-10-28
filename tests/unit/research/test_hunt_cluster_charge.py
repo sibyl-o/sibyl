@@ -164,13 +164,18 @@ def _certified_map(
     return hk.load("crypto_block", tmp_path)
 
 
-def test_a_certified_crypto_charge_refuses_kappa_unconsumed(
+def test_the_kappa_switch_is_on() -> None:
+    """The consumption PR flipped it: a certified crypto map's charge records κ · DE_ub and
+    the floor and the live bound consume it (test_hunt_kappa_consumption.py)."""
+    assert hunt.CRYPTO_KAPPA_CONSUMED is True
+
+
+def test_an_unconsumed_switch_still_refuses_a_certified_crypto_charge(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Until the floor and SE consume κ · DE_ub (the next PR), a certified map still refuses:
-    fail closed, for a different reason."""
+    """The refusal the switch guards stays wired: off, a certified map refuses KAPPA_UNCONSUMED."""
     p = _certified_map(tmp_path, monkeypatch, 4)
-    assert hunt.CRYPTO_KAPPA_CONSUMED is False
+    monkeypatch.setattr(hunt, "CRYPTO_KAPPA_CONSUMED", False)
     with pytest.raises(SpecRefused, match=r"KAPPA_UNCONSUMED.*1\.5 \* 1\.1 = 1\.65"):
         hunt._cluster_detail("crypto", {"cluster_partition": p.card()})
 
@@ -179,7 +184,6 @@ def test_a_consumed_crypto_charge_records_the_partition_and_its_inflation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     p = _certified_map(tmp_path, monkeypatch, 4, kappa=1.6, de_ub=1.15)
-    monkeypatch.setattr(hunt, "CRYPTO_KAPPA_CONSUMED", True)
     rec = hunt._cluster_detail("crypto", {"cluster_partition": p.card()})["cluster_partition"]
     assert rec == {
         "name": "crypto_block",
@@ -260,20 +264,19 @@ def test_the_kappa_switch_is_off_or_wired() -> None:
     assert _consumption_problems(HUNT_PY.read_text(encoding="utf-8")) == []
 
 
-def test_flipping_the_kappa_switch_alone_goes_red() -> None:
-    """The control: hunt.py with only the flag flipped is refused; with both calls, not."""
+def test_the_switch_without_its_calls_goes_red() -> None:
+    """The control: hunt.py with the switch ON and either call removed is refused, naming
+    it; with the switch OFF, nothing is required."""
     src = HUNT_PY.read_text(encoding="utf-8")
-    flipped = src.replace("CRYPTO_KAPPA_CONSUMED = False", "CRYPTO_KAPPA_CONSUMED = True", 1)
-    assert flipped != src
-    problems = _consumption_problems(flipped)
-    assert any("effective_clusters" in p for p in problems)
-    assert any("inflated_se" in p for p in problems)
-    wired = flipped + (
-        "\n\ndef _wired(n, se, i):\n"
-        "    return hunt_clusters.effective_clusters(n, i), hunt_clusters.inflated_se(se, i)\n"
-    )
-    assert _consumption_problems(wired) == []
-    half = flipped + "\n\ndef _half(n, i):\n    return hunt_clusters.effective_clusters(n, i)\n"
-    assert _consumption_problems(half) == [
-        "the flag is True but hunt.py never calls hunt_clusters.inflated_se"
-    ]
+    assert "CRYPTO_KAPPA_CONSUMED = True" in src
+    for fn in ("effective_clusters", "inflated_se"):
+        stripped = src.replace(f"hunt_clusters.{fn}(", "hunt_clusters._removed(")
+        assert stripped != src
+        assert _consumption_problems(stripped) == [
+            f"the flag is True but hunt.py never calls hunt_clusters.{fn}"
+        ]
+    both = src.replace("hunt_clusters.effective_clusters(", "hunt_clusters._removed(")
+    both = both.replace("hunt_clusters.inflated_se(", "hunt_clusters._removed(")
+    assert len(_consumption_problems(both)) == 2
+    off = both.replace("CRYPTO_KAPPA_CONSUMED = True", "CRYPTO_KAPPA_CONSUMED = False", 1)
+    assert _consumption_problems(off) == []
