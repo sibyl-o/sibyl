@@ -51,7 +51,7 @@ file-backed RAG index over Sibyl's decision history.
 | `hunt_crypto_terms.py` | The crypto terms card's **reality contact** (crypto plan step 2, ADR-031): R1 (derived vs venue result per rung, exactly one YES per event), R2 (backfill vs `venue_determination`), R3 (the masked rules template pinned per (series, strike_type), the 0.01 value grid), each a `CheckResult` `X of N` that records the `max_close_date` it ran under; every check refuses a row closing after that date. Also the venue-term items `hunt_packets.build_crypto_terms` numbers `T###`. The card (`hunt_packets.terms_card("crypto", ...)`) refuses a result whose `max_close_date` is missing or after its `train_end`, or with `N == 0`; `assert_cards_train_only` scans `reality[]` too. Pure. |
 | `hunt_sandbox.py` | `TrainSandbox`: the local read-only SQLite file of exported TRAIN rows where every LLM-written query (kill queries, red-team confirming queries) runs instead of gmk's PostgreSQL. Opened `mode=ro`; an authorizer admits only SELECT/READ/FUNCTION; a progress-handler timeout; at most 64 result columns and 1 MB per value; row and byte caps that refuse rather than truncate. Deterministic `build`. |
 | `hunt_cycle.py` | The DRY hunt cycle (PILOT PR3): packet -> generator -> `hunt_spec` validation -> each spec's kill query in the `TrainSandbox` (one row, integer `killed`, else `KILL_QUERY_SHAPE`) -> red team (one `panel_consult`; the shim's raw stdout, exit code and stderr written, fsync'd and sha-recorded under `redteam/shim/` BEFORE any parse, `panel_raw.md` and the leg files derived from it; fewer than 5 of 7 parseable legs, an `[ERROR]` leg never parsing, is `PANEL_QUORUM_FAILED`: a panel outage, nothing survives, and those specs are retryable, not graveyard rows) -> adjudication (refuses unless the raw files match the manifest; the harness runs each objection's SQL, deduplicated on its exact text, and a bare LLM labels CONFIRMED/REFUTED/INCONCLUSIVE, quoting a result DATA row that is checked verbatim) -> `report.md` (`k confirmed, r refuted, u other of n`; parseable legs X of 7) + `graveyard.jsonl` (non-survivors only; a fingerprint is buried only when a kill query or a CONFIRMED objection falsified the trade). Write-once run dir with an append-only sha256 manifest and an `flock` on `run.lock` for the whole cycle; every generator, panel and adjudicator call writes an intent record first; resume reuses a reply on disk and refuses (`*_ATTEMPT_INCOMPLETE`) a stage with an intent but no reply, so no call is made twice from one run dir (only a panel attempt the shim refused before spending, exit 2 or 3, is retried). Fake / Recorded (fixtures keyed by request digest) / Live backends (`ClaudeCliClient(bare=True, strict_budget=True)` with `SIBYL_CLAUDE_CLI_TIMEOUT=900` scoped to the call, never run live in PR3 although cliauth #2620 is on main; `tools/mcp-expert-panel/panel_cli.py` under its own uv project with an allowlisted env, all 7 legs or nothing, exit 5 when every leg errored, exit 6 with the legs still emitted when anything fails after the paid call; a timeout kills the shim's whole process group). Never spends alpha or writes `research_verdicts`. Driven by `scripts/hunt/run_cycle.py`; the shim's pure parts are covered in CI by `tests/unit/scripts/test_panel_cli_shim.py`. |
-| `hunt_rules.py` | The hunt **rule library** (PLAN §20, ruling #1): a catalog (listed by `catalog()`) of parametrised harness rules a `hunt-spec-1` spec names as `signal.rule_ref = "sibyl.research.hunt_rules:<name>"` with `signal.params`, so the generator writes parameters, never code. `rule_for` is the one binding: it validates the name and parameters (plus `trade_rule.size`) and returns a plain `hunt.Rule` whose closure holds the values, so `hunt.rule_ast_digest` fingerprints the parameters. Anything it cannot bind (unknown name, missing/extra/ill-typed parameter, inverted band) is `SpecRefused`; nothing is defaulted. Pure. `scripts/hunt/run_spec.py --rule` loads through the same function, so the cycle and the freeze bind a spec identically. |
+| `hunt_rules/` | The hunt **rule library** (PLAN §20, ruling #1), a package with ONE RULE PER MODULE (#2716: `hunt_rules/<name>.py`, shared helpers in `hunt_rules/_common.py`, the catalog in `__init__`), so adding a rule re-keys no frozen rule and a shared helper's code joins its importers' identity: a catalog (listed by `catalog()`) of parametrised harness rules a `hunt-spec-1` spec names as `signal.rule_ref = "sibyl.research.hunt_rules:<name>"` with `signal.params`, so the generator writes parameters, never code. `rule_for` is the one binding: it validates the name and parameters (plus `trade_rule.size`) and returns a plain `hunt.Rule` whose closure holds the values, so `hunt.rule_ast_digest` fingerprints the parameters. Anything it cannot bind (unknown name, missing/extra/ill-typed parameter, inverted band) is `SpecRefused`; nothing is defaulted. Pure. `scripts/hunt/run_spec.py --rule` loads through the same function, so the cycle and the freeze bind a spec identically. |
 | `hunt_weather.py` | The hunt's **weather decision view** (PLAN §20, rulings #2 and #8): the cycle's weather sandbox (`wx_quotes`, `wx_verdicts` in `train.sqlite`) -> the harness's `hunt.Book` and outcomes, or the three JSONL files `run_spec.py` loads (`build_view`, `write_view`; CLI `scripts/hunt/build_weather_view.py`). One decision per quote at `decision_ts = quote_observed_at` with ONE ticker in view; its `cluster_key` is the decision's cluster; the fill is the harness's trigger-quote fill (`hunt.fills_at_trigger`). Outcomes are `wx_verdicts.venue_result` yes/no; anything else is unsettled and counted. `verdicts=None` is outcome-blind. `check_spec` refuses a spec that is not weather's canonical shape. |
 | `hunt_clusters.py` | The weather hunt's **cluster key** (tau 2026-10-23, dro's ruling "try all three"): the statistical unit every downstream count uses (the population gate, R_train's cluster bootstrap, the power floor, the calendar, a kill query's `COUNT(DISTINCT cluster_key)`). Three partitions: `event` (`cluster_key = event_ticker`), and `nws` / `census` (`'<target_date>|<group>'` from a committed map in `hunt_cluster_maps/*.json`). The map's sha256 goes on the data card; a series the map does not name, or a row without `target_date`, refuses (a missing group is never its own cluster). A weather charge records the partition (`record`), and a look re-reads it with `from_record`, which refuses unless the committed map still has the recorded sha256. |
 | `hunt_sizing.py` | **Fractional-Kelly sizing of a hunt PASS** (YES at the ask, held to settlement): `size_cluster` is pure, integer cents with exact `Fraction` arithmetic. The bound is the PASS's live bootstrap-t bound, NET cents per contract at the validated size `v` (no extra shrinkage; the per-cluster exact test is refused). At `n != v` the bound is re-priced to the fee at n and only downward; `f(n) = min(max_fraction, lam * max(0, LB_net(n)) / (100 - k(n)))` with `k(n) = ask + fee(ask, n)/n + buffer`. Legs of one cluster share one budget, taken at each leg's cap, and `kind="bracket"` is refused for a binary game ticker (`exchanges/kalshi/dedup.py`). Not wired yet: sized only once a spec PASSes a forward look, and `max_fraction` is unset pending dro (baselined DARK_DEFERRED in `configs/wiring_baseline.json`). |
@@ -92,10 +92,31 @@ file-backed RAG index over Sibyl's decision history.
 - `crypto_backfill.py` (#2724, #2731) backfills settled KXBTC/KXETH hourly events for the
   hunt's TRAIN data: each event's FULL ladder (venue strike fields, result, settlement) from
   `GET /markets?event_ticker=…`, or `/historical/markets` once archived, plus 1-minute candles
-  (`period_interval=1`, yes bid/ask OHLC) for the rungs nearest the money (`select_rungs`; the
-  YES rung always included), from the live or `/historical` candlesticks endpoint.
+  (`period_interval=1`, yes bid/ask OHLC) for a band of rungs chosen OUTCOME-BLIND, from the
+  live or `/historical` candlesticks endpoint. The band (`select_band`, `--rungs-band` K,
+  default 5: up to 11 rungs) is centred on the PRIOR event's index value. The prior is the
+  same-series event whose close == this event's open (read off its own listing, accepted only
+  when the prior's `close_time` matches exactly): 1 h back for an hourly event, the previous
+  ET day's 16:00 event for the 25 h 17:00 ET event (KXBTC-26OCT2417 -> KXBTC-26OCT2316). The
+  value is the prior YES rung's `expiration_value` string verbatim (else another market's,
+  else its YES rung's midpoint), public at that rung's `settlement_ts`, verbatim
+  (`anchor_public_ts`: consumers drop decisions before it); nothing of the event's own result
+  is read and its YES rung is not force-included. With no matching listed prior the ladder is
+  stored without candles (`no_anchor`): every event of the daily-only era (before
+  ~2025-01-15), where nothing closes at 16:00 ET.
+  Every markets row records `selection_rule`, `selection_version` (2), `rungs_band` and
+  `anchor_event`/`anchor_value`/`anchor_source`/`anchor_public_ts`. Events stored by the
+  earlier outcome-selected rule are LEGACY: a run reports them (exit 9) and leaves them
+  untouched; `--reselect` re-pulls their candles under the new rule (claims withdrawn first,
+  then candles, then markets). A candlesticks request never spans more than 5000 periods
+  (`CANDLE_RANGE_MAX`, the venue's 400 on a 10140-minute range); a longer window is split.
+  The range runs in `--chunk-days` chunks (default 7, newest first), each logging
+  `CHUNK <start>..<end> complete=<n>/<m>`. Archive depth (probe 2026-10-28): served back to
+  the 17:00 ET event of 2024-10-25; only the daily 17:00 event exists before mid-January 2025
+  (hourly by 2025-01-15); old events carry `expiration_value` on the YES rung only.
   `BackfillClient` is the only way out: a GET-only allowlist (`guard_url`), a hard request
-  budget, 1.0 s between GETs, and a 429 waited out (Retry-After, else exponential backoff) and
+  budget, 3.0 s between GETs (measured on gmk: 1 req/s drew a 429 after about 75 live-candle
+  requests), and a 429 waited out (Retry-After, else exponential backoff) and
   retried up to N times, each one logged by endpoint class (`path_class`).
   `normalize_candles` maps both candle schemas onto one store whose price columns are the
   venue's decimal strings (`*_dollars`); `dollars_to_cents_exact` converts explicitly and
@@ -105,3 +126,17 @@ file-backed RAG index over Sibyl's decision history.
   Driven by `scripts/crypto_backfill.py` (no timer). A rate-limited run writes only the
   backfill's own trip file and yields to the capture's file and to a recorder stopped at
   exit 3; it never stops a live recorder.
+  THE SPLIT (e2's plan §9.2, `configs/hunt/crypto_split.toml`, parsed only by
+  `hunt_crypto_split.py`: `load_crypto_split` fails closed; `manifest_line` /
+  `parse_manifest`): each event routes by its close's ET date to the TRAIN root
+  (`data/crypto_backfill`) or the HOLDOUT root (`data/crypto_holdout`), each with its own
+  store and `events.jsonl`, both under `--data-base`; an excluded holdout day (2026-07-15) goes
+  to neither (no GET, not stored, counted and printed by date only); the script refuses a range
+  before `train_start` or reaching `forward_start` (exit 2, nothing asked), and refuses a
+  missing or broken split. Each store refuses a mis-routed write (`MisroutedWrite`). NO LEAK:
+  for a holdout event every log line, the SUMMARY and the holdout's events log carry only the
+  ticker or date, the outcome kind and counts (`EventResult.withheld`, `LogGate`). After a run
+  that wrote under the holdout root, its `MANIFEST.jsonl` (relative path, sha256, event,
+  close; sorted by path) is rewritten atomically and its sha256 printed. This writer and e2's
+  holdout loader are the only two readers/writers of the holdout root (a static test pins
+  the files that may name it).

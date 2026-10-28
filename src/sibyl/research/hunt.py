@@ -806,6 +806,167 @@ def _home(fn: Any) -> Any:
     return fn.__globals__.get("__name__")
 
 
+def _in_scope(name: Any, scope: str | frozenset[str]) -> bool:
+    """``name`` is the module ``scope`` names, or one of the modules it names (a rule's home
+    and the modules of its own package that home imports, :func:`rule_package_imports`)."""
+    return name in scope if isinstance(scope, frozenset) else name == scope
+
+
+def _imported_modules(module: Any) -> set[str]:
+    """Every module ``module``'s TEXT imports, by absolute name, wherever the statement is
+    (a function body's lazy import too): ``import a.b`` names ``a.b``; ``from a import b``
+    names ``a.b`` when that is a module, else ``a``; a relative form resolves against the
+    module's own package."""
+    import importlib.util  # local: hunt.py's import block is line-cited by tests
+
+    out: set[str] = set()
+    for node in ast.walk(ast.parse(textwrap.dedent(inspect.getsource(module)))):
+        if isinstance(node, ast.Import):
+            out |= {a.name for a in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            if node.level:
+                base = importlib.util.resolve_name("." * node.level + base, module.__package__)
+            for a in node.names:
+                sub = f"{base}.{a.name}"
+                try:
+                    is_module = sub in sys.modules or importlib.util.find_spec(sub) is not None
+                except (ImportError, ValueError):  # ``base`` is a module, not a package
+                    is_module = False
+                out.add(sub if is_module else base)
+    return out
+
+
+#: The packages whose rule modules get the one-rule-per-module identity (#2716): the
+#: catalog's (``hunt_rules.MODULE``, asserted equal there). A charge runs only a catalog
+#: rule or a tracked top-level file rule (``hunt_forward.rule_ref_problem``); any other rule
+#: (a file rule, a test's, the harness's own oracle) keeps the identity it had.
+RULE_PACKAGES = frozenset({"sibyl.research.hunt_rules"})
+
+
+def _rule_package(module_name: Any) -> str | None:
+    """The :data:`RULE_PACKAGES` package ``module_name`` is written in, or None."""
+    if not isinstance(module_name, str):
+        return None
+    for package in RULE_PACKAGES:
+        if module_name == package or module_name.startswith(package + "."):
+            return package
+    return None
+
+
+def _package_imports(module_name: str) -> list[tuple[str, str]]:
+    """``(relative, absolute)`` for every module of ``module_name``'s OWN rule package that
+    its text imports, TRANSITIVELY (a helper's helper too), sorted; ``"."`` is the
+    package's ``__init__``. Empty for a module in no rule package (:func:`_rule_package`)."""
+    import importlib  # local: hunt.py's import block is line-cited by tests
+
+    package = _rule_package(module_name)
+    if package is None:
+        return []
+    found: set[str] = set()
+    todo, done = [module_name], set()
+    while todo:
+        name = todo.pop()
+        if name in done:
+            continue
+        done.add(name)
+        for target in _imported_modules(importlib.import_module(name)):
+            inside = target == package or target.startswith(package + ".")
+            if inside and target != module_name and target not in found:
+                found.add(target)
+                todo.append(target)
+    return sorted((t[len(package) :] or ".", t) for t in found)
+
+
+#: The calls that load or reload a module at run time: an in-scope module making one is
+#: code the identity cannot follow (RULE_IDENTITY_DYNAMIC_IMPORT, tau ruling 2026-10-27).
+_DYNAMIC_IMPORTS = frozenset({"__import__", "import_module", "reload"})
+
+
+def _module_level(tree: ast.Module) -> Iterator[ast.stmt]:
+    """The statements that run at import time: the body, through ``if``/``try``/``with``
+    blocks, never into a function or class body."""
+    todo = list(tree.body)
+    while todo:
+        node = todo.pop(0)
+        yield node
+        if isinstance(node, ast.If | ast.With | ast.For | ast.While):
+            todo += [*node.body, *node.orelse] if hasattr(node, "orelse") else node.body
+        elif isinstance(node, ast.Try):
+            todo += [*node.body, *node.orelse, *node.finalbody]
+            todo += [s for h in node.handlers for s in h.body]
+
+
+def _imported_objects(module: Any, tree: ast.Module) -> dict[str, Callable[[], Any]]:
+    """Each name ``module``'s import-time statements bind by ``from X import n [as a]``,
+    with how to read the object that import names (``X``'s attribute ``n``, or the module
+    ``X.n``) now."""
+    import importlib  # local: hunt.py's import block is line-cited by tests
+    import importlib.util
+
+    out: dict[str, Callable[[], Any]] = {}
+    for node in _module_level(tree):
+        if not isinstance(node, ast.ImportFrom):
+            continue
+        base = node.module or ""
+        if node.level:
+            base = importlib.util.resolve_name("." * node.level + base, module.__package__)
+        for a in node.names:
+
+            def read(base: str = base, attr: str = a.name) -> Any:
+                source = importlib.import_module(base)
+                if hasattr(source, attr):
+                    return getattr(source, attr)
+                return importlib.import_module(f"{base}.{attr}")
+
+            out[a.asname or a.name] = read
+    return out
+
+
+def _scope_problem(name: str, scope: frozenset[str]) -> str | None:
+    """Why the identity cannot bind the in-scope module ``name`` (None: it can). A call that
+    imports or reloads a module at run time (RULE_IDENTITY_DYNAMIC_IMPORT), or a module
+    global that is a function or class installed from OUTSIDE ``scope``: not written in an
+    in-scope module (a ``__wrapped__`` layer of one counts), and not the very object an
+    import statement of the module's own text names (RULE_IDENTITY_UNBOUND: the package
+    ``__init__`` or a sibling rule module assigned it, so no hashed text holds its code)."""
+    module = sys.modules[name]
+    tree = ast.parse(textwrap.dedent(inspect.getsource(module)))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            fn = node.func
+            called = fn.id if isinstance(fn, ast.Name) else fn.attr if isinstance(
+                fn, ast.Attribute) else None  # fmt: skip
+            if called in _DYNAMIC_IMPORTS:
+                return (
+                    f"RULE_IDENTITY_DYNAMIC_IMPORT: {name} calls {called}() (line"
+                    f" {node.lineno}): a module loaded at run time is outside the identity"
+                )
+    imported = _imported_objects(module, tree)
+    for attr, value in sorted(vars(module).items()):
+        if inspect.ismodule(value) or not (inspect.isroutine(value) or inspect.isclass(value)):
+            continue
+        chain = _wrap_chain(value) or [value]
+        if any(_is_own_code(layer, scope) for layer in chain):
+            continue
+        if attr in imported and imported[attr]() is value:
+            continue
+        return (
+            f"RULE_IDENTITY_UNBOUND: {name}.{attr} is installed from outside the identity"
+            " scope (no import in its module's text names this object)"
+        )
+    return None
+
+
+def rule_package_imports(module_name: str) -> list[str]:
+    """The modules of ``module_name``'s own package its text imports, transitively, named
+    relative to the package (``"._common"``; ``"."`` the ``__init__``): the shared-helper
+    modules whose CODE joins the identity of a rule written in ``module_name`` (#2716,
+    tau ruling 2026-10-27). A module outside the package (``sibyl.research.hunt``) is not
+    one: another module's code stays outside the identity, as before."""
+    return [rel for rel, _ in _package_imports(module_name)]
+
+
 def _own_source(fn: Any) -> str:
     """A plain function's OWN source text: read through its code object, because
     ``inspect.getsource(fn)`` follows ``__wrapped__`` to the innermost function (so a
@@ -829,14 +990,14 @@ def _wrap_chain(value: Any) -> list[Any] | None:
             return chain
 
 
-def _is_own_code(value: Any, module: str) -> bool:
+def _is_own_code(value: Any, module: str | frozenset[str]) -> bool:
     """A class defined in ``module``, or a plain function whose code is written in it."""
     if inspect.isclass(value):
-        return bool(value.__module__ == module)
-    return inspect.isfunction(value) and _home(value) == module
+        return _in_scope(value.__module__, module)
+    return inspect.isfunction(value) and _in_scope(_home(value), module)
 
 
-def _same_module_code(value: Any, module: str) -> Any:
+def _same_module_code(value: Any, module: str | frozenset[str]) -> Any:
     """``value`` when it is, or WRAPS (through ``__wrapped__``: ``functools.wraps``,
     ``lru_cache``), CODE defined in ``module`` (a plain function or a class), else None.
     This only decides what is ADDITIONALLY bound by its own identity; the module's whole text
@@ -844,7 +1005,7 @@ def _same_module_code(value: Any, module: str) -> Any:
     module and a builtin get no identity of their own here (their code is not this
     module's; the import statement naming them is in the module text)."""
     if inspect.isclass(value):
-        return value if value.__module__ == module else None
+        return value if _in_scope(value.__module__, module) else None
     if not callable(value):
         return None
     chain = _wrap_chain(value)
@@ -853,13 +1014,13 @@ def _same_module_code(value: Any, module: str) -> Any:
     return value if any(_is_own_code(layer, module) for layer in chain) else None
 
 
-def _code_state(code: Any, module: str, seen: frozenset[int]) -> Any:
+def _code_state(code: Any, module: str | frozenset[str], seen: frozenset[int]) -> Any:
     """A reached same-module function or class by its OWN identity (cycle-guarded), or one
     LAYER of a ``__wrapped__`` chain that is not ``module``'s code (review fold F1): an
     ``lru_cache`` wrapper (a C object with no source) or another module's decorator is bound
     by its TYPE NAME only (its code and cache parameters are not this module's code, the
     boundary :func:`_same_module_code` keeps), plus the layer it wraps by its own state."""
-    own_class = inspect.isclass(code) and code.__module__ == module
+    own_class = inspect.isclass(code) and _in_scope(code.__module__, module)
     own_function = not own_class and _is_own_code(code, module)
     kind = "class" if own_class else "function" if own_function else "wrapper"
     if id(code) in seen:
@@ -877,7 +1038,10 @@ def _code_state(code: Any, module: str, seen: frozenset[int]) -> Any:
 
 
 def _bind_globals(
-    names: Iterable[str], namespace: Mapping[str, Any], module: str, seen: frozenset[int]
+    names: Iterable[str],
+    namespace: Mapping[str, Any],
+    module: str | frozenset[str],
+    seen: frozenset[int],
 ) -> list[list[Any]]:
     """The globals ``names`` resolves to in ``namespace``, in sorted (canonical) order: a
     same-module function or class by its identity (TRANSITIVELY; additive on top of the
@@ -987,6 +1151,18 @@ def _rule_identity(rule: Rule, seen: frozenset[int] = frozenset()) -> str:
         raise SpecRefused(f"the rule {rule!r} is not a plain function")
     _refuse_docstring_reads(rule.__code__, rule.__qualname__)
     home = _home(rule)
+    # the modules of the rule's own package its module imports (#2716): their CODE is the
+    # rule's, by ruling, as text below and as reached code in ``scope``
+    imports = _package_imports(home) if isinstance(home, str) else []
+    scope = frozenset({home, *(name for _, name in imports)})
+    if _rule_package(home) is not None:
+        # a catalog rule: refuse what the identity cannot bind (tau ruling
+        # 2026-10-27, F1-F3 of the #2728 review): a refused spec is safe, a re-used
+        # identity is not
+        for name in sorted(scope):
+            problem = _scope_problem(name, scope)
+            if problem:
+                raise SpecRefused(problem)
     inner = seen | {id(rule)}
     cells = []
     for name, cell in zip(rule.__code__.co_freevars, rule.__closure__ or (), strict=True):
@@ -1010,11 +1186,15 @@ def _rule_identity(rule: Rule, seen: frozenset[int] = frozenset()) -> str:
         # the globals it loads, through its nested code objects: constants by value (A17),
         # and, ADDITIVELY on top of the module text, same-module helpers and classes by
         # their own identity, transitively (binds what they load: an imported constant)
-        "globals": _bind_globals(_global_names(rule.__code__), rule.__globals__, home, inner),
+        "globals": _bind_globals(_global_names(rule.__code__), rule.__globals__, scope, inner),
     }
+    if imports:  # absent for a rule in no package: a file rule's identity is unchanged
+        fields["imports"] = [
+            [rel, _ast_text(inspect.getsource(sys.modules[name]))] for rel, name in imports
+        ]
     wrapped = getattr(rule, "__wrapped__", _NO_WRAPPED)
     if wrapped is not _NO_WRAPPED:  # a wrapper: every layer below it, by its own state
-        fields["wrapped"] = _code_state(wrapped, home, inner)
+        fields["wrapped"] = _code_state(wrapped, scope, inner)
     return hashlib.sha256(_canonical(fields).encode("utf-8")).hexdigest()
 
 
