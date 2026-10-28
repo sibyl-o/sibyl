@@ -43,6 +43,8 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from sibyl.civil import Basis, civil_day
+
 MAP_DIR = Path(__file__).resolve().parent / "hunt_cluster_maps"
 #: partition name -> its map file (None: ``event`` needs no map)
 MAP_FILES: dict[str, str | None] = {
@@ -105,7 +107,8 @@ class Partition:
                 raise ClusterKeyError(
                     f"row of {series} has no aware close_ts: {row.get('close_ts')!r}"
                 )
-            return f"{close.date().isoformat()}|{group}|B{close.hour // self.block_h}"
+            day = civil_day(close, Basis.KALSHI_ET).isoformat()
+            return f"{day}|{group}|B{close.hour // self.block_h}"
         if not isinstance(day, str) or not day:
             raise ClusterKeyError(f"row of {series} has no target_date: {day!r}")
         return f"{day}|{group}"

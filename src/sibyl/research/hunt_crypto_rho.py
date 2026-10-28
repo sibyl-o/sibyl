@@ -73,6 +73,7 @@ from typing import Any
 import numpy as np
 import numpy.typing as npt
 
+from sibyl.civil import Basis, civil_day
 from sibyl.learning.alpha_event_ledger import kalshi_fee_cents
 from sibyl.research import hunt_clusters, hunt_crypto_terms
 from sibyl.research.crypto_backfill import dollars_to_cents_exact
@@ -109,6 +110,11 @@ class EventObs:
     values: Mapping[str, float]
     #: "winner_below_band" / "winner_above_band" when the winner lay outside the held rungs
     band: str | None = None
+
+    @property
+    def day(self) -> date:
+        """The ET date of the venue close (the split's and the partition's day)."""
+        return civil_day(self.close, Basis.KALSHI_ET)
 
 
 # ── one event ─────────────────────────────────────────────────────────────────────────────
@@ -323,13 +329,13 @@ def panel(
         raise ValueError(f"block_h {block_h} does not divide 24")
     if not obs:
         raise ValueError("no events")
-    lo, hi = span or (min(o.close.date() for o in obs), max(o.close.date() for o in obs))
+    lo, hi = span or (min(o.day for o in obs), max(o.day for o in obs))
     n_days, blocks = (hi - lo).days + 1, 24 // block_h
     x = {q: np.full((n_days, blocks), np.nan) for q in QUANTITIES}
     for o, cv in zip(obs, _centred(obs), strict=True):
         if series is not None and o.series != series:
             continue
-        d, b = (o.close.date() - lo).days, o.close.hour // block_h
+        d, b = (o.day - lo).days, o.close.hour // block_h
         for q, v in cv.items():
             cell = x[q][d, b]
             x[q][d, b] = v if math.isnan(cell) else cell + v
@@ -426,7 +432,7 @@ def measure(obs: Sequence[EventObs], *, n_boot: int = N_BOOT, seed: int = SEED) 
     """Every estimator and the pre-registered L*, as a JSON-able report."""
     if not obs:
         raise ValueError("no events: nothing to measure")
-    lo, hi = min(o.close.date() for o in obs), max(o.close.date() for o in obs)
+    lo, hi = min(o.day for o in obs), max(o.day for o in obs)
     n_days = (hi - lo).days + 1
     w = day_weights(n_days, n_boot, seed)
     by_l: dict[str, Any] = {}
