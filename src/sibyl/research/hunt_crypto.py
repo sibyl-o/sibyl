@@ -533,14 +533,6 @@ def build_view(
             _count(census, "duplicate_candle")
             continue
         seen[(ticker, end)] = c
-        # The sub-cent drop runs HERE: after the population filter (an out-of-population
-        # candle is never a subpenny_quote) and after the duplicate / conflict check (a
-        # sub-cent candle is still seen, so it cannot hide two different candles, and an
-        # identical copy counts duplicate_candle). subpenny_quote is thus exactly the
-        # in-population, distinct candles dropped as sub-cent.
-        if is_subpenny(c):
-            _count(census, SUBPENNY_QUOTE)
-            continue
         e = kept[owner][0]
         at = datetime.fromtimestamp(end, tz=UTC)
         if not at < e.close_ts:
@@ -551,6 +543,14 @@ def build_view(
             continue
         if end % cadence:
             _count(census, "candles_off_grid")
+            continue
+        # The sub-cent drop runs LAST: after the population filter, the duplicate / conflict
+        # check (a sub-cent candle is still seen, so it cannot hide two different candles,
+        # and an identical copy counts duplicate_candle) and the close / open / grid filters.
+        # subpenny_quote is thus exactly the grid rows lost to a sub-cent quote: each is a
+        # missing minute, never rounded.
+        if is_subpenny(c):
+            _count(census, SUBPENNY_QUOTE)
             continue
         grid[(ticker, at)] = _snapshot(c, ticker, at)
 

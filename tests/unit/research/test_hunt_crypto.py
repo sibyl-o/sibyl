@@ -348,6 +348,23 @@ def test_an_out_of_population_subpenny_candle_is_not_counted() -> None:
     assert v.book == clean.book
 
 
+def test_an_off_grid_subpenny_candle_is_counted_off_grid_not_subpenny() -> None:
+    """Review of #2743: ``subpenny_quote`` counts only the grid rows a sub-cent quote costs.
+    A sub-cent candle at an off-grid minute (cadence 300) was never going to be a row, so it
+    stays ``candles_off_grid``; the same quote ON the grid is one ``subpenny_quote`` and one
+    missing grid row."""
+    rung, clean = f"{EV1}-B80450", _view()
+    off = _view(candles=_at(CANDLES, rung, PUBLIC1 + timedelta(seconds=60),
+                            yes_ask_close_dollars="0.4550"))  # fmt: skip
+    assert "subpenny_quote" not in off.census
+    assert off.census["candles_off_grid"] == clean.census["candles_off_grid"]
+    assert off.book == clean.book
+    on = _view(candles=_at(CANDLES, rung, PUBLIC1, yes_ask_close_dollars="0.4550"))
+    assert on.census["subpenny_quote"] == 1
+    assert on.census["candles_off_grid"] == clean.census["candles_off_grid"]
+    assert on.book != clean.book
+
+
 def test_an_identical_duplicate_subpenny_candle_counts_once() -> None:
     """The order, per candle: population filter, then the duplicate / conflict check, then
     the sub-cent drop. So the first copy of a sub-cent candle counts ``subpenny_quote`` once
