@@ -36,7 +36,7 @@ DIGESTS: dict[str, tuple[Callable[[], str], list[tuple[Any, str]]]] = {
     "statistic": (hunt.statistic_code_digest, [
         (_wpg, "own_bootstrap_t_lb"), (_wpg, "_studentized"), (_wpg, "_quantile"),
         (hunt, "bootstrap_t_lb"), (hunt, "ratio_bootstrap_t_lb"),
-        (hunt, "clopper_pearson_upper"), (hunt, "exact_failure_bound"), (hunt, "live_bound"),
+        (hunt, "clopper_pearson_upper"), (hunt, "exact_failure_bound"), (hunt, "live_bound"), (hunt, "inflated_live_bound"),
         (hunt, "simulate_cluster_gains"), (hunt, "breakeven_p"), (hunt, "size_check"),
         (hunt, "power_check"), (hunt, "_simulated_rate"), (hunt, "size_limit"),
         (hunt, "size_reps"),
@@ -153,9 +153,14 @@ def test_every_hashed_function_has_a_case(monkeypatch: pytest.MonkeyPatch, diges
 #: 9d112f12… for (55, 85)/1/3) were retired with the warm caches they keyed, none of which
 #: was needed. From here a value moves only with CODE: update it in the PR that changes it.
 #: ``ast.dump`` is stable within a Python minor; gmk and the Mac are both 3.13.
+#: Moved with CODE in #2744 (2026-10-28, tau's review): the (c)/(d) simulations run the
+#: crypto inflated live test (``inflated_live_bound``, now hashed), so statistic 36a47565… ->
+#: 0f813101… and design 2b219a7a… -> 86948a40…; count and payoff are unchanged (an inflated
+#: key runs the index path). Cached index-path checks re-simulate once; no verdict moves
+#: (at I = 1 every check is exactly the uninflated test, test_hunt_kappa_consumption).
 PINNED = {
-    "statistic": "36a475650b0dbf06172b971a50a2e848e7c41036e4e3f51d3e90fef122d9d112",
-    "design": "2b219a7a2872fa0ef55445c36c8f45ba2a77eee751de13cdd35523e87ac34caa",
+    "statistic": "0f81310106f2877aa4bccbd5bc976d28d4622a1599ad0ef9359bfdece18c6ec1",
+    "design": "86948a408adeb174bc8b6d455f9fed73f18491de44bac4e4fdbf0c5533aab1d0",
     "count": "cd75abdfccc35cb298706020d6c19734625115bbe27d51be45a388b5e68c9fc3",
     "payoff": "55b5fd95414c17b0f779e022b20136ba9145c85ff33ac8267b4a3f8365b4d94a",
 }
