@@ -551,6 +551,29 @@ def test_the_view_drops_decisions_before_the_public_time(cadence, first, before)
     assert "dropped_event:anchor_settled_late" not in v.census
 
 
+def test_a_300_s_venue_lag_still_waits_for_close_plus_900() -> None:
+    """tau B2: the prior settled at its close + 300 s (SETTLE0), yet on a 1-minute grid the
+    decision at open + 600 is ABSENT and the first is at exactly open + 900 (open + 840, the
+    last grid instant before it, is absent too: the bound from both sides)."""
+    assert SETTLE0 == OPEN1 + timedelta(seconds=300)
+    ts = {d.decision_ts for d in _view(cadence=60).book.decisions}
+    assert OPEN1 + timedelta(seconds=600) not in ts
+    assert OPEN1 + timedelta(seconds=840) not in ts
+    assert OPEN1 + timedelta(seconds=900) in ts
+    assert min(ts) == OPEN1 + timedelta(seconds=900)
+
+
+def test_a_subpenny_drop_never_hides_two_different_candles() -> None:
+    """Review of #2742: a conflicting duplicate whose value is sub-cent still refuses."""
+    (c,) = [c for c in CANDLES if c["ticker"] == f"{EV1}-B80450"
+            and c["end_period_ts"] == int((OPEN1 + timedelta(minutes=20)).timestamp())]  # fmt: skip
+    sub = dict(c, yes_bid_close_dollars="0.4150")
+    with pytest.raises(hunt.SpecRefused, match="two different candles"):
+        _view(candles=[*CANDLES, sub])
+    # an identical duplicate is still just counted
+    assert _view(candles=[*CANDLES, dict(c)]).census["duplicate_candle"] == 1
+
+
 def _prior_settled(delta_s: int | None, *, rule: str = "banded"):
     """MARKETS with EV0 settled at its close + 900 + ``delta_s`` (None: no settlement_ts on
     its rows, the FORWARD shape) and EV1 stamped to match (``rule`` "all": all_rungs)."""

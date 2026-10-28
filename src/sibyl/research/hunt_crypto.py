@@ -522,6 +522,18 @@ def build_view(
 
     grid: dict[tuple[str, datetime], hunt.Snapshot] = {}
     seen: dict[tuple[str, int], Mapping[str, Any]] = {}
+    candles = list(candles)
+    # A venue conflict is checked BEFORE the sub-cent drop, so dropping one of two
+    # different candles of an in-population minute can never hide the conflict.
+    first: dict[tuple[str, int], Mapping[str, Any]] = {}
+    for c in candles:
+        ticker, owner = str(c.get("ticker")), event_of.get(str(c.get("ticker")))
+        if owner is None or owner not in kept or ticker not in kept[owner][1]:
+            continue
+        key = (ticker, int(c["end_period_ts"]))
+        if key in first and dict(first[key]) != dict(c):
+            raise hunt.SpecRefused(f"two different candles of {ticker} ending at {key[1]}")
+        first.setdefault(key, c)
     kept_candles = drop_subpenny(candles, census)
     for c in sorted(kept_candles, key=lambda r: (str(r["ticker"]), int(r["end_period_ts"]))):
         ticker, end = str(c["ticker"]), int(c["end_period_ts"])
