@@ -503,3 +503,23 @@ def test_the_byte_cap_stops_at_the_cap_not_below():
     assert bk.over_cap(3_000_000_001, 3_000_000_000) is True
     assert bk.over_cap(2_999_999_999, 3_000_000_000) is False
     assert bk.over_cap(10**15, 0) is False  # 0 = no cap (the weather profile)
+
+
+def test_the_venues_real_weather_page_carries_what_tradeable_reads():
+    """#2719, reality contact: the weather discovery filter reuses ``tradeable``, so the venue's
+    real KXHIGHNY ``status=open`` page must carry ``status`` and a parsable, offset-carrying
+    ``close_time``. All three rungs trade at the capture instant and stop AT their close."""
+    markets = json.loads(VENUE_KXHIGHNY.read_text())["markets"]
+    captured = datetime(2026, 10, 2, 21, 17, 21, tzinfo=UTC)
+    assert {(m["status"], m["close_time"]) for m in markets} == {("active", "2026-10-04T05:00:00Z")}
+    assert all(bk.tradeable(m, captured) for m in markets)
+    close = datetime(2026, 10, 4, 5, tzinfo=UTC)
+    assert not any(bk.tradeable(m, close) for m in markets)
+
+
+@pytest.mark.parametrize("status", [["active"], {"s": "active"}, None, 1, "Active", ""])
+def test_a_malformed_status_is_not_tradeable_and_never_raises(status):
+    """Fail closed (#2719): an unhashable ``status`` (a JSON list or object) is not tradeable;
+    it never raises out of the set membership test."""
+    m = {"ticker": "X", "status": status, "close_time": "2026-10-04T05:00:00Z"}
+    assert bk.tradeable(m, datetime(2026, 10, 3, tzinfo=UTC)) is False
