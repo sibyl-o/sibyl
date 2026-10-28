@@ -620,5 +620,24 @@ def _run(
     return EXIT_OK
 
 
+def cli() -> int:
+    """The entry point. An UNEXPECTED exception (not the handled drift/error/429 paths) prints
+    its type and its stack frames, never its message: a message can carry a value from the
+    event being processed, and that event may be in the HOLDOUT (plan §9.2: no holdout outcome
+    in any log). The frames name files, lines and code, not data."""
+    try:
+        return main()
+    except Exception as exc:  # noqa: BLE001 — the last line of the no-leak rule
+        import traceback
+
+        print(
+            f"{_TAG} CRASH {type(exc).__name__}: message withheld (it may carry holdout "
+            "values); frames follow",
+            file=sys.stderr,
+        )
+        traceback.print_tb(exc.__traceback__, file=sys.stderr)
+        return EXIT_BROKEN
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(cli())

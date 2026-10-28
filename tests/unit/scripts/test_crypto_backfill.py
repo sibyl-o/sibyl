@@ -2386,3 +2386,23 @@ def test_only_the_holdout_store_has_a_manifest(tmp_path: Path) -> None:
     assert r.holdout is not None
     path, sha, n = cb.write_manifest(r.holdout)  # an empty root: an empty manifest
     assert (path.read_text(), n) == ("", 0)
+
+
+def test_an_unexpected_crash_prints_frames_never_its_message(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Plan §9.2: no holdout outcome in any log. An exception message can carry a value from
+    the event being processed, so the entry point prints the type and frames only."""
+
+    # built at runtime: a traceback frame shows SOURCE lines, so a literal in the raise would
+    # appear there; a real leak would be a runtime value, which the frames never show
+    value, rung = "4242" + "42.42", "B999" + "777"
+
+    def boom(*_a: object, **_k: object) -> int:
+        raise ValueError(f"expiration_value {value} on KXBTC-26OCT0317-{rung}")
+
+    monkeypatch.setattr(script, "main", boom)
+    assert script.cli() == script.EXIT_BROKEN
+    err = capsys.readouterr().err
+    assert "CRASH ValueError: message withheld" in err and "boom" in err  # the frame is named
+    assert "424242.42" not in err and "B999777" not in err
