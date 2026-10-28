@@ -58,6 +58,8 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from sibyl.civil import Basis, civil_day
+
 ET = ZoneInfo("America/New_York")
 SERIES = ("KXBTC", "KXETH")
 #: The venue strike types this domain reads; any other fails R1 closed.
@@ -200,7 +202,7 @@ def close_et_date(row: Mapping[str, Any]) -> date | None:
     ``venue_determination`` row) is dated by the ET date its ticker names."""
     if "close_time" in row:
         t = _close_et(row.get("close_time"))
-        return None if t is None else t.date()
+        return None if t is None else civil_day(t, Basis.KALSHI_ET)
     return ticker_et_date(str(row.get("requested_ticker") or row.get("ticker") or ""))
 
 
