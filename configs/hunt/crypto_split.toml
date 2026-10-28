@@ -35,3 +35,12 @@ forward_start = "2026-10-20"
 excluded_holdout_days = ["2026-07-15"]
 excluded_reason = "KXBTC-26JUL1517 outcome read in the 2026-10-27 probe and committed as a #2724 test fixture"
 series = ["KXBTC", "KXETH"]
+
+# Storage roots (relative to the repo root on gmk). This file is the ONLY place the holdout
+# root is named. Its readers are exactly the backfill writer and hunt_crypto.load_holdout
+# (allowlisted by a static test). Every other reader must refuse paths under holdout_root
+# (assert_train_only).
+train_root = "data/crypto_backfill"
+holdout_root = "data/crypto_holdout"
+holdout_manifest = "MANIFEST.jsonl"  # JSON Lines: {path, sha256, event_ticker, close_ts}, sorted by path, no outcome fields
+forward_backfill_root = "data/crypto_forward_backfill"  # backfill rows dated >= forward_start; forward family only
