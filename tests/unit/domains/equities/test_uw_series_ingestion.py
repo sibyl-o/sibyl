@@ -9,14 +9,53 @@ correction.
 
 from __future__ import annotations
 
+import sys
+from datetime import UTC, datetime
+
 import pandas as pd
 import pytest
 
+from sibyl.domains.equities import ingestion as ingestion_mod
 from sibyl.domains.equities.data.store import EquityDataStore
 from sibyl.domains.equities.data.universe import EquityUniverse
 from sibyl.domains.equities.ingestion import EquityIngestion
 
-TODAY = pd.Timestamp.now().strftime("%Y-%m-%d")
+#: Set per test by ``_frozen_session_day``: the ET session day of the frozen instant.
+TODAY = ""
+
+#: Both sides of UTC midnight. At 23:59Z the UTC and ET days agree; at 00:30Z the UTC day
+#: has rolled and the ET day (20:30 EDT) has not, the window where a host-local or UTC
+#: "today" stamps tomorrow (the tz-utc leg's failure, 2026-10-28 00:11Z).
+_INSTANTS = {
+    "before-utc-midnight": (datetime(2026, 10, 27, 23, 59, tzinfo=UTC), "2026-10-27"),
+    "after-utc-midnight": (datetime(2026, 10, 28, 0, 30, tzinfo=UTC), "2026-10-27"),
+}
+
+
+@pytest.fixture(autouse=True, params=sorted(_INSTANTS))
+def _frozen_session_day(request, monkeypatch):
+    instant, et_day = _INSTANTS[request.param]
+    monkeypatch.setattr(ingestion_mod, "_now_utc", lambda: instant)
+    monkeypatch.setattr(sys.modules[__name__], "TODAY", et_day)
+    return et_day
+
+
+@pytest.mark.parametrize(
+    ("instant", "expected"),
+    [
+        (datetime(2026, 10, 27, 23, 59, tzinfo=UTC), "2026-10-27"),
+        (datetime(2026, 10, 28, 0, 30, tzinfo=UTC), "2026-10-27"),  # 20:30 EDT
+        (datetime(2026, 10, 28, 3, 59, tzinfo=UTC), "2026-10-27"),  # 23:59 EDT
+        (datetime(2026, 10, 28, 4, 0, tzinfo=UTC), "2026-10-28"),  # 00:00 EDT
+        (datetime(2026, 11, 2, 4, 59, tzinfo=UTC), "2026-11-01"),  # 23:59 EST
+        (datetime(2026, 11, 2, 5, 0, tzinfo=UTC), "2026-11-02"),  # 00:00 EST
+    ],
+)
+def test_the_snapshot_day_is_the_et_session_day(monkeypatch, instant, expected):
+    """The anchor is the ET day of the instant: the evening ET hours that are already
+    tomorrow in UTC stay today, and both sides of the EDT and EST midnights hold."""
+    monkeypatch.setattr(ingestion_mod, "_now_utc", lambda: instant)
+    assert ingestion_mod._session_day() == expected
 
 
 @pytest.fixture
