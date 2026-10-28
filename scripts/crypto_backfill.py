@@ -1,8 +1,25 @@
 #!/usr/bin/env python3
 """Backfill settled Kalshi crypto hourly events (KXBTC, KXETH): the full ladder of every event
-and the per-minute candles of the rungs nearest the money, as parquet files under ``--root``
-(research only: the ADR-032 hunt's TRAIN data). Logic and the full contract:
+and the per-minute candles of a band of rungs chosen OUTCOME-BLIND, as parquet files under
+``--root`` (research only: the ADR-032 hunt's TRAIN data). Logic and the full contract:
 ``sibyl.research.crypto_backfill``.
+
+OUTCOME-BLIND RUNGS. The candle rungs are the ``--rungs-band`` K rungs on each side of the rung
+holding the PRIOR event's index value (1 h back, else 24 h back; its ``expiration_value``, else
+its YES rung's midpoint), public at the prior's settlement (``anchor_public_ts``). Nothing of
+the event's own result is read. An event with no listed prior is stored without candles
+(``no_anchor``). ``--all-rungs`` pulls every rung. Every markets row records the rule
+(``selection_rule``, ``selection_version`` 2, ``rungs_band``, ``anchor_*``).
+
+LEGACY EVENTS (stored by the earlier outcome-selected rule) are never mixed in: a run reports
+them (exit 9) and leaves them untouched; ``--reselect`` drops their candles and re-pulls them
+under the new rule (markets claims withdrawn first, candles, then markets; a crash is redone by
+the next ``--reselect`` run).
+
+CHUNKS. The range is processed in ``--chunk-days`` slices (default 7), newest first with
+``--order newest``; each slice logs ``CHUNK <start>..<end> complete=<n>/<m>``, and ``--plan``
+prints each slice's counts. A candlesticks request never spans more than 5000 periods (the
+venue's 400 on a longer range); a longer window is split.
 
 Public, unauthenticated GETs on an allowlist of exactly four venue paths (the live and the
 archive listing, the live and the archive candles), one at a time, at least 0.15 s apart
@@ -39,6 +56,7 @@ Usage::
     crypto_backfill.py --start 2026-07-01 --end 2026-10-25 --plan
     crypto_backfill.py --start 2026-07-01 --end 2026-10-25 --max-requests 2000
     crypto_backfill.py --start 2026-10-20 --end 2026-10-20 --series KXBTC --all-rungs
+    crypto_backfill.py --start 2026-07-01 --end 2026-10-25 --reselect --plan
 
 Exit codes::
 
@@ -58,6 +76,9 @@ Exit codes::
        run stopped and wrote --own-trip-file (never the capture's trip file)
     8  TRIPWIRE: --own-trip-file or a --peer-trip-file exists, or a recorder is tripped (or
        unreadable); nothing asked
+    9  LEGACY: the run was otherwise clean, but stored events selected by the old
+       outcome-selected rule were left untouched (nothing asked for them); rerun with
+       --reselect. Exits 1, 7, 3, 4 and 6 take precedence, in that order.
 """
 
 from __future__ import annotations
@@ -112,6 +133,7 @@ EXIT_LOCKED = 5
 EXIT_FAILED = 6
 EXIT_RATE_LIMITED = 7
 EXIT_TRIPWIRE = 8
+EXIT_LEGACY = 9
 
 _TAG = "crypto-backfill"
 
@@ -144,14 +166,28 @@ def _parser() -> argparse.ArgumentParser:
     )
     rung = p.add_mutually_exclusive_group()
     rung.add_argument(
-        "--rungs-near-money",
+        "--rungs-band",
         type=int,
-        default=cb.DEFAULT_RUNGS,
-        metavar="N",
-        help=f"pull candles for the N rungs nearest the settlement value, plus "
-        f"the YES rung (default {cb.DEFAULT_RUNGS}; 0 = every rung)",
+        default=cb.DEFAULT_RUNGS_BAND,
+        metavar="K",
+        help=f"pull candles for the rung holding the PRIOR event's value and the K rungs on "
+        f"each side of it (default {cb.DEFAULT_RUNGS_BAND}: up to "
+        f"{2 * cb.DEFAULT_RUNGS_BAND + 1} rungs); never reads the event's own outcome",
     )
     rung.add_argument("--all-rungs", action="store_true", help="pull candles for every rung")
+    p.add_argument(
+        "--reselect",
+        action="store_true",
+        help="re-pull the candles of events stored under the old outcome-selected rule "
+        "under the new rule (default: report them, exit 9, leave them untouched)",
+    )
+    p.add_argument(
+        "--chunk-days",
+        type=int,
+        default=cb.DEFAULT_CHUNK_DAYS,
+        metavar="D",
+        help=f"process the range in D-day chunks, in --order (default {cb.DEFAULT_CHUNK_DAYS})",
+    )
     p.add_argument(
         "--period",
         type=int,
@@ -281,8 +317,10 @@ def _refusal(args: argparse.Namespace) -> str | None:
         return f"--max-requests {args.max_requests} is outside 1..{cb.MAX_REQUESTS_CEILING}"
     if args.end < args.start:
         return f"--end {args.end} is before --start {args.start}"
-    if args.rungs_near_money < 0:
-        return "--rungs-near-money must be >= 0"
+    if args.rungs_band < 0:
+        return "--rungs-band must be >= 0"
+    if args.chunk_days < 1:
+        return "--chunk-days must be >= 1"
     if args.margin_min < 0 or args.max_consecutive_failures < 1:
         return "--margin-min must be >= 0 and --max-consecutive-failures >= 1"
     if args.max_429_retries < 1:
@@ -331,21 +369,24 @@ def _run(
     clock: Callable[[], float],
     sleep: Callable[[float], None],
 ) -> int:
-    rungs: int | None = (
-        None if args.all_rungs or args.rungs_near_money == 0 else args.rungs_near_money
-    )
+    band: int | None = None if args.all_rungs else args.rungs_band
     series = tuple(dict.fromkeys(args.series or cb.SERIES))
-    events = cb.events_in_range(
+    chunks = cb.chunks_in_range(
         series,
         start=args.start,
         end=args.end,
         now=now,
         margin=timedelta(minutes=args.margin_min),
         order=args.order,
+        chunk_days=args.chunk_days,
     )
+    events = [e for c in chunks for e in c.events]
     store = cb.BackfillStore(args.root)
     log = cb.EventsLog(args.root / "events.jsonl")
-    filt = f"rungs={rungs if rungs is not None else 'all'} period={args.period}"
+    filt = (
+        f"rungs={'all' if band is None else f'band{band}'} period={args.period} "
+        f"chunk_days={args.chunk_days} reselect={args.reselect}"
+    )
     try:
         log.read()
     except cb.CorruptLog as exc:
@@ -356,25 +397,38 @@ def _run(
         return EXIT_BROKEN
 
     if args.plan:
-        p = cb.plan(
-            events,
-            store=store,
-            log=log,
-            rungs=rungs,
-            period=args.period,
-            retry_unlisted=args.retry_unlisted,
-            replace_period=args.replace_period,
-        )
+        p = cb.Plan()
+        for c in chunks:
+            cp = cb.plan(
+                c.events,
+                store=store,
+                log=log,
+                band=band,
+                period=args.period,
+                retry_unlisted=args.retry_unlisted,
+                replace_period=args.replace_period,
+                reselect=args.reselect,
+                run_events=events,
+            )
+            print(
+                f"{_TAG} PLAN CHUNK {c.start}..{c.end} events={cp.events} "
+                f"complete={cp.complete} new={cp.new} stored_needing_candles={cp.stored_partial} "
+                f"legacy={cp.legacy} reselect={cp.reselect} terminal_skipped={cp.terminal} "
+                f"period_mismatch={cp.period_mismatch} requests~{cp.total}"
+            )
+            p.add(cp)
         print(
             f"{_TAG} PLAN start={args.start} end={args.end} series={','.join(series)} "
-            f"order={args.order} {filt} events={p.events} complete={p.complete} "
-            f"terminal_skipped={p.terminal} stored_needing_candles={p.stored_partial} "
-            f"new={p.new} period_mismatch={p.period_mismatch}"
+            f"order={args.order} {filt} chunks={len(chunks)} events={p.events} "
+            f"complete={p.complete} terminal_skipped={p.terminal} "
+            f"stored_needing_candles={p.stored_partial} new={p.new} "
+            f"period_mismatch={p.period_mismatch} legacy={p.legacy} reselect={p.reselect}"
         )
         print(
             f"{_TAG} PLAN requests: listing<={p.listing_upper} (upper bound) "
+            f"prior_listing<={p.prior_listing_upper} (upper bound: the anchors' prior events) "
             f"candles_exact={p.candles_exact} (stored events) "
-            f"candles_estimate~{p.candles_estimate} (ESTIMATE: new events, "
+            f"candles_estimate~{p.candles_estimate} (ESTIMATE: new and reselected events, "
             f"{cb.MARKETS_PER_EVENT} markets per event) total~{p.total} "
             f"max_requests={args.max_requests} fits={p.total <= args.max_requests}"
         )
@@ -383,6 +437,12 @@ def _run(
             f"{_TAG} PLAN runtime~{_hmm(planned * args.throttle_s)} (h:mm; {planned} requests "
             f"x throttle_s={args.throttle_s}; EXCLUDES any 429 backoff and raised gap)"
         )
+        if p.legacy:
+            print(
+                f"{_TAG} PLAN LEGACY: {p.legacy} stored events were selected by the old "
+                f"outcome-selected rule; a run leaves them untouched (exit {EXIT_LEGACY}) "
+                f"unless --reselect"
+            )
         return EXIT_OK
 
     why = _tripwire(args, show)
@@ -396,8 +456,8 @@ def _run(
 
         inner = httpx.Client(timeout=30.0, headers={"User-Agent": "sibyl-research-backfill"})
     print(
-        f"{_TAG} START events={len(events)} {filt} max_requests={args.max_requests} "
-        f"throttle_s={args.throttle_s} root={args.root}"
+        f"{_TAG} START events={len(events)} chunks={len(chunks)} {filt} "
+        f"max_requests={args.max_requests} throttle_s={args.throttle_s} root={args.root}"
     )
     try:
         client = cb.BackfillClient(
@@ -410,16 +470,18 @@ def _run(
             log=lambda msg: print(f"{_TAG} {msg}", flush=True),
         )
         try:
-            res = cb.backfill(
-                events,
+            res = cb.backfill_chunks(
+                chunks,
                 client=client,
                 store=store,
                 log=log,
-                rungs=rungs,
+                band=band,
                 period=args.period,
                 retry_unlisted=args.retry_unlisted,
                 max_consecutive_failures=args.max_consecutive_failures,
                 replace_period=args.replace_period,
+                reselect=args.reselect,
+                say=lambda msg: print(f"{_TAG} {msg}", flush=True),
             )
         except OSError as exc:
             print(f"{_TAG} BROKEN: a store write failed: {exc}")
@@ -438,12 +500,16 @@ def _run(
         print(f"{_TAG} {o.outcome.upper()} event={o.event} reason={o.reason}")
     for o in res.anomalies:
         print(f"{_TAG} ANOMALOUS-PARTITION event={o.event} reason={o.reason} (stored)")
+    for o in res.no_anchor:
+        print(f"{_TAG} NO-ANCHOR event={o.event} reason={o.no_anchor} (ladder stored, no candles)")
     print(
         f"{_TAG} SUMMARY events={res.planned} requests={res.requests} "
         f"skipped_complete={res.skipped_complete} skipped_terminal={res.skipped_terminal} "
         f"stored={res.completed} candle_markets={res.candles_pulled} "
         f"rungs_skipped={res.rungs_skipped} failed={len(res.failures)} "
-        f"anomalous={len(res.anomalies)} other={len(res.outcomes) - len(res.failures)} "
+        f"anomalous={len(res.anomalies)} no_anchor={len(res.no_anchor)} "
+        f"legacy={len(res.legacy)} reselected={res.reselected} "
+        f"other={len(res.outcomes) - len(res.failures) - len(res.legacy)} "
         f"log_failed={res.log_failed} rate_limited={res.rate_limited} "
         f"cap_reached={res.cap_reached} breaker={'TRIPPED' if res.breaker_tripped else 'ok'} "
         f"http_429={client.http_429} gap_s={client.gap_s:g} "
@@ -460,6 +526,8 @@ def _run(
         return EXIT_CAP
     if res.failures or res.anomalies:
         return EXIT_FAILED
+    if res.legacy:
+        return EXIT_LEGACY
     return EXIT_OK
 
 

@@ -67,9 +67,10 @@ is not complete; the next run redoes only the affected rungs (no listing) when t
 selects them, and withdraws the claim (``candle_skip_reason`` ``candles_unverified``, its rows
 dropped) when it does not.
 
-COMPLETE. An event is complete FOR A FILTER (rung count, candle period) when both files exist,
-every ``candles_pulled`` claim verifies, and every market the filter selects (recomputed from
-the stored ladder) has a verified claim at that period. A re-run skips complete events with
+COMPLETE. An event is complete FOR A FILTER (rung band, candle period) when both files exist,
+it is not LEGACY, every ``candles_pulled`` claim verifies, and every market the filter selects
+(recomputed from the stored ladder and the STORED anchor, no request) has a verified claim at
+that period. A re-run skips complete events with
 ZERO requests. A
 run with a WIDER rung filter asks no listing (a finalized ladder does not change): it pulls
 only the newly selected markets' candles, adds their rows to the candles file, and rewrites
@@ -83,14 +84,77 @@ data. ``replace_period=True`` (``--replace-period``) drops every stored row of t
 period, resets those markets' flags (``candle_skip_reason`` ``period_replaced``) and pulls the
 selected markets at the new period. Consumers may still filter on ``period_interval``.
 
-THE RUNG FILTER (default on). Candles are pulled only for the ``rungs`` markets nearest the
-money, plus every market that settled YES. "Nearest" is the Decimal distance from the event's
-settlement scalar (``expiration_value``, the venue's index average, e.g. ``"64936.59"``; the
-``settlement_value_dollars`` field is the contract's 0/1 payout, not the scalar) to each
-rung's strike interval: ``between`` ``[floor, cap]`` (0 inside), ``less`` ``(-inf, cap)``,
-``greater`` ``(floor, +inf)``; ties broken by ticker. ``rungs=None`` is the full ladder. The
-FULL ladder is always stored in ``markets/`` (strike fields included) so the partition stays
-checkable; each row says ``candles_pulled`` and, when false, ``candle_skip_reason``.
+THE RUNG FILTER IS OUTCOME-BLIND (``selection_version`` 2, rule ``prior_anchor_band``). Which
+rungs get candles is decided from information public BEFORE the event's own result: never its
+``result``, ``expiration_value``, ``settlement_*`` or any other field of its outcome
+(:func:`select_band` sees only the anchor and this event's strike fields). The rule before it
+(``outcome_selected_v1``: the rungs nearest the event's OWN settlement scalar plus its YES rung)
+put every stored event's winner in the candle set, so any TRAIN statistic on it was void.
+
+- THE ANCHOR is the PRIOR event's index value. The prior event is the most recent earlier
+  event of the same series that exists: the close 1 h back first (the hourly era), then 24 h
+  back (the daily-only era) (:func:`prior_candidates`). Its value is the ``expiration_value``
+  of ANY of its markets where it is non-empty (``anchor_source`` ``prior_expiration_value``);
+  when it is empty on every market (old archived events carry it on the YES rung only, and a
+  ladder may carry it on none), the midpoint of its YES rung (``between`` ``(floor+cap)/2``,
+  ``less`` ``cap``, ``greater`` ``floor``; ``prior_yes_rung``). The anchor is public at the
+  prior event's ``settlement_ts`` (``anchor_public_ts``): a consumer drops every decision
+  before it. The prior's ladder is read from the store when it is there (zero GETs), else
+  listed (live, then the archive), and those GETs count against the event's reserve and the
+  plan. A prior that neither listing has is logged ``unlisted`` (terminal) like any event.
+- NO ANCHOR. When neither prior is listed (or the prior has no value and no single YES rung),
+  the event's ladder is still stored, its candles are skipped (``candle_skip_reason``
+  ``no_anchor``, ``anchor_source`` ``none``), and the event is logged ``no_anchor`` and
+  counted; it is complete (re-asking cannot create the prior). ``--all-rungs`` needs no anchor.
+- THE BAND. This event's rungs are ordered by strike position; the rung containing the
+  anchor (``between`` ``floor <= v <= cap``, ``less`` ``v < cap``, ``greater`` ``v > floor``;
+  else the nearest by Decimal distance) and the ``band`` rungs on each side of it are pulled
+  (``--rungs-band`` K: up to 2K+1 rungs). The YES rung is NOT force-included. ``band=None``
+  (``--all-rungs``) is the full ladder, rule ``all_rungs``.
+- THE ARCHIVE'S DEPTH (probe 2026-10-28). ``/historical/markets`` serves KXBTC/KXETH back to
+  the 17:00 ET event of 2024-10-25 (40 markets; 2024-10-23 and 2024-10-20 are not served).
+  Before mid-January 2025 only the daily 17:00 ET event exists (so the prior is 24 h back);
+  by 2025-01-15 hourly events exist (KXBTC-25JAN1510: 75 markets; the prior is 1 h back).
+  Old archived events carry ``expiration_value`` on the YES rung only (``''`` elsewhere, e.g.
+  KXBTC-24DEC0217); recent ones on every rung. The oldest event's 1-minute candles are served.
+
+STORED SELECTION METADATA (every row of ``markets/``, one value per event):
+``selection_rule`` (``prior_anchor_band`` | ``all_rungs`` | ``outcome_selected_v1``, null on a
+file written before this rule), ``selection_version`` (2; null or 1 = LEGACY), ``rungs_band``
+(K; null for ``all_rungs``), ``anchor_event`` (the prior event's ticker), ``anchor_value`` (a
+decimal string), ``anchor_source`` (``prior_expiration_value`` | ``prior_yes_rung`` | ``none``;
+null when no anchor was looked for, i.e. ``all_rungs``) and ``anchor_public_ts`` (the prior's
+``settlement_ts``, ISO-8601). ``distance_to_settlement`` stays a DESCRIPTIVE column (this
+event's own scalar, null when no market carries one); nothing selects on it.
+
+LEGACY EVENTS. A stored event whose rows have no ``selection_version`` or one below 2 was
+selected by its outcome. A normal run never mixes it with new-rule events: it is reported
+``legacy_selection`` (zero requests, nothing written, logged every run; the script exits 9)
+and left untouched. ``reselect=True`` (``--reselect``) resolves its anchor, withdraws every
+claim (rows ``selection_rule`` ``outcome_selected_v1``, ``candle_skip_reason`` ``reselected``)
+in the markets file FIRST, then replaces the candles file with the new-rule rungs' rows only,
+then writes the markets file under the new rule (outcome ``reselected``). A crash at any point
+leaves the event legacy, so the next ``--reselect`` run redoes it; the reselect counts against
+the budget like any event.
+
+THE CANDLE RANGE CAP. The venue refuses a candlesticks request whose RANGE
+``(end_ts - start_ts) / (60 * period)`` exceeds :data:`CANDLE_RANGE_MAX` = 5000 (HTTP 400
+``requested time range with candlesticks: 10140.000000, max candlesticks: 5000`` for a 7-day
+window at period 1, 2026-10-28; the same week at period 60 answered 200): the cap is on the
+range asked, not the candles returned. :func:`candle_windows` splits a longer window into
+consecutive requests (a row repeated at a shared boundary is kept once). An event's own
+window (25 h at most, 1500 at period 1) is one request.
+
+CHUNKS. A run over ``[start, end]`` is processed in ``chunk_days`` chunks
+(:func:`chunks_in_range`; the script's ``--chunk-days``, default 7), newest chunk first with
+``order="newest"`` (and newest event first inside it), oldest first otherwise. Each chunk
+logs ``CHUNK <start>..<end> complete=<n>/<m>``; a cap stop mid-chunk resumes next run (complete
+events are skipped with zero requests).
+
+The FULL ladder is always stored in ``markets/`` (strike fields included) so the partition
+stays checkable; each row says ``candles_pulled`` and, when false, ``candle_skip_reason``
+(``outside_band``, ``no_anchor``, ``reselected``, ``period_replaced``, ``candles_unverified``;
+``not_near_money`` on legacy rows).
 
 OUTCOMES (``events.jsonl``, one JSON line each, append-only, a torn last line ignored):
 - ``pending``: a listed market is not ``finalized`` yet. Nothing written; asked again.
@@ -110,6 +174,10 @@ OUTCOMES (``events.jsonl``, one JSON line each, append-only, a torn last line ig
 - ``period_mismatch``: the event's candles are stored at another period (ONE PERIOD PER
   EVENT). Zero requests, nothing written; asked again (and refused again) every run until the
   period matches or ``--replace-period`` is passed.
+- ``no_anchor``: the event is stored with its ladder and no candles (NO ANCHOR above);
+  written once, when the event is stored.
+- ``legacy_selection``: the event was stored under the outcome-selected rule (LEGACY EVENTS
+  above). Zero requests, nothing written; refused every run until ``--reselect``.
 
 TRAFFIC. GET only through :class:`BackfillClient`: one request in flight, at least the run's
 gap between the starts of two requests (``throttle_s``, default :data:`DEFAULT_THROTTLE_S`
@@ -131,9 +199,10 @@ never cut short). Every GET, a 429'd one included, counts against the budget: a 
 budget cannot pay for raises :class:`BudgetExhausted` without waiting (the event is left
 unwritten and redone next run, as at the cap). A run never
 STARTS an event whose worst-case request count (:func:`event_reserve`: every listing page,
-and two candle GETs per live-listed market since a live 404 is followed by the archive)
-exceeds the remaining budget, and asks no candle once the listing shows the event's candles
-cannot fit. No auth, no signer, no order client: no exchange-client package is imported.
+every listing page of the prior events its anchor may need, and two candle GETs per window of
+a live-listed market since a live 404 is followed by the archive) exceeds the remaining
+budget, and asks no candle once the listing shows the event's candles cannot fit. No auth, no
+signer, no order client: no exchange-client package is imported.
 """
 
 from __future__ import annotations
@@ -144,7 +213,7 @@ import re
 import tempfile
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as dtime
@@ -166,6 +235,7 @@ from sibyl.research.crypto_determinations import (
     partition_verdict,
     planned_events,
 )
+from sibyl.research.crypto_determinations import event_ticker as _event_ticker
 
 SERIES: tuple[str, ...] = ("KXBTC", "KXETH")
 DEFAULT_THROTTLE_S = 1.0
@@ -179,7 +249,23 @@ MAX_GAP_S = 10.0
 DEFAULT_MAX_REQUESTS = 2000
 #: The ceiling ``--max-requests`` cannot exceed.
 MAX_REQUESTS_CEILING = 10_000
-DEFAULT_RUNGS = 10
+#: Rungs on EACH side of the anchor's rung (module docstring, THE BAND): up to 11 rungs.
+DEFAULT_RUNGS_BAND = 5
+#: The candle-selection rule this code writes; a stored event below it is LEGACY.
+SELECTION_VERSION = 2
+RULE_PRIOR_BAND = "prior_anchor_band"
+RULE_ALL = "all_rungs"
+RULE_LEGACY = "outcome_selected_v1"
+ANCHOR_PRIOR_VALUE = "prior_expiration_value"
+ANCHOR_PRIOR_YES = "prior_yes_rung"
+ANCHOR_NONE = "none"
+#: Where the prior event is looked for, in order: 1 h back (hourly era), 24 h back (daily era).
+PRIOR_OFFSETS: tuple[timedelta, ...] = (timedelta(hours=1), timedelta(hours=24))
+#: The venue's cap on a candlesticks request's RANGE, (end_ts - start_ts) / (60 * period).
+CANDLE_RANGE_MAX = 5000
+#: The longest event life the pre-listing reserve assumes (a daily 17:00 ET event: 25 h).
+MAX_EVENT_LIFE = timedelta(hours=25)
+DEFAULT_CHUNK_DAYS = 7
 DEFAULT_PERIOD = 1
 PERIODS: tuple[int, ...] = (1, 60)
 DEFAULT_MAX_CONSECUTIVE_FAILURES = 3
@@ -188,6 +274,8 @@ PAGE_LIMIT = 200
 MAX_PAGES = 3
 #: Worst-case listing GETs per event: every page of the live path and of the archive path.
 LISTING_RESERVE = 2 * MAX_PAGES
+#: Worst-case listing GETs to find an event's anchor: every prior candidate, both paths.
+PRIOR_RESERVE = len(PRIOR_OFFSETS) * LISTING_RESERVE
 #: Markets per event, for the full-ladder reserve and the plan's ESTIMATE only (never a
 #: bound on what is stored). KXBTC: 80 on KXBTC-26OCT2417 (the 2026-10-27 probe); the
 #: determination capture quotes 188 (KXBTC) and 300 (KXETH) from the scope's ledger.
@@ -218,8 +306,15 @@ OUT_DRIFT = "drift"
 OUT_ANOMALOUS = "anomalous_partition"
 OUT_OVER_BUDGET = "over_budget"
 OUT_PERIOD_MISMATCH = "period_mismatch"
+OUT_NO_ANCHOR = "no_anchor"
+OUT_LEGACY = "legacy_selection"
+OUT_RESELECTED = "reselected"
 
+#: Legacy rows only (the outcome-selected rule's skip reason).
 SKIP_NOT_NEAR = "not_near_money"
+SKIP_OUTSIDE_BAND = "outside_band"
+SKIP_NO_ANCHOR = "no_anchor"
+SKIP_RESELECTED = "reselected"
 SKIP_PERIOD_REPLACED = "period_replaced"
 SKIP_UNVERIFIED = "candles_unverified"
 
@@ -308,6 +403,68 @@ def series_of(event: str) -> str:
     return event.split("-", 1)[0]
 
 
+def event_close_utc(event: str) -> datetime:
+    """The close instant of ``<S>-<YY><MON><DD><HH>``: that ET wall-clock hour (the first
+    reading of a repeated fall-back hour, whose ticker is one)."""
+    yy, month, day, hour, _ = event_sort_key(event)
+    wall = datetime(2000 + yy, month, day, hour, tzinfo=Basis.KALSHI_ET.zone)
+    return wall.astimezone(UTC)
+
+
+def prior_candidates(event: str) -> list[str]:
+    """The events the anchor is looked for in, in order (:data:`PRIOR_OFFSETS`): the close
+    1 h back, then 24 h back. A step that lands on ``event``'s own ticker (the repeated
+    fall-back hour) steps one hour further."""
+    series, close = series_of(event), event_close_utc(event)
+    out: list[str] = []
+    for back in PRIOR_OFFSETS:
+        tick = _event_ticker(series, close - back)
+        if tick == event:
+            tick = _event_ticker(series, close - back - timedelta(hours=1))
+        if tick not in out:
+            out.append(tick)
+    return out
+
+
+@dataclass(frozen=True)
+class Chunk:
+    """One ``chunk_days`` slice of a run's range, with its events in run order."""
+
+    start: date
+    end: date
+    events: tuple[str, ...]
+
+
+def chunks_in_range(
+    series: Iterable[str],
+    *,
+    start: date,
+    end: date,
+    now: datetime,
+    margin: timedelta = DEFAULT_MARGIN,
+    order: str = "newest",
+    chunk_days: int = DEFAULT_CHUNK_DAYS,
+) -> list[Chunk]:
+    """``[start, end]`` cut into consecutive ``chunk_days`` slices counted from ``start``, each
+    with its :func:`events_in_range`; newest slice first for ``order="newest"``. A slice with
+    no event past the margin is kept (its line says ``complete=0/0``)."""
+    if chunk_days < 1:
+        raise ValueError("chunk_days must be >= 1")
+    if end < start:
+        raise ValueError("end is before start")
+    series = list(series)
+    out: list[Chunk] = []
+    lo = start
+    while lo <= end:
+        hi = min(lo + timedelta(days=chunk_days - 1), end)
+        ev = events_in_range(series, start=lo, end=hi, now=now, margin=margin, order=order)
+        out.append(Chunk(lo, hi, tuple(ev)))
+        lo = hi + timedelta(days=1)
+    if order == "newest":
+        out.reverse()
+    return out
+
+
 # ── the allowlist ──────────────────────────────────────────────────────────────────────────
 
 
@@ -318,7 +475,8 @@ def _event_of_ticker(ticker: str) -> str | None:
 
 def guard_url(url: str) -> str:
     """``url`` iff it is one of the four allowed GETs with exactly its allowed parameters (a
-    listing's ``limit`` is exactly :data:`PAGE_LIMIT`; timestamps are ASCII digits), for
+    listing's ``limit`` is exactly :data:`PAGE_LIMIT`; timestamps are ASCII digits and a
+    candle range is within :data:`CANDLE_RANGE_MAX` at its period), for
     an event (or a market under an event) of an allowed series. Raises :class:`ForbiddenRequest`
     otherwise. Never does I/O."""
     parts = urlsplit(url)
@@ -352,6 +510,9 @@ def guard_url(url: str) -> str:
     if set(keys) != _CANDLE_PARAMS or params["period_interval"] not in {str(p) for p in PERIODS}:
         raise ForbiddenRequest(url)
     if not (_EPOCH_RE.fullmatch(params["start_ts"]) and _EPOCH_RE.fullmatch(params["end_ts"])):
+        raise ForbiddenRequest(url)
+    lo, hi, period = int(params["start_ts"]), int(params["end_ts"]), int(params["period_interval"])
+    if hi < lo or hi - lo > CANDLE_RANGE_MAX * 60 * period:  # the venue's 400, refused here
         raise ForbiddenRequest(url)
     return url
 
@@ -633,10 +794,12 @@ def validate_market(m: Any, event: str) -> None:
 
 
 def validate_final_market(m: dict[str, Any]) -> None:
-    """The settlement fields every FINALIZED market must carry."""
+    """The settlement fields every FINALIZED market must carry. ``expiration_value`` may be the
+    empty string (old archived events carry it on the YES rung only); otherwise a number."""
     ticker = m["ticker"]
     try:
-        to_decimal(m.get("expiration_value"))
+        if m.get("expiration_value") != "":
+            to_decimal(m.get("expiration_value"))
         to_decimal(m.get("settlement_value_dollars"))
     except ValueError as exc:
         raise SchemaDrift(f"{ticker}: finalized without a settlement value: {exc}") from exc
@@ -755,25 +918,177 @@ def rung_distance(m: dict[str, Any], value: Decimal) -> Decimal:
     raise SchemaDrift(f"{m.get('ticker')}: unknown strike_type {st!r}")
 
 
-def settlement_scalar(markets: Sequence[dict[str, Any]]) -> Decimal:
-    """The event's ``expiration_value``: one value shared by every market, else drift."""
-    values = {to_decimal(m.get("expiration_value")) for m in markets}
-    if len(values) != 1:
+def _expiration_values(markets: Sequence[dict[str, Any]]) -> set[Decimal]:
+    return {to_decimal(m["expiration_value"]) for m in markets
+            if m.get("expiration_value") not in (None, "")}  # fmt: skip
+
+
+def event_scalar(markets: Sequence[dict[str, Any]]) -> Decimal | None:
+    """An event's ``expiration_value`` (the venue's index average, e.g. ``"64936.59"``; the
+    ``settlement_value_dollars`` field is the 0/1 payout, not the scalar): the one value its
+    markets carry where non-empty, None when none does, drift when two disagree. DESCRIPTIVE
+    (``distance_to_settlement``) and the prior's anchor; never THIS event's selection."""
+    values = _expiration_values(markets)
+    if len(values) > 1:
         raise SchemaDrift(f"markets disagree on expiration_value: {sorted(map(str, values))}")
-    return values.pop()
+    return values.pop() if values else None
 
 
-def select_rungs(markets: Sequence[dict[str, Any]], rungs: int | None) -> set[str]:
-    """The tickers whose candles are pulled: the ``rungs`` nearest the money plus every YES
-    rung; every ticker when ``rungs`` is None."""
-    if rungs is None:
-        return {m["ticker"] for m in markets}
-    if rungs < 1:
-        raise ValueError("rungs must be >= 1 (None = the full ladder)")
-    value = settlement_scalar(markets)
-    ranked = sorted(markets, key=lambda m: (rung_distance(m, value), m["ticker"]))
-    keep = {m["ticker"] for m in ranked[:rungs]}
-    return keep | {m["ticker"] for m in markets if m.get("result") == "yes"}
+@dataclass(frozen=True)
+class Anchor:
+    """Where an event's candle band is centred (module docstring, THE ANCHOR)."""
+
+    event: str | None  # the prior event read, None when no prior was listed
+    value: Decimal | None  # None: no anchor (ANCHOR_NONE)
+    source: str  # ANCHOR_PRIOR_VALUE | ANCHOR_PRIOR_YES | ANCHOR_NONE
+    public_ts: str | None  # the prior's settlement_ts: the anchor is public from then
+    reason: str = ""
+
+
+def no_anchor(reason: str, event: str | None = None) -> Anchor:
+    return Anchor(event, None, ANCHOR_NONE, None, reason)
+
+
+def _yes_rung_mid(m: dict[str, Any]) -> Decimal:
+    st = m["strike_type"]
+    if st == "between":
+        return (to_decimal(m["floor_strike"]) + to_decimal(m["cap_strike"])) / 2
+    if st == "less":
+        return to_decimal(m["cap_strike"])
+    if st == "greater":
+        return to_decimal(m["floor_strike"])
+    raise SchemaDrift(f"{m.get('ticker')}: unknown strike_type {st!r}")
+
+
+def anchor_from_prior(prior: str, markets: Sequence[dict[str, Any]]) -> Anchor:
+    """The anchor a FINALIZED prior event gives: the ``expiration_value`` of any market where it
+    is non-empty, else its single YES rung's midpoint; public at that market's
+    ``settlement_ts``. Raises :class:`EventError` (transient) while the prior is not finalized
+    (asked again), :class:`SchemaDrift` when its markets disagree on the value."""
+    if partition_verdict(list(markets))[0] == PARTITION_PENDING:
+        raise EventError(f"prior event {prior} is not finalized yet", transient=True)
+    values = _expiration_values(markets)
+    if len(values) > 1:
+        raise SchemaDrift(f"prior {prior}: markets disagree on expiration_value "
+                          f"{sorted(map(str, values))}")  # fmt: skip
+    if values:
+        value = values.pop()
+        src = next(m for m in markets if m.get("expiration_value") not in (None, ""))
+        source = ANCHOR_PRIOR_VALUE
+    else:
+        yes = [m for m in markets if m.get("result") == "yes"]
+        if len(yes) != 1:
+            return no_anchor(f"prior {prior} has no expiration_value and {len(yes)} YES rungs",
+                             prior)  # fmt: skip
+        src, value, source = yes[0], _yes_rung_mid(yes[0]), ANCHOR_PRIOR_YES
+    public = src.get("settlement_ts")
+    _iso(public, f"prior {prior} {src['ticker']}.settlement_ts")
+    return Anchor(prior, value, source, str(public))
+
+
+_STRIKE_KEYS = ("ticker", "strike_type", "floor_strike", "cap_strike")
+_TYPE_RANK = {"less": 0, "between": 1, "greater": 2}
+
+
+def _contains(m: dict[str, Any], v: Decimal) -> bool:
+    st = m["strike_type"]
+    if st == "between":
+        return to_decimal(m["floor_strike"]) <= v <= to_decimal(m["cap_strike"])
+    if st == "less":
+        return v < to_decimal(m["cap_strike"])
+    return v > to_decimal(m["floor_strike"])
+
+
+def strike_order(markets: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The rungs by strike position (lower bound; a ``less`` tail by its cap, first among
+    equals), ties by ticker. Each returned dict holds the STRIKE fields only."""
+    for m in markets:
+        if m.get("strike_type") not in _TYPE_RANK:
+            raise SchemaDrift(f"{m.get('ticker')}: unknown strike_type {m.get('strike_type')!r}")
+
+    def key(m: dict[str, Any]) -> tuple[Decimal, int, str]:
+        bound = m["cap_strike"] if m["strike_type"] == "less" else m["floor_strike"]
+        return (to_decimal(bound), _TYPE_RANK[m["strike_type"]], m["ticker"])
+
+    return sorted(({k: m.get(k) for k in _STRIKE_KEYS} for m in markets), key=key)
+
+
+def select_band(markets: Sequence[dict[str, Any]], anchor: Decimal, band: int) -> set[str]:
+    """The tickers whose candles are pulled: the rung containing ``anchor`` (the first in
+    strike order when several do; the nearest by :func:`rung_distance` when none does) and
+    the ``band`` rungs on each side of it. OUTCOME-BLIND by construction: it reads the strike
+    fields alone (:func:`strike_order` drops every other key before anything is compared)."""
+    if band < 0:
+        raise ValueError("band must be >= 0 (None = the full ladder)")
+    ladder = strike_order(markets)
+    if not ladder:
+        return set()
+    inside = [i for i, m in enumerate(ladder) if _contains(m, anchor)]
+    if inside:
+        at = inside[0]
+    else:
+        at = min(range(len(ladder)), key=lambda i: (rung_distance(ladder[i], anchor), i))
+    return {m["ticker"] for m in ladder[max(0, at - band) : at + band + 1]}
+
+
+def stored_anchor(rows: Sequence[dict[str, Any]]) -> Anchor | None:
+    """The anchor a stored event was selected with; None when none was looked for."""
+    if not rows or rows[0].get("anchor_source") is None:
+        return None
+    r = rows[0]
+    value = Decimal(r["anchor_value"]) if r.get("anchor_value") else None
+    return Anchor(r.get("anchor_event"), value, r["anchor_source"], r.get("anchor_public_ts"))
+
+
+def stored_selection(rows: Sequence[dict[str, Any]], band: int | None) -> set[str]:
+    """The tickers ``band`` selects on a stored new-rule event, from its STORED anchor (no
+    request): every ticker for ``band=None`` or an event stored without an anchor (all
+    rungs), none for an event stored with no anchor."""
+    every = {r["ticker"] for r in rows}
+    anchor = stored_anchor(rows)
+    if band is None or anchor is None:
+        return every
+    if anchor.value is None:
+        return set()
+    return select_band(rows, anchor.value, band)
+
+
+def is_legacy(rows: Sequence[dict[str, Any]]) -> bool:
+    """A stored event selected by the outcome-selected rule (no ``selection_version``, or one
+    below :data:`SELECTION_VERSION`)."""
+    return any(r.get("selection_version") is None or r["selection_version"] < SELECTION_VERSION
+               for r in rows)  # fmt: skip
+
+
+def stamp_selection(rows: Iterable[dict[str, Any]], *, band: int | None,
+                    anchor: Anchor | None) -> None:  # fmt: skip
+    """Write the selection metadata (module docstring, STORED SELECTION METADATA) on ``rows``."""
+    for r in rows:
+        r.update(
+            selection_rule=RULE_ALL if band is None else RULE_PRIOR_BAND,
+            selection_version=SELECTION_VERSION, rungs_band=band,
+            anchor_event=anchor.event if anchor else None,
+            anchor_value=str(anchor.value) if anchor and anchor.value is not None else None,
+            anchor_source=anchor.source if anchor else None,
+            anchor_public_ts=anchor.public_ts if anchor else None,
+        )  # fmt: skip
+
+
+# ── the candle range cap ───────────────────────────────────────────────────────────────────
+
+
+def candle_windows(start_ts: int, end_ts: int, period: int) -> list[tuple[int, int]]:
+    """``[start_ts, end_ts]`` as consecutive request windows, each of RANGE
+    ``(end - start) / (60 * period) <= CANDLE_RANGE_MAX`` (module docstring, THE CANDLE RANGE
+    CAP); consecutive windows share their boundary instant. One window when it already fits."""
+    if end_ts < start_ts:
+        raise ValueError("end_ts is before start_ts")
+    span = CANDLE_RANGE_MAX * 60 * period
+    out = [(start_ts, min(start_ts + span, end_ts))]
+    while out[-1][1] < end_ts:
+        lo = out[-1][1]
+        out.append((lo, min(lo + span, end_ts)))
+    return out
 
 
 # ── the store ──────────────────────────────────────────────────────────────────────────────
@@ -788,6 +1103,10 @@ MARKET_SCHEMA = pa.schema([
     ("distance_to_settlement", pa.string()), ("candles_pulled", pa.bool_()),
     ("candle_skip_reason", pa.string()), ("candle_period", pa.int32()),
     ("candle_source", pa.string()), ("candle_count", pa.int64()), ("raw_json", pa.string()),
+    # the selection metadata (module docstring, STORED SELECTION METADATA)
+    ("selection_rule", pa.string()), ("selection_version", pa.int32()),
+    ("rungs_band", pa.int32()), ("anchor_event", pa.string()), ("anchor_value", pa.string()),
+    ("anchor_source", pa.string()), ("anchor_public_ts", pa.string()),
 ])  # fmt: skip
 
 #: One row per (ticker, end_period_ts). ``*_dollars``: the venue's DOLLAR decimal strings,
@@ -834,6 +1153,8 @@ class EventState:
     covered: frozenset[str] = frozenset()  # verified claims at the period
     #: ``candles_pulled`` claims the candles file does not back (THE INVARIANT).
     unverified: frozenset[str] = frozenset()
+    #: Stored under the outcome-selected rule (module docstring, LEGACY EVENTS).
+    legacy: bool = False
 
     @property
     def stored(self) -> bool:
@@ -841,7 +1162,7 @@ class EventState:
 
     @property
     def complete(self) -> bool:
-        return self.stored and not self.missing and not self.unverified
+        return self.stored and not self.legacy and not self.missing and not self.unverified
 
 
 class BackfillStore:
@@ -857,8 +1178,16 @@ class BackfillStore:
         return self.root / "candles" / series_of(event) / f"{event}.parquet"
 
     def read_markets(self, event: str) -> list[dict[str, Any]] | None:
+        """The stored ladder, every :data:`MARKET_SCHEMA` column present (a file written before
+        a column existed reads it as null: a pre-v2 file reads ``selection_version`` null)."""
         p = self.markets_path(event)
-        return pq.read_table(p).to_pylist() if p.exists() else None
+        if not p.exists():
+            return None
+        rows: list[dict[str, Any]] = pq.read_table(p).to_pylist()
+        for r in rows:
+            for name in MARKET_SCHEMA.names:
+                r.setdefault(name, None)
+        return rows
 
     def read_candles(self, event: str) -> list[dict[str, Any]]:
         p = self.candles_path(event)
@@ -879,15 +1208,17 @@ class BackfillStore:
         return Counter(zip(t.column("ticker").to_pylist(), t.column("period_interval").to_pylist(),
                            strict=True))  # fmt: skip
 
-    def state(self, event: str, *, rungs: int | None, period: int) -> EventState:
+    def state(self, event: str, *, band: int | None, period: int) -> EventState:
         """What the store holds for ``event`` under the filter. Both files must exist, and every
         ``candles_pulled`` claim is CHECKED against the candles file (module docstring, THE
         INVARIANT): a claim holds iff the file has exactly ``candle_count`` rows for
-        ``(ticker, candle_period)``. Complete iff every claim holds and every selected market
-        has a holding claim at ``period``."""
+        ``(ticker, candle_period)``. Complete iff the event is not LEGACY, every claim holds and
+        every market selected from the STORED anchor has a holding claim at ``period``."""
         markets = self.read_markets(event)
         if markets is None or not self.candles_path(event).exists():
             return EventState(None)
+        if is_legacy(markets):
+            return EventState(markets, legacy=True)
         counts = self.candle_counts(event)
         covered: set[str] = set()
         other: set[str] = set()
@@ -903,7 +1234,7 @@ class BackfillStore:
                 covered.add(m["ticker"])
             else:
                 other.add(m["ticker"])
-        selected = select_rungs(markets, rungs)
+        selected = stored_selection(markets, band)
         return EventState(markets, frozenset(selected - covered), frozenset(other),
                           frozenset(covered), frozenset(unverified))  # fmt: skip
 
@@ -981,21 +1312,128 @@ def fetch_listing(client: BackfillClient, source: str, event: str) -> list[Any]:
     raise EventError(f"{source} listing truncated: cursor still open after {MAX_PAGES} pages")
 
 
-def candle_reserve(rows: Iterable[dict[str, Any]]) -> int:
-    """The worst-case candle GETs for ``rows``: 2 for a live-listed market (the live path, then
-    the archive on its 404, :func:`pull_candles`), 1 for an archive-listed one."""
-    return sum(2 if r["source"] == LIVE else 1 for r in rows)
+def prior_cost(
+    event: str,
+    store: BackfillStore,
+    *,
+    terminal: Collection[str] = (),
+    free: Collection[str] = (),
+) -> int:
+    """The worst-case listing GETs to find ``event``'s anchor: :data:`LISTING_RESERVE` per
+    prior candidate asked before the first one known without a GET (stored, or in ``free``:
+    already listed this run); a candidate known unlisted (``terminal``) costs nothing."""
+    n = 0
+    for cand in prior_candidates(event):
+        if cand in free or store.markets_path(cand).exists():
+            return n
+        if cand in terminal:
+            continue
+        n += LISTING_RESERVE
+    return n
 
 
-def event_reserve(series: str, state: EventState, rungs: int | None) -> int:
-    """The worst-case GETs to finish an event: the missing candles of a stored event
-    (:func:`candle_reserve`); else every listing page plus TWO candle requests per market the
-    filter can select (the listing's path is not known before it is asked)."""
+class PriorResolver:
+    """Finds an event's anchor (module docstring, THE ANCHOR): the store first (zero GETs),
+    then the listings. It keeps the listings it asked (bounded) so a prior's own turn later in
+    the run reuses its listing, and records the priors neither listing has (``unlisted``,
+    drained into the events log by the run)."""
+
+    CACHE = 256
+
+    def __init__(self, client: BackfillClient, store: BackfillStore, *,
+                 terminal: set[str] | None = None) -> None:  # fmt: skip
+        self.client = client
+        self.store = store
+        self.terminal = terminal if terminal is not None else set()
+        self.listings: dict[str, tuple[str, list[Any]]] = {}
+        self.unlisted: list[str] = []
+
+    def cost(self, event: str) -> int:
+        return prior_cost(event, self.store, terminal=self.terminal, free=self.listings)
+
+    def take(self, event: str) -> tuple[str, list[Any]] | None:
+        """``(source, markets)`` of a listing asked earlier this run, or None."""
+        return self.listings.pop(event, None)
+
+    def _listing(self, event: str) -> tuple[str, list[Any]] | None:
+        if event in self.listings:
+            return self.listings[event]
+        source = LIVE
+        listed = fetch_listing(self.client, LIVE, event)
+        if not listed:
+            source = HISTORICAL
+            listed = fetch_listing(self.client, HISTORICAL, event)
+        if not listed:
+            return None
+        while len(self.listings) >= self.CACHE:
+            self.listings.pop(next(iter(self.listings)))
+        self.listings[event] = (source, listed)
+        return source, listed
+
+    def resolve(self, event: str) -> Anchor:
+        """The anchor of ``event``, from its first prior candidate that exists. Raises what a
+        listing raises, and :class:`EventError`/:class:`SchemaDrift` from the prior's markets."""
+        tried = prior_candidates(event)
+        for cand in tried:
+            rows = self.store.read_markets(cand)
+            if rows is not None:
+                return anchor_from_prior(cand, rows)
+            if cand in self.terminal:
+                continue
+            got = self._listing(cand)
+            if got is None:
+                self.terminal.add(cand)
+                self.unlisted.append(cand)
+                continue
+            for m in got[1]:
+                validate_market(m, cand)
+            return anchor_from_prior(cand, got[1])
+        return no_anchor(f"no prior event is listed ({', '.join(tried)})")
+
+
+def _event_window(rows: Iterable[dict[str, Any]]) -> tuple[int, int]:
+    rows = list(rows)
+    return (min(_epoch(r["open_time"], "open_time") for r in rows),
+            max(_epoch(r["close_time"], "close_time") for r in rows))  # fmt: skip
+
+
+def _windows(rows: Sequence[dict[str, Any]], period: int) -> int:
+    return len(candle_windows(*_event_window(rows), period)) if rows else 1
+
+
+def candle_reserve(rows: Iterable[dict[str, Any]], windows: int = 1) -> int:
+    """The worst-case candle GETs for ``rows``: per request window, 2 for a live-listed market
+    (the live path, then the archive on its 404, :func:`pull_candles`), 1 for an archive-listed
+    one."""
+    return windows * sum(2 if r["source"] == LIVE else 1 for r in rows)
+
+
+def event_reserve(
+    series: str,
+    state: EventState,
+    band: int | None,
+    *,
+    period: int = DEFAULT_PERIOD,
+    prior: int = 0,
+    listing: int = LISTING_RESERVE,
+) -> int:
+    """The worst-case GETs to finish an event. A stored new-rule event: its missing candles
+    (:func:`candle_reserve`, the anchor is stored). A LEGACY event being reselected: ``prior``
+    (its anchor's listings) plus two candle requests per window per rung the band can select.
+    An unstored event: ``listing`` (every listing page; 0 when this run already holds it),
+    ``prior``, and two candle requests per window (an event's life is at most
+    :data:`MAX_EVENT_LIFE`) per market the filter can select."""
+    if state.stored and not state.legacy:
+        rows = state.markets or []
+        return candle_reserve((r for r in rows if r["ticker"] in state.missing),
+                              _windows(rows, period))  # fmt: skip
     if state.stored:
-        missing = state.missing
-        return candle_reserve(r for r in state.markets or [] if r["ticker"] in missing)
-    candles = rungs + 1 if rungs is not None else MARKETS_PER_EVENT[series]
-    return LISTING_RESERVE + 2 * candles
+        rows = state.markets or []
+        n = len(rows) if band is None else min(2 * band + 1, len(rows))
+        return prior + 2 * n * _windows(rows, period)
+    windows = len(candle_windows(0, int(MAX_EVENT_LIFE.total_seconds()), period))
+    candles = 2 * band + 1 if band is not None else MARKETS_PER_EVENT[series]
+    return listing + prior + 2 * candles * windows
 
 
 def _epoch(value: Any, what: str) -> int:
@@ -1003,42 +1441,61 @@ def _epoch(value: Any, what: str) -> int:
 
 
 def _market_row(m: dict[str, Any], *, event: str, source: str, fetched_at: str,
-                verdict: str, value: Decimal) -> dict[str, Any]:  # fmt: skip
+                verdict: str, value: Decimal | None) -> dict[str, Any]:  # fmt: skip
     def opt(k: str) -> str | None:
         return _num_str(m[k]) if m.get(k) is not None else None
 
+    ev = m.get("expiration_value")
     return {
         "series": series_of(event), "event_ticker": event, "ticker": m["ticker"],
         "strike_type": m["strike_type"], "floor_strike": opt("floor_strike"),
         "cap_strike": opt("cap_strike"), "result": m["result"], "status": m["status"],
-        "expiration_value": str(m["expiration_value"]),
+        "expiration_value": None if ev is None else str(ev),
         "settlement_value_dollars": str(m["settlement_value_dollars"]),
         "settlement_ts": m["settlement_ts"], "open_time": m["open_time"],
         "close_time": m["close_time"], "source": source, "fetched_at": fetched_at,
-        "partition_verdict": verdict, "distance_to_settlement": str(rung_distance(m, value)),
-        "candles_pulled": False, "candle_skip_reason": SKIP_NOT_NEAR, "candle_period": None,
-        "candle_source": None, "candle_count": None,
+        "partition_verdict": verdict,
+        # DESCRIPTIVE: this event's own scalar; nothing selects on it
+        "distance_to_settlement": None if value is None else str(rung_distance(m, value)),
+        "candles_pulled": False, "candle_skip_reason": SKIP_OUTSIDE_BAND,
+        "candle_period": None, "candle_source": None, "candle_count": None,
         "raw_json": json.dumps(m, sort_keys=True, separators=(",", ":")),
+        "selection_rule": None, "selection_version": None, "rungs_band": None,
+        "anchor_event": None, "anchor_value": None, "anchor_source": None,
+        "anchor_public_ts": None,
     }  # fmt: skip
 
 
 def pull_candles(
     client: BackfillClient, row: dict[str, Any], *, start_ts: int, end_ts: int, period: int
 ) -> tuple[str, list[dict[str, Any]]]:
-    """``(source, rows)`` for one market: the archive directly for an archive-listed market;
-    live first for a live-listed one, then the archive on the live path's 404."""
+    """``(source, rows)`` for one market over :func:`candle_windows` (one request per window):
+    the archive directly for an archive-listed market; live first for a live-listed one, then
+    the archive on a live 404. A row two windows both return (their shared boundary) is kept
+    once; two DIFFERENT rows at one end time are :class:`SchemaDrift`."""
     ticker, event = row["ticker"], row["event_ticker"]
     sources = (LIVE, HISTORICAL) if row["source"] == LIVE else (HISTORICAL,)
+    windows = candle_windows(start_ts, end_ts, period)
     for source in sources:
-        url = candles_url(source, ticker, start_ts=start_ts, end_ts=end_ts, period=period)
-        status, body = client.get(url)
-        if status == 404 and source == LIVE:
-            continue
-        if status != 200:
-            raise EventError(f"{ticker}: {source} candles HTTP {status}", transient=status >= 500)
-        return source, normalize_candles(
-            body, ticker=ticker, source=source, period=period, event=event
-        )
+        got: dict[int, dict[str, Any]] = {}
+        missing = False
+        for lo, hi in windows:
+            url = candles_url(source, ticker, start_ts=lo, end_ts=hi, period=period)
+            status, body = client.get(url)
+            if status == 404 and source == LIVE:
+                missing = True
+                break
+            if status != 200:
+                raise EventError(f"{ticker}: {source} candles HTTP {status}",
+                                 transient=status >= 500)  # fmt: skip
+            for c in normalize_candles(body, ticker=ticker, source=source, period=period,
+                                       event=event):  # fmt: skip
+                ts = c["end_period_ts"]
+                if ts in got and got[ts] != c:
+                    raise SchemaDrift(f"{ticker}: two different candles end at {ts}")
+                got.setdefault(ts, c)
+        if not missing:
+            return source, [got[t] for t in sorted(got)]
     raise EventError(f"{ticker}: no candles on either path (live 404, archive 404)")
 
 
@@ -1049,13 +1506,25 @@ def period_mismatch_reason(state: EventState, period: int) -> str:
             f"or pass replace_period (--replace-period) to drop them")  # fmt: skip
 
 
+def legacy_reason(state: EventState) -> str:
+    versions = sorted({str(r.get("selection_version")) for r in state.markets or []})
+    return (f"stored under the outcome-selected rule (selection_version {', '.join(versions)}); "
+            f"left untouched; pass reselect (--reselect) to re-pull its candles under "
+            f"{RULE_PRIOR_BAND} v{SELECTION_VERSION}")  # fmt: skip
+
+
 @dataclass
 class EventResult:
     event: str
-    outcome: str  # "complete", "widened", or one of OUT_*
+    outcome: str  # "complete", "widened", "reselected", or one of OUT_*
     reason: str = ""
     candles_pulled: int = 0  # markets whose candles this run pulled
     rungs_skipped: int = 0  # markets left without candles by the filter
+    no_anchor: str = ""  # stored with no anchor: why (module docstring, NO ANCHOR)
+
+
+_RESET = {"candles_pulled": False, "candle_period": None, "candle_source": None,
+          "candle_count": None}  # fmt: skip
 
 
 def process_event(
@@ -1064,43 +1533,77 @@ def process_event(
     event: str,
     state: EventState,
     *,
-    rungs: int | None,
+    band: int | None,
     period: int,
     replace_period: bool = False,
+    reselect: bool = False,
+    resolver: PriorResolver | None = None,
 ) -> EventResult:
     """Fetch, check and store one event. Raises :class:`EventError` (nothing written),
-    :class:`RateLimited` and :class:`BudgetExhausted` to the caller. A stored event holding
-    candles of another period is :data:`OUT_PERIOD_MISMATCH` (zero requests, nothing written)
-    unless ``replace_period``: then every other-period row is dropped (a candles file never
-    mixes periods) and the selected markets are pulled at ``period``. A stored claim that does
-    not verify (THE INVARIANT) is withdrawn: redone when selected, else reset to
-    :data:`SKIP_UNVERIFIED`. Only the rows of verified claims at ``period`` are kept."""
+    :class:`RateLimited` and :class:`BudgetExhausted` to the caller.
+
+    - A LEGACY event is :data:`OUT_LEGACY` (zero requests, nothing written) unless
+      ``reselect``: then its anchor is resolved, every claim is withdrawn in the markets file
+      FIRST, the candles file is REPLACED by the new-rule rungs' rows, and the markets file is
+      written under the new rule (module docstring, LEGACY EVENTS).
+    - A stored event holding candles of another period is :data:`OUT_PERIOD_MISMATCH` (zero
+      requests, nothing written) unless ``replace_period``: then every other-period row is
+      dropped (a candles file never mixes periods) and the selected markets are pulled at
+      ``period``. A stored claim that does not verify (THE INVARIANT) is withdrawn: redone
+      when selected, else reset to :data:`SKIP_UNVERIFIED`. Only the rows of verified claims
+      at ``period`` are kept. The stored anchor is reused (no request).
+    - An unstored event is listed (or taken from ``resolver``'s listings), its anchor resolved
+      from the PRIOR event, and the band around it pulled. Nothing about this event's outcome
+      reaches the selection (:func:`select_band`)."""
     fetched_at = datetime.now(UTC).isoformat()
-    if state.stored and state.other_period and not replace_period:
+    resolver = resolver or PriorResolver(client, store)
+    if state.legacy and not reselect:
+        return EventResult(event, OUT_LEGACY, legacy_reason(state))
+    if state.stored and not state.legacy and state.other_period and not replace_period:
         return EventResult(event, OUT_PERIOD_MISMATCH, period_mismatch_reason(state, period))
     withdrawn: list[dict[str, Any]] | None = None
-    if state.stored:
+    anomaly = ""
+    anchor: Anchor | None = None
+    if state.legacy:
         rows = [dict(r) for r in state.markets or []]
-        todo = set(state.missing)
+        anchor = None if band is None else resolver.resolve(event)
+        withdrawn = [dict(r, **_RESET, candle_skip_reason=SKIP_RESELECTED,
+                          selection_rule=RULE_LEGACY, selection_version=1)
+                     for r in rows]  # fmt: skip
+        for r in rows:
+            r.update(_RESET, candle_skip_reason=SKIP_OUTSIDE_BAND)
+        stamp_selection(rows, band=band, anchor=anchor)
+        kept: list[dict[str, Any]] = []
+        outcome = OUT_RESELECTED
+    elif state.stored:
+        rows = [dict(r) for r in state.markets or []]
         kept = [c for c in store.read_candles(event)
                 if c["ticker"] in state.covered and c["period_interval"] == period]  # fmt: skip
         for r in rows:
             if r["candles_pulled"] and r["ticker"] not in state.covered:
                 other = r["ticker"] in state.other_period
                 skip = SKIP_PERIOD_REPLACED if other else SKIP_UNVERIFIED
-                r.update(candles_pulled=False, candle_skip_reason=skip, candle_period=None,
-                         candle_source=None, candle_count=None)  # fmt: skip
+                r.update(_RESET, candle_skip_reason=skip)
         if any(r != dict(s) for r, s in zip(rows, state.markets or [], strict=True)):
             # Written BEFORE the candles file: no crash point leaves a claim the file lacks.
             withdrawn = [dict(r) for r in rows]
+        have = stored_anchor(rows)
+        if band is None or have is None:  # the full ladder (an anchor already stored is kept)
+            stamp_selection(rows, band=None, anchor=have)
+        else:
+            was = rows[0].get("rungs_band")
+            stamp_selection(rows, band=band if was is None else max(band, was), anchor=have)
         outcome = "widened"
-        anomaly = ""
     else:
-        source = LIVE
-        listed = fetch_listing(client, LIVE, event)
-        if not listed:
-            source = HISTORICAL
-            listed = fetch_listing(client, HISTORICAL, event)
+        got = resolver.take(event)
+        if got is not None:
+            source, listed = got
+        else:
+            source = LIVE
+            listed = fetch_listing(client, LIVE, event)
+            if not listed:
+                source = HISTORICAL
+                listed = fetch_listing(client, HISTORICAL, event)
         if not listed:
             return EventResult(event, OUT_UNLISTED, "neither listing has the event")
         for m in listed:
@@ -1112,21 +1615,35 @@ def process_event(
             return EventResult(event, OUT_PENDING, "a listed market is not finalized")
         for m in listed:
             validate_final_market(m)
-        value = settlement_scalar(listed)
+        value = event_scalar(listed)  # descriptive only (distance_to_settlement)
         rows = [_market_row(m, event=event, source=source, fetched_at=fetched_at,
                             verdict=verdict, value=value) for m in listed]  # fmt: skip
-        todo = select_rungs(rows, rungs)
-        need = candle_reserve(r for r in rows if r["ticker"] in todo)
-        if need > client.remaining:
-            return EventResult(event, OUT_OVER_BUDGET, f"up to {need} candle requests exceed "
-                               f"the {client.remaining} left in the budget")  # fmt: skip
+        anchor = None if band is None else resolver.resolve(event)
+        stamp_selection(rows, band=band, anchor=anchor)
         kept = []
         outcome = "complete"
         anomaly = (why or "anomalous partition") if verdict == PARTITION_ANOMALOUS else ""
         if anomaly:
             outcome = OUT_ANOMALOUS
-    start_ts = min(_epoch(r["open_time"], "open_time") for r in rows)
-    end_ts = max(_epoch(r["close_time"], "close_time") for r in rows)
+    if state.stored and not state.legacy:
+        todo = set(state.missing)
+    elif band is None:
+        todo = {r["ticker"] for r in rows}
+    elif anchor is None or anchor.value is None:
+        todo = set()
+    else:
+        todo = select_band(rows, anchor.value, band)
+    unanchored = band is not None and anchor is not None and anchor.value is None
+    if unanchored:
+        for r in rows:
+            r["candle_skip_reason"] = SKIP_NO_ANCHOR
+    start_ts, end_ts = _event_window(rows)
+    if not (state.stored and not state.legacy):
+        need = candle_reserve((r for r in rows if r["ticker"] in todo),
+                              len(candle_windows(start_ts, end_ts, period)))  # fmt: skip
+        if need > client.remaining:
+            return EventResult(event, OUT_OVER_BUDGET, f"up to {need} candle requests exceed "
+                               f"the {client.remaining} left in the budget")  # fmt: skip
     pulled: list[dict[str, Any]] = []
     by_ticker = {r["ticker"]: r for r in rows}
     for ticker in sorted(todo):
@@ -1141,10 +1658,29 @@ def process_event(
     store.write_candles(event, all_candles)  # FIRST: the markets file is the completion record
     store.write_markets(event, sorted(rows, key=lambda r: r["ticker"]))
     skipped = sum(1 for r in rows if not r["candles_pulled"])
-    return EventResult(event, outcome, anomaly, candles_pulled=len(todo), rungs_skipped=skipped)
+    reason = anomaly
+    if outcome == OUT_RESELECTED and anomaly == "":
+        reason = f"anchor {anchor.source if anchor else RULE_ALL}"
+    return EventResult(event, outcome, reason, candles_pulled=len(todo), rungs_skipped=skipped,
+                       no_anchor=(anchor.reason or "no anchor") if unanchored and anchor
+                       else "")  # fmt: skip
 
 
 # ── a run ──────────────────────────────────────────────────────────────────────────────────
+
+#: Outcomes that leave the event stored and complete.
+STORED_OUTCOMES = frozenset({"complete", "widened", OUT_ANOMALOUS, OUT_RESELECTED})
+
+
+@dataclass
+class ChunkResult:
+    start: date | None
+    end: date | None
+    events: int
+    complete: int  # complete after this run (skipped as complete, or stored now)
+
+    def line(self) -> str:
+        return f"CHUNK {self.start}..{self.end} complete={self.complete}/{self.events}"
 
 
 @dataclass
@@ -1153,16 +1689,19 @@ class RunResult:
     requests: int = 0
     skipped_complete: int = 0
     skipped_terminal: int = 0
-    completed: int = 0  # events stored this run (complete, widened, anomalous)
+    completed: int = 0  # events stored this run (complete, widened, anomalous, reselected)
+    reselected: int = 0
     candles_pulled: int = 0
     rungs_skipped: int = 0
     rate_limited: bool = False
     cap_reached: bool = False
     breaker_tripped: bool = False
     #: Outcomes that are not a stored event: pending, unlisted, error, drift, over_budget,
-    #: period_mismatch.
+    #: period_mismatch, legacy_selection.
     outcomes: list[EventResult] = field(default_factory=list)
     anomalies: list[EventResult] = field(default_factory=list)  # stored, partition anomalous
+    no_anchor: list[EventResult] = field(default_factory=list)  # stored without candles
+    chunks: list[ChunkResult] = field(default_factory=list)
     log_failed: int = 0
 
     @property
@@ -1170,73 +1709,128 @@ class RunResult:
         return [o for o in self.outcomes
                 if o.outcome in (OUT_ERROR, OUT_DRIFT, OUT_PERIOD_MISMATCH)]  # fmt: skip
 
+    @property
+    def legacy(self) -> list[EventResult]:
+        return [o for o in self.outcomes if o.outcome == OUT_LEGACY]
 
-def backfill(
-    events: Sequence[str],
+
+def backfill(events: Sequence[str], **kw: Any) -> RunResult:
+    """Process ``events`` in the order given, as one unnamed chunk (:func:`backfill_chunks`)."""
+    return backfill_chunks([Chunk(None, None, tuple(events))], **kw)  # type: ignore[arg-type]
+
+
+def _check_args(band: int | None, period: int, max_consecutive_failures: int) -> None:
+    if period not in PERIODS:
+        raise ValueError(f"period must be one of {PERIODS}")
+    if band is not None and band < 0:
+        raise ValueError("band must be >= 0 (None = the full ladder)")
+    if max_consecutive_failures < 1:
+        raise ValueError("max_consecutive_failures must be >= 1")
+
+
+def backfill_chunks(
+    chunks: Sequence[Chunk],
     *,
     client: BackfillClient,
     store: BackfillStore,
     log: EventsLog,
-    rungs: int | None = DEFAULT_RUNGS,
+    band: int | None = DEFAULT_RUNGS_BAND,
     period: int = DEFAULT_PERIOD,
     retry_unlisted: bool = False,
     max_consecutive_failures: int = DEFAULT_MAX_CONSECUTIVE_FAILURES,
     replace_period: bool = False,
+    reselect: bool = False,
+    say: Callable[[str], None] = lambda _msg: None,
 ) -> RunResult:
-    """Process ``events`` in the order given. See the module docstring."""
-    if period not in PERIODS:
-        raise ValueError(f"period must be one of {PERIODS}")
-    if rungs is not None and rungs < 1:
-        raise ValueError("rungs must be >= 1 (None = the full ladder)")
-    if max_consecutive_failures < 1:
-        raise ValueError("max_consecutive_failures must be >= 1")
-    result = RunResult(planned=len(events))
+    """Process each chunk's events in order, chunk by chunk, saying each dated chunk's
+    ``CHUNK <start>..<end> complete=<n>/<m>`` when it ends (or the run stops in it). See the
+    module docstring."""
+    _check_args(band, period, max_consecutive_failures)
+    result = RunResult(planned=sum(len(c.events) for c in chunks))
     terminal = set() if retry_unlisted else log.terminal()
+    resolver = PriorResolver(client, store, terminal=terminal)
     consecutive = 0
-    for event in events:
-        state = store.state(event, rungs=rungs, period=period)
-        if state.complete:
-            result.skipped_complete += 1
-            continue
-        if not state.stored and event in terminal:
-            result.skipped_terminal += 1
-            continue
-        mismatch = state.stored and bool(state.other_period) and not replace_period
-        if not mismatch and event_reserve(series_of(event), state, rungs) > client.remaining:
-            result.cap_reached = True
-            break
+
+    def note(event: str, outcome: str, reason: str) -> None:
         try:
-            res = process_event(client, store, event, state, rungs=rungs, period=period,
-                                replace_period=replace_period)  # fmt: skip
-            if not mismatch:
-                consecutive = 0
-        except RateLimited:
-            result.rate_limited = True
-            break
-        except BudgetExhausted:
-            result.cap_reached = True
-            break
-        except EventError as exc:
-            res = EventResult(event, exc.outcome, exc.reason)
-            consecutive = consecutive + 1 if exc.transient else 0
-        if res.outcome in ("complete", "widened", OUT_ANOMALOUS):
-            result.completed += 1
-            result.candles_pulled += res.candles_pulled
-            result.rungs_skipped += res.rungs_skipped
-            if res.outcome == OUT_ANOMALOUS:
-                result.anomalies.append(res)
-        else:
-            result.outcomes.append(res)
-        if res.outcome not in ("complete", "widened"):
+            log.append(event, outcome, reason)
+        except (OSError, CorruptLog):
+            result.log_failed += 1
+
+    def drain() -> None:
+        while resolver.unlisted:
+            note(resolver.unlisted.pop(0), OUT_UNLISTED,
+                 "neither listing has the event (asked as a prior)")  # fmt: skip
+
+    stop = False
+    for chunk in chunks:
+        done = 0
+        for event in chunk.events:
+            state = store.state(event, band=band, period=period)
+            if state.complete:
+                result.skipped_complete += 1
+                done += 1
+                continue
+            if not state.stored and event in terminal:
+                result.skipped_terminal += 1
+                continue
+            refused = state.stored and (
+                (state.legacy and not reselect)
+                or (not state.legacy and bool(state.other_period) and not replace_period)
+            )
+            if not refused:
+                needs_anchor = band is not None and (not state.stored or state.legacy)
+                reserve = event_reserve(
+                    series_of(event), state, band, period=period,
+                    prior=resolver.cost(event) if needs_anchor else 0,
+                    listing=0 if event in resolver.listings else LISTING_RESERVE,
+                )  # fmt: skip
+                if reserve > client.remaining:
+                    result.cap_reached = stop = True
+                    break
             try:
-                log.append(event, res.outcome, res.reason)
-            except (OSError, CorruptLog):
-                result.log_failed += 1
-        if res.outcome == OUT_OVER_BUDGET:
-            result.cap_reached = True
-            break
-        if consecutive >= max_consecutive_failures:
-            result.breaker_tripped = True
+                res = process_event(client, store, event, state, band=band, period=period,
+                                    replace_period=replace_period, reselect=reselect,
+                                    resolver=resolver)  # fmt: skip
+                if not refused:
+                    consecutive = 0
+            except RateLimited:
+                result.rate_limited = stop = True
+                break
+            except BudgetExhausted:
+                result.cap_reached = stop = True
+                break
+            except EventError as exc:
+                res = EventResult(event, exc.outcome, exc.reason)
+                consecutive = consecutive + 1 if exc.transient else 0
+            finally:
+                drain()
+            if res.outcome in STORED_OUTCOMES:
+                done += 1
+                result.completed += 1
+                result.reselected += res.outcome == OUT_RESELECTED
+                result.candles_pulled += res.candles_pulled
+                result.rungs_skipped += res.rungs_skipped
+                if res.outcome == OUT_ANOMALOUS:
+                    result.anomalies.append(res)
+                if res.no_anchor:
+                    result.no_anchor.append(res)
+                    note(event, OUT_NO_ANCHOR, res.no_anchor)
+            else:
+                result.outcomes.append(res)
+            if res.outcome not in ("complete", "widened", OUT_RESELECTED):
+                note(event, res.outcome, res.reason)
+            if res.outcome == OUT_OVER_BUDGET:
+                result.cap_reached = stop = True
+                break
+            if consecutive >= max_consecutive_failures:
+                result.breaker_tripped = stop = True
+                break
+        cr = ChunkResult(chunk.start, chunk.end, len(chunk.events), done)
+        result.chunks.append(cr)
+        if chunk.start is not None:
+            say(cr.line())
+        if stop:
             break
     result.requests = client.requests
     return result
@@ -1252,14 +1846,22 @@ class Plan:
     terminal: int = 0
     stored_partial: int = 0  # stored, missing candles under this filter
     period_mismatch: int = 0  # stored at another period; skipped unless replace_period
+    legacy: int = 0  # stored under the outcome-selected rule; refused unless reselect
+    reselect: int = 0  # legacy events a reselect run re-pulls
     new: int = 0
     listing_upper: int = 0
+    prior_listing_upper: int = 0  # the anchors' prior listings (upper bound)
     candles_exact: int = 0  # for stored events
-    candles_estimate: int = 0  # for unstored events: an ESTIMATE
+    candles_estimate: int = 0  # for unstored and reselected events: an ESTIMATE
 
     @property
     def total(self) -> int:
-        return self.listing_upper + self.candles_exact + self.candles_estimate
+        return (self.listing_upper + self.prior_listing_upper + self.candles_exact
+                + self.candles_estimate)  # fmt: skip
+
+    def add(self, other: Plan) -> None:
+        for name in self.__dataclass_fields__:
+            setattr(self, name, getattr(self, name) + getattr(other, name))
 
 
 def plan(
@@ -1267,29 +1869,45 @@ def plan(
     *,
     store: BackfillStore,
     log: EventsLog,
-    rungs: int | None,
+    band: int | None,
     period: int,
     retry_unlisted: bool = False,
     replace_period: bool = False,
+    reselect: bool = False,
+    run_events: Collection[str] | None = None,
 ) -> Plan:
     """What a run would ask, read from the store alone (no client exists here). Candle counts
-    are MARKETS (one GET each, two for a live-listed market whose live candles 404)."""
+    are MARKETS per request window (one GET each, two for a live-listed market whose live
+    candles 404). A prior that is stored, or is itself one of ``run_events`` (the whole run's
+    events; default ``events``), is counted free: the run lists it once either way."""
     p = Plan(events=len(events))
     terminal = set() if retry_unlisted else log.terminal()
+    free = set(run_events if run_events is not None else events)
     for event in events:
-        state = store.state(event, rungs=rungs, period=period)
+        state = store.state(event, band=band, period=period)
         if state.complete:
             p.complete += 1
+        elif state.legacy and not reselect:
+            p.legacy += 1
+        elif state.legacy:
+            p.reselect += 1
+            rows = state.markets or []
+            if band is not None:
+                p.prior_listing_upper += prior_cost(event, store, terminal=terminal, free=free)
+            n = len(rows) if band is None else min(2 * band + 1, len(rows))
+            p.candles_estimate += n * _windows(rows, period)
         elif state.stored and state.other_period and not replace_period:
             p.period_mismatch += 1
         elif state.stored:
             p.stored_partial += 1
-            p.candles_exact += len(state.missing)
+            p.candles_exact += len(state.missing) * _windows(state.markets or [], period)
         elif event in terminal:
             p.terminal += 1
         else:
             p.new += 1
             p.listing_upper += LISTING_RESERVE
+            if band is not None:
+                p.prior_listing_upper += prior_cost(event, store, terminal=terminal, free=free)
             est = MARKETS_PER_EVENT[series_of(event)]
-            p.candles_estimate += min(rungs, est) if rungs is not None else est
+            p.candles_estimate += min(2 * band + 1, est) if band is not None else est
     return p
