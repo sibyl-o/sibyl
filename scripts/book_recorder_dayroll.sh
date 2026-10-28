@@ -7,8 +7,9 @@
 # the same day's cap again (the cap counts the bytes already on disk for the ET day). The cap
 # is a volume limit, not a venue tripwire, so a new ET day clears it: this script, run by
 # sibyl-crypto-kalshi-book-recorder-dayroll.timer just after ET midnight, starts the unit when
-# it is down with ExecMainStatus=4, and touches nothing else. A unit down at 3 (stopped for
-# good) or 5 (yielded to its peer) waits for tau; a running unit is left alone.
+# it is down with ExecMainStatus=4, and touches nothing else. A unit down at 3 (its own venue
+# stop), 5 (a peer stop), 6 (a partition stop) or 7 (a limit stop) waits for tau; a running
+# unit is left alone.
 #
 # Exit: 0 = started it, or nothing to do; 1 = the unit could not be read or started.
 set -uo pipefail

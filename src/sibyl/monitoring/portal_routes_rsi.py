@@ -1657,13 +1657,29 @@ def read_incidents_section() -> dict[str, Any]:
 RECORDER_UNIT = "sibyl-v4-kalshi-book-recorder.service"
 CAPTURE_UNIT = "sibyl-v4-forward-capture.service"
 CAPTURE_TIMER = "sibyl-v4-forward-capture.timer"
-#: Each unit's own exit legend: the recorder's unit file ("2 = config (the key), 3 = a
-#: tripwire"; RestartPreventExitStatus=2 3) and docstring, and the capture script's docstring.
+#: Each unit's own exit legend: the recorder's unit file (RestartPreventExitStatus=2 3 4 5 6 7)
+#: and its script's "Exit codes:" docstring (the engine's StopForGood classes in
+#: ``research/weather_v4/book_recorder.py``, not imported here: it loads pyarrow and
+#: cryptography; a test pins these keys to ``STOP_EXIT_CODES`` and each meaning to its class),
+#: and the capture script's docstring.
 _RECORDER_EXIT = {
     0: "stopped by a signal; final write OK",
     1: "crashed or the final write failed; restarts after 120 s",
     2: "config error (the key); not restarted",
-    3: "tripwire: stopped until tau reads the journal",
+    3: (
+        "own venue stop (its own 401/403/429 or WS 9/27): stopped until tau reads the "
+        "journal; the crypto capture blocks on it"
+    ),
+    4: "daily byte cap: down until the ET day rolls",
+    5: (
+        "peer stop (the peer recorder's stop or the capture's 429 trip file): stopped until "
+        "tau reads the journal"
+    ),
+    6: "partition stop (every series failed its partition check): stopped until tau reads it",
+    7: (
+        "limit stop (REST suspensions, re-request or reconnect limit, unreadable journals, "
+        "roll or relist budget): stopped until tau reads the journal"
+    ),
 }
 _CAPTURE_EXIT = {
     0: "done",
