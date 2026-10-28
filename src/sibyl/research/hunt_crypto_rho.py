@@ -56,30 +56,41 @@ block's value is the SUM of its events' centred values):
    the next are consecutive), upper-bounded as above.
 4. The design effect, ALSO A GATE (§8 A2): over complete ET days (every block present),
    ``Var(day sum) / Σ_b Var(block b)``; independent blocks give 1.
-5. The CROSS-DAY gate (tau's #2739 review): checks 3 and 4 cannot see dependence BETWEEN ET
-   days (a slow day-level regime certified L=2 with the true variance ~10x the naive one), and
-   every day-keyed partition, L=24 included, assumes days independent. On each quantity's
-   series of ET-day sums: the variance ratio ``VR(7) = Var(7-day sum) / (7 · Var(day sum))``
-   (overlapping windows of 7 consecutive days, all present), upper bound <= :data:`VR_BOUND`;
-   and ``|corr(day t, day t + k)|`` for k in :data:`ACF_LAGS`, each upper bound <=
-   :data:`ACF_BOUND`.
+5. The CROSS-DAY MULTIPLIER κ (tau's #2739 review and power ruling): checks 3 and 4 cannot
+   see dependence BETWEEN ET days, and every day-keyed partition, L=24 included, treats days
+   as independent. Independence cannot be PROVEN from ~520 days (a binary bound refused i.i.d.
+   data 8 of 8 times), so the cross-day dependence is MEASURED instead, as a conservative
+   variance multiplier. On each quantity's series of ET-day sums, the variance ratio
+   ``VR(m) = Var(m-day sum) / (m · Var(day sum))`` (overlapping windows of m consecutive days,
+   all present) for m in :data:`VR_WINDOWS` (7 and 14: VR(14) weights lags 1-13, so a weekly
+   echo is in it). κ = the MAX over quantities and windows of the upper bounds, floored at
+   :data:`KAPPA_FLOOR`.
 
-THE DECISION RULE (pre-registered; amended by tau's #2739 review before any TRAIN look; the
-forward duration never enters it). Every gate takes the MAX over the quantities (each must
-pass; never a mean) and needs at least :data:`MIN_DAYS` days.
+THE DECISION RULE (pre-registered; amended by tau's #2739 review and power ruling before any
+TRAIN look; the forward duration never enters it). Every gate takes the MAX over the
+quantities (each must pass; never a mean) and needs at least :data:`MIN_DAYS` days.
 
-- If the cross-day gate fails: ``UNCERTIFIED_CROSS_DAY``. NO L certifies, 24 included, and
-  there is no fallback: the crypto hunt fails closed pending a design decision (week clusters
-  or HAC inference).
+- κ is undefined (a bound on too few days) or κ > :data:`KAPPA_CAP`: ``UNCERTIFIED_CROSS_DAY``.
+  NO L certifies, 24 included, and there is no fallback.
 - Otherwise L passes when its lag-1 upper bound is <= :data:`RHO_BOUND` AND its design-effect
-  upper bound is <= :data:`DE_BOUND`; L CERTIFIES only if it AND every coarser L in
-  :data:`ELIGIBLE_L` pass (monotone: a fine L that passes beside a coarser one that fails is
-  noise, not independence). L* is the smallest certified L (``CERTIFIED``); none:
-  ``UNCERTIFIED_NO_L``. L = 1 is not eligible.
+  upper bound is <= :data:`DE_BOUND`. L* is the smallest L that passes AND whose every coarser
+  L shows no POINT evidence of dependence (lag-1 point <= :data:`RHO_BOUND` and design-effect
+  point <= :data:`DE_BOUND`): a tripwire for evidence the other gates miss, not a requirement
+  that the coarsest, least-powered checks clear an upper bound (tau's ruling: that refused
+  i.i.d. data 14 of 16 times at TRAIN's length). The design effect at L* already carries the
+  covariance of every pair of blocks within a day; cross-day structure, the 23h -> 0h pair
+  included, is κ's. ``CERTIFIED``; none: ``UNCERTIFIED_NO_L``. L = 1 is not eligible.
+- A certified map pins ``block_h`` = L*, κ and ``de_ub`` = DE_ub(L*) (the max over quantities
+  of L*'s design-effect upper bound, floored at 1). The measured dependence is CHARGED, not
+  just accepted: a crypto charge counts ``n_eff = n_clusters / (κ · DE_ub)`` against the
+  cluster floor and inflates its SE by ``√(κ · DE_ub)``
+  (:func:`hunt_clusters.variance_inflation`, :func:`hunt_clusters.effective_clusters`,
+  :func:`hunt_clusters.inflated_se`).
 
-KNOWN LIMITS. The partition is fixed on these reference quantities; a rule's own correlation
-can be higher (the sd guard is the backstop, plan §2). The lead is one instant, so a rule
-trading earlier sees a different ladder.
+KNOWN LIMITS. Dependence with memory beyond ~14 days is not estimable from TRAIN, so the guard
+against it is holdout plus forward temporal separation. The partition is fixed on these
+reference quantities; a rule's own correlation can be higher (the sd guard is the backstop,
+plan §2). The lead is one instant, so a rule trading earlier sees a different ladder.
 """
 
 from __future__ import annotations
@@ -106,11 +117,12 @@ LEAD_S = 1800
 ELIGIBLE_L = hunt_clusters.ELIGIBLE_BLOCK_H
 RHO_BOUND = 0.10
 DE_BOUND = 1.2
-#: The cross-day gate: VR over VR_WINDOW-day sums, and |autocorrelation| of day sums at ACF_LAGS.
-VR_WINDOW = 7
-VR_BOUND = 1.2
-ACF_LAGS = (1, 2, 3, 4, 5, 6, 7)
-ACF_BOUND = 0.10
+#: The cross-day multiplier κ: the variance ratios over these windows (days), floored, capped.
+VR_WINDOWS = (7, 14)
+KAPPA_FLOOR = hunt_clusters.KAPPA_FLOOR
+KAPPA_CAP = hunt_clusters.KAPPA_CAP
+#: DE_ub(L*) is floored like κ before it is charged (a design effect below 1 credits nothing).
+DE_FLOOR = hunt_clusters.DE_UB_FLOOR
 #: The moving-block bootstrap's run length, in days (>= 7, tau's review; module docstring).
 MBB_BLOCK_DAYS = 28
 STATUS_CERTIFIED = "CERTIFIED"
@@ -486,7 +498,7 @@ def _masked_var(v: Floats, ok: npt.NDArray[np.bool_]) -> tuple[Floats, Floats]:
     return var, n
 
 
-def variance_ratio(y: Floats, order: Ints, window: int = VR_WINDOW) -> Bound:
+def variance_ratio(y: Floats, order: Ints, window: int) -> Bound:
     """``Var(window-day sum) / (window · Var(day sum))`` of the day series ``y`` (NaN: no
     value that day), over overlapping windows of consecutive days, all present."""
     ys = y[order]
@@ -502,37 +514,37 @@ def variance_ratio(y: Floats, order: Ints, window: int = VR_WINDOW) -> Bound:
     return _bound(vr, int(np.isfinite(y).sum()), int(n_w[0]))
 
 
-def day_acf(y: Floats, lag: int, order: Ints) -> Bound:
-    """``|corr(day t, day t + lag)|`` of the day series ``y`` over the pairs both present."""
-    ys = y[order]
-    a, b = ys[:, :-lag], ys[:, lag:]
-    ok = np.isfinite(a) & np.isfinite(b)
-    a0, b0 = np.where(ok, a, 0.0), np.where(ok, b, 0.0)
-    n = ok.sum(axis=1).astype(np.float64)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        sa, sb = a0.sum(axis=1), b0.sum(axis=1)
-        cov = (a0 * b0).sum(axis=1) - sa * sb / n
-        va, vb = (a0 * a0).sum(axis=1) - sa * sa / n, (b0 * b0).sum(axis=1) - sb * sb / n
-        r = np.where((n >= 3) & (va > 0) & (vb > 0), np.abs(cov / np.sqrt(va * vb)), np.nan)
-    return _bound(r, int(np.isfinite(y).sum()), int(n[0]))
-
-
 def cross_day(y: Floats, order: Ints) -> dict[str, Any]:
-    """The cross-day gate on one quantity's day-sum series (module docstring, 5)."""
-    vr = variance_ratio(y, order)
-    acf = {k: day_acf(y, k, order) for k in ACF_LAGS}
-    passes = vr.ok(VR_BOUND) and all(b.ok(ACF_BOUND) for b in acf.values())
-    return {"vr": vr.record(), "acf": {str(k): b.record() for k, b in acf.items()},
-            "passes": passes}  # fmt: skip
+    """One quantity's VR bounds and its κ (the max upper bound; None if any is undefined or
+    rests on fewer than :data:`MIN_DAYS` days)."""
+    vrs = {m: variance_ratio(y, order, m) for m in VR_WINDOWS}
+    ups = [b.upper if b.upper is not None and b.n_days >= MIN_DAYS else None for b in vrs.values()]
+    kappa = None if None in ups else max(u for u in ups if u is not None)
+    return {"vr": {str(m): b.record() for m, b in vrs.items()}, "kappa": kappa}
 
 
-def choose_l(passes: Mapping[int, bool]) -> int | None:
-    """The smallest L in :data:`ELIGIBLE_L` that passes with EVERY coarser L (monotone), or
-    None. A missing verdict is a failure."""
+def kappa_of(per_q: Mapping[str, Mapping[str, Any]]) -> float | None:
+    """κ: the MAX over quantities, floored at :data:`KAPPA_FLOOR`; None if any is undefined."""
+    ks: list[float | None] = [v["kappa"] for v in per_q.values()]
+    if not ks or None in ks:
+        return None
+    return max(KAPPA_FLOOR, *(float(k) for k in ks if k is not None))
+
+
+def choose_l(passes: Mapping[int, bool], no_evidence: Mapping[int, bool]) -> int | None:
+    """The smallest L in :data:`ELIGIBLE_L` that passes its own UPPER bounds (``passes``) while
+    EVERY coarser L shows no POINT evidence of dependence (``no_evidence``), or None. A missing
+    verdict is a failure."""
     for i, block_h in enumerate(ELIGIBLE_L):
-        if all(passes.get(coarser, False) for coarser in ELIGIBLE_L[i:]):
+        coarser = ELIGIBLE_L[i + 1 :]
+        if passes.get(block_h, False) and all(no_evidence.get(c, False) for c in coarser):
             return block_h
     return None
+
+
+def _max_or_none(values: Iterable[float | None]) -> float | None:
+    vals = list(values)
+    return None if not vals or None in vals else max(v for v in vals if v is not None)
 
 
 # ── the rule ──────────────────────────────────────────────────────────────────────────────
@@ -548,7 +560,8 @@ def measure(obs: Sequence[EventObs], *, n_boot: int = N_BOOT, seed: int = SEED) 
     w = day_counts(order)
     days = panel(obs, 24, span=(lo, hi))
     cross = {q: cross_day(days.x[q][:, 0], order) for q in QUANTITIES}
-    cross_ok = all(v["passes"] for v in cross.values())
+    kappa = kappa_of(cross)
+    cross_ok = kappa is not None and kappa <= KAPPA_CAP
     by_l: dict[str, Any] = {}
     for block_h in ELIGIBLE_L:
         p = panel(obs, block_h, span=(lo, hi))
@@ -560,18 +573,32 @@ def measure(obs: Sequence[EventObs], *, n_boot: int = N_BOOT, seed: int = SEED) 
                         "passes": rho.ok(RHO_BOUND) and de.ok(DE_BOUND)}  # fmt: skip
             passes = passes and per_q[q]["passes"]
         uppers = [v["lag1"]["upper"] for v in per_q.values()]
-        points = [v["lag1"]["point"] for v in per_q.values()]
+        rho_point = _max_or_none(v["lag1"]["point"] for v in per_q.values())
+        de_point = _max_or_none(v["design_effect"]["point"] for v in per_q.values())
         by_l[str(block_h)] = {
             "passes": passes,
-            "rho_max_point": max((v for v in points if v is not None), default=None),
+            # no POINT evidence of dependence at this L (what a FINER L needs of it)
+            "no_evidence": rho_point is not None
+            and rho_point <= RHO_BOUND
+            and de_point is not None
+            and de_point <= DE_BOUND,
+            "rho_max_point": rho_point,
             "rho_max_upper": None if None in uppers else max(uppers),
+            "de_max_point": de_point,
+            "de_max_upper": _max_or_none(v["design_effect"]["upper"] for v in per_q.values()),
             "quantities": per_q,
         }
-    l_star = choose_l({int(k): v["passes"] for k, v in by_l.items()}) if cross_ok else None
+    l_star = None
+    if cross_ok:
+        l_star = choose_l({int(k): v["passes"] for k, v in by_l.items()},
+                          {int(k): v["no_evidence"] for k, v in by_l.items()})  # fmt: skip
     if not cross_ok:
         status = STATUS_CROSS_DAY
     else:
         status = STATUS_NO_L if l_star is None else STATUS_CERTIFIED
+    de_ub = None
+    if l_star is not None:
+        de_ub = max(DE_FLOOR, by_l[str(l_star)]["de_max_upper"])
     hourly = {s: panel(obs, 1, series=s, span=(lo, hi)) for s in sorted({o.series for o in obs})}
     pooled = panel(obs, 1, span=(lo, hi))
     cross_series: dict[str, Any] = {}
@@ -585,10 +612,9 @@ def measure(obs: Sequence[EventObs], *, n_boot: int = N_BOOT, seed: int = SEED) 
             "eligible_l": list(ELIGIBLE_L),
             "rho_bound": RHO_BOUND,
             "design_effect_bound": DE_BOUND,
-            "vr_window": VR_WINDOW,
-            "vr_bound": VR_BOUND,
-            "acf_lags": list(ACF_LAGS),
-            "acf_bound": ACF_BOUND,
+            "vr_windows": list(VR_WINDOWS),
+            "kappa_floor": KAPPA_FLOOR,
+            "kappa_cap": KAPPA_CAP,
             "bootstrap": f"circular moving-block over ET days, runs of {MBB_BLOCK_DAYS}",
             "mbb_block_days": MBB_BLOCK_DAYS,
             "upper_quantile": UPPER_Q,
@@ -607,7 +633,14 @@ def measure(obs: Sequence[EventObs], *, n_boot: int = N_BOOT, seed: int = SEED) 
         "status": status,
         "l_star": l_star,
         "certified": status == STATUS_CERTIFIED,
-        "cross_day": {"passes": cross_ok, "quantities": cross},
+        "kappa": kappa if l_star is not None else None,
+        "de_ub": de_ub,
+        "variance_inflation": (
+            None
+            if l_star is None or kappa is None
+            else hunt_clusters.variance_inflation(kappa, de_ub)  # type: ignore[arg-type]
+        ),
+        "cross_day": {"kappa_measured": kappa, "passes": cross_ok, "quantities": cross},
         "same_hour_cross_series": cross_series,
         "cross_hour": cross_hour,
     }

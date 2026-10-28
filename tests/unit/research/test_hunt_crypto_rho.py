@@ -63,78 +63,133 @@ def day_regime(days: int, *, phi: float, sigma: float, seed: int) -> list[hr.Eve
     return out
 
 
-def within(r: dict[str, object]) -> int | None:
-    """The L the within-day gates alone would certify (monotone), whatever the cross-day
-    gate said."""
-    by_l = r["by_l"]
-    assert isinstance(by_l, dict)
-    return hr.choose_l({int(k): v["passes"] for k, v in by_l.items()})
-
-
 def first_passing(r: dict[str, object]) -> int | None:
-    """The smallest L whose OWN within-day verdict passes. The 400-day panels below are too
-    short for the cross-day statistics (L=24's lag-1 is one), so they pin the per-L gates;
-    monotonicity is pinned by ``choose_l`` and the 3000-day control."""
+    """The smallest L whose OWN within-day verdict passes. The 400-day panels below pin the
+    per-L gates; the rule (coarser L's point evidence) is pinned by ``choose_l`` and the
+    522-day tests."""
     by_l = r["by_l"]
     assert isinstance(by_l, dict)
     return next((int(k) for k, v in by_l.items() if v["passes"]), None)
 
 
-# ── the cross-day gate (tau's #2739 review) ─────────────────────────────────────────────
-# Both sides at ONE span: 3000 days, where the i.i.d. control passes, so a refusal of the probe
-# is the gate SEEING the regime, not the gate lacking the days to certify anything.
-
-CROSS_DAYS = 3000
-
-
-def test_the_iid_control_certifies_l2() -> None:
-    r = hr.measure(day_regime(CROSS_DAYS, phi=0.0, sigma=0.0, seed=100), n_boot=N_BOOT)
-    assert (r["status"], r["l_star"], r["certified"]) == (hr.STATUS_CERTIFIED, 2, True)
-    assert r["cross_day"]["passes"]
+def true_vr(phi: float, sigma: float, m: int, n_e: int = 48) -> float:
+    """The analytic VR(m) of the ET-day sums of z in :func:`day_regime` (48 events a day)."""
+    var_r = sigma**2 / (1 - phi**2)
+    g0 = n_e**2 * var_r + n_e
+    return 1 + (2 / m) * sum((m - k) * n_e**2 * var_r * phi**k for k in range(1, m)) / g0
 
 
-@pytest.mark.parametrize("seed", [1, 2])
-def test_a_day_level_regime_is_uncertified_cross_day_with_no_fallback(seed: int) -> None:
-    """tau's probe: phi 0.99, sigma 0.005. The old rule certified L=2 with the true variance
-    of the mean ~10x the naive one; now NO L certifies, 24 included."""
-    r = hr.measure(day_regime(CROSS_DAYS, phi=0.99, sigma=0.005, seed=seed), n_boot=N_BOOT)
+# ── the rule at TRAIN's length (tau's #2739 power ruling) ─────────────────────────────────
+# TRAIN has ~522 hourly ET days (2025-01-15..2026-06-21). The rule must certify i.i.d. data
+# there, capture short cross-day memory in κ, and refuse what it cannot charge.
+
+TRAIN_DAYS = 522
+
+
+def test_iid_at_train_length_certifies_at_least_14_of_16_seeds() -> None:
+    reports = [hr.measure(day_regime(TRAIN_DAYS, phi=0.0, sigma=0.0, seed=200 + s),
+                          n_boot=N_BOOT) for s in range(16)]  # fmt: skip
+    certified = [r for r in reports if r["status"] == hr.STATUS_CERTIFIED]
+    assert len(certified) >= 14
+    for r in certified:
+        assert r["l_star"] in hr.ELIGIBLE_L
+        assert hr.KAPPA_FLOOR <= r["kappa"] <= hr.KAPPA_CAP
+        assert hr.DE_FLOOR <= r["de_ub"] <= hr.DE_BOUND
+        assert r["variance_inflation"] == pytest.approx(r["kappa"] * r["de_ub"])
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_short_cross_day_memory_is_captured_in_kappa(seed: int) -> None:
+    """Day AR(1) at phi 0.7 (true VR(14) ~1.50): κ carries it (>= 0.8 of the truth), under
+    the cap, so it is CHARGED, not refused."""
+    r = hr.measure(day_regime(TRAIN_DAYS, phi=0.7, sigma=0.0416, seed=seed), n_boot=N_BOOT)
+    kappa = r["cross_day"]["kappa_measured"]
+    assert kappa >= 0.8 * true_vr(0.7, 0.0416, 14)
+    assert kappa <= hr.KAPPA_CAP and r["status"] != hr.STATUS_CROSS_DAY
+
+
+def test_kappa_above_the_cap_is_uncertified_cross_day_with_no_fallback() -> None:
+    """Day AR(1) at phi 0.7, sigma 0.06 (true VR(14) ~1.90): this seed measures κ ~2.27."""
+    r = hr.measure(day_regime(TRAIN_DAYS, phi=0.7, sigma=0.06, seed=1), n_boot=N_BOOT)
+    assert r["cross_day"]["kappa_measured"] > hr.KAPPA_CAP
     assert (r["status"], r["l_star"], r["certified"]) == (hr.STATUS_CROSS_DAY, None, False)
-    z = r["cross_day"]["quantities"]["z"]
-    assert not z["passes"] and z["vr"]["upper"] > hr.VR_BOUND
-    assert all(r["cross_day"]["quantities"][q]["passes"] for q in hr.QUANTITIES if q != "z")
-    assert within(r) is not None  # the within-day gates alone would have certified an L
+    assert r["kappa"] is None and r["de_ub"] is None and r["variance_inflation"] is None
 
 
-def test_a_cross_day_lag_alone_refuses() -> None:
-    """Day sums correlated at lag 7 only (a weekly echo): VR(7) and lags 1..6 see little,
-    the lag-7 bound refuses."""
-    rng = np.random.default_rng(9)
-    y = rng.normal(size=CROSS_DAYS)
-    y[7:] += 0.5 * y[:-7]
-    order = hr.day_order(CROSS_DAYS, N_BOOT)
-    gate = hr.cross_day(y, order)
-    assert not gate["passes"]
-    assert gate["acf"]["7"]["upper"] > hr.ACF_BOUND
-    assert all(gate["acf"][str(k)]["upper"] <= hr.ACF_BOUND for k in range(1, 7))
+def test_slow_memory_is_under_captured_the_documented_limit() -> None:
+    """tau's phi 0.99 probe: the long-run inflation (VR over a year) is ~9x, VR(7)/VR(14) see
+    a fraction of it. This test states the limit, it does not pretend the gate covers it:
+    holdout plus forward temporal separation is the guard."""
+    r = hr.measure(day_regime(TRAIN_DAYS, phi=0.99, sigma=0.005, seed=1), n_boot=N_BOOT)
+    long_run = true_vr(0.99, 0.005, 365)
+    assert long_run > 9
+    assert r["cross_day"]["kappa_measured"] < long_run / 4
 
 
-def test_the_cross_day_bounds_pin_both_sides() -> None:
-    rng = np.random.default_rng(11)
-    order = hr.day_order(CROSS_DAYS, N_BOOT)
-    gate = hr.cross_day(rng.normal(size=CROSS_DAYS), order)
-    assert gate["passes"]
-    assert gate["vr"]["upper"] <= hr.VR_BOUND
-    assert max(v["upper"] for v in gate["acf"].values()) <= hr.ACF_BOUND
+def test_coarse_point_evidence_refuses_a_fine_l_its_bounds_cannot_reject() -> None:
+    """An overnight link (hour 12 of day d with hour 0 of day d+1): never two ADJACENT 2-h
+    blocks and never two blocks of one day, so L=2's lag-1 and design effect pass; at L=12
+    it is the PM -> next-AM pair, a lag-1 POINT ~0.15. L=2 must not certify."""
+    rng = np.random.default_rng(1)
+    t0 = datetime(2025, 1, 1, tzinfo=ET)
+    obs: list[hr.EventObs] = []
+    v_prev = rng.normal() * 1.5
+    for d in range(1000):
+        v = rng.normal() * 1.5
+        for h in range(24):
+            close = (t0 + timedelta(days=d)).replace(hour=h)
+            shock = v_prev if h == 0 else v if h == 12 else 0.0
+            for s in ("KXBTC", "KXETH"):
+                vals = {q: shock + rng.normal() for q in hr.QUANTITIES}
+                obs.append(hr.EventObs(f"{s}-{d}-{h}", s, close, vals))
+        v_prev = v
+    r = hr.measure(obs, n_boot=N_BOOT)
+    assert r["by_l"]["2"]["passes"]  # L=2's own bounds cannot reject it
+    assert r["by_l"]["12"]["rho_max_point"] > hr.RHO_BOUND and not r["by_l"]["12"]["no_evidence"]
+    assert r["status"] == hr.STATUS_NO_L or (r["l_star"] or 0) > 12
+
+
+# ── κ ─────────────────────────────────────────────────────────────────────────────────────
+
+
+def _ma(n: int, coefs: dict[int, float], seed: int) -> np.ndarray:
+    e = np.random.default_rng(seed).normal(size=n + 20)
+    return sum(c * e[20 - k : 20 - k + n] for k, c in coefs.items())  # type: ignore[no-any-return]
+
+
+def test_kappa_is_the_max_of_vr7_and_vr14_each_deciding_in_its_own_fixture() -> None:
+    order = hr.day_order(4000, N_BOOT)
+    # a lag-10 echo: lags 1-6 clean (VR7 ~1), VR(14) weights lag 10
+    late = hr.cross_day(_ma(4000, {0: 1.0, 10: 0.8}, 1), order)
+    # short positive memory, cancelled at lags 8-9: VR(7) > VR(14)
+    early = hr.cross_day(_ma(4000, {0: 1.0, 1: 0.8, 8: -0.6, 9: -0.6}, 2), order)
+    for gate, decider, other in ((late, "14", "7"), (early, "7", "14")):
+        assert gate["vr"][decider]["upper"] > gate["vr"][other]["upper"]
+        assert gate["kappa"] == gate["vr"][decider]["upper"]
+
+
+def test_kappa_is_floored_and_undefined_kappa_fails_closed() -> None:
+    assert hr.kappa_of({"z": {"kappa": 0.7}, "a": {"kappa": 0.9}}) == hr.KAPPA_FLOOR == 1.0
+    assert hr.kappa_of({"z": {"kappa": 1.3}, "a": {"kappa": 1.6}}) == 1.6  # the MAX
+    assert hr.kappa_of({"z": {"kappa": 1.3}, "a": {"kappa": None}}) is None
+    assert hr.kappa_of({}) is None
+    short = hr.cross_day(np.ones(hr.MIN_DAYS - 1), hr.day_order(hr.MIN_DAYS - 1, 20))
+    assert short["kappa"] is None
+
+
+def test_the_cap_is_inclusive() -> None:
+    assert hr.KAPPA_CAP == 2.0
+    assert hr.KAPPA_CAP == hr.hunt_clusters.KAPPA_CAP and hr.DE_BOUND == hr.hunt_clusters.DE_UB_CAP
 
 
 def test_the_variance_ratio_reads_a_known_series() -> None:
     order = hr.day_order(9, 5)
     y = np.array([1.0, -1, 1, -1, 1, -1, 1, -1, 1])  # alternating: 7-day sums are +-1
-    vr = hr.variance_ratio(y, order)
+    vr = hr.variance_ratio(y, order, 7)
     var_w = np.var([1.0, -1, 1], ddof=1)
     assert vr.point == pytest.approx(var_w / (7 * np.var(y, ddof=1))) and vr.n == 3
     y[4] = np.nan  # every window touching day 4 is dropped
-    assert hr.variance_ratio(y, order).n == 0
+    assert hr.variance_ratio(y, order, 7).n == 0
 
 
 def test_the_moving_block_bootstrap_keeps_runs_of_days() -> None:
@@ -146,25 +201,36 @@ def test_the_moving_block_bootstrap_keeps_runs_of_days() -> None:
     assert hr.MBB_BLOCK_DAYS >= 7
 
 
-# ── monotonicity ──────────────────────────────────────────────────────────────────────────
+# ── the monotone tripwire ─────────────────────────────────────────────────────────────────
+
+ALL = {L: True for L in hr.ELIGIBLE_L}
 
 
 @pytest.mark.parametrize(
-    ("passes", "l_star"),
+    ("passes", "no_evidence", "l_star"),
     [
-        ({2: True, 3: True, 4: True, 6: True, 8: True, 12: True, 24: True}, 2),
-        # tau's reproduction: 2/3/8 pass, 4/6/12/24 fail -> nothing certifies
-        ({2: True, 3: True, 4: False, 6: False, 8: True, 12: False, 24: False}, None),
-        ({2: True, 3: False, 4: True, 6: True, 8: True, 12: True, 24: True}, 4),
-        ({2: True, 3: True, 4: True, 6: True, 8: True, 12: True, 24: False}, None),
-        ({2: False, 3: False, 4: False, 6: False, 8: False, 12: False, 24: True}, 24),
-        ({2: True, 3: True, 4: True, 6: True, 8: True, 12: True}, None),  # 24 missing
+        (ALL, ALL, 2),
+        # coarser L only UNDERPOWERED (own upper bounds fail, points clean): still certifies
+        ({**ALL, 12: False, 24: False}, ALL, 2),
+        # tau's reproduction 2/3/8 pass, 4/6/12/24 fail on upper bounds, no point evidence
+        ({2: True, 3: True, 4: False, 6: False, 8: True, 12: False, 24: False}, ALL, 2),
+        # point evidence at 12 (so its own upper bound fails too): every L below it is
+        # refused; 24 passes and nothing above it shows evidence
+        ({**ALL, 12: False}, {**ALL, 12: False}, 24),
+        ({**ALL, 12: False, 24: False}, {**ALL, 12: False}, None),
+        # the fine L's OWN upper bound must pass (its point is not enough)
+        ({**ALL, 2: False}, ALL, 3),
+        # a missing verdict is a failure: an L with no own verdict never certifies, and a
+        # coarser L with no evidence verdict blocks every finer L
+        ({L: True for L in hr.ELIGIBLE_L if L != 2}, ALL, 3),
+        ({}, ALL, None),
+        (ALL, {L: True for L in hr.ELIGIBLE_L if L != 8}, 8),
     ],
 )
-def test_a_fine_l_certifies_only_with_every_coarser_l(
-    passes: dict[int, bool], l_star: int | None
+def test_a_fine_l_needs_its_own_bounds_and_no_coarser_point_evidence(
+    passes: dict[int, bool], no_evidence: dict[int, bool], l_star: int | None
 ) -> None:
-    assert hr.choose_l(passes) == l_star
+    assert hr.choose_l(passes, no_evidence) == l_star
 
 
 # ── the within-day gates ──────────────────────────────────────────────────────────────────
@@ -259,8 +325,8 @@ def test_the_report_is_deterministic_and_states_its_rule() -> None:
     assert a["rule"]["seed"] == hr.SEED and a["rule"]["upper_quantile"] == 0.95
     assert set(a["cross_hour"]) == {"1", "2", "3", "4", "5", "6"}
     assert set(a["same_hour_cross_series"]) == set(hr.QUANTITIES)
-    assert a["rule"]["vr_bound"] == 1.2 and a["rule"]["acf_bound"] == 0.10
-    assert a["rule"]["acf_lags"] == [1, 2, 3, 4, 5, 6, 7] and a["rule"]["vr_window"] == 7
+    assert a["rule"]["vr_windows"] == [7, 14]
+    assert a["rule"]["kappa_floor"] == 1.0 and a["rule"]["kappa_cap"] == 2.0
     assert a["rule"]["mbb_block_days"] == hr.MBB_BLOCK_DAYS
     assert set(a["cross_day"]["quantities"]) == set(hr.QUANTITIES)
 
@@ -418,3 +484,39 @@ def test_a_winner_outside_the_held_band_is_clipped_and_counted(value: str, band:
 )
 def test_an_event_without_an_honest_value_is_a_census_reason(mutate: Any, reason: str) -> None:
     assert hr.event_obs(*mutate(*_ladder(2, QUOTES))) == reason
+
+
+def test_a_design_effect_below_one_is_charged_as_one() -> None:
+    """Opposite shocks at hours 3 and 15 make the day sum LESS variable than its blocks (DE
+    upper bound < 1): DE_ub is floored at 1, a negative covariance credits nothing."""
+    rng = np.random.default_rng(1)
+    t0 = datetime(2025, 1, 1, tzinfo=ET)
+    obs: list[hr.EventObs] = []
+    for d in range(TRAIN_DAYS):
+        w = rng.normal() * 1.5
+        for h in range(24):
+            close = (t0 + timedelta(days=d)).replace(hour=h)
+            shock = w if h == 3 else -w if h == 15 else 0.0
+            for s in ("KXBTC", "KXETH"):
+                vals = {q: shock + rng.normal() for q in hr.QUANTITIES}
+                obs.append(hr.EventObs(f"{s}-{d}-{h}", s, close, vals))
+    r = hr.measure(obs, n_boot=N_BOOT)
+    assert r["status"] == hr.STATUS_CERTIFIED
+    assert r["by_l"][str(r["l_star"])]["de_max_upper"] < 1.0
+    assert r["de_ub"] == hr.DE_FLOOR == 1.0
+    assert r["variance_inflation"] == pytest.approx(r["kappa"])
+
+
+def test_the_evidence_flag_reads_points_never_upper_bounds() -> None:
+    """``no_evidence`` is exactly (lag-1 point <= 0.10 and DE point <= 1.2) at every L, and
+    the sample holds an L where the DE point passes while its upper bound does not, so a
+    swap to upper bounds would show."""
+    discriminating = 0
+    for seed in (202, 203):
+        r = hr.measure(day_regime(TRAIN_DAYS, phi=0.0, sigma=0.0, seed=seed), n_boot=N_BOOT)
+        for v in r["by_l"].values():
+            want = v["rho_max_point"] <= hr.RHO_BOUND and v["de_max_point"] <= hr.DE_BOUND
+            assert v["no_evidence"] is want
+            if v["de_max_point"] <= hr.DE_BOUND < v["de_max_upper"]:
+                discriminating += 1
+    assert discriminating > 0

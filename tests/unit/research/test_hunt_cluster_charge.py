@@ -146,24 +146,49 @@ def test_a_non_weather_freeze_is_unchanged_by_any_partition_block(
 # reaches the partition; these drive ``_cluster_detail``, the step freeze runs it at.
 
 
-def _certified_map(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, block_h: int) -> hk.Partition:
+def _certified_map(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    block_h: int,
+    kappa: float = 1.5,
+    de_ub: float = 1.1,
+) -> hk.Partition:
     """A certified crypto map in ``tmp_path``, the one ``_cluster_detail`` re-reads."""
     doc = json.loads((hk.MAP_DIR / "crypto_blocks.json").read_text(encoding="utf-8"))
-    (tmp_path / "crypto_blocks.json").write_text(
-        json.dumps({**doc, "block_h": block_h, "certified": True})
-    )
+    (tmp_path / "crypto_blocks.json").write_text(json.dumps(
+        {**doc, "block_h": block_h, "certified": True, "kappa": kappa, "de_ub": de_ub}
+    ))  # fmt: skip
     real = hk.from_record
     monkeypatch.setattr(hk, "from_record", lambda rec: real(rec, tmp_path))
     return hk.load("crypto_block", tmp_path)
 
 
-def test_a_crypto_charge_records_a_certified_crypto_block_partition(
+def test_a_certified_crypto_charge_refuses_kappa_unconsumed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Until the floor and SE consume κ · DE_ub (the next PR), a certified map still refuses:
+    fail closed, for a different reason."""
     p = _certified_map(tmp_path, monkeypatch, 4)
+    assert hunt.CRYPTO_KAPPA_CONSUMED is False
+    with pytest.raises(SpecRefused, match=r"KAPPA_UNCONSUMED.*1\.5 \* 1\.1 = 1\.65"):
+        hunt._cluster_detail("crypto", {"cluster_partition": p.card()})
+
+
+def test_a_consumed_crypto_charge_records_the_partition_and_its_inflation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    p = _certified_map(tmp_path, monkeypatch, 4, kappa=1.6, de_ub=1.15)
+    monkeypatch.setattr(hunt, "CRYPTO_KAPPA_CONSUMED", True)
     rec = hunt._cluster_detail("crypto", {"cluster_partition": p.card()})["cluster_partition"]
-    assert rec == {"name": "crypto_block", "file": "crypto_blocks.json", "sha256": p.sha256}
-    assert hk.from_record(rec) == p and p.block_h == 4 and p.certified is True
+    assert rec == {
+        "name": "crypto_block",
+        "file": "crypto_blocks.json",
+        "sha256": p.sha256,
+        "kappa": 1.6,
+        "de_ub": 1.15,
+        "variance_inflation": pytest.approx(1.84),
+    }
+    assert hk.from_record(rec) == p and p.block_h == 4
 
 
 def test_a_crypto_charge_refuses_the_uncertified_placeholder_map() -> None:

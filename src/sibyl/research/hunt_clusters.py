@@ -28,8 +28,13 @@ so the map's sha256 pins the block length L. L is the pre-registered rho script'
 it is: ``certified`` (a required bool). Until a CERTIFIED report is committed it is
 ``certified: false`` with ``block_h`` 24 as a PLACEHOLDER, not a fallback (tau's #2739 review:
 no L certifies under cross-day dependence, 24 included), and a crypto charge under it refuses
-(``hunt._cluster_detail``). ``block_h`` must divide 24 and lie in :data:`ELIGIBLE_BLOCK_H`
-(L=1 is not eligible).
+(``hunt._cluster_detail``). A certified map also pins ``kappa``, the cross-day variance
+multiplier κ the rho script measured (in [:data:`KAPPA_FLOOR`, :data:`KAPPA_CAP`]; null while
+uncertified) and ``de_ub``, the design effect's upper bound at L* (in [:data:`DE_UB_FLOOR`,
+:data:`DE_UB_CAP`]): a crypto charge counts ``n_eff = n_clusters / (κ · DE_ub)`` against the
+cluster floor (:func:`effective_clusters`) and inflates its SE by ``√(κ · DE_ub)``
+(:func:`inflated_se`); :func:`variance_inflation` is that product. ``block_h`` must divide
+24 and lie in :data:`ELIGIBLE_BLOCK_H` (L=1 is not eligible).
 
 Each domain has its own partitions (:data:`DOMAIN_PARTITIONS`) and its own pre-committed
 freeze partition (:data:`FREEZE_PARTITIONS`); :data:`PARTITIONS` stays weather's three.
@@ -39,6 +44,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -69,6 +75,12 @@ PARTITIONS = DOMAIN_PARTITIONS["weather"]
 #: reads only). Crypto: ``crypto_block`` (plan §2), its only partition.
 FREEZE_PARTITIONS: dict[str, str] = {"weather": "nws", "crypto": "crypto_block"}
 COLUMN = "cluster_key"
+#: The cross-day multiplier κ a certified crypto map may pin (the rho script's floor and cap).
+KAPPA_FLOOR = 1.0
+KAPPA_CAP = 2.0
+#: The design-effect upper bound at L* a certified crypto map may pin (the rho script's DE bound).
+DE_UB_FLOOR = 1.0
+DE_UB_CAP = 1.2
 EVENT_RULE = "cluster_key = event_ticker: one cluster per series per climate date"
 #: The block lengths (hours) a ``crypto_block`` map may pin (plan §8 A2; L=1 is not eligible).
 ELIGIBLE_BLOCK_H = (2, 3, 4, 6, 8, 12, 24)
@@ -93,6 +105,15 @@ class Partition:
     sha256: str | None = None
     block_h: int | None = None  # crypto_block only: the block length L, pinned by the map
     certified: bool | None = None  # crypto_block only: block_h is the rho script's certified L*
+    kappa: float | None = None  # crypto_block only: the certified cross-day multiplier κ
+    de_ub: float | None = None  # crypto_block only: the design-effect upper bound at L*
+
+    @property
+    def variance_inflation(self) -> float | None:
+        """``κ · DE_ub`` of a certified crypto map; None otherwise."""
+        if self.kappa is None or self.de_ub is None:
+            return None
+        return variance_inflation(self.kappa, self.de_ub)
 
     def key(self, row: Mapping[str, Any]) -> str:
         """``row``'s cluster key under this partition."""
@@ -131,6 +152,8 @@ class Partition:
             out["block_h"] = self.block_h
         if self.certified is not None:
             out["certified"] = self.certified
+            out["kappa"] = self.kappa
+            out["de_ub"] = self.de_ub
         return out
 
 
@@ -154,6 +177,40 @@ def _certified(doc: Mapping[str, Any], file: str) -> bool:
     return c
 
 
+def _pinned(doc: Mapping[str, Any], file: str, key: str, certified: bool,
+            lo: float, hi: float) -> float | None:  # fmt: skip
+    v = doc.get(key)
+    if not certified:
+        if v is not None:
+            raise ClusterKeyError(f"{file}: an uncertified map pins no {key}, got {v!r}")
+        return None
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not lo <= v <= hi:
+        raise ClusterKeyError(f"{file}: {key} {v!r} is not in [{lo}, {hi}]")
+    return float(v)
+
+
+def variance_inflation(kappa: float, de_ub: float) -> float:
+    """``κ · DE_ub``: the measured cross-day multiplier times the within-day design effect's
+    upper bound at L*, both floored at 1 (what a crypto charge is inflated by)."""
+    if not (kappa >= KAPPA_FLOOR and de_ub >= DE_UB_FLOOR):
+        raise ValueError(f"kappa {kappa!r} / de_ub {de_ub!r} below their floors")
+    return kappa * de_ub
+
+
+def effective_clusters(n_clusters: int, inflation: float) -> float:
+    """``n_clusters / (κ · DE_ub)``: what a crypto charge counts against the cluster floor."""
+    if not inflation >= 1.0:
+        raise ValueError(f"variance inflation {inflation!r} < 1")
+    return n_clusters / inflation
+
+
+def inflated_se(se: float, inflation: float) -> float:
+    """A crypto charge's standard error, inflated by ``√(κ · DE_ub)``."""
+    if not inflation >= 1.0:
+        raise ValueError(f"variance inflation {inflation!r} < 1")
+    return se * math.sqrt(inflation)
+
+
 def _block_h(doc: Mapping[str, Any], file: str) -> int:
     h = doc.get("block_h")
     if type(h) is not int or h not in ELIGIBLE_BLOCK_H:
@@ -175,6 +232,8 @@ def load(name: str, map_dir: Path = MAP_DIR) -> Partition:
         raise ClusterKeyError(f"{file}: not a {name} map")
     if not all(isinstance(k, str) and isinstance(v, str) and v for k, v in groups.items()):
         raise ClusterKeyError(f"{file}: every group must be a non-empty string")
+    crypto = name in DOMAIN_PARTITIONS["crypto"]
+    certified = _certified(doc, file) if crypto else None
     return Partition(
         name,
         str(doc["rule"]),
@@ -182,8 +241,10 @@ def load(name: str, map_dir: Path = MAP_DIR) -> Partition:
         groups,
         file,
         hashlib.sha256(data).hexdigest(),
-        _block_h(doc, file) if name in DOMAIN_PARTITIONS["crypto"] else None,
-        _certified(doc, file) if name in DOMAIN_PARTITIONS["crypto"] else None,
+        _block_h(doc, file) if crypto else None,
+        certified,
+        _pinned(doc, file, "kappa", bool(certified), KAPPA_FLOOR, KAPPA_CAP) if crypto else None,
+        _pinned(doc, file, "de_ub", bool(certified), DE_UB_FLOOR, DE_UB_CAP) if crypto else None,
     )
 
 

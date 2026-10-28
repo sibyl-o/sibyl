@@ -153,6 +153,7 @@ def test_the_committed_crypto_map_is_an_uncertified_24h_placeholder() -> None:
     assert part.key(CROW) == "2026-06-15|crypto|B0"
     card = part.card()
     assert card["block_h"] == 24 and card["certified"] is False
+    assert card["kappa"] is None and card["de_ub"] is None and part.variance_inflation is None
     assert card["file"] == "crypto_blocks.json"
     file = hk.MAP_DIR / "crypto_blocks.json"
     assert card["sha256"] == hashlib.sha256(file.read_bytes()).hexdigest()
@@ -259,3 +260,55 @@ def test_the_block_map_refuses_a_certified_flag_that_is_not_a_bool(
 def test_a_weather_partition_carries_no_certified_flag() -> None:
     for name in hk.PARTITIONS:
         assert hk.load(name).certified is None and "certified" not in hk.load(name).card()
+
+
+def _map(tmp_path: Path, **over: Any) -> hk.Partition:
+    doc = json.loads((hk.MAP_DIR / "crypto_blocks.json").read_text(encoding="utf-8"))
+    (tmp_path / "crypto_blocks.json").write_text(json.dumps({**doc, **over}))
+    return hk.load("crypto_block", tmp_path)
+
+
+@pytest.mark.parametrize(("kappa", "de_ub"), [(1.0, 1.0), (2.0, 1.2), (1, 1), (1.37, 1.18)])
+def test_a_certified_map_pins_kappa_and_de_ub_in_range(
+    tmp_path: Path, kappa: float, de_ub: float
+) -> None:
+    p = _map(tmp_path, certified=True, kappa=kappa, de_ub=de_ub)
+    assert (p.kappa, p.de_ub) == (kappa, de_ub)
+    assert p.variance_inflation == pytest.approx(kappa * de_ub)
+    assert p.card()["kappa"] == kappa and p.card()["de_ub"] == de_ub
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"certified": True, "kappa": None, "de_ub": 1.1},
+        {"certified": True, "kappa": 1.5, "de_ub": None},
+        {"certified": True, "kappa": 0.99, "de_ub": 1.1},  # below the floor
+        {"certified": True, "kappa": 2.01, "de_ub": 1.1},  # above the cap
+        {"certified": True, "kappa": 1.5, "de_ub": 0.99},
+        {"certified": True, "kappa": 1.5, "de_ub": 1.21},
+        {"certified": True, "kappa": "1.5", "de_ub": 1.1},
+        {"certified": True, "kappa": True, "de_ub": 1.1},
+        {"certified": False, "kappa": 1.5, "de_ub": None},  # uncertified pins nothing
+        {"certified": False, "kappa": None, "de_ub": 1.1},
+    ],
+)
+def test_the_map_refuses_kappa_or_de_ub_out_of_place(tmp_path: Path, over: dict[str, Any]) -> None:
+    with pytest.raises(hk.ClusterKeyError, match="kappa|de_ub"):
+        _map(tmp_path, **over)
+
+
+def test_the_inflation_wiring() -> None:
+    """n_eff = n / (κ · DE_ub); SE x √(κ · DE_ub): the stubs the next PR consumes."""
+    inflation = hk.variance_inflation(1.5, 1.2)
+    assert inflation == pytest.approx(1.8)
+    assert hk.effective_clusters(90, inflation) == pytest.approx(50.0)
+    assert hk.inflated_se(2.0, inflation) == pytest.approx(2.0 * 1.8**0.5)
+    assert hk.variance_inflation(1.0, 1.0) == 1.0 and hk.effective_clusters(50, 1.0) == 50
+    for bad in ((0.9, 1.0), (1.0, 0.9)):
+        with pytest.raises(ValueError):
+            hk.variance_inflation(*bad)
+    with pytest.raises(ValueError):
+        hk.effective_clusters(50, 0.9)
+    with pytest.raises(ValueError):
+        hk.inflated_se(1.0, 0.9)

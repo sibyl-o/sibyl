@@ -1641,11 +1641,20 @@ def _unverified_detail(spec: Mapping[str, Any]) -> dict[str, Any]:
     return {"size_unverified": True} if size_unverified(spec) else {}
 
 
+#: Whether a crypto charge's cluster floor and SE consume the map's ``κ · DE_ub``
+#: (:func:`hunt_clusters.effective_clusters`, :func:`hunt_clusters.inflated_se`). False until
+#: that consumption lands (the next PR): until then a charge under a certified crypto map
+#: refuses ``KAPPA_UNCONSUMED`` rather than count days as independent.
+CRYPTO_KAPPA_CONSUMED = False
+
+
 def _cluster_detail(domain: str, card: Mapping[str, Any]) -> dict[str, Any]:
     """What a weather or crypto charge row adds for the card's cluster partition (the
     packet data card's ``cluster_partition`` block): ``{"cluster_partition": {name, file,
-    sha256}}``, re-read from the committed map (crypto's sha256 also pins the block length,
-    and a crypto map whose ``certified`` is false refuses: its 24 is a placeholder).
+    sha256}}``, re-read from the committed map (crypto's sha256 also pins the block length;
+    a crypto map whose ``certified`` is false refuses, its 24 being a placeholder; a
+    certified one adds its ``kappa``, ``de_ub`` and their product, and refuses
+    ``KAPPA_UNCONSUMED`` until :data:`CRYPTO_KAPPA_CONSUMED`).
     A charge is irrevocable, so such a card naming no partition, a map changed since the
     packet, or any partition but the domain's :data:`hunt_clusters.FREEZE_PARTITIONS` entry
     refuses (a look under it could only refuse, or would count a unit nobody pre-committed).
@@ -1670,7 +1679,23 @@ def _cluster_detail(domain: str, card: Mapping[str, Any]) -> dict[str, Any]:
             f"the card's cluster_partition {partition.name!r} block_h {partition.block_h} is not"
             " certified (scripts/hunt/crypto_block_rho.py): no fallback block length"
         )
-    return {"cluster_partition": hunt_clusters.record(partition)}
+    inflation = partition.variance_inflation
+    if inflation is None:
+        return {"cluster_partition": hunt_clusters.record(partition)}
+    if not CRYPTO_KAPPA_CONSUMED:
+        raise SpecRefused(
+            f"KAPPA_UNCONSUMED: the card's cluster_partition {partition.name!r} pins a variance"
+            f" inflation kappa * de_ub = {partition.kappa} * {partition.de_ub} = {inflation},"
+            " and the cluster floor and SE do not consume it yet"
+        )
+    return {
+        "cluster_partition": {
+            **hunt_clusters.record(partition),
+            "kappa": partition.kappa,
+            "de_ub": partition.de_ub,
+            "variance_inflation": inflation,
+        }
+    }
 
 
 #: The weather quote source kinds a packet declares (``data_card.wx_quotes_source.kind``;

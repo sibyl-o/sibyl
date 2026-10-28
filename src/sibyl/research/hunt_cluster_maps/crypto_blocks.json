@@ -1,11 +1,13 @@
 {
  "block_h": 24,
  "certified": false,
+ "de_ub": null,
+ "kappa": null,
  "groups": {
   "KXBTC": "crypto",
   "KXETH": "crypto"
  },
  "partition": "crypto_block",
  "rule": "cluster_key = '<ET date of close_ts>|<group>|B<floor(ET hour of close_ts / block_h)>': blocks of block_h hours aligned to ET midnight, the ET hour read off the venue close_ts; BTC and ETH pooled",
- "source": "crypto hunt plan §2 and §8 A2 (e2, 2026-10-28): block_h is L*, the smallest L in {2,3,4,6,8,12,24} the pre-registered rho script (scripts/hunt/crypto_block_rho.py) certifies on TRAIN; until a CERTIFIED report is committed, certified is false and block_h 24 is a placeholder, not a fallback: a crypto charge under it refuses"
+ "source": "crypto hunt plan §2 and §8 A2 (e2, 2026-10-28): block_h is L*, the smallest L in {2,3,4,6,8,12,24} the pre-registered rho script (scripts/hunt/crypto_block_rho.py) certifies on TRAIN; until a CERTIFIED report is committed, certified is false, kappa is null and block_h 24 is a placeholder, not a fallback: a crypto charge under it refuses. A certified map pins kappa (the measured cross-day variance multiplier) and de_ub (the design effect's upper bound at block_h): a charge counts n_clusters / (kappa * de_ub) against the floor and inflates its SE by sqrt(kappa * de_ub)"
 }
