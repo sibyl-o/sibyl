@@ -24,10 +24,16 @@ CSV on stdout, gzipped locally into ``--out``:
   venue's own fields, never parsed from a ticker;
 * ``C,<json>``: each distinct ``partition_check`` the recorder made (its ``series``,
   ``event_ticker``, ``ok``, ``reason`` and the event's full ``tickers`` ladder);
+* ``D,<json>``: ``{event, settlement_ts, yes_ticker}`` for each finished event of ``--series``
+  in the determination capture's completion log (:data:`DETERMINATIONS_FILE`) that carries
+  the venue's per-market settlement instants (verbatim strings) and its one YES ticker;
+  never its verdict;
 * ``S,<json>``: the replay's counters, the discovery counts, and the extract's own range:
-  ``extract_start`` / ``extract_end`` (the UTC date folders read), ``grid_s`` and
-  ``series``. A look refuses an extract whose range or series is not its charge's
-  (``look_reader``: EXTRACT_RANGE_*, EXTRACT_GRID_MISMATCH, EXTRACT_SERIES_MISMATCH).
+  ``extract_start`` / ``extract_end`` (the UTC date folders read), ``grid_s``, ``series``,
+  ``extracted_at`` (taken BEFORE the files are listed) and the determination counts
+  (``determinations_read`` None: no completion log was read). A look refuses an extract
+  whose range or series is not its charge's (``look_reader``: EXTRACT_RANGE_*,
+  EXTRACT_GRID_MISMATCH, EXTRACT_SERIES_MISMATCH, ANCHOR_PUBLIC_UNVERIFIED).
 
 No venue call is made. The local reader is :mod:`sibyl.research.hunt_crypto_forward`.
 """
@@ -42,6 +48,10 @@ from pathlib import Path
 from typing import Any
 
 REMOTE_ROOT = "/home/sibyl/sibyl/data/crypto_forward/kalshi_book"
+#: The crypto determination capture's completion log (crypto_capture_determinations.py,
+#: under data/crypto_forward/): one JSON line per finished event; 26's capture adds each
+#: market's venue ``settlement_ts`` (``{ticker: string | null}``) to it.
+DETERMINATIONS_FILE = "/home/sibyl/sibyl/data/crypto_forward/crypto_determination_complete.jsonl"
 #: the v1 population's series (plan §8 A6: KXBTC / KXETH hourlies; KXSOL is not recorded)
 SERIES_DEFAULT = ("KXBTC", "KXETH")
 #: The venue market fields an ``M`` line carries (``hunt_crypto.build_view``'s market row).
@@ -54,7 +64,11 @@ import sys as _sys, glob as _glob, os as _os, json as _json
 from datetime import date as _date, datetime as _dt, timedelta as _td, timezone as _tz
 _root, _start, _end, _grid = _sys.argv[1], _sys.argv[2], _sys.argv[3], int(_sys.argv[4])
 _series = tuple(s for s in _sys.argv[5].split(",") if s)
+_det_path = _sys.argv[6]
 _FIELDS = __FIELDS__
+# BEFORE the files are listed: rows written after the listing are never read, so the
+# extract covers the recorder's data no later than this instant
+_extracted_at = _dt.now(_tz.utc).isoformat()
 _days = []
 _d = _date.fromisoformat(_start)
 while _d <= _date.fromisoformat(_end):
@@ -104,6 +118,31 @@ def _discovery(paths):
                     _seen.add(line); _w(line + "\n")
 _sys.stderr.write("files=%d\n" % len(_paths))
 _discovery(_paths)
+# the venue's settlement instants (the crypto determination capture's completion log):
+# {event, settlement_ts} only, never its verdict; a torn LAST line is ignored, any other
+# unreadable line is counted
+_det = {"determinations_read": None, "determinations_with_settlement": 0,
+        "determinations_unreadable": 0}
+if _os.path.exists(_det_path):
+    with open(_det_path, encoding="utf-8") as _fh:
+        _lines = _fh.read().splitlines()
+    _det["determinations_read"] = 0
+    for _i, _ln in enumerate(_lines):
+        if not _ln.strip():
+            continue
+        try:
+            _o = _json.loads(_ln)
+        except ValueError:
+            if _i != len(_lines) - 1:
+                _det["determinations_unreadable"] += 1
+            continue
+        _det["determinations_read"] += 1
+        _ev, _map = str(_o.get("event", "")), _o.get("settlement_ts")
+        if not _ev.startswith(_pre) or not isinstance(_map, dict):
+            continue
+        _det["determinations_with_settlement"] += 1
+        _rec = {"event": _ev, "settlement_ts": _map, "yes_ticker": _o.get("yes_ticker")}
+        _w("D," + _json.dumps(_rec, sort_keys=True) + "\n")
 _s = int(_dt.fromisoformat(_start).replace(tzinfo=_tz.utc).timestamp()) * NS
 _e = int((_dt.fromisoformat(_end) + _td(days=1)).replace(tzinfo=_tz.utc).timestamp()) * NS
 for _kind, _x in run(iter_parquet(_paths), grid_s=_grid, start_ns=_s, end_ns=_e,
@@ -113,7 +152,7 @@ for _kind, _x in run(iter_parquet(_paths), grid_s=_grid, start_ns=_s, end_ns=_e,
         _w("G,%s,%d,%s,%s,%d\n" % _q)
     elif _kind == "stats":
         _rng = {"extract_start": _start, "extract_end": _end, "grid_s": _grid,
-                "series": list(_series)}
+                "series": list(_series), "extracted_at": _extracted_at, **_det}
         _w("S," + _json.dumps({**_x, **_disc, **_rng}, sort_keys=True) + "\n")
 """.replace("__FIELDS__", repr(MARKET_FIELDS))
 
@@ -139,12 +178,14 @@ def remote_program() -> str:
 
 
 def remote_argv(
-    start: str, end: str, grid_s: int, host: str | None, series: tuple[str, ...] = SERIES_DEFAULT
-) -> list[str]:
+    start: str, end: str, grid_s: int, host: str | None, series: tuple[str, ...] = SERIES_DEFAULT,
+    determinations: str = DETERMINATIONS_FILE,
+) -> list[str]:  # fmt: skip
     """The ssh command (``host`` None: the same command, run locally on gmk)."""
     out: list[str] = _wx20().remote_argv(
-        start, end, grid_s, host, REMOTE_ROOT, driver=DRIVER, extra=[",".join(series)]
-    )
+        start, end, grid_s, host, REMOTE_ROOT, driver=DRIVER,
+        extra=[",".join(series), determinations],
+    )  # fmt: skip
     return out
 
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import gzip
 import json
+import re
 import shlex
 import subprocess
 import sys
@@ -105,16 +106,43 @@ def _parquet(root: Path, markets: list[dict[str, Any]]) -> None:
     pq.write_table(pa.Table.from_pylist(rows), day / "155800_1_1.parquet")
 
 
-def _extract(tmp: Path) -> Path:
-    """The REAL remote program over the synthetic root, gzipped as write_extract does."""
+#: the prior EVP settled 5 minutes after its 16:00Z close (well inside the 900 s rule)
+PRIOR_SETTLED = "2026-11-02T16:05:00.123456Z"
+
+
+def _completion(tmp: Path, **over: Any) -> Path:
+    """The determination capture's completion log (26's shape, #2704 add-on): EVP finished,
+    every market's venue settlement_ts verbatim, its one YES ticker; and a torn last line."""
+    evp = [m["ticker"] for m in _markets() if m["event_ticker"] == EVP]
+    line = {"event": EVP, "verdict": "one_yes", "completed_at": "2026-11-02T16:40:00Z",
+            "settlement_ts": dict.fromkeys(evp, PRIOR_SETTLED),
+            "yes_settlement_ts": PRIOR_SETTLED, "yes_ticker": f"{EVP}-B80350"}  # fmt: skip
+    line.update(over)
+    path = tmp / "complete.jsonl"
+    path.write_text(json.dumps(line) + "\n" + '{"event": "KXBTC-26NOV0212", "ver')
+    return path
+
+
+def _extract(tmp: Path, completion: Path | None = None) -> Path:
+    """The REAL remote program over the synthetic root, gzipped as write_extract does. Its
+    ``extracted_at`` is the real clock (checked here), restamped as taken 5 minutes before
+    the look (the tests' clock is LOOK_AT)."""
     _parquet(tmp / "root", _markets())
+    det = completion if completion is not None else _completion(tmp)
     proc = subprocess.run(
         [sys.executable, "-c", cx.remote_program(), str(tmp / "root"), LO, EX_END, "300",
-         "KXBTC,KXETH"], capture_output=True, text=True, check=True, cwd=tmp,
+         "KXBTC,KXETH", str(det)], capture_output=True, text=True, check=True, cwd=tmp,
     )  # fmt: skip
+    lines = proc.stdout.splitlines()
+    (s,) = [i for i, ln in enumerate(lines) if ln.startswith("S,")]
+    stats = json.loads(lines[s][2:])
+    taken = datetime.fromisoformat(stats["extracted_at"])
+    assert abs((taken - datetime.now(UTC)).total_seconds()) < 600  # the driver's own clock
+    stats["extracted_at"] = (LOOK_AT - timedelta(minutes=5)).isoformat()
+    lines[s] = "S," + json.dumps(stats, sort_keys=True)
     out = tmp / "crypto.csv.gz"
     with gzip.open(out, "wt", encoding="utf-8") as fh:
-        fh.write(proc.stdout)
+        fh.write("\n".join(lines) + "\n")
     return out
 
 
@@ -141,7 +169,8 @@ class Gmk:
 
 
 def _read(tmp: Path, gmk: Gmk, **kw: Any) -> Any:
-    kw.setdefault("crypto_quotes", _extract(tmp))
+    if "crypto_quotes" not in kw:
+        kw["crypto_quotes"] = _extract(tmp)
     return lr.read_look_rows(FP, "forward", runner=gmk, now=lambda: LOOK_AT, domain="crypto", **kw)
 
 
@@ -242,6 +271,9 @@ def _hdr(tmp: Path, **over: Any) -> Path:
         "extract_end": EX_END,
         "grid_s": 300,
         "series": ["KXBTC", "KXETH"],
+        "extracted_at": (LOOK_AT - timedelta(minutes=5)).isoformat(),
+        "determinations_read": 1,
+        "determinations_with_settlement": 1,
     }
     stats.update(over)
     stats = {k: v for k, v in stats.items() if v is not None}
@@ -371,12 +403,21 @@ def test_the_crypto_extract_is_one_read_only_ssh_command_on_the_crypto_root() ->
     argv = cx.remote_argv("2026-11-02", "2026-11-09", 300, "gmk")
     assert argv[:4] == ["ssh", "-o", "BatchMode=yes", "gmk"] and len(argv) == 5
     remote = shlex.split(argv[4])
-    assert remote[6:] == [cx.REMOTE_ROOT, "2026-11-02", "2026-11-09", "300", "KXBTC,KXETH"]
+    assert remote[6:] == [
+        cx.REMOTE_ROOT,
+        "2026-11-02",
+        "2026-11-09",
+        "300",
+        "KXBTC,KXETH",
+        cx.DETERMINATIONS_FILE,
+    ]
     assert cx.REMOTE_ROOT.endswith("data/crypto_forward/kalshi_book")
     blob = remote[5].split("b64decode('")[1].split("')")[0]
     assert zlib.decompress(base64.b64decode(blob)).decode() == cx.remote_program()
-    for verb in ("open(", "write_table", "unlink", "rename", "mkdir", "subprocess", "requests"):
+    for verb in ("write_table", "unlink", "rename", "mkdir", "subprocess", "requests"):
         assert verb not in cx.DRIVER
+    # the one open is the completion log's, read-only
+    assert re.findall(r"open\([^)]*\)", cx.DRIVER) == ['open(_det_path, encoding="utf-8")']
     assert cx.remote_argv("2026-11-02", "2026-11-02", 300, None)[0] == "nice"  # --local
 
 
@@ -405,7 +446,9 @@ def _run_spec() -> Any:
     return _load("hunt_run_spec", "run_spec.py")
 
 
-def _dispatch(tmp: Path, monkeypatch: pytest.MonkeyPatch, *extra: str) -> tuple[int, Any, Any]:
+def _dispatch(
+    tmp: Path, monkeypatch: pytest.MonkeyPatch, *extra: str, clock: Any = None
+) -> tuple[int, Any, Any]:
     """``forward_look_main --dry-run`` for a crypto spec with the fake gmk and the REAL
     extract: the receipt, the rule and the readiness count are stubs (a crypto charge
     cannot be frozen before crypto TRAIN packets exist, step 5); the ledger read, the crypto
@@ -418,7 +461,7 @@ def _dispatch(tmp: Path, monkeypatch: pytest.MonkeyPatch, *extra: str) -> tuple[
     (files / "card.json").write_text(json.dumps({"season_id": "c1"}))
     receipt = hunt.FreezeReceipt("forward", "d" * 64, FP, 1, 0.0304, 60, [], [])
     seen: dict[str, Any] = {}
-    monkeypatch.setattr(cli.hunt, "_utcnow", lambda: LOOK_AT)
+    monkeypatch.setattr(cli.hunt, "_utcnow", clock or (lambda: LOOK_AT))
     monkeypatch.setattr(cli.hunt, "python_minor_problem", lambda *a, **k: None)
     monkeypatch.setattr(cli, "load_rule", lambda ref, spec=None: lambda rows: [])
     monkeypatch.setattr(cli.hunt, "receipt_for", lambda *a, **k: receipt)
@@ -530,12 +573,125 @@ def test_a_recorder_price_finer_than_a_micro_dollar_refuses_never_rounds(tmp_pat
     snap["levels"] = json.dumps({"yes": [["0.4250001", "5"]], "no": [["0.4800", "5"]]})
     pq.write_table(pa.Table.from_pylist(rows), path)
     proc = subprocess.run(
-        [sys.executable, "-c", cx.remote_program(), str(root), LO, EX_END, "300", "KXBTC,KXETH"],
+        [sys.executable, "-c", cx.remote_program(), str(root), LO, EX_END, "300", "KXBTC,KXETH",
+         str(_completion(tmp_path))],
         capture_output=True, text=True, cwd=tmp_path,
     )  # fmt: skip
     assert proc.returncode != 0 and "more than 6 decimals" in proc.stderr
     out = tmp_path / "x.csv.gz"
     wx = sys.modules["hunt_wx20_book_extract"]
-    argv = [sys.executable, "-c", cx.remote_program(), str(root), LO, EX_END, "300", "KXBTC"]
+    argv = [
+        sys.executable,
+        "-c",
+        cx.remote_program(),
+        str(root),
+        LO,
+        EX_END,
+        "300",
+        "KXBTC",
+        str(tmp_path / "complete.jsonl"),
+    ]
     assert wx.write_extract(argv, out) == 1
     assert not out.exists() and not out.with_name(out.name + ".partial").exists()
+
+
+# ---- tau (#2740 @ 65e4c3533): one clock, the extract's own instant, the anchor's time ------
+def test_the_coverage_is_the_extracts_instant_not_its_folder_range(tmp_path: Path) -> None:
+    """An old extract asked with a far --end names folders it could not have read: its
+    extracted_at bounds what it covers (less the recorder's flush margin)."""
+    span_end = datetime(2026, 11, 9, 5, 0, tzinfo=UTC)  # the end of ET day HI (EST)
+    margin = timedelta(seconds=lr.RECORDER_FLUSH_MARGIN_S)
+    ok = (span_end + margin).isoformat()
+    short = (span_end + margin - timedelta(seconds=1)).isoformat()
+    assert _code(tmp_path, extract_end="2026-12-31", extracted_at=ok) is None
+    assert _code(tmp_path, extract_end="2026-12-31", extracted_at=short) == "EXTRACT_RANGE_SHORT"
+    assert _code(tmp_path, extracted_at=None) == "EXTRACT_RANGE_UNKNOWN"
+    assert _code(tmp_path, extracted_at="yesterday") == "EXTRACT_RANGE_UNKNOWN"
+
+
+def test_during_the_span_the_extract_must_be_at_most_an_hour_behind_the_look(tmp_path) -> None:
+    at = datetime(2026, 11, 5, 12, 0, tzinfo=UTC)
+    margin = timedelta(seconds=lr.RECORDER_FLUSH_MARGIN_S)
+    edge = at - timedelta(seconds=lr.EXTRACT_MAX_AGE_S) + margin
+    assert _code(tmp_path, at=at, extract_end="2026-11-05", extracted_at=edge.isoformat()) is None
+    late = (edge - timedelta(seconds=1)).isoformat()
+    assert (
+        _code(tmp_path, at=at, extract_end="2026-11-05", extracted_at=late) == "EXTRACT_RANGE_SHORT"
+    )
+
+
+@pytest.mark.parametrize(
+    ("over", "unverified"),
+    [({}, False), ({"determinations_read": None}, True),
+     ({"determinations_with_settlement": 0}, True), ({"determinations_read": "3"}, True)],
+)  # fmt: skip
+def test_no_crypto_look_without_the_priors_real_settlement_time(tmp_path, over, unverified) -> None:
+    """ANCHOR_PUBLIC_UNVERIFIED: an extract that read no completion log, or a log recording no
+    settlement_ts (the capture before #2704's add-on), refuses before the look."""
+    assert (_code(tmp_path, **over) == "ANCHOR_PUBLIC_UNVERIFIED") is unverified
+
+
+def test_the_driver_reads_the_completion_log_tail_only_and_never_its_verdict(tmp_path) -> None:
+    from sibyl.research import hunt_crypto_forward as hcf
+
+    ex = hcf.read_extract(_extract(tmp_path))
+    assert ex.stats["determinations_read"] == 1  # the torn LAST line ignored, not counted
+    assert ex.stats["determinations_unreadable"] == 0
+    assert ex.stats["determinations_with_settlement"] == 1
+    (rec,) = ex.settlement.values()
+    assert set(rec) == {"settlement_ts", "yes_ticker"} and rec["yes_ticker"] == f"{EVP}-B80350"
+    assert set(rec["settlement_ts"].values()) == {PRIOR_SETTLED}  # verbatim
+    torn = tmp_path / "torn.jsonl"
+    good = (tmp_path / "complete.jsonl").read_text().splitlines()[0]
+    torn.write_text("{bad\n" + good + "\n")
+    (tmp_path / "root").rename(tmp_path / "root0")
+    stats = hcf.read_extract(_extract(tmp_path, torn)).stats
+    assert stats["determinations_unreadable"] == 1  # a damaged line that is not the last
+
+
+def test_the_driver_reads_no_log_when_there_is_none(tmp_path: Path) -> None:
+    from sibyl.research import hunt_crypto_forward as hcf
+
+    stats = hcf.read_extract(_extract(tmp_path, tmp_path / "absent.jsonl")).stats
+    assert stats["determinations_read"] is None and lr.anchor_public_problem(stats)
+
+
+def test_the_completion_log_path_is_the_captures_own() -> None:
+    cap = _load("crypto_capture_determinations", "../crypto_capture_determinations.py")
+    assert cx.DETERMINATIONS_FILE == str(cap.DEFAULT_COMPLETE_LOG)
+
+
+def test_one_look_instant_even_when_the_clock_crosses_midnight(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """run_spec reads the clock ONCE: an extract that covers the instant of the first read
+    but not of a second, one minute later across 00:00Z, must not refuse inside the look."""
+    first = datetime(2026, 11, 5, 23, 59, 30, tzinfo=UTC)
+    second = datetime(2026, 11, 6, 0, 0, 30, tzinfo=UTC)
+    margin = timedelta(seconds=lr.RECORDER_FLUSH_MARGIN_S)
+    taken = first - timedelta(seconds=lr.EXTRACT_MAX_AGE_S) + margin + timedelta(seconds=15)
+    ex = _hdr(tmp_path, extract_end="2026-11-05", extracted_at=taken.isoformat())
+    bounds = lr.look_bounds([_charge()], FP, "forward", domain="crypto")
+    lr.look_source(bounds, None, ex, at=first)  # covers the first instant
+    with pytest.raises(lr.LookRefused):
+        lr.look_source(bounds, None, ex, at=second)  # a second read would refuse
+    ticks = iter([first, second, second, second])
+    rc, seen, gmk = _dispatch(tmp_path, monkeypatch, "--crypto-quotes", str(ex),
+                              clock=lambda: next(ticks))  # fmt: skip
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 0, out  # the pre-check and the read used the one instant
+    (verdict_call,) = [c for c in gmk.calls if c[0] == hunt.VERDICT_SQL_CRYPTO]
+    assert verdict_call[2]["as_of"] == first.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def test_the_looks_view_drops_an_event_whose_priors_settlement_is_unknown(tmp_path: Path) -> None:
+    """The gate passes (the log records settlement_ts for SOME event), but not for this
+    event's prior: look_view builds with require_settlement_ts, so the dependent event is
+    dropped, never kept on the fixed rule alone."""
+    evt = [m["ticker"] for m in _markets() if m["event_ticker"] == EVT]
+    log = _completion(tmp_path, event=EVT, settlement_ts=dict.fromkeys(evt, PRIOR_SETTLED),
+                      yes_ticker=None, yes_settlement_ts=None)  # fmt: skip
+    rows = _read(tmp_path, Gmk([_charge()]), crypto_quotes=_extract(tmp_path, log))
+    view = lr.look_view(_spec(), rows, outcomes=False)
+    assert not view.book.decisions
+    assert view.census["dropped_event:anchor_settlement_unknown"] == 1

@@ -387,6 +387,9 @@ def forward_look_main(
     card: Mapping[str, Any] = json.loads(args.card.read_text())
     lr = _look_reader()
     domain = str(spec.get("domain") or "")
+    # ONE look instant for the pre-look checks and the read inside the look: a second clock
+    # read could cross 00:00Z and refuse inside the look, where it is the spent bit
+    at = hunt._utcnow()
     db = _ledger(args, db_factory)
     try:
         try:
@@ -421,7 +424,7 @@ def forward_look_main(
             bounds = lr.look_bounds(lr.read_ledger(runner, domain), args.fingerprint, "forward",
                                     domain=domain)  # fmt: skip
             lr.look_partition(bounds)
-            source = lr.look_source(bounds, args.wx_quotes_v4, args.crypto_quotes)
+            source = lr.look_source(bounds, args.wx_quotes_v4, args.crypto_quotes, at=at)
             # the data reads run INSIDE hunt.forward_look, where any exception is the one
             # non-PASS bit: every body the look will send is checked here, where it is free
             for name, sql in lr.look_query_bodies(bounds, source):
@@ -438,7 +441,7 @@ def forward_look_main(
         def rows() -> Any:
             got = lr.read_look_rows(args.fingerprint, "forward", runner=runner,
                                     wx_quotes_v4=args.wx_quotes_v4, domain=domain,
-                                    crypto_quotes=args.crypto_quotes)  # fmt: skip
+                                    crypto_quotes=args.crypto_quotes, now=lambda: at)  # fmt: skip
             read.update({k: got.source[k] for k in
                          ("kind", "verdicts_sql", "extract_file", "extract_sha256")
                          if k in got.source})  # fmt: skip

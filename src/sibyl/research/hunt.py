@@ -230,7 +230,9 @@ PICK_ONE_MODES = ("nearest_mid", "cheapest_ask", "highest_ask")
 #: and (b), VALIDATE, FORWARD, the forward readiness census). ``look_reader`` refuses a look
 #: in a domain needing it unless the domain is listed here; the static pin
 #: (``test_hunt_crypto_scoring.py``) holds that :func:`rule_fills` is the only caller of
-#: :func:`run_rule`, so the flag cannot be true while a site scores per rung.
+#: :func:`run_rule`, so the flag cannot be true while a site scores per rung. A domain added
+#: here must name its decisions ``<event_ticker>@<instant>`` with tickers ``<event>-<rung>``:
+#: ``hunt_crypto.book_event_of`` refuses any other id (weather's ``<ticker>@T`` would refuse).
 EXPOSURE_SCORING_DOMAINS = frozenset({"crypto"})
 
 

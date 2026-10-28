@@ -72,7 +72,7 @@ import importlib.util
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -179,6 +179,12 @@ class LookRefused(Exception):
 
 #: The weather ledger read (as before ``ledger_sql`` took a domain).
 LEDGER_SQL = ledger_sql("weather")
+#: A crypto extract covers the recorder's data to ``extracted_at`` less this: the recorder
+#: writes its parquet every 5 minutes (``weather_v4_book_recorder.py``), so rows of the last
+#: minutes before the listing may not be on disk yet.
+RECORDER_FLUSH_MARGIN_S = 600
+#: While a span is running, a look's extract must cover up to the look instant less this.
+EXTRACT_MAX_AGE_S = 3600
 
 
 @dataclass(frozen=True)
@@ -335,10 +341,13 @@ def extract_range_problem(
     bit on a shortfall (ADR-032 A10), so this runs before the look. The extract must name
     its ``extract_start`` / ``extract_end`` (UTC date folders) and ``grid_s``, or it refuses
     (EXTRACT_RANGE_UNKNOWN: an older or hand-built extract never skips the check); start
-    on or before the span's first day; end on or after the look instant's UTC day, or the
-    UTC day after the span's last ET day when that is earlier (an ET day's quotes run into
-    the next UTC date); ``grid_s`` the charge's ``cadence_s``; its ``series`` the charge's
-    ``series`` as a set (EXTRACT_SERIES_MISMATCH; a duplicate refuses)."""
+    on or before the span's first day; ``grid_s`` the charge's ``cadence_s``; its ``series``
+    the charge's ``series`` as a set (EXTRACT_SERIES_MISMATCH; a duplicate refuses). Its
+    COVERAGE is the earlier of the end of its last UTC date folder and its ``extracted_at``
+    (the instant gmk listed the files) less :data:`RECORDER_FLUSH_MARGIN_S`: a folder range
+    alone would let an old extract with a future ``--end`` pass. The coverage must reach the
+    end of the span's last ET day, or, while the span is open or still running, the look
+    instant less :data:`EXTRACT_MAX_AGE_S` (EXTRACT_RANGE_SHORT)."""
     raw = {k: stats.get(k) for k in ("extract_start", "extract_end", "grid_s")}
     try:
         start = date.fromisoformat(str(raw["extract_start"]))
@@ -356,14 +365,45 @@ def extract_range_problem(
         return code, f"the extract's {got}"
     if got != sorted(series):
         return "EXTRACT_SERIES_MISMATCH", f"the extract reads {got}, the charge {sorted(series)}"
+    taken = _instant(stats.get("extracted_at"))
+    if taken is None:
+        return (
+            "EXTRACT_RANGE_UNKNOWN",
+            f"the extract names no extracted_at: {stats.get('extracted_at')!r}",
+        )
     lo = date.fromisoformat(bounds.lo)
     if start > lo:
         return "EXTRACT_RANGE_SHORT", f"the extract starts {start}, after the look's {lo}"
-    need = at.astimezone(UTC).date()
+    folders_end = datetime.combine(end + timedelta(days=1), time(0), tzinfo=UTC)
+    covered = min(folders_end, taken - timedelta(seconds=RECORDER_FLUSH_MARGIN_S))
+    need = at - timedelta(seconds=EXTRACT_MAX_AGE_S)
     if bounds.hi != hunt.OPEN_END:
-        need = min(need, date.fromisoformat(bounds.hi) + timedelta(days=1))
-    if end < need:
-        return "EXTRACT_RANGE_SHORT", f"the extract ends {end}, before {need}"
+        last_day_end = datetime.combine(
+            date.fromisoformat(bounds.hi) + timedelta(days=1),
+            time(0),
+            tzinfo=hunt.HUNT_DAY_BASIS.zone,
+        )
+        need = min(need, last_day_end)
+    if covered < need:
+        return "EXTRACT_RANGE_SHORT", (
+            f"the extract covers to {covered.astimezone(UTC).isoformat()} (folders to {end},"
+            f" taken {taken.isoformat()}), before {need.astimezone(UTC).isoformat()}"
+        )
+    return None
+
+
+def anchor_public_problem(stats: Mapping[str, Any]) -> str | None:
+    """Why the extract cannot verify the priors' public time, else None (tau 2026-10-28):
+    forward rows must carry the venue's real settlement instants (the determination
+    capture's ``settlement_ts``, the extract's ``D`` lines), or no late settlement could be
+    seen. Refuses when the extract read no completion log, or a log with no settlement
+    instant at all (the capture before it records them)."""
+    read, with_ts = stats.get("determinations_read"), stats.get("determinations_with_settlement")
+    if type(read) is not int:
+        return f"the extract read no determination log (determinations_read {read!r})"
+    if not (type(with_ts) is int and with_ts > 0):
+        return (f"the determination log ({read} events) records no settlement_ts: the priors'"
+                " public time cannot be verified")  # fmt: skip
     return None
 
 
@@ -412,6 +452,9 @@ def _crypto_source(bounds: LookBounds, wx_quotes_v4: Path | None,
     short = extract_range_problem(stats, bounds, cadence, at, series)
     if short:
         raise LookRefused(*short)
+    unverified = anchor_public_problem(stats)
+    if unverified:
+        raise LookRefused("ANCHOR_PUBLIC_UNVERIFIED", unverified)
     return LookSource(hunt.QUOTE_SOURCE_CRYPTO_REPLAY, hunt.VERDICT_SQL_CRYPTO,
                       extract=Path(crypto_quotes), cadence_s=cadence, k_bands=k)  # fmt: skip
 
@@ -744,7 +787,8 @@ def look_view(
     if src is not None and src.kind == hunt.QUOTE_SOURCE_CRYPTO_REPLAY:
         assert src.k_bands is not None and src.cadence_s is not None
         return hunt_crypto.build_view(spec, rows.markets, rows.quotes, verdicts,
-                                      k_bands=src.k_bands, cadence_s=src.cadence_s)  # fmt: skip
+                                      k_bands=src.k_bands, cadence_s=src.cadence_s,
+                                      require_settlement_ts=True)  # fmt: skip
     return hunt_weather.build_view(spec, rows.quotes, verdicts)
 
 

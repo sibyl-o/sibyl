@@ -459,9 +459,13 @@ def build_view(
     *,
     k_bands: int,
     cadence_s: int = CADENCE_S_DEFAULT,
+    require_settlement_ts: bool = False,
 ) -> CryptoView:
     """The book (and, given ``verdicts``, the outcomes) from backfill-store-shaped rows.
-    ``k_bands`` and ``cadence_s`` are recorded in the census. Pure and deterministic."""
+    ``k_bands`` and ``cadence_s`` are recorded in the census. ``require_settlement_ts``
+    (the FORWARD source, tau 2026-10-28): a prior whose YES rung carries no settlement
+    instant drops the event (``dropped_event:anchor_settlement_unknown``), so a late
+    settlement can never pass unseen. Pure and deterministic."""
     check_spec(spec)
     k = _int(k_bands, "k_bands", 0)
     cadence = _int(cadence_s, "cadence_s", CANDLE_PERIOD_S)
@@ -502,6 +506,9 @@ def build_view(
         problem = _writer_anchor_problem(stamp, priors[0].event, anchor, k) if banded else None
         if problem is not None:
             _count(census, f"dropped_event:{problem}")
+            continue
+        if require_settlement_ts and anchor.settled_at is None:
+            _count(census, "dropped_event:anchor_settlement_unknown")
             continue
         if anchor_settled_late(anchor, priors[0].close_ts):
             _count(census, "dropped_event:anchor_settled_late")

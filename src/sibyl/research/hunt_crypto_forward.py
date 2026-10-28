@@ -21,9 +21,12 @@ close-overlap exclusion. Pure: no I/O but :func:`read_extract`, no clock, no dat
   ticker, the partition check's ``series``, and from the venue's verdict rows
   (``venue_determination``, ``domain='crypto'``, finalized) the ``result`` and
   ``expiration_value`` that ``hunt_crypto.prior_anchor`` reads off a PRIOR event's YES rung.
-  ``settlement_ts`` is None: the venue's settlement instant is not captured going forward,
-  so ``build_view`` applies the fixed public-time rule alone (the prior's close +
-  ``hunt_crypto.ANCHOR_PUBLIC_LAG_S``, tau 2026-10-28 B2), never a time this module made up.
+  ``settlement_ts`` is the venue's own string for that market, from the determination
+  capture's completion log (the extract's ``D`` lines; verbatim, never made up), or None
+  when unknown. The forward look builds with ``build_view(require_settlement_ts=True)``:
+  a prior whose YES rung's instant is unknown drops its dependent event
+  (``anchor_settlement_unknown``), and one that settled after close +
+  ``ANCHOR_PUBLIC_LAG_S`` drops it as TRAIN does (``anchor_settled_late``, tau 2026-10-28).
 * **Candle rows.** A grid quote at ``T`` (a multiple of ``cadence_s`` on the UTC epoch)
   becomes the row ``build_view`` reads as "the candle ending at ``T``": ``end_period_ts =
   T``, ``period_interval`` 1, ``has_bid`` / ``has_ask`` and the EXACT dollar strings (six
@@ -72,6 +75,9 @@ class Extract:
     markets: dict[str, dict[str, Any]] = field(default_factory=dict)
     checks: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     stats: dict[str, Any] = field(default_factory=dict)
+    #: event -> its ``D`` line: ``settlement_ts`` ({ticker: the venue's string, or None})
+    #: and ``yes_ticker`` (the capture's one YES market, or None)
+    settlement: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 @dataclass
@@ -110,7 +116,7 @@ def parse_extract(lines: Iterable[str]) -> Extract:
             except ValueError:
                 raise ExtractError(f"line {n}: at_ns {parts[1]!r}") from None
             ex.grid.append(GridQuote(parts[0], at_ns, _micro(parts[2], n), _micro(parts[3], n)))
-        elif tag in ("M", "C", "S"):
+        elif tag in ("M", "C", "S", "D"):
             try:
                 obj = json.loads(body, parse_float=str)  # the venue's strike text, exactly
             except ValueError:
@@ -125,6 +131,13 @@ def parse_extract(lines: Iterable[str]) -> Extract:
                     raise ExtractError(f"line {n}: two venue objects for {ticker}")
             elif tag == "C":
                 ex.checks.setdefault(str(obj.get("event_ticker")), []).append(obj)
+            elif tag == "D":
+                event, smap = str(obj.get("event") or ""), obj.get("settlement_ts")
+                if not event or not isinstance(smap, dict):
+                    raise ExtractError(f"line {n}: a D line names no event and settlement_ts")
+                rec = {"settlement_ts": smap, "yes_ticker": obj.get("yes_ticker")}
+                if ex.settlement.setdefault(event, rec) != rec:
+                    raise ExtractError(f"line {n}: two settlement records for {event}")
             else:
                 if ex.stats:
                     raise ExtractError(f"line {n}: a second S line")
@@ -187,6 +200,35 @@ def _verdicts(rows: Iterable[Mapping[str, Any]]) -> dict[str, tuple[str, str]]:
     return out
 
 
+def _settlement(
+    ex: Extract, answers: Mapping[str, tuple[str, str]], census: dict[str, int]
+) -> dict[str, dict[str, Any]]:
+    """event -> {ticker: the venue's settlement_ts string} for each event whose record (a)
+    lists exactly the recorder's verified ladder (else ``forward_settlement_set_mismatch``)
+    and (b) names as its one YES market the SAME ticker the venue_determination verdicts
+    settle YES (tau 2026-10-28: the anchor's value comes from the verdicts and its time from
+    the capture's log; never one rung's value with another's time; else
+    ``forward_settlement_yes_mismatch``). A record that fails is unused: build_view
+    (``require_settlement_ts=True``) then drops the dependent event as unknown. An event
+    neither source has settled yet is unused without a count. Otherwise build_view reads the
+    prior YES rung's REAL instant and drops a late one (``anchor_settled_late``) as TRAIN."""
+    out: dict[str, dict[str, Any]] = {}
+    for event, rec in ex.settlement.items():
+        smap, yes = rec["settlement_ts"], rec.get("yes_ticker")
+        ladder = _ladder(ex.checks.get(event, []))
+        if ladder is None or set(smap) != set(ladder[1]):
+            _count(census, "forward_settlement_set_mismatch")
+            continue
+        det = sorted(t for t in ladder[1] if answers.get(t, ("", ""))[0].strip().lower() == "yes")
+        if not det and yes is None:
+            continue
+        if det != [yes]:
+            _count(census, "forward_settlement_yes_mismatch")
+            continue
+        out[event] = {str(k): (v if isinstance(v, str) and v else None) for k, v in smap.items()}
+    return out
+
+
 def forward_rows(
     ex: Extract, verdicts: Iterable[Mapping[str, Any]], *, cadence_s: int, lo: str, hi: str,
     after: datetime | None,
@@ -194,6 +236,7 @@ def forward_rows(
     """``build_view``'s market and candle rows from the extract, inside the look."""
     census: dict[str, int] = {}
     answers = _verdicts(verdicts)
+    settled = _settlement(ex, answers, census)
     markets: list[dict[str, Any]] = []
     event_of: dict[str, str] = {}
     for event in sorted(ex.checks):
@@ -214,7 +257,7 @@ def forward_rows(
                                             "floor_strike", "cap_strike", "open_time",
                                             "close_time")},
                    "series": series, "result": result, "expiration_value": value,
-                   "settlement_ts": None, "candles_pulled": True,
+                   "settlement_ts": settled.get(event, {}).get(ticker), "candles_pulled": True,
                    "selection_rule": hunt_crypto.RULE_ALL,
                    "selection_version": hunt_crypto.SELECTION_VERSION,
                    **dict.fromkeys(_STAMP_NONE)}  # fmt: skip

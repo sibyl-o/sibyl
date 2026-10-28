@@ -68,12 +68,31 @@ def _recorded(prior_yes: str = "B80350") -> tuple[list[dict[str, Any]], list[dic
     return prior + this, _minutes(EV1, OPEN1, sfx)
 
 
+#: the prior's REAL venue lag in the forward fixtures (the determination capture's log)
+REAL_LAG = timedelta(seconds=300)
+
+
+def _d_line(markets: Sequence[dict[str, Any]], settle: datetime, *, yes: Any = ...,
+            drop: str | None = None) -> str:  # fmt: skip
+    """The capture's completion record of the prior EV0 (26's shape): every market's venue
+    settlement_ts verbatim (``drop``: one ticker missing), its one YES ticker (default: the
+    rung the fixture settles YES)."""
+    prior = [m for m in markets if m["event_ticker"] == EV0]
+    if yes is ...:
+        (yes,) = [m["ticker"] for m in prior if m["result"] == "yes"]
+    stamp = settle.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    smap = {m["ticker"]: stamp for m in prior if m["ticker"] != drop}
+    return "D," + json.dumps({"event": EV0, "settlement_ts": smap, "yes_ticker": yes})
+
+
 def _extract(markets: list[dict[str, Any]], candles: list[dict[str, Any]],
-             extra: Sequence[str] = ()) -> hcf.Extract:  # fmt: skip
+             extra: Sequence[str] = (), *, d: str | None = "default") -> hcf.Extract:  # fmt: skip
     lines = _m_lines(markets)
     for ev in sorted({m["event_ticker"] for m in markets}):
         lines.append(_c_line(ev, [m["ticker"] for m in markets if m["event_ticker"] == ev]))
-    lines += _g_lines(candles)
+    if d == "default":
+        d = _d_line(markets, OPEN1 + REAL_LAG)
+    lines += _g_lines(candles) + ([d] if d else [])
     lines += [*extra, 'S,{"snapshots": 1}']
     return hcf.parse_extract(line + "\n" for line in lines)
 
@@ -87,8 +106,9 @@ def _rows(ex: hcf.Extract, verdicts: list[dict[str, Any]], *, after: datetime | 
 
 
 def _view(rows: hcf.ForwardRows) -> hunt_crypto.CryptoView:
+    """As the forward look builds it (look_reader.look_view): settlement required."""
     return hunt_crypto.build_view(_spec(), rows.markets, rows.candles, None, k_bands=K,
-                                  cadence_s=CADENCE)  # fmt: skip
+                                  cadence_s=CADENCE, require_settlement_ts=True)  # fmt: skip
 
 
 def _shape(view: hunt_crypto.CryptoView) -> tuple[Any, Any]:
@@ -149,15 +169,19 @@ def test_a_train_prior_that_settled_after_the_public_time_drops_the_event(
     lag_s: int, kept: bool
 ) -> None:
     """The mirror (tau): a venue lag over 900 s would make the fixed rule read a value not
-    yet public, so TRAIN drops the whole event (``anchor_settled_late``), and 900 s exactly
-    is kept. FORWARD cannot see the venue's lag (its rows carry none): the fixed rule alone
-    applies there, so it keeps the event."""
+    yet public, so the whole event is dropped (``anchor_settled_late``), and 900 s exactly is
+    kept, on BOTH sides: FORWARD reads the venue's instant from the determination capture's
+    log (the extract's D line) and drops it through the same build_view code."""
     markets, candles = _recorded()
-    train = _train(markets, candles, OPEN1 + timedelta(seconds=lag_s))
-    assert bool(train.book.decisions) is kept
-    assert train.census.get("dropped_event:anchor_settled_late", 0) == (0 if kept else 1)
-    fwd = _view(_rows(_extract(markets, candles), _verdicts(markets, EV0)))
-    assert fwd.book.decisions and "dropped_event:anchor_settled_late" not in fwd.census
+    settle = OPEN1 + timedelta(seconds=lag_s)
+    train = _train(markets, candles, settle)
+    fwd = _view(_rows(_extract(markets, candles, d=_d_line(markets, settle)),
+                      _verdicts(markets, EV0)))  # fmt: skip
+    for view in (train, fwd):
+        assert bool(view.book.decisions) is kept
+        assert view.census.get("dropped_event:anchor_settled_late", 0) == (0 if kept else 1)
+    if kept:
+        assert _shape(fwd) == _shape(train)
 
 
 def test_the_forward_population_follows_the_prior_settlement_only() -> None:
@@ -190,13 +214,15 @@ def test_the_forward_population_follows_the_prior_settlement_only() -> None:
 # ── rows ──────────────────────────────────────────────────────────────────────────────
 
 
-def test_market_rows_are_the_venue_objects_declared_all_rungs_with_no_settlement_time() -> None:
+def test_market_rows_are_the_venue_objects_declared_all_rungs_with_the_venues_instant() -> None:
     markets, candles = _recorded()
     rows = _rows(_extract(markets, candles), _verdicts(markets, EV0))
     by = {m["ticker"]: m for m in rows.markets}
     yes = by[f"{EV0}-B80350"]
     assert (yes["result"], yes["expiration_value"]) == ("yes", VALUE)
-    assert yes["settlement_ts"] is None  # never made up: build_view's fixed rule applies
+    # the capture's string, verbatim (never made up, never reformatted)
+    assert yes["settlement_ts"] == (OPEN1 + REAL_LAG).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    assert by[f"{EV1}-B80350"]["settlement_ts"] is None  # no record for EV1: unknown
     m = by[f"{EV1}-B80350"]
     assert (m["selection_rule"], m["selection_version"], m["candles_pulled"]) == (
         hunt_crypto.RULE_ALL, hunt_crypto.SELECTION_VERSION, True)  # fmt: skip
@@ -376,3 +402,63 @@ def test_a_decision_named_after_a_ticker_refuses_never_scored_per_rung() -> None
     with pytest.raises(hunt.SpecRefused, match="PARTITION_EXPOSURE"):
         hunt.rule_fills(lambda rows: [], book, census={}, **hunt.spec_scoring(_spec()))
     assert set(hunt_crypto.book_event_of(view.book).values()) == {EV1}  # the real ids pass
+
+
+# ── the prior's settlement instant: the capture's log, the verdicts' YES rung (tau) ──────
+
+
+def _fwd(d: str | None, verdicts: list[dict[str, Any]] | None = None) -> hunt_crypto.CryptoView:
+    markets, candles = _recorded()
+    v = _verdicts(markets, EV0) if verdicts is None else verdicts
+    rows = _rows(_extract(markets, candles, d=d), v)
+    view = _view(rows)
+    view.census.update({f"rows:{k}": n for k, n in rows.census.items()})
+    return view
+
+
+def test_an_unknown_prior_settlement_drops_the_event_fail_closed() -> None:
+    """No D line (the capture before #2704's add-on, or not yet finished): the forward look
+    cannot see a late settlement, so the dependent event is dropped, never kept on the
+    fixed rule alone."""
+    view = _fwd(None)
+    assert not view.book.decisions
+    assert view.census["dropped_event:anchor_settlement_unknown"] == 1
+    markets, _ = _recorded()
+    unread = _d_line(markets, OPEN1 + REAL_LAG).replace(f'"{EV0}-B80350": "', f'"{EV0}-B80350": "x')
+    assert _fwd(unread).census["dropped_event:anchor_unparsable"] == 1  # unparsable: fails closed
+
+
+@pytest.mark.parametrize("case", ["log_names_another_rung", "log_names_none", "verdicts_name_none"])
+def test_the_logs_yes_rung_must_be_the_verdicts_yes_rung_both_directions(case: str) -> None:
+    """The anchor's VALUE is the verdicts' YES rung, its TIME the capture's: they must name
+    the same rung, or the record is unused (``forward_settlement_yes_mismatch``) and the
+    dependent event dropped; never one rung's value with another's time."""
+    markets, _ = _recorded()
+    settle = OPEN1 + REAL_LAG
+    verdicts = _verdicts(markets, EV0)
+    if case == "log_names_another_rung":
+        d = _d_line(markets, settle, yes=f"{EV0}-B80450")
+    elif case == "log_names_none":
+        d = _d_line(markets, settle, yes=None)
+    else:  # the verdicts settle no YES (the log does)
+        d = _d_line(markets, settle)
+        verdicts = [dict(v, venue_result="no") for v in verdicts]
+    view = _fwd(d, verdicts)
+    assert view.census["rows:forward_settlement_yes_mismatch"] == 1
+    assert not view.book.decisions
+    assert _fwd(_d_line(markets, settle)).book.decisions  # the matching record: kept
+
+
+def test_a_settlement_record_not_over_the_ladder_is_unused() -> None:
+    markets, _ = _recorded()
+    view = _fwd(_d_line(markets, OPEN1 + REAL_LAG, drop=f"{EV0}-B80150"))
+    assert view.census["rows:forward_settlement_set_mismatch"] == 1
+    assert view.census["dropped_event:anchor_settlement_unknown"] == 1
+
+
+def test_a_null_settlement_value_is_unknown() -> None:
+    markets, _ = _recorded()
+    rec = json.loads(_d_line(markets, OPEN1 + REAL_LAG)[2:])
+    rec["settlement_ts"][f"{EV0}-B80350"] = None
+    view = _fwd("D," + json.dumps(rec))
+    assert view.census["dropped_event:anchor_settlement_unknown"] == 1
