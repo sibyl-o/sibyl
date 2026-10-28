@@ -2940,11 +2940,14 @@ def _bad_prior(ladder: list[dict], kind: str) -> list[dict]:
             m["expiration_value"], m["result"] = "", "no"
         if kind == "bad_settlement_ts":
             m["settlement_ts"] = SENT_PRIOR_TS
+    if kind == "unhashable_strike":  # a list is unhashable: `in` on a dict would raise TypeError
+        ladder[0]["strike_type"] = ["between"]
     return ladder
 
 
 PRIOR_KINDS = {"non_decimal": "expiration_value", "nan": "expiration_value",
-               "blank_no_yes": "no single YES rung", "bad_settlement_ts": "settlement_ts"}  # fmt: skip
+               "blank_no_yes": "no single YES rung", "bad_settlement_ts": "settlement_ts",
+               "unhashable_strike": "strike_type"}  # fmt: skip
 PRIOR_SENTINELS = (SENT_PRIOR_VALUE, "424242", SENT_PRIOR_TS)
 
 
@@ -2988,6 +2991,10 @@ PRIOR_CASES = {
 def test_a_bad_prior_fails_its_event_as_drift_and_the_run_goes_on(
     tmp_path: Path, case: str, kind: str, capfd
 ) -> None:
+    if case == "train_stored" and kind == "unhashable_strike":
+        # a stored prior passed validation when written; the parquet string column cannot
+        # even hold a list, so this pairing cannot occur (the listed cases cover the type)
+        pytest.skip("a stored prior cannot carry a non-string strike_type")
     day, bad_ev, prior, next_ev, next_root = PRIOR_CASES[case]
     live = {bad_ev: live_ladder(bad_ev), next_ev: live_ladder(next_ev)}
     bad = _bad_prior(_prior_ladder("80404.83", prior), kind)
@@ -3243,3 +3250,11 @@ def test_a_run_without_start_or_end_is_refused_asking_nothing(tmp_path: Path, dr
 
     assert script.main(argv, client_factory=factory) == script.EXIT_REFUSED
     assert "--start and --end are required (unless --rebuild-manifest)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("bad", [["between"], {"x": 1}, None, 3])
+def test_an_unhashable_or_odd_strike_type_is_drift_not_a_crash(bad: object) -> None:
+    ladder = hist_ladder(HIST_EVENT)
+    ladder[0]["strike_type"] = bad
+    with pytest.raises(cb.SchemaDrift):
+        cb.validate_market(ladder[0], HIST_EVENT)

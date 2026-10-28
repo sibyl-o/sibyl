@@ -934,7 +934,8 @@ def validate_market(m: Any, event: str) -> None:
     if m.get("event_ticker") != event:
         raise SchemaDrift(f"{ticker}: event_ticker {m.get('event_ticker')!r} != {event}")
     st = m.get("strike_type")
-    if st not in _STRIKE_FIELDS:
+    # isinstance first: a list/dict strike_type is unhashable, and `in` would raise TypeError
+    if not isinstance(st, str) or st not in _STRIKE_FIELDS:
         raise SchemaDrift(f"{ticker}: unknown strike_type {st!r}")
     for k in _STRIKE_FIELDS[st]:
         try:
@@ -1162,7 +1163,7 @@ def validate_prior_markets(prior: str, markets: Sequence[Any]) -> None:
         if m.get("event_ticker") != prior:
             raise SchemaDrift(f"prior {prior}: {t}.event_ticker does not name the prior")
         st = m.get("strike_type")
-        if st not in _STRIKE_FIELDS:
+        if not isinstance(st, str) or st not in _STRIKE_FIELDS:  # unhashable-safe
             raise SchemaDrift(f"prior {prior}: {t}.strike_type is not a known strike type")
         for k in _STRIKE_FIELDS[st]:
             if not _is_decimal(m.get(k)):
