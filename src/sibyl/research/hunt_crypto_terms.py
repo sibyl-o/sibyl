@@ -133,7 +133,9 @@ class RealityRefused(ValueError):
 @dataclass(frozen=True)
 class CheckResult:
     """One reality-contact result: ``x`` of ``n`` ``unit`` passed; ``failures`` names each
-    failing item. ``passed`` needs ``n > 0``, ``x == n`` and no failure."""
+    failing item. ``passed`` needs ``n > 0``, ``x == n`` and no failure. ``max_close_date``
+    is the cap the check refused rows after (None: not recorded; a terms card refuses it,
+    as it refuses a cap after its ``train_end`` or ``n == 0``)."""
 
     check: str
     x: int
@@ -141,6 +143,7 @@ class CheckResult:
     unit: str
     failures: tuple[str, ...] = ()
     detail: Mapping[str, int | str] = field(default_factory=dict)
+    max_close_date: str | None = None
 
     @property
     def passed(self) -> bool:
@@ -155,6 +158,8 @@ class CheckResult:
             "check": self.check,
             "passed": self.passed,
             "x_of_n": self.x_of_n,
+            "n": self.n,
+            "max_close_date": self.max_close_date,
             "unit": self.unit,
             "failures": list(self.failures),
             "detail": dict(self.detail),
@@ -304,7 +309,7 @@ def check_r1(rows: Iterable[Mapping[str, Any]], *, max_close_date: str) -> Check
             ok_events += 1
     return CheckResult(
         "R1", ok_events, len(events), "events", tuple(failures),
-        {"rows_agree": f"{rows_agree} of {len(got)}"},
+        {"rows_agree": f"{rows_agree} of {len(got)}"}, max_close_date=max_close_date,
     )  # fmt: skip
 
 
@@ -367,7 +372,8 @@ def check_r2(
         "backfill_only": len(set(bf) - set(vd)),
         "vd_only": len(set(vd) - set(bf)),
     }
-    return CheckResult("R2", ok, len(shared), "shared events", tuple(failures), detail)
+    return CheckResult("R2", ok, len(shared), "shared events", tuple(failures), detail,
+                       max_close_date=max_close_date)  # fmt: skip
 
 
 # ---- R3 ------------------------------------------------------------------------------------
@@ -440,7 +446,8 @@ def check_r3(
     if off_grid:
         failures.append(f"expiration_value off the {VALUE_QUANTUM} grid on {len(off_grid)} "
                         f"markets (e.g. {min(off_grid)})")  # fmt: skip
-    return CheckResult("R3", ok, len(got), "markets", tuple(failures))
+    return CheckResult("R3", ok, len(got), "markets", tuple(failures),
+                       max_close_date=max_close_date)  # fmt: skip
 
 
 def reality_contact(

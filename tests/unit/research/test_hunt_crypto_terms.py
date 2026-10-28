@@ -474,6 +474,102 @@ def test_the_crypto_card_names_a_failing_or_missing_reality_check() -> None:
     assert "[UNVERIFIED] no crypto venue terms were read" in hp.crypto_terms_problems([], None)
 
 
+# ---- Fold 1: the card's reality is tied to its train_end ------------------------------------
+_TE_PLUS_1 = "2026-10-27"
+
+
+def _scan(card: dict[str, Any]) -> None:
+    hp.assert_cards_train_only(
+        {"data_card": {"inputs": {"max_cluster_date": None}, "coverage": [], "facts": []},
+         "terms_card": card, "anomalies": {"anomalies": []}}, TE,
+    )  # fmt: skip
+
+
+def _refused(fn: Any, code: str) -> str:
+    with pytest.raises(PacketRefused) as exc:
+        fn()
+    assert str(exc.value).startswith(f"{code}:"), str(exc.value)
+    return str(exc.value)
+
+
+def test_check_results_record_their_max_close_date_and_n() -> None:
+    out = hct.reality_contact(_all_rows(), _vd(_all_rows()), max_close_date=TE)
+    assert [(r.check, r.max_close_date, r.n) for r in out] == [
+        ("R1", TE, 3), ("R2", TE, 3), ("R3", TE, 27)
+    ]  # fmt: skip
+    assert [(j["max_close_date"], j["n"]) for j in (r.to_json() for r in out)] == [
+        (TE, 3), (TE, 3), (TE, 27)
+    ]  # fmt: skip
+
+
+def test_the_reviewers_probe_a_card_refuses_reality_run_past_its_train_end() -> None:
+    # The review's probe: terms closing by train_end, reality over rows that include a later
+    # event's venue verdicts (cap 10-28). The card must not carry those failure strings.
+    rows = _all_rows()
+    later = _ladder("80632.45", event="KXBTC-26OCT2712", close="2026-10-27T16:00:00Z",
+                    results={"KXBTC-26OCT2712-B80650": "no",
+                             "KXBTC-26OCT2712-B80550": "yes"})  # fmt: skip
+    terms = hp.build_crypto_terms("w", rows, train_end=TE)
+    reality = hct.reality_contact(rows + later, _vd(rows + later), max_close_date=MAXD)
+    assert any("KXBTC-26OCT2712" in f for f in reality[0].failures)
+    msg = _refused(lambda: hp.terms_card("crypto", "w", TE, AS_OF, terms, reality=reality),
+                   "REALITY_AFTER_TRAIN_END")  # fmt: skip
+    assert "R1" in msg and MAXD in msg and "KXBTC-26OCT2712" not in msg
+
+
+def test_a_card_accepts_reality_at_train_end_and_refuses_train_end_plus_one_day() -> None:
+    rows = _all_rows()
+    terms = hp.build_crypto_terms("w", rows, train_end=TE)
+    at_te = hct.reality_contact(rows, _vd(rows), max_close_date=TE)
+    card = hp.terms_card("crypto", "w", TE, AS_OF, terms, reality=at_te)
+    assert [r["max_close_date"] for r in card["reality"]] == [TE, TE, TE]
+    _scan(card)
+    # Same rows (none closes after TE), cap one day later: the cap is what the card can see.
+    plus1 = hct.reality_contact(rows, _vd(rows), max_close_date=_TE_PLUS_1)
+    assert all(r.passed for r in plus1)
+    for i in range(3):
+        mixed = [*at_te[:i], plus1[i], *at_te[i + 1 :]]
+        msg = _refused(lambda m=mixed: hp.terms_card("crypto", "w", TE, AS_OF, terms, reality=m),
+                       "REALITY_AFTER_TRAIN_END")  # fmt: skip
+        assert f"R{i + 1}" in msg
+
+
+def test_assert_cards_train_only_inspects_reality_on_both_sides_of_train_end() -> None:
+    rows = _all_rows()
+    terms = hp.build_crypto_terms("w", rows, train_end=TE)
+    card = hp.terms_card("crypto", "w", TE, AS_OF, terms, reality=_passing_reality(rows))
+    _scan(card)  # == train_end: accepted
+    for i in range(3):
+        late = copy.deepcopy(card)
+        late["reality"][i]["max_close_date"] = _TE_PLUS_1
+        msg = _refused(lambda c=late: _scan(c), "ROW_AFTER_TRAIN_END")
+        assert f"terms_card.reality[{i}]" in msg
+        undated = copy.deepcopy(card)
+        del undated["reality"][i]["max_close_date"]
+        _refused(lambda c=undated: _scan(c), "ROW_UNDATED")
+        nulled = copy.deepcopy(card)
+        nulled["reality"][i]["max_close_date"] = None
+        _refused(lambda c=nulled: _scan(c), "ROW_UNDATED")
+
+
+def test_a_card_refuses_an_empty_check_and_a_check_without_a_max_close_date() -> None:
+    rows = _all_rows()
+    terms = hp.build_crypto_terms("w", rows, train_end=TE)
+    ok = _passing_reality(rows)
+    empty = hct.CheckResult("R2", 0, 0, "shared events", max_close_date=TE)
+    _refused(lambda: hp.terms_card("crypto", "w", TE, AS_OF, terms,
+                                   reality=[ok[0], empty, ok[2]]), "REALITY_EMPTY")  # fmt: skip
+    one = hct.CheckResult("R2", 1, 1, "shared events", max_close_date=TE)
+    card = hp.terms_card("crypto", "w", TE, AS_OF, terms, reality=[ok[0], one, ok[2]])
+    assert card["reality"][1]["x_of_n"] == "1 of 1"  # N == 1 is accepted
+    undated = hct.CheckResult("R1", 3, 3, "events")
+    _refused(lambda: hp.terms_card("crypto", "w", TE, AS_OF, terms,
+                                   reality=[undated, *ok[1:]]), "REALITY_UNDATED")  # fmt: skip
+    bad = hct.CheckResult("R1", 3, 3, "events", max_close_date="2026-10-26T00:00:00Z")
+    _refused(lambda: hp.terms_card("crypto", "w", TE, AS_OF, terms,
+                                   reality=[bad, *ok[1:]]), "REALITY_UNDATED")  # fmt: skip
+
+
 def test_a_crypto_spec_is_refused_at_hunt_spec_today() -> None:
     rows = _all_rows()
     terms = hp.build_crypto_terms("w", rows, train_end=TE)

@@ -39,7 +39,9 @@ Packet layout: ``<out>/<week>/<domain>/``
     but not yet a :data:`PACKET_DOMAINS` one) is built from the backfill's stored venue
     market objects, not SQL; its term is ``{id, ..., values{series, n, td_first, td_last,
     key, ...}}`` and the card adds ``reality[]`` (the R1-R3 results of
-    :mod:`sibyl.research.hunt_crypto_terms`, each ``X of N``). It is
+    :mod:`sibyl.research.hunt_crypto_terms`, each ``X of N`` with the ``max_close_date`` it
+    ran under; the card, and :func:`assert_cards_train_only`, refuse one after ``train_end``,
+    one without a date, and, at the card, one with ``N == 0``). It is
     :data:`TERMS_UNVERIFIED` when any of R1-R3 is missing or fails, or while any
     :data:`_CRYPTO_ALWAYS_DEPENDED` item (the fee multiplier) is still unverified
     (:func:`crypto_terms_problems`).
@@ -509,6 +511,10 @@ def assert_cards_train_only(cards: Mapping[str, Mapping[str, Any]], train_end: s
             nullable = card == "data_card"
             assert_train_only([vals], keys[0], train_end, what=f"{card}.{path}[{i}]",
                               allow_null=nullable)  # fmt: skip
+    # A crypto terms card's R1-R3 results: each carries the max_close_date it ran under.
+    for i, item in enumerate(cards["terms_card"].get("reality") or ()):
+        assert_train_only([item], "max_close_date", train_end,
+                          what=f"terms_card.reality[{i}]")  # fmt: skip
 
 
 def _check_columns(rows: Sequence[Mapping[str, Any]], expected: Iterable[str], what: str) -> None:
@@ -948,6 +954,30 @@ def crypto_terms_problems(
     return problems
 
 
+def assert_reality_train_only(reality: Sequence[hct.CheckResult], train_end: str) -> None:
+    """Refuse a reality result a card dated ``train_end`` cannot carry: one with no
+    ``YYYY-MM-DD`` ``max_close_date`` (``REALITY_UNDATED``), one whose ``max_close_date`` is
+    after ``train_end`` (``REALITY_AFTER_TRAIN_END``: its rows, and its failure strings, may
+    hold later venue verdicts), or one over zero items (``REALITY_EMPTY``). Raised, never
+    marked: the failure strings must not reach the card."""
+    te = _parse_date(train_end)
+    if te is None:
+        raise PacketRefused("BAD_TRAIN_END", repr(train_end))
+    for i, r in enumerate(reality):
+        cap = _parse_date(r.max_close_date)
+        if cap is None:
+            raise PacketRefused(
+                "REALITY_UNDATED", f"reality[{i}] {r.check}: max_close_date={r.max_close_date!r}"
+            )
+        if cap > te:
+            raise PacketRefused(
+                "REALITY_AFTER_TRAIN_END",
+                f"reality[{i}] {r.check}: max_close_date {cap} > train_end {te}",
+            )
+        if r.n < 1:
+            raise PacketRefused("REALITY_EMPTY", f"reality[{i}] {r.check}: N={r.n} {r.unit}")
+
+
 def _crypto_terms_card(
     week: str,
     train_end: str,
@@ -955,6 +985,7 @@ def _crypto_terms_card(
     terms: Sequence[Fact],
     reality: Sequence[hct.CheckResult] | None,
 ) -> dict[str, Any]:
+    assert_reality_train_only(reality or (), train_end)
     problems = crypto_terms_problems(terms, reality)
     return {
         "schema": TERMS_CARD_SCHEMA,
