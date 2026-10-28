@@ -247,3 +247,13 @@ def test_a_decision_id_without_its_event_refuses() -> None:
     with pytest.raises(hunt.SpecRefused, match="PARTITION_EXPOSURE"):
         hunt.rule_fills(buy_every_rung, bad, census={}, quote_max_age_s=120, domain="crypto",
                         pick_one="nearest_mid", size_unverified=True, fill_at_trigger=True)  # fmt: skip
+
+
+def test_a_pick_one_domain_missing_from_the_flag_refuses_never_scores_per_rung(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fail closed: a domain that needs one exposure unit per event but is not in
+    EXPOSURE_SCORING_DOMAINS refuses at scoring; it is never scored per rung."""
+    monkeypatch.setattr(hunt, "EXPOSURE_SCORING_DOMAINS", frozenset())
+    with pytest.raises(hunt.SpecRefused, match="needs one exposure unit per event"):
+        hunt._train_fills(_spec(), buy_every_rung, _book())
