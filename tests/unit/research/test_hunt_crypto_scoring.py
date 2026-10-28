@@ -169,11 +169,19 @@ def _receipt(spec: dict[str, Any], card: dict[str, Any], rule: Any, kind: str):
                               [])  # fmt: skip
 
 
+#: What a real crypto charge records of its cluster map (``hunt._cluster_detail``: only a
+#: certified map is charged, and it records the inflation the look judges at). 1.0 keeps
+#: these tests on exactly the uninflated bound.
+CHARGED_PARTITION = {"name": "crypto_block", "file": "crypto_blocks.json", "sha256": "0" * 64,
+                     "kappa": 1.0, "de_ub": 1.0, "variance_inflation": 1.0}  # fmt: skip
+
+
 def _crypto_db(stage: str, fp: str, detail: dict[str, Any], bar: dict[str, Any]) -> _Db:
     db = _Db(season=None, window=None)
+    detail = {"alpha": 0.05, "n": 1, "cluster_partition": CHARGED_PARTITION, **detail}
     db.add(domain="crypto", stage=stage, outcome="INSUFFICIENT",
            reason_code="BUDGET_CHARGED_PRE_READ", subject_fingerprint=fp,
-           reason_detail=json.dumps({"alpha": 0.05, "n": 1, **detail}), bar=json.dumps(bar))  # fmt: skip
+           reason_detail=json.dumps(detail), bar=json.dumps(bar))  # fmt: skip
     return db
 
 
