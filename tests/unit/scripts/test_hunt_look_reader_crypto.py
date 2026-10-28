@@ -514,3 +514,28 @@ def test_the_driver_names_its_series(tmp_path: Path) -> None:
     from sibyl.research import hunt_crypto_forward as hcf
 
     assert hcf.extract_stats(_extract(tmp_path))["series"] == ["KXBTC", "KXETH"]
+
+
+def test_a_recorder_price_finer_than_a_micro_dollar_refuses_never_rounds(tmp_path: Path) -> None:
+    """book_replay.fixed refuses more than six decimals: the remote program exits non-zero,
+    so write_extract leaves no extract and no look runs (the daily runner's ERROR)."""
+    pq = pytest.importorskip("pyarrow.parquet")
+    pa = pytest.importorskip("pyarrow")
+    root = tmp_path / "root"
+    _parquet(root, _markets())
+    day = root / "2026-11-02"
+    (path,) = list(day.glob("*.parquet"))
+    rows = pq.read_table(path).to_pylist()
+    snap = next(r for r in rows if r["type"] == "orderbook_snapshot")
+    snap["levels"] = json.dumps({"yes": [["0.4250001", "5"]], "no": [["0.4800", "5"]]})
+    pq.write_table(pa.Table.from_pylist(rows), path)
+    proc = subprocess.run(
+        [sys.executable, "-c", cx.remote_program(), str(root), LO, EX_END, "300", "KXBTC,KXETH"],
+        capture_output=True, text=True, cwd=tmp_path,
+    )  # fmt: skip
+    assert proc.returncode != 0 and "more than 6 decimals" in proc.stderr
+    out = tmp_path / "x.csv.gz"
+    wx = sys.modules["hunt_wx20_book_extract"]
+    argv = [sys.executable, "-c", cx.remote_program(), str(root), LO, EX_END, "300", "KXBTC"]
+    assert wx.write_extract(argv, out) == 1
+    assert not out.exists() and not out.with_name(out.name + ".partial").exists()

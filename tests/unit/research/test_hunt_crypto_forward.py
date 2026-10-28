@@ -102,35 +102,62 @@ def _shape(view: hunt_crypto.CryptoView) -> tuple[Any, Any]:
 # ── one function, two data sources (e2, 2026-10-28) ─────────────────────────────────────
 
 
-def test_a_recorded_event_has_the_stamped_train_events_population_and_decisions() -> None:
-    """The TRAIN event, pulled outcome-blind (``prior_anchor_band``: only the ±K rungs
-    around the prior's settlement), and the SAME event as the recorder saw it (every rung
-    quoted, declared ``all_rungs``): build_view computes the forward population itself with
-    the one ``population`` function, and the books are identical. TRAIN's prior settles at
-    close + ANCHOR_PUBLIC_LAG_S here, the fixed public-time rule both sides use (tau B2)."""
-    markets, candles = _recorded()
-    # TRAIN: the band the outcome-blind writer pulled (the containing rung B80350, +/- K)
-    pop = ["B80250", "B80350", "B80450"]
-    anchor = (EV0, VALUE, (OPEN1 + LAG).strftime("%Y-%m-%dT%H:%M:%S.%fZ"))
-    train_m = [dict(m, cluster_key=m["event_ticker"]) for m in markets]
-    train_m = [
-        dict(m, selection_rule="prior_anchor_band", rungs_band=K, anchor_event=anchor[0],
-             anchor_value=anchor[1], anchor_source="prior_expiration_value",
-             anchor_public_ts=anchor[2],
-             candles_pulled=m["ticker"].rsplit("-", 1)[1] in pop)
-        if m["event_ticker"] == EV1 else m for m in train_m
-    ]  # fmt: skip
-    train_c = [c for c in candles if c["ticker"].rsplit("-", 1)[1] in pop]
-    train = hunt_crypto.build_view(_spec(), train_m, train_c, None, k_bands=K, cadence_s=CADENCE)
+def _train(markets: list[dict[str, Any]], candles: list[dict[str, Any]], settle: datetime,
+           pop: Sequence[str] = ("B80250", "B80350", "B80450")) -> hunt_crypto.CryptoView:  # fmt: skip
+    """The same event in the outcome-blind backfill store (``prior_anchor_band``: only the
+    ±K rungs around the prior's settlement pulled), its prior REALLY settled at ``settle``
+    (the venue's ``settlement_ts``, which FORWARD never sees)."""
+    stamp = settle.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    rows = []
+    for m in markets:
+        m = dict(m, cluster_key=m["event_ticker"])
+        if m["event_ticker"] == EV0:
+            m["settlement_ts"] = stamp
+        else:
+            m.update(selection_rule="prior_anchor_band", rungs_band=K, anchor_event=EV0,
+                     anchor_value=VALUE, anchor_source="prior_expiration_value",
+                     anchor_public_ts=stamp, candles_pulled=m["ticker"].rsplit("-", 1)[1] in pop)  # fmt: skip
+        rows.append(m)
+    pulled = [c for c in candles if c["ticker"].rsplit("-", 1)[1] in pop]
+    return hunt_crypto.build_view(_spec(), rows, pulled, None, k_bands=K, cadence_s=CADENCE)
 
+
+def test_a_recorded_event_has_the_train_events_population_and_decisions() -> None:
+    """One function, two data sources (e2), at a REAL venue lag: TRAIN's prior settled 300 s
+    after its close (inside the fixed 900 s rule); FORWARD's rows carry no settlement
+    instant. Both drop the decisions before close + 900 and keep the rest identically:
+    the same population (``hunt_crypto.population``), decision ids, instants, tickers,
+    features and snapshots."""
+    markets, candles = _recorded()
+    train = _train(markets, candles, OPEN1 + timedelta(seconds=300))
     fwd = _view(_rows(_extract(markets, candles), _verdicts(markets, EV0)))
     assert train.book.decisions, "the fixture must produce decisions"
     assert _shape(fwd) == _shape(train)
-    assert {t for d in fwd.book.decisions for t in d.tickers} == {f"{EV1}-{s}" for s in pop}
-    # the prior is public at its close (this open) + 900 s: T = 15:05 and 15:10 are dropped,
-    # T = 15:15 (exactly public) is the first decision
-    assert fwd.census["dropped_before_prior_settlement"] == 2
-    assert fwd.book.decisions[0].decision_ts == OPEN1 + LAG
+    pop = {f"{EV1}-{s}" for s in ("B80250", "B80350", "B80450")}
+    assert {t for d in fwd.book.decisions for t in d.tickers} == pop
+    # the prior is public at its close (this open) + 900 s on both sides: T = 15:05 and
+    # 15:10 are dropped, T = 15:15 (exactly public) is the first decision
+    for view in (train, fwd):
+        assert view.census["dropped_before_anchor_public"] == 2
+        assert view.book.decisions[0].decision_ts == OPEN1 + LAG
+    # every forward decision names its EVENT, never a ticker (book_event_of's unit)
+    assert all(d.decision_id.startswith(f"{EV1}@") for d in fwd.book.decisions)
+
+
+@pytest.mark.parametrize(("lag_s", "kept"), [(899, True), (900, True), (901, False)])
+def test_a_train_prior_that_settled_after_the_public_time_drops_the_event(
+    lag_s: int, kept: bool
+) -> None:
+    """The mirror (tau): a venue lag over 900 s would make the fixed rule read a value not
+    yet public, so TRAIN drops the whole event (``anchor_settled_late``), and 900 s exactly
+    is kept. FORWARD cannot see the venue's lag (its rows carry none): the fixed rule alone
+    applies there, so it keeps the event."""
+    markets, candles = _recorded()
+    train = _train(markets, candles, OPEN1 + timedelta(seconds=lag_s))
+    assert bool(train.book.decisions) is kept
+    assert train.census.get("dropped_event:anchor_settled_late", 0) == (0 if kept else 1)
+    fwd = _view(_rows(_extract(markets, candles), _verdicts(markets, EV0)))
+    assert fwd.book.decisions and "dropped_event:anchor_settled_late" not in fwd.census
 
 
 def test_the_forward_population_follows_the_prior_settlement_only() -> None:
@@ -163,13 +190,13 @@ def test_the_forward_population_follows_the_prior_settlement_only() -> None:
 # ── rows ──────────────────────────────────────────────────────────────────────────────
 
 
-def test_market_rows_are_the_venue_objects_declared_all_rungs_with_the_fixed_public_time() -> None:
+def test_market_rows_are_the_venue_objects_declared_all_rungs_with_no_settlement_time() -> None:
     markets, candles = _recorded()
     rows = _rows(_extract(markets, candles), _verdicts(markets, EV0))
     by = {m["ticker"]: m for m in rows.markets}
     yes = by[f"{EV0}-B80350"]
     assert (yes["result"], yes["expiration_value"]) == ("yes", VALUE)
-    assert yes["settlement_ts"] == (OPEN1 + LAG).isoformat()
+    assert yes["settlement_ts"] is None  # never made up: build_view's fixed rule applies
     m = by[f"{EV1}-B80350"]
     assert (m["selection_rule"], m["selection_version"], m["candles_pulled"]) == (
         hunt_crypto.RULE_ALL, hunt_crypto.SELECTION_VERSION, True)  # fmt: skip
@@ -213,20 +240,72 @@ def test_an_empty_side_is_a_placeholder_and_a_missing_quote_is_no_row() -> None:
     assert snap.yes_bid is None and snap.yes_ask is not None
 
 
-@pytest.mark.parametrize("side", [3, 4])
-def test_a_subpenny_side_drops_that_quote_counted(side: int) -> None:
+def _priced(micro: int, side: int) -> tuple[hcf.Extract, hcf.GridQuote]:
+    """The recorded event with its first in-population quote's bid (side 3) or ask (4) set
+    to ``micro`` micro-dollars."""
     markets, candles = _recorded()
     ex = _extract(markets, candles)
-    q = ex.grid[0]
-    fields = [q.ticker, str(q.at_ns), str(q.yes_bid), str(q.yes_ask), "1"]
-    fields[side - 1] = str(int(fields[side - 1]) + 5000)  # half a cent
-    ex.grid[0] = hcf.parse_extract(["G," + ",".join(fields) + "\n"]).grid[0]
+    at = int((OPEN1 + LAG).timestamp()) * NS
+    i = next(i for i, q in enumerate(ex.grid)
+             if q.ticker == f"{EV1}-B80350" and q.at_ns == at)  # fmt: skip
+    q = ex.grid[i]
+    q = hcf.GridQuote(q.ticker, q.at_ns, micro if side == 3 else q.yes_bid,
+                      micro if side == 4 else q.yes_ask)  # fmt: skip
+    ex.grid[i] = q
+    return ex, q
+
+
+@pytest.mark.parametrize("micro", [425_001, 420_001])
+@pytest.mark.parametrize("side", [3, 4])
+def test_a_subpenny_price_is_passed_exactly_and_dropped_by_build_view(
+    side: int, micro: int
+) -> None:
+    """0.425001 and 0.420001 dollars: the row carries the exact six-decimal string (never
+    rounded here: 0.420001 truncated would read as an exact 42c), and build_view's own
+    drop_subpenny drops that quote, counted subpenny_quote; the view is still built."""
+    markets, _ = _recorded()
+    ex, q = _priced(micro, side)
     rows = _rows(ex, _verdicts(markets, EV0))
-    assert rows.census["subpenny_quote"] == 1
-    assert (q.ticker, q.at_ns // NS) not in {
-        (c["ticker"], c["end_period_ts"]) for c in rows.candles
-    }
-    assert len(rows.candles) == len(ex.grid) - 1 - rows.census.get("forward_quote_outside_look", 0)
+    key = "yes_bid_close_dollars" if side == 3 else "yes_ask_close_dollars"
+    (row,) = [c for c in rows.candles
+              if (c["ticker"], c["end_period_ts"]) == (q.ticker, q.at_ns // NS)]  # fmt: skip
+    assert row[key] == f"0.{micro:06d}"
+    assert "subpenny_quote" not in rows.census  # no forward pre-count: the view counts
+    view = _view(rows)
+    assert view.census[hunt_crypto.SUBPENNY_QUOTE] == 1 and view.book.decisions
+    at = datetime.fromtimestamp(q.at_ns // NS, tz=UTC)
+    assert all(s.observed_at != at for s in view.book.snapshots.get(q.ticker, []))
+
+
+def test_a_whole_cent_six_decimal_price_fills_at_that_cent() -> None:
+    """0.420000 dollars is 42c exactly: a YES buy at the trigger fills at ask 42."""
+    markets, _ = _recorded()
+    ex, q = _priced(420_000, 4)
+    view = _view(_rows(ex, _verdicts(markets, EV0)))
+    assert hunt_crypto.SUBPENNY_QUOTE not in view.census
+    at = datetime.fromtimestamp(q.at_ns // NS, tz=UTC)
+    (snap,) = [s for s in view.book.snapshots[q.ticker] if s.observed_at == at]
+    assert snap.yes_ask == 42
+
+    def buy(rows: Sequence[hunt.DecisionRow]) -> list[tuple[str, str, int]]:
+        return [(q.ticker, "YES", 1)] if rows[0].decision_ts == at else []
+
+    fills = hunt.rule_fills(buy, view.book, census={}, **hunt.spec_scoring(_spec()))
+    assert [(f.ticker, f.side, f.ask) for f in fills] == [(q.ticker, "YES", 42)]
+
+
+def test_subpenny_parity_the_one_counter_for_train_and_forward() -> None:
+    """Two-sided parity (tau): the same sub-cent quote in TRAIN's candle and in FORWARD's
+    grid is the ONE build_view counter, the same on both sides, and the books stay equal."""
+    markets, candles = _recorded()
+    at = int((OPEN1 + LAG).timestamp())
+    tk = f"{EV1}-B80350"
+    candles = [dict(c, yes_bid_close_dollars="0.425001")
+               if (c["ticker"], c["end_period_ts"]) == (tk, at) else c for c in candles]  # fmt: skip
+    train = _train(markets, candles, OPEN1 + timedelta(seconds=300))
+    fwd = _view(_rows(_extract(markets, candles), _verdicts(markets, EV0)))
+    assert train.census[hunt_crypto.SUBPENNY_QUOTE] == fwd.census[hunt_crypto.SUBPENNY_QUOTE] == 1
+    assert _shape(fwd) == _shape(train)
 
 
 def test_the_look_starts_strictly_after_registration_and_on_its_days() -> None:
@@ -281,3 +360,19 @@ def test_strike_text_is_kept_exactly() -> None:
 def test_a_second_stats_line_refuses() -> None:
     with pytest.raises(hcf.ExtractError, match="second S line"):
         hcf.parse_extract(['S,{"grid_s": 300}\n', 'S,{"grid_s": 60}\n'])
+
+
+def test_a_decision_named_after_a_ticker_refuses_never_scored_per_rung() -> None:
+    """tau (#2742 review): the exposure unit is the text before '@'. A decision named
+    ``<ticker>@<T>`` would make each rung its own event; book_event_of refuses it."""
+    markets, candles = _recorded()
+    view = _view(_rows(_extract(markets, candles), _verdicts(markets, EV0)))
+    d = view.book.decisions[0]
+    one = hunt.Decision(f"{d.tickers[0]}@{d.decision_ts.isoformat()}", d.decision_ts,
+                        d.cluster, d.tickers, d.features, d.features_as_of)  # fmt: skip
+    book = hunt.Book([one], view.book.snapshots)
+    with pytest.raises(hunt.SpecRefused, match="PARTITION_EXPOSURE"):
+        hunt_crypto.book_event_of(book)
+    with pytest.raises(hunt.SpecRefused, match="PARTITION_EXPOSURE"):
+        hunt.rule_fills(lambda rows: [], book, census={}, **hunt.spec_scoring(_spec()))
+    assert set(hunt_crypto.book_event_of(view.book).values()) == {EV1}  # the real ids pass

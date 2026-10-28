@@ -696,8 +696,10 @@ def book_event_of(book: hunt.Book) -> dict[str, str]:
     """ticker -> event for every ticker a decision lists, read off the decision itself: the
     view's ``decision_id`` is ``<event_ticker>@<instant>`` (:func:`build_view`), and it
     survives ``write_view`` / ``run_spec.load_book``, so a loaded book carries its own
-    exposure units. Refuses ``PARTITION_EXPOSURE`` on an id without ``@`` or a ticker listed
-    under two events (never guessed from the ticker's text)."""
+    exposure units. Refuses ``PARTITION_EXPOSURE`` on an id without ``@``, a ticker listed
+    under two events, or a ticker that is not a rung of its decision's event (``<event>-<rung>``:
+    an id named after a TICKER would make every rung its own event, scored per rung; the
+    ticker's text is checked against the id, never used to guess the event)."""
     out: dict[str, str] = {}
     for d in book.decisions:
         event, at, _ = d.decision_id.rpartition("@")
@@ -706,6 +708,11 @@ def book_event_of(book: hunt.Book) -> dict[str, str]:
                 f"{PARTITION_EXPOSURE}: decision {d.decision_id!r} does not name its event"
             )
         for ticker in d.tickers:
+            if ticker.rsplit("-", 1)[0] != event:
+                raise hunt.SpecRefused(
+                    f"{PARTITION_EXPOSURE}: {ticker} is not a rung of decision"
+                    f" {d.decision_id!r}'s event {event}"
+                )
             if out.setdefault(ticker, event) != event:
                 raise hunt.SpecRefused(
                     f"{PARTITION_EXPOSURE}: {ticker} is listed under {out[ticker]} and {event}"

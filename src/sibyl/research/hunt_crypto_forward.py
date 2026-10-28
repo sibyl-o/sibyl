@@ -21,18 +21,19 @@ close-overlap exclusion. Pure: no I/O but :func:`read_extract`, no clock, no dat
   ticker, the partition check's ``series``, and from the venue's verdict rows
   (``venue_determination``, ``domain='crypto'``, finalized) the ``result`` and
   ``expiration_value`` that ``hunt_crypto.prior_anchor`` reads off a PRIOR event's YES rung.
-  The anchor's public time is the fixed rule both TRAIN and FORWARD use (tau 2026-10-28,
-  B2): the prior's ``close_time`` + :data:`hunt_crypto.ANCHOR_PUBLIC_LAG_S`, written as
-  ``settlement_ts`` (the venue's own settlement instant is not captured going forward).
+  ``settlement_ts`` is None: the venue's settlement instant is not captured going forward,
+  so ``build_view`` applies the fixed public-time rule alone (the prior's close +
+  ``hunt_crypto.ANCHOR_PUBLIC_LAG_S``, tau 2026-10-28 B2), never a time this module made up.
 * **Candle rows.** A grid quote at ``T`` (a multiple of ``cadence_s`` on the UTC epoch)
   becomes the row ``build_view`` reads as "the candle ending at ``T``": ``end_period_ts =
-  T``, ``period_interval`` 1, ``has_bid`` / ``has_ask`` and the exact dollar strings. An
+  T``, ``period_interval`` 1, ``has_bid`` / ``has_ask`` and the EXACT dollar strings (six
+  decimals, the replay's micro-dollars: never rounded here, so ``build_view``'s own
+  ``drop_subpenny`` sees a sub-cent price and drops it, ``subpenny_quote``, as for TRAIN). An
   empty side is a placeholder (``has_*`` false), which the view turns into ``None``. A
   missing quote (the replay had no provably current book) is NO row, counted by the view as
-  ``missing_grid_quote``, never filled. A sub-cent side drops the whole quote, counted
-  ``subpenny_quote`` (the same rule as TRAIN's, tau 2026-10-28). Only quotes inside the
-  look are rows: ``T`` strictly after the forward charge's registration (``after``) and on
-  an ET day in ``[lo, hi]`` (:func:`hunt.hunt_day`).
+  ``missing_grid_quote``, never filled. Only quotes inside the look are rows: ``T``
+  strictly after the forward charge's registration (``after``) and on an ET day in
+  ``[lo, hi]`` (:func:`hunt.hunt_day`).
 """
 
 from __future__ import annotations
@@ -41,7 +42,7 @@ import gzip
 import json
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -49,7 +50,6 @@ from sibyl.research import hunt, hunt_crypto
 
 NS = 1_000_000_000
 MICRO_PER_DOLLAR = 1_000_000
-MICRO_PER_CENT = 10_000
 _STAMP_NONE = ("rungs_band", "anchor_event", "anchor_value", "anchor_source", "anchor_public_ts")
 
 
@@ -169,7 +169,8 @@ def _ladder(checks: list[dict[str, Any]]) -> tuple[str, frozenset[str]] | None:
 
 
 def _dollars(micro: int) -> str:
-    return f"{micro // MICRO_PER_DOLLAR}.{micro % MICRO_PER_DOLLAR // 100:04d}"
+    """The exact dollar string of a micro-dollar price (six decimals, never rounded)."""
+    return f"{micro // MICRO_PER_DOLLAR}.{micro % MICRO_PER_DOLLAR:06d}"
 
 
 def _verdicts(rows: Iterable[Mapping[str, Any]]) -> dict[str, tuple[str, str]]:
@@ -193,7 +194,6 @@ def forward_rows(
     """``build_view``'s market and candle rows from the extract, inside the look."""
     census: dict[str, int] = {}
     answers = _verdicts(verdicts)
-    lag = timedelta(seconds=hunt_crypto.ANCHOR_PUBLIC_LAG_S)
     markets: list[dict[str, Any]] = []
     event_of: dict[str, str] = {}
     for event in sorted(ex.checks):
@@ -209,13 +209,12 @@ def forward_rows(
         for o in objs:
             assert o is not None
             ticker = str(o["ticker"])
-            close = hunt_crypto._ts(o.get("close_time"), f"{ticker} close_time")
             result, value = answers.get(ticker, ("", ""))
             row = {**{k: o.get(k) for k in ("ticker", "event_ticker", "strike_type",
                                             "floor_strike", "cap_strike", "open_time",
                                             "close_time")},
                    "series": series, "result": result, "expiration_value": value,
-                   "settlement_ts": (close + lag).isoformat(), "candles_pulled": True,
+                   "settlement_ts": None, "candles_pulled": True,
                    "selection_rule": hunt_crypto.RULE_ALL,
                    "selection_version": hunt_crypto.SELECTION_VERSION,
                    **dict.fromkeys(_STAMP_NONE)}  # fmt: skip
@@ -236,9 +235,6 @@ def forward_rows(
         at = datetime.fromtimestamp(t, tz=UTC)
         if (after is not None and not at > after) or not lo <= hunt.hunt_day(at) <= hi:
             _count(census, "forward_quote_outside_look")
-            continue
-        if any(v is not None and v % MICRO_PER_CENT for v in (q.yes_bid, q.yes_ask)):
-            _count(census, "subpenny_quote")
             continue
         candles.append({
             "ticker": q.ticker, "event_ticker": owner, "end_period_ts": t, "period_interval": 1,
