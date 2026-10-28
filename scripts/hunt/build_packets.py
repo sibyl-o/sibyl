@@ -154,6 +154,8 @@ CLUSTER_DATE_COLUMN: dict[str, str | None] = {
     "anomalies_adc.sql": "max_day",
     WINDOWS_SQL: None,
     CHARGES_SQL: None,
+    # the crypto forward look's verdicts (look_reader; no packet runs it)
+    "crypto_export_verdicts.sql": "close_et_date",
 }
 
 #: The look reader's ledger read (``look_reader.LEDGER_QUERY``: a SELECT it composes, no file).

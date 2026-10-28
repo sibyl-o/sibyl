@@ -1,0 +1,363 @@
+"""The crypto FORWARD look's source (crypto plan step 6): ``crypto_book_extract.py`` run on a
+small SYNTHETIC recorder parquet (the recorder's own row shape, invented prices and strikes),
+then ``look_reader.read_look_rows`` for a crypto forward charge with a fake gmk runner (no
+ssh, no DB), through ``hunt_crypto.build_view``. Pins: the refusals a crypto charge's source
+can make before any data is read, forward_start (strictly after ``registered_at``), the
+domain-scoped ledger read, the pre-look check of the one data body, and the charge record.
+"""
+
+from __future__ import annotations
+
+import base64
+import gzip
+import json
+import shlex
+import subprocess
+import sys
+import zlib
+from collections.abc import Mapping
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from sibyl.research import hunt, hunt_crypto
+from sibyl.research import hunt_clusters as hk
+from unit.research.test_hunt_crypto import _ladder, _spec
+from unit.scripts.test_hunt_look_reader import _load
+
+bp = _load("hunt_build_packets", "build_packets.py")
+lr = _load("hunt_look_reader", "look_reader.py")
+cx = _load("hunt_crypto_book_extract", "crypto_book_extract.py")
+
+FP = "e" * 64
+EVP, EVT = "KXBTC-26NOV0210", "KXBTC-26NOV0211"  # 15:00-16:00Z, 16:00-17:00Z (EST)
+OPEN = datetime(2026, 11, 2, 16, 0, tzinfo=UTC)
+REG = "2026-11-02T16:20:00.500000+00:00"
+LO, HI = "2026-11-02", "2026-11-08"
+LOOK_AT = datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
+VALUE = "80312.47"  # the prior's settlement scalar: in B80350 = [80300, 80399.99]
+EVENT_REC = hk.record(hk.load("event"))
+SRC = {"kind": hunt.QUOTE_SOURCE_CRYPTO_REPLAY, "cadence_s": 300, "k_bands": 1,
+       "anchor_public_lag_s": hunt_crypto.ANCHOR_PUBLIC_LAG_S, "extract_file": "c.csv.gz",
+       "extract_sha256": "a" * 64}  # fmt: skip
+SOURCES = {"crypto_quotes_source": SRC, "crypto_verdicts_source": {"sql": hunt.VERDICT_SQL_CRYPTO}}
+NS = 1_000_000_000
+
+
+@pytest.fixture(autouse=True)
+def _scored(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The harness capability the look needs (tau B1, e2's helper sets it)."""
+    monkeypatch.setattr(hunt, "EXPOSURE_SCORING_DOMAINS", frozenset({"crypto"}), raising=False)
+
+
+def _charge(source: Mapping[str, Any] = SOURCES, partition: Any = EVENT_REC) -> dict[str, Any]:
+    detail: dict[str, Any] = {"alpha": 0.0304, "n": 60, "j": 1, "registered": LO,
+                              "registered_at": REG, "clock_end": HI, **source}  # fmt: skip
+    if partition is not None:
+        detail["cluster_partition"] = partition
+    return {"subject_fingerprint": FP, "stage": hunt.STAGE_FWD_CHARGE, "verdict_id": 42,
+            "reason_detail": detail, "domain": "crypto",
+            "bar": {"alpha": 0.0304, "slot": 1, "test": "bootstrap_t",
+                    "span": {"start": LO, "end": HI, "start_ts": REG}}}  # fmt: skip
+
+
+def _markets() -> list[dict[str, Any]]:
+    prior = _ladder(EVP, OPEN - timedelta(hours=1), yes="B80350", expval=VALUE)
+    return prior + _ladder(EVT, OPEN)
+
+
+# ---- the synthetic recorder parquet --------------------------------------------------
+def _parquet(root: Path, markets: list[dict[str, Any]]) -> None:
+    pq = pytest.importorskip("pyarrow.parquet")
+    pa = pytest.importorskip("pyarrow")
+    blank = {"sid": None, "seq": None, "ticker": None, "price_convention": None, "side": None,
+             "price": None, "qty": None, "levels": None, "raw": None}  # fmt: skip
+    keys = cx.MARKET_FIELDS
+    t0 = int((OPEN - timedelta(minutes=2)).timestamp()) * NS
+    page = {"markets": [{k: m[k] for k in keys} | {"status": "open"} for m in markets],
+            "cursor": ""}  # fmt: skip
+    rows = [{**blank, "recv_ns": t0, "kind": "discovery", "type": "markets_page",
+             "raw": json.dumps(page).encode()}]  # fmt: skip
+    for i, ev in enumerate((EVP, EVT)):
+        check = {"series": "KXBTC", "event_ticker": ev, "ok": True, "reason": "ok",
+                 "tickers": [m["ticker"] for m in markets if m["event_ticker"] == ev]}  # fmt: skip
+        rows.append({**blank, "recv_ns": t0 + 1 + i, "kind": "discovery",
+                     "type": "partition_check", "ticker": ev, "raw": json.dumps(check).encode()})  # fmt: skip
+    # one snapshot per rung of EVT (the YES ask is the lowest NO-leg level), then a frame
+    # every 30 s so the replay keeps the books current; B80450's NO side is empty (no ask)
+    seq = 0
+    for j, m in enumerate(m for m in markets if m["event_ticker"] == EVT):
+        seq += 1
+        no = [] if m["ticker"].endswith("B80450") else [[f"0.{45 + j:02d}00", "5"]]
+        rows.append({**blank, "recv_ns": t0 + 100 + j, "kind": "ws", "type": "orderbook_snapshot",
+                     "sid": 1, "seq": seq, "ticker": m["ticker"], "price_convention": "yes_leg",
+                     "levels": json.dumps({"yes": [[f"0.{40 + j:02d}00", "5"]], "no": no})})  # fmt: skip
+    t = t0 + 30 * NS
+    while t < int((OPEN + timedelta(hours=1, minutes=5)).timestamp()) * NS:
+        rows.append({**blank, "recv_ns": t, "kind": "ws", "type": "trade", "sid": 2})
+        t += 30 * NS
+    day = root / "2026-11-02"
+    day.mkdir(parents=True)
+    pq.write_table(pa.Table.from_pylist(rows), day / "155800_1_1.parquet")
+
+
+def _extract(tmp: Path) -> Path:
+    """The REAL remote program over the synthetic root, gzipped as write_extract does."""
+    _parquet(tmp / "root", _markets())
+    proc = subprocess.run(
+        [sys.executable, "-c", cx.remote_program(), str(tmp / "root"), LO, LO, "300",
+         "KXBTC,KXETH"], capture_output=True, text=True, check=True, cwd=tmp,
+    )  # fmt: skip
+    out = tmp / "crypto.csv.gz"
+    with gzip.open(out, "wt", encoding="utf-8") as fh:
+        fh.write(proc.stdout)
+    return out
+
+
+# ---- the fake gmk runner ---------------------------------------------------------------
+def _verdict_rows() -> list[list[Any]]:
+    return [[m["ticker"], m["result"], "finalized", m["expiration_value"], LO]
+            for m in _markets() if m["event_ticker"] == EVP]  # fmt: skip
+
+
+class Gmk:
+    def __init__(self, ledger: list[dict[str, Any]], verdicts: list[list[Any]] | None = None):
+        self.ledger, self.verdicts = ledger, _verdict_rows() if verdicts is None else verdicts
+        self.calls: list[tuple[str, str, dict[str, str]]] = []
+
+    def __call__(self, *, name: str, sql: str, variables: Any, timeout_s: int) -> str:
+        self.calls.append((name, sql, dict(variables)))
+        bp.check_query(name, sql)  # every body the look sends is routable and json-projected
+        if name == lr.LEDGER_QUERY:
+            (domain,) = __import__("re").findall(r"domain = '(\w+)'", sql)
+            rows = [r for r in self.ledger if r.get("domain", "weather") == domain]
+            return "".join(json.dumps(r) + "\n" for r in rows)
+        assert name == hunt.VERDICT_SQL_CRYPTO
+        return "".join(json.dumps(r) + "\n" for r in self.verdicts)
+
+
+def _read(tmp: Path, gmk: Gmk, **kw: Any) -> Any:
+    kw.setdefault("crypto_quotes", _extract(tmp))
+    return lr.read_look_rows(FP, "forward", runner=gmk, now=lambda: LOOK_AT, domain="crypto", **kw)
+
+
+# ---- the replay, end to end ------------------------------------------------------------
+def test_a_recorded_hour_replays_into_trains_view(tmp_path: Path) -> None:
+    gmk = Gmk([_charge()])
+    rows = _read(tmp_path, gmk)
+    assert [c[0] for c in gmk.calls] == [lr.LEDGER_QUERY, hunt.VERDICT_SQL_CRYPTO]
+    assert gmk.calls[1][2]["look_lo"] == LO and gmk.calls[1][2]["train_end"] == HI
+    assert rows.source["kind"] == hunt.QUOTE_SOURCE_CRYPTO_REPLAY
+    assert rows.source["replay"]["snapshots"] == 8 and rows.source["census"]["forward_events"] == 2
+    view = lr.look_view(_spec(), rows, outcomes=False)
+    assert isinstance(view, hunt_crypto.CryptoView) and view.outcomes == {}
+    reg = datetime.fromisoformat(REG)
+    ts = [d.decision_ts for d in view.book.decisions]
+    # strictly after registration (16:20:00.5), on the 5-minute grid, before the close
+    assert ts == [OPEN + timedelta(minutes=m) for m in (25, 30, 35, 40, 45, 50, 55)]
+    assert all(t > reg for t in ts)
+    pop = {f"{EVT}-{s}" for s in ("B80250", "B80350", "B80450")}
+    assert all(set(d.tickers) == pop for d in view.book.decisions)
+    assert all(d.cluster == EVT for d in view.book.decisions)  # the charge's event partition
+    snaps = view.book.snapshots
+    top = snaps[f"{EVT}-B80350"][0]
+    assert (top.yes_bid, top.yes_ask) == (43, 48)  # 4th rung: 0.4300 bid, NO-leg level 0.4800
+    assert all(s.yes_ask is None for s in snaps[f"{EVT}-B80450"])  # an empty side: no ask
+    full = lr.look_view(_spec(), rows)
+    assert full.outcomes == {m["ticker"]: m["result"].upper() for m in _markets()
+                             if m["event_ticker"] == EVP}  # fmt: skip
+
+
+def test_the_verdict_body_is_the_one_the_pre_look_check_sees(tmp_path: Path) -> None:
+    gmk = Gmk([_charge()])
+    _read(tmp_path, gmk)
+    bounds = lr.look_bounds([_charge()], FP, "forward", domain="crypto")
+    src = lr.look_source(bounds, None, tmp_path / "crypto.csv.gz")
+    ((name, body),) = lr.look_query_bodies(bounds, src)
+    assert (name, body) == gmk.calls[1][:2] and bp.check_query(name, body) == "data"
+
+
+def test_an_unrecorded_tickers_verdict_and_an_unfinal_one_are_not_read(tmp_path: Path) -> None:
+    extra = [["KXETH-26NOV0211-B1", "yes", "finalized", "1", LO],
+             [f"{EVT}-B80350", "yes", "determined", "", LO]]  # fmt: skip
+    rows = _read(tmp_path, Gmk([_charge()], _verdict_rows() + extra))
+    assert {v["ticker"] for v in rows.verdicts} == {m["ticker"] for m in _markets()
+                                                    if m["event_ticker"] == EVP}  # fmt: skip
+
+
+# ---- refusals before any data query -----------------------------------------------------
+@pytest.mark.parametrize(
+    ("over", "code"),
+    [
+        ({"wx_quotes_v4": Path("x.csv.gz")}, "QUOTE_SOURCE_MISMATCH"),
+        ({"crypto_quotes": None}, "QUOTE_SOURCE_MISMATCH"),
+    ],
+)
+def test_a_crypto_charge_read_from_the_wrong_source_refuses(tmp_path, over, code) -> None:
+    gmk = Gmk([_charge()])
+    with pytest.raises(lr.LookRefused) as exc:
+        lr.read_look_rows(FP, "forward", runner=gmk, now=lambda: LOOK_AT, domain="crypto",
+                          **{"crypto_quotes": tmp_path / "c.csv.gz", **over})  # fmt: skip
+    assert exc.value.code == code and [c[0] for c in gmk.calls] == [lr.LEDGER_QUERY]
+
+
+@pytest.mark.parametrize(
+    ("source", "code"),
+    [
+        ({**SOURCES, "crypto_quotes_source": {**SRC, "kind": "v4_book_replay"}}, "BAD_QUOTE_SOURCE"),
+        ({**SOURCES, "crypto_verdicts_source": {"sql": "wx_export_verdicts.sql"}}, "BAD_QUOTE_SOURCE"),
+        ({**SOURCES, "crypto_quotes_source": {**SRC, "anchor_public_lag_s": 600}},
+         "QUOTE_SOURCE_CHANGED"),
+        ({**SOURCES, "crypto_quotes_source": {**SRC, "k_bands": -1}}, "BAD_QUOTE_SOURCE"),
+        ({**SOURCES, "crypto_quotes_source": {**SRC, "cadence_s": 90}}, "BAD_QUOTE_SOURCE"),
+        ({}, "NO_QUOTE_SOURCE"),
+    ],
+)  # fmt: skip
+def test_a_charges_recorded_crypto_source_is_checked(source, code) -> None:
+    bounds = lr.look_bounds([_charge(source)], FP, "forward", domain="crypto")
+    with pytest.raises(lr.LookRefused) as exc:
+        lr.look_source(bounds, None, Path("c.csv.gz"))
+    assert exc.value.code == code
+
+
+def test_a_weather_charge_given_a_crypto_extract_refuses() -> None:
+    from unit.scripts.test_hunt_look_reader import _forward_charge
+
+    bounds = lr.look_bounds([_forward_charge()], "f" * 64, "forward")
+    with pytest.raises(lr.LookRefused) as exc:
+        lr.look_source(bounds, None, Path("c.csv.gz"))
+    assert exc.value.code == "QUOTE_SOURCE_MISMATCH"
+
+
+def test_no_crypto_look_until_the_harness_scores_one_exposure_per_event(monkeypatch) -> None:
+    """tau B1: until every scoring site routes crypto fills through the exposure adapter
+    (it lists the domain in hunt.EXPOSURE_SCORING_DOMAINS), a crypto look refuses; the
+    weather look is untouched."""
+    bounds = lr.look_bounds([_charge()], FP, "forward", domain="crypto")
+    monkeypatch.delattr(hunt, "EXPOSURE_SCORING_DOMAINS", raising=False)
+    with pytest.raises(lr.LookRefused) as exc:
+        lr.look_source(bounds, None, Path("c.csv.gz"))
+    assert exc.value.code == "EXPOSURE_SCORING_ABSENT"
+    monkeypatch.setattr(hunt, "EXPOSURE_SCORING_DOMAINS", frozenset({"weather"}), raising=False)
+    with pytest.raises(lr.LookRefused):
+        lr.look_source(bounds, None, Path("c.csv.gz"))
+    assert lr.exposure_scoring_problem("weather") is None
+    monkeypatch.setattr(hunt, "EXPOSURE_SCORING_DOMAINS", frozenset({"crypto"}), raising=False)
+    assert lr.look_source(bounds, None, Path("c.csv.gz")).k_bands == 1
+
+
+def test_the_ledger_read_is_one_domains_rows() -> None:
+    assert "domain = 'crypto'" in lr.ledger_sql("crypto")
+    assert lr.ledger_sql("weather") == lr.LEDGER_SQL and "domain = 'weather'" in lr.LEDGER_SQL
+    with pytest.raises(lr.LookRefused):
+        lr.ledger_sql("nfl")
+    gmk = Gmk([_charge()])
+    with pytest.raises(lr.LookRefused) as exc:  # the weather read does not see a crypto charge
+        lr.read_look_rows(FP, "forward", runner=gmk, now=lambda: LOOK_AT)
+    assert exc.value.code == "NO_CHARGE"
+
+
+def test_a_crypto_charge_with_no_partition_refuses_before_any_data(tmp_path: Path) -> None:
+    gmk = Gmk([_charge(partition=None)])
+    with pytest.raises(lr.LookRefused) as exc:
+        _read(tmp_path, gmk, crypto_quotes=tmp_path / "unread.csv.gz")
+    assert exc.value.code == "NO_CLUSTER_PARTITION" and len(gmk.calls) == 1
+
+
+# ---- the extract's command and the charge record ----------------------------------------
+def test_the_crypto_extract_is_one_read_only_ssh_command_on_the_crypto_root() -> None:
+    argv = cx.remote_argv("2026-11-02", "2026-11-09", 300, "gmk")
+    assert argv[:4] == ["ssh", "-o", "BatchMode=yes", "gmk"] and len(argv) == 5
+    remote = shlex.split(argv[4])
+    assert remote[6:] == [cx.REMOTE_ROOT, "2026-11-02", "2026-11-09", "300", "KXBTC,KXETH"]
+    assert cx.REMOTE_ROOT.endswith("data/crypto_forward/kalshi_book")
+    blob = remote[5].split("b64decode('")[1].split("')")[0]
+    assert zlib.decompress(base64.b64decode(blob)).decode() == cx.remote_program()
+    for verb in ("open(", "write_table", "unlink", "rename", "mkdir", "subprocess", "requests"):
+        assert verb not in cx.DRIVER
+    assert cx.remote_argv("2026-11-02", "2026-11-02", 300, None)[0] == "nice"  # --local
+
+
+def _card(**over: Any) -> dict[str, Any]:
+    return {"crypto_quotes_source": {**SRC, **over}}
+
+
+def test_the_charge_records_the_crypto_source_and_a_forward_card_must_declare_it() -> None:
+    got = hunt._source_detail("crypto", _card(), "forward")
+    assert got == {"crypto_quotes_source": SRC,
+                   "crypto_verdicts_source": {"sql": hunt.VERDICT_SQL_CRYPTO}}  # fmt: skip
+    with pytest.raises(hunt.SpecRefused, match="declares no crypto_quotes_source"):
+        hunt._source_detail("crypto", {}, "forward")
+    assert hunt._source_detail("crypto", {}, "validate") == {}  # a validate reads the backfill
+    for over in ({"kind": "v4_book_replay"}, {"cadence_s": 90}, {"cadence_s": 7200},
+                 {"k_bands": -1}, {"k_bands": True}, {"anchor_public_lag_s": 600},
+                 {"extract_sha256": "x"}, {"extract_file": ""}):  # fmt: skip
+        with pytest.raises(hunt.SpecRefused):
+            hunt._source_detail("crypto", _card(**over), "forward")
+    assert hunt._source_detail("weather", {}, "forward")["wx_quotes_source"] == {
+        "kind": hunt.QUOTE_SOURCE_LEDGER}  # fmt: skip
+
+
+# ---- run_spec --forward-look dispatches a crypto charge ---------------------------------
+def _run_spec() -> Any:
+    return _load("hunt_run_spec", "run_spec.py")
+
+
+def _dispatch(tmp: Path, monkeypatch: pytest.MonkeyPatch, *extra: str) -> tuple[int, Any, Any]:
+    """``forward_look_main --dry-run`` for a crypto spec with the fake gmk and the REAL
+    extract: the receipt, the rule and the readiness count are stubs (a crypto charge
+    cannot be frozen before crypto TRAIN packets exist, step 5); the ledger read, the crypto
+    source checks, the replay and hunt_crypto.build_view are not."""
+    cli = _run_spec()
+    files = tmp / "f"
+    files.mkdir()
+    spec = _spec()
+    (files / "spec.json").write_text(json.dumps(spec))
+    (files / "card.json").write_text(json.dumps({"season_id": "c1"}))
+    receipt = hunt.FreezeReceipt("forward", "d" * 64, FP, 1, 0.0304, 60, [], [])
+    seen: dict[str, Any] = {}
+    monkeypatch.setattr(cli.hunt, "_utcnow", lambda: LOOK_AT)
+    monkeypatch.setattr(cli.hunt, "python_minor_problem", lambda *a, **k: None)
+    monkeypatch.setattr(cli, "load_rule", lambda ref, spec=None: lambda rows: [])
+    monkeypatch.setattr(cli.hunt, "receipt_for", lambda *a, **k: receipt)
+
+    def readiness(spec, card, rule, receipt, *, book, settled, db):  # noqa: ANN001
+        seen["book"], seen["settled"] = book, settled
+        return {"n": 60, "ready": False}
+
+    monkeypatch.setattr(cli.hunt, "forward_readiness", readiness)
+    gmk = Gmk([_charge()])
+    argv = ["--forward-look", FP, "--spec", str(files / "spec.json"), "--card",
+            str(files / "card.json"), "--rule", "x:y", "--ledger", "gmk", "--ssh-host", "gmk-ts",
+            "--dry-run", *extra]  # fmt: skip
+    rc = cli.forward_look_main(argv, db_factory=lambda: object(), runner_factory=lambda a: gmk)
+    return rc, seen, gmk
+
+
+def test_run_spec_dry_runs_a_crypto_charge_through_the_crypto_view(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ex = _extract(tmp_path)
+    rc, seen, gmk = _dispatch(tmp_path, monkeypatch, "--crypto-quotes", str(ex))
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 0 and out["readiness"] == {"n": 60, "ready": False}, out
+    assert out["read"]["kind"] == hunt.QUOTE_SOURCE_CRYPTO_REPLAY
+    assert out["read"]["extract_file"] == ex.name
+    book = seen["book"]
+    assert len(book.decisions) == 7 and book.decisions[0].cluster == EVT
+    assert seen["settled"] == {m["ticker"] for m in _markets() if m["event_ticker"] == EVP}
+    # the ledger read is the crypto domain's, the data read the crypto verdict export
+    assert [c[0] for c in gmk.calls] == [lr.LEDGER_QUERY, lr.LEDGER_QUERY,
+                                         hunt.VERDICT_SQL_CRYPTO]  # fmt: skip
+    assert all("domain = 'crypto'" in c[1] for c in gmk.calls[:2])
+
+
+def test_run_spec_refuses_a_crypto_charge_read_from_a_v4_extract(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rc, seen, gmk = _dispatch(tmp_path, monkeypatch, "--wx-quotes-v4", str(tmp_path / "v.gz"))
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 2 and out["refused"].startswith("QUOTE_SOURCE_MISMATCH"), out
+    assert seen == {} and [c[0] for c in gmk.calls] == [lr.LEDGER_QUERY]  # no data read

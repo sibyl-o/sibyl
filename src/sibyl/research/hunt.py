@@ -1757,19 +1757,77 @@ def _cluster_detail(domain: str, card: Mapping[str, Any]) -> dict[str, Any]:
 #: The weather quote source kinds a packet declares (``data_card.wx_quotes_source.kind``;
 #: a card declaring none was built from the ledger export).
 QUOTE_SOURCE_LEDGER, QUOTE_SOURCE_V4 = "ledger_export", "v4_book_replay"
+#: The crypto FORWARD quote source (crypto plan step 6): the crypto recorder's book replayed
+#: (``scripts/hunt/crypto_book_extract.py``, ``hunt_crypto_forward``), declared on a crypto
+#: packet's ``data_card.crypto_quotes_source``.
+QUOTE_SOURCE_CRYPTO_REPLAY = "crypto_book_replay"
+#: The crypto look's verdict export (``venue_determination``, ``domain='crypto'``).
+VERDICT_SQL_CRYPTO = "crypto_export_verdicts.sql"
 #: The weather verdict exports a packet may run (``build_packets``' committed SQL names).
 VERDICT_SQL_LEDGER, VERDICT_SQL_WX20 = "wx_export_verdicts.sql", "wx20_export_verdicts.sql"
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
 
-def _source_detail(domain: str, card: Mapping[str, Any]) -> dict[str, Any]:
+def _crypto_source_detail(card: Mapping[str, Any], kind: str) -> dict[str, Any]:
+    """What a crypto charge records of the packet's ``crypto_quotes_source`` (crypto plan
+    step 6): ``kind`` ``crypto_book_replay``, the view's build parameters (``cadence_s``,
+    ``k_bands``, ``anchor_public_lag_s``: the look rebuilds with them and refuses on a
+    change) and the extract's file and sha256 (provenance only: a look reads new data). A
+    FORWARD charge must declare it (its look reads the recorder); a validate charge reads
+    the backfill holdout and records it only when declared."""
+    from sibyl.research import hunt_crypto  # noqa: PLC0415 — hunt_crypto imports hunt
+
+    quotes = card.get("crypto_quotes_source")
+    if quotes is None:
+        if kind == "forward":
+            raise SpecRefused("a crypto forward card declares no crypto_quotes_source")
+        return {}
+    if not isinstance(quotes, Mapping):
+        raise SpecRefused(f"the card's crypto_quotes_source {quotes!r} is not a mapping")
+    if quotes.get("kind") != QUOTE_SOURCE_CRYPTO_REPLAY:
+        raise SpecRefused(f"the card's crypto_quotes_source kind {quotes.get('kind')!r} is not"
+                          f" {QUOTE_SOURCE_CRYPTO_REPLAY!r}")  # fmt: skip
+    cadence, k, lag = (
+        quotes.get("cadence_s"),
+        quotes.get("k_bands"),
+        quotes.get("anchor_public_lag_s"),
+    )
+    if not (type(cadence) is int and 60 <= cadence <= 3600 and cadence % 60 == 0):
+        raise SpecRefused(f"the card's crypto_quotes_source cadence_s {cadence!r} is not whole"
+                          " minutes in [60, 3600]")  # fmt: skip
+    if not (type(k) is int and k >= 0):
+        raise SpecRefused(f"the card's crypto_quotes_source k_bands {k!r} is not an int >= 0")
+    if not (type(lag) is int and lag == hunt_crypto.ANCHOR_PUBLIC_LAG_S):
+        raise SpecRefused(f"the card's crypto_quotes_source anchor_public_lag_s {lag!r} is not"
+                          f" {hunt_crypto.ANCHOR_PUBLIC_LAG_S}")  # fmt: skip
+    if not (
+        isinstance(quotes.get("extract_sha256"), str) and _SHA256.match(quotes["extract_sha256"])
+    ):
+        raise SpecRefused(f"the card's crypto_quotes_source extract_sha256"
+                          f" {quotes.get('extract_sha256')!r} is not a sha256")  # fmt: skip
+    if not (isinstance(quotes.get("extract_file"), str) and quotes["extract_file"]):
+        raise SpecRefused("the card's crypto_quotes_source names no extract_file")
+    return {
+        "crypto_quotes_source": {
+            "kind": QUOTE_SOURCE_CRYPTO_REPLAY, "extract_file": quotes["extract_file"],
+            "extract_sha256": quotes["extract_sha256"], "cadence_s": cadence, "k_bands": k,
+            "anchor_public_lag_s": lag,
+        },
+        "crypto_verdicts_source": {"sql": VERDICT_SQL_CRYPTO},
+    }  # fmt: skip
+
+
+def _source_detail(domain: str, card: Mapping[str, Any], kind: str = "validate") -> dict[str, Any]:
     """What a weather charge records of the packet's quote and verdict sources (tau
     2026-10-23, B2): the look reads its rows from the same KIND of source, built with the
     same parameters. A ledger-export packet declares neither block: ``{"kind":
     "ledger_export"}`` and the ledger verdict export. A v4 packet declares both: its build
     parameters (``cadence_s``, ``max_ttc_h``, the venue clock snapshot's sha256) and its
     extract file and sha256 (provenance only: a look reads new data), and the verdict
-    export it ran. Anything else refuses. Other domains: nothing."""
+    export it ran. Anything else refuses. Crypto: :func:`_crypto_source_detail`. Other
+    domains: nothing."""
+    if domain == "crypto":
+        return _crypto_source_detail(card, kind)
     if domain != "weather":
         return {}
     quotes, verdicts = card.get("wx_quotes_source"), card.get("wx_verdicts_source")
@@ -4028,7 +4086,7 @@ def freeze(
     if not season:
         raise SpecRefused("the card names no season_id (an operator-recorded season)")
     clusters = _cluster_detail(domain, card)  # before the ledger read: nothing charged
-    clusters.update(_source_detail(domain, card))  # and the sources the look reads from
+    clusters.update(_source_detail(domain, card, kind))  # and the sources the look reads from
     with db.transaction() as conn, conn.cursor() as cur:
         recorded = _read_ledger(cur, domain)
     if hold is None:
