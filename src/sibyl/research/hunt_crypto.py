@@ -459,11 +459,12 @@ def build_view(
     *,
     k_bands: int,
     cadence_s: int = CADENCE_S_DEFAULT,
-    require_settlement_ts: bool = False,
+    require_settlement_ts: bool,
 ) -> CryptoView:
     """The book (and, given ``verdicts``, the outcomes) from backfill-store-shaped rows.
     ``k_bands`` and ``cadence_s`` are recorded in the census. ``require_settlement_ts``
-    (the FORWARD source, tau 2026-10-28): a prior whose YES rung carries no settlement
+    (required, no default: TRAIN passes False, FORWARD True; tau 2026-10-28): a prior whose
+    YES rung carries no settlement
     instant drops the event (``dropped_event:anchor_settlement_unknown``), so a late
     settlement can never pass unseen. Pure and deterministic."""
     check_spec(spec)

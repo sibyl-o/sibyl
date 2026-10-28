@@ -139,7 +139,8 @@ def _train(markets: list[dict[str, Any]], candles: list[dict[str, Any]], settle:
                      anchor_public_ts=stamp, candles_pulled=m["ticker"].rsplit("-", 1)[1] in pop)  # fmt: skip
         rows.append(m)
     pulled = [c for c in candles if c["ticker"].rsplit("-", 1)[1] in pop]
-    return hunt_crypto.build_view(_spec(), rows, pulled, None, k_bands=K, cadence_s=CADENCE)
+    return hunt_crypto.build_view(_spec(), rows, pulled, None, k_bands=K, cadence_s=CADENCE,
+                                  require_settlement_ts=False)  # fmt: skip
 
 
 def test_a_recorded_event_has_the_train_events_population_and_decisions() -> None:
@@ -462,3 +463,22 @@ def test_a_null_settlement_value_is_unknown() -> None:
     rec["settlement_ts"][f"{EV0}-B80350"] = None
     view = _fwd("D," + json.dumps(rec))
     assert view.census["dropped_event:anchor_settlement_unknown"] == 1
+
+
+def test_a_settlement_record_of_an_event_outside_the_extract_counts_nothing() -> None:
+    """The capture's log holds every finished event; one the extract holds no ladder for is
+    skipped without a count, so a real mismatch is never hidden among them."""
+    markets, _ = _recorded()
+    other = 'D,{"event": "KXBTC-26OCT2401", "settlement_ts": {"KXBTC-26OCT2401-B1": "x"}, "yes_ticker": null}'
+    view = _fwd(_d_line(markets, OPEN1 + REAL_LAG))
+    markets, candles = _recorded()
+    rows = _rows(_extract(markets, candles, [other]), _verdicts(markets, EV0))
+    assert "forward_settlement_set_mismatch" not in rows.census
+    assert "forward_settlement_yes_mismatch" not in rows.census
+    assert _shape(_view(rows)) == _shape(view)
+
+
+def test_require_settlement_ts_has_no_default() -> None:
+    markets, candles = _recorded()
+    with pytest.raises(TypeError, match="require_settlement_ts"):
+        hunt_crypto.build_view(_spec(), markets, candles, None, k_bands=K)  # type: ignore[call-arg]

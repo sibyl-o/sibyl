@@ -695,3 +695,42 @@ def test_the_looks_view_drops_an_event_whose_priors_settlement_is_unknown(tmp_pa
     view = lr.look_view(_spec(), rows, outcomes=False)
     assert not view.book.decisions
     assert view.census["dropped_event:anchor_settlement_unknown"] == 1
+
+
+# ---- tau (#2740 @ a7388bf44): the last fold ------------------------------------------------
+@pytest.mark.parametrize("dup", ["M", "D"])
+def test_a_conflicting_duplicate_refuses_before_the_look(tmp_path: Path, dup: str) -> None:
+    """The whole extract is parsed in the free pre-look check: two different venue objects
+    for one ticker, or two settlement records for one event, never reach the look."""
+    ex = _hdr(tmp_path)
+    with gzip.open(ex, "rt", encoding="utf-8") as fh:
+        lines = fh.read().splitlines()
+    if dup == "M":
+        lines += ['M,{"ticker": "KXBTC-X-B1", "floor_strike": "1"}',
+                  'M,{"ticker": "KXBTC-X-B1", "floor_strike": "2"}']  # fmt: skip
+    else:
+        lines += ['D,{"event": "KXBTC-X", "settlement_ts": {}, "yes_ticker": null}',
+                  'D,{"event": "KXBTC-X", "settlement_ts": {"a": null}, "yes_ticker": null}']  # fmt: skip
+    with gzip.open(ex, "wt", encoding="utf-8") as fh:
+        fh.write("\n".join(lines) + "\n")
+    gmk = Gmk([_charge()])
+    with pytest.raises(lr.LookRefused) as exc:
+        lr.read_look_rows(FP, "forward", runner=gmk, now=lambda: LOOK_AT, domain="crypto",
+                          crypto_quotes=ex)  # fmt: skip
+    assert exc.value.code == "EXTRACT_UNREADABLE"
+    assert [c[0] for c in gmk.calls] == [lr.LEDGER_QUERY]  # no data read
+
+
+def test_a_complete_invalid_last_line_is_counted_a_torn_one_is_not(tmp_path: Path) -> None:
+    from sibyl.research import hunt_crypto_forward as hcf
+
+    good = (_completion(tmp_path)).read_text().splitlines()[0]
+    complete = tmp_path / "complete_bad.jsonl"
+    complete.write_text(good + "\n" + "{not json\n")  # newline-terminated: damage
+    stats = hcf.read_extract(_extract(tmp_path, complete)).stats
+    assert (stats["determinations_read"], stats["determinations_unreadable"]) == (1, 1)
+    torn = tmp_path / "torn_tail.jsonl"
+    torn.write_text(good + "\n" + '{"event": "KXBTC-26NOV0212", "ver')  # no newline: torn
+    (tmp_path / "root").rename(tmp_path / "root1")
+    stats = hcf.read_extract(_extract(tmp_path, torn)).stats
+    assert (stats["determinations_read"], stats["determinations_unreadable"]) == (1, 0)

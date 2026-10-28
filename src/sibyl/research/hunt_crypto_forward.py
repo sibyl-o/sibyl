@@ -204,7 +204,8 @@ def _settlement(
     ex: Extract, answers: Mapping[str, tuple[str, str]], census: dict[str, int]
 ) -> dict[str, dict[str, Any]]:
     """event -> {ticker: the venue's settlement_ts string} for each event whose record (a)
-    lists exactly the recorder's verified ladder (else ``forward_settlement_set_mismatch``)
+    lists exactly the recorder's verified ladder (else ``forward_settlement_set_mismatch``;
+    a record of an event the extract holds no verified ladder for is skipped, uncounted)
     and (b) names as its one YES market the SAME ticker the venue_determination verdicts
     settle YES (tau 2026-10-28: the anchor's value comes from the verdicts and its time from
     the capture's log; never one rung's value with another's time; else
@@ -216,7 +217,11 @@ def _settlement(
     for event, rec in ex.settlement.items():
         smap, yes = rec["settlement_ts"], rec.get("yes_ticker")
         ladder = _ladder(ex.checks.get(event, []))
-        if ladder is None or set(smap) != set(ladder[1]):
+        if ladder is None:
+            # an event the recorder never verified in this extract (the log holds every
+            # finished event, most outside the extract's range): not a mismatch, unused
+            continue
+        if set(smap) != set(ladder[1]):
             _count(census, "forward_settlement_set_mismatch")
             continue
         det = sorted(t for t in ladder[1] if answers.get(t, ("", ""))[0].strip().lower() == "yes")

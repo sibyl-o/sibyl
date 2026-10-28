@@ -160,6 +160,7 @@ def _view(markets=None, candles=None, verdicts=None, *, k: int = 1, cadence: int
         verdicts,
         k_bands=k,
         cadence_s=cadence,
+        require_settlement_ts=False,
     )
 
 

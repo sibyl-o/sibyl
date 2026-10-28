@@ -446,7 +446,10 @@ def _crypto_source(bounds: LookBounds, wx_quotes_v4: Path | None,
     if problem:
         raise LookRefused("EXPOSURE_SCORING_ABSENT", problem)
     try:
-        stats = hcf.extract_stats(Path(crypto_quotes))
+        # the WHOLE extract is parsed here, before the look, where a refusal is free: a
+        # malformed line or a conflicting duplicate (two venue objects for one ticker, two
+        # settlement records for one event) would otherwise refuse inside the look
+        stats = hcf.read_extract(Path(crypto_quotes)).stats
     except (OSError, ValueError, EOFError) as exc:
         raise LookRefused("EXTRACT_UNREADABLE", f"{crypto_quotes}: {exc}") from None
     short = extract_range_problem(stats, bounds, cadence, at, series)

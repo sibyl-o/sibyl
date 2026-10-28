@@ -125,7 +125,11 @@ _det = {"determinations_read": None, "determinations_with_settlement": 0,
         "determinations_unreadable": 0}
 if _os.path.exists(_det_path):
     with open(_det_path, encoding="utf-8") as _fh:
-        _lines = _fh.read().splitlines()
+        _text = _fh.read()
+    _lines = _text.split("\n")
+    # a TORN tail is the last piece when the file does not end in a newline; a complete
+    # last line (newline-terminated) that does not parse is damage, and is counted
+    _torn = len(_lines) - 1 if not _text.endswith("\n") else -1
     _det["determinations_read"] = 0
     for _i, _ln in enumerate(_lines):
         if not _ln.strip():
@@ -133,7 +137,7 @@ if _os.path.exists(_det_path):
         try:
             _o = _json.loads(_ln)
         except ValueError:
-            if _i != len(_lines) - 1:
+            if _i != _torn:
                 _det["determinations_unreadable"] += 1
             continue
         _det["determinations_read"] += 1
