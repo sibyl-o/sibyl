@@ -1280,6 +1280,7 @@ HARNESS_TO_CODE = [
     # anchor, offset, freshness cap, domain shape, fill_mode and weather's size 1
     ("decision_time", "DECISION_TIME"),
     ("fill_mode", "DECISION_TIME"),
+    ("trade_rule.pick_one", "DECISION_TIME"),  # crypto's one exposure unit per event
     # audit #12: freeze checks the validator lacked (ported into V5/V7). freeze's own
     # quote_max_age_s and non-mapping decision_time messages map to DECISION_TIME above.
     ("signal.rule_ref is required", "RULE_REF"),
@@ -2981,9 +2982,11 @@ def _rendered_examples() -> dict[str, dict[str, Any]]:
 
 def test_decision_time_block_examples_pass_the_harness_check() -> None:
     examples = _rendered_examples()
-    assert sorted(examples) == sorted(hunt.DECISION_TIME_SHAPES) == ["nfl", "weather"]
+    assert sorted(examples) == sorted(hunt.DECISION_TIME_SHAPES) == ["crypto", "nfl", "weather"]
     for domain, ex in examples.items():
         assert hunt.decision_time_problems({"domain": domain, **ex}) == [], domain
+        if domain == "crypto":
+            continue  # no crypto packet / baseline spec yet (crypto plan steps 5-7)
         # and the whole validator, on the baseline spec of that domain
         make, packets = (_nfl_spec, NFL_PK) if domain == "nfl" else (_spec, PK)
         assert _problems(make(**ex), packets=packets) == [], domain
@@ -2998,6 +3001,12 @@ def test_decision_time_block_examples_pass_the_harness_check() -> None:
         "anchor": "kickoff", "offset_s": -7200, "quote_max_age_s": 120
     }  # fmt: skip
     assert "fill_mode" not in examples["nfl"]["trade_rule"]
+    assert examples["crypto"] == {
+        "decision_time": {"anchor": "quote_observed_at", "offset_s": 0, "quote_max_age_s": 120},
+        "trade_rule": {"size": 1, "fill_mode": "size_unverified", "pick_one": "nearest_mid",
+                       "legs": [{"side": "rule", "price": "ask"}], "exit": "settlement",
+                       "fee": "kalshi_fee_cents(ask,size)"},
+    }  # fmt: skip
 
 
 @pytest.mark.parametrize(
@@ -3011,6 +3020,10 @@ def test_decision_time_block_examples_pass_the_harness_check() -> None:
         ("weather", ("decision_time", "quote_max_age_s"), 121),
         ("weather", ("decision_time", "fill_at"), "trigger_quote_ask"),
         ("weather", ("trade_rule", "fill_mode"), None),
+        ("weather", ("trade_rule", "pick_one"), "nearest_mid"),
+        ("crypto", ("trade_rule", "pick_one"), None),
+        ("crypto", ("trade_rule", "pick_one"), "every_rung"),
+        ("crypto", ("trade_rule", "fill_mode"), None),
     ],
 )  # fmt: skip
 def test_a_mutated_example_is_refused_by_the_harness_check(

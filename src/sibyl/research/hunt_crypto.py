@@ -1,0 +1,621 @@
+"""The crypto decision view for the hunt harness (crypto hunt plan step 3: §1, §8 A3/A4/A6/A8).
+
+It turns the crypto backfill store's rows (``sibyl.research.crypto_backfill``: ``markets/``
+rows in ``MARKET_SCHEMA``'s columns plus the packet builder's ``cluster_key``, ``candles/``
+rows in ``CANDLE_SCHEMA``'s) into the harness's :class:`sibyl.research.hunt.Book` and
+outcomes, the analogue of :func:`sibyl.research.hunt_weather.build_view`, and writes them as
+the three JSONL files ``scripts/hunt/run_spec.py`` loads (:func:`write_view`). Pure: no I/O
+in :func:`build_view`, no clock, no database, no venue.
+
+* **Selection provenance (the store must be outcome-blind).** The store's writer
+  (``crypto_backfill``) decides which rungs get candles; its old rule picked them from THIS
+  event's own settlement (an un-pulled rung near the money then reads as a quiet minute and
+  a decision's ticker list encodes the outcome). So every event's market rows must carry the
+  outcome-blind writer's stamp, ONE value per event (:data:`STAMP_KEYS`):
+  ``selection_version == 2`` and ``selection_rule`` in :data:`ACCEPTED_RULES`
+  (``prior_anchor_band``: ±``rungs_band`` ladder positions around the rung containing the
+  writer's anchor; ``all_rungs``: the full ladder). Anything else (no stamp column at all,
+  null, 1, ``outcome_selected_v1``) drops the event, counted
+  ``dropped_event:selection_not_outcome_blind``, before any other check; rows of one event
+  that disagree are ``selection_mixed``. For ``prior_anchor_band`` the writer's anchor must
+  be the view's: ``anchor_source == "prior_expiration_value"`` (a YES-rung midpoint is not
+  the settlement print), ``anchor_event`` the prior the view found, ``anchor_value`` the
+  view's anchor (as a Decimal), ``anchor_public_ts`` the prior YES rung's ``settlement_ts``
+  (as an instant) and ``rungs_band == k_bands``; each mismatch drops and counts. Every
+  in-population rung must have ``candles_pulled`` True (``candles_not_pulled``), and for
+  ``prior_anchor_band`` the pulled set must BE the population (``pulled_set_mismatch``).
+  For ``all_rungs`` the writer's anchor fields are not read (no anchor steered its pull).
+* **Population (v1: hourlies only, §8 A6).** An event is in the view only when its venue
+  ``close_time - open_time`` is exactly one hour (the 17:00 daily and the weekly are
+  excluded and counted). Its rungs are chosen from the PRIOR event's settlement only
+  (§8 A4): the same-series event, an hourly OR the 17:00 ET daily (never a weekly), whose
+  ``close_time`` is this event's ``open_time`` (so the 18:00 ET hourly is anchored on the
+  17:00 daily; none, or several: the event is dropped and counted; never anchored 24 h
+  back, whose close is not this open). The anchor is the prior's ``expiration_value`` read
+  from its ONE YES rung (old archive rows carry it on the YES rung only, ``''`` elsewhere);
+  zero or several YES rungs, or an unparsable value, drop the event (fail closed). The rungs
+  kept are ``k_bands`` LADDER POSITIONS on each side of the rung containing the anchor
+  (:func:`population`, the writer's ``select_band`` order: by lower bound, a ``less`` tail by
+  its cap; a tail is in only when within ``k_bands`` positions); an anchor in no rung drops
+  the event. Strikes and ``close_time`` are the venue market object's own fields, never
+  parsed from the ticker. :func:`population` receives this event's strike GEOMETRY only
+  (:class:`Rung` has no result or settlement field), so this event's outcome cannot move its
+  population.
+* **Decisions.** One per (event, grid instant): ``T`` a multiple of ``cadence_s`` on the
+  UTC epoch with ``open < T < close``, at ``decision_ts = features_as_of = T``, listing the
+  in-population rungs that have a candle ending at ``T``. Instants before the prior event's
+  ``settlement_ts`` are dropped and counted (its value is not public before then).
+  ``features = {"ttc_h": {ticker: hours to close}, "series", "et_date" (the venue close's
+  Kalshi ET day), "close_ts"}``. The cluster is the event's ``cluster_key`` as the packet
+  builder stamps it on its market rows (a row without one refuses), as weather's.
+* **Candles.** A candle with ``end_period_ts = T`` covers ``(T - 60, T]``; the grid row at
+  ``T`` is the candle ending at ``T``, its ``yes_bid_close_dollars`` / ``yes_ask_close_dollars``
+  in exact cents (``crypto_backfill.dollars_to_cents_exact``). The candle ending at or after
+  ``close_time`` is EXCLUDED (it overlaps the venue's 60 s settlement average) and counted.
+  A missing minute is no row (counted ``missing_grid_quote``), never forward-filled; the
+  book holds only the snapshots its decisions list. A placeholder side (``has_bid`` /
+  ``has_ask`` false, ``crypto_backfill`` PLACEHOLDERS) is ``None``, never 0 or 100: the
+  sandbox's ``two_sided`` and the census then see it as absent (§8 A8; the harness already
+  refuses an ask outside (0, 100) at the fill).
+* **The fill is the harness's** trigger-quote fill (``hunt.DECISION_TIME_SHAPES["crypto"]``
+  is weather's shape: size 1, ``size_unverified``).
+* **One exposure unit per event** (CLAUDE.md's crypto partition rule; §8 A3). The brackets of
+  one event are a mutually exclusive partition, so a spec declares ``trade_rule.pick_one``
+  (``hunt.PICK_ONE_MODES``) and :func:`exposure_rule` wraps the bound rule: per decision it
+  keeps ONE of the rule's trades (the fillable ones only: an ask in (0, 100) at the trigger
+  quote, the harness's own no-ask test), by the mode, ties to the lowest ticker; and it lets
+  at most one trade per event over the whole event (the first decision that yields a
+  fillable trade wins). :func:`run_rule` runs it through ``hunt.run_rule`` and refuses
+  ``PARTITION_EXPOSURE`` if two fills ever land on one event. The catalog rules, the
+  statistic and ``hunt.run_rule`` are untouched: the adapter lives here, keyed by the view.
+* **Outcomes.** ``venue_result`` ``yes`` / ``no`` -> ``YES`` / ``NO`` (``venue_determination``
+  rows, ``domain='crypto'``); anything else is unsettled and counted.
+  ``build_view(..., verdicts=None)`` is outcome-blind: it reads the PRIOR event's settled
+  YES rung (public before every decision it keeps) and nothing of this event's outcome.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from sibyl.research import hunt, hunt_weather
+from sibyl.research.crypto_backfill import dollars_to_cents_exact
+
+Row = dict[str, Any]
+
+DOMAIN = "crypto"
+#: v1 population: an event whose venue close - open is exactly this (§8 A6).
+HOURLY_S = 3600
+#: A prior may also be the 17:00 ET daily (25 h; 24-26 h across a DST change), never longer.
+DAILY_MAX_S = 26 * 3600
+DAILY_CLOSE_ET_HOUR = 17
+_ET = ZoneInfo("America/New_York")
+#: The outcome-blind writer's selection stamp (``crypto_backfill`` STORED SELECTION
+#: METADATA, one value per event on every ``markets/`` row): the contract with that writer.
+STAMP_KEYS = ("selection_rule", "selection_version", "rungs_band", "anchor_event",
+              "anchor_value", "anchor_source", "anchor_public_ts")  # fmt: skip
+SELECTION_VERSION = 2
+RULE_PRIOR_BAND = "prior_anchor_band"
+RULE_ALL = "all_rungs"
+ACCEPTED_RULES = frozenset({RULE_PRIOR_BAND, RULE_ALL})
+ANCHOR_SOURCE_SETTLEMENT = "prior_expiration_value"
+_TYPE_RANK = {"less": 0, "between": 1, "greater": 2}
+#: The proposed grid (v4's 5-minute grid, plan §1).
+CADENCE_S_DEFAULT = 300
+#: One-minute candles: ``end_period_ts = T`` covers (T - 60, T].
+CANDLE_PERIOD_S = 60
+#: The refusal code of a second trade on one event (one exposure unit per event).
+PARTITION_EXPOSURE = "PARTITION_EXPOSURE"
+_SIDES = {"yes": "YES", "no": "NO"}
+_STRIKES = {"between": ("floor_strike", "cap_strike"), "less": ("cap_strike",),
+            "greater": ("floor_strike",)}  # fmt: skip
+
+
+@dataclass
+class CryptoView:
+    book: hunt.Book
+    outcomes: dict[str, str]
+    census: dict[str, int] = field(default_factory=dict)
+    #: ticker -> event_ticker for every listed market (the exposure unit).
+    event_of: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Rung:
+    """One rung's strike geometry from its venue fields: no result, no settlement."""
+
+    ticker: str
+    strike_type: str
+    floor: Decimal | None
+    cap: Decimal | None
+
+
+@dataclass(frozen=True)
+class Anchor:
+    """The prior event's settlement: its scalar and when it was published."""
+
+    value: Decimal
+    settled_at: datetime
+
+
+@dataclass(frozen=True)
+class _Event:
+    event: str
+    series: str
+    open_ts: datetime
+    close_ts: datetime
+    cluster: str
+    rungs: tuple[Rung, ...]
+    markets: tuple[Mapping[str, Any], ...]
+
+
+def check_spec(spec: Mapping[str, Any]) -> None:
+    """SpecRefused unless the spec is crypto's canonical decision_time, fill and pick_one."""
+    if spec.get("domain") != DOMAIN:
+        raise hunt.SpecRefused(f"domain {spec.get('domain')!r} is not crypto")
+    problems = hunt.decision_time_problems(spec)
+    if problems:
+        raise hunt.SpecRefused("; ".join(problems))
+
+
+def _ts(raw: Any, what: str) -> datetime:
+    if isinstance(raw, datetime):
+        t = raw
+    else:
+        try:
+            t = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        except ValueError:
+            raise hunt.SpecRefused(f"{what} {raw!r} is not an ISO timestamp") from None
+    if t.tzinfo is None:
+        raise hunt.SpecRefused(f"{what} {raw!r} has no zone")
+    return t
+
+
+def _dec(raw: Any) -> Decimal | None:
+    """A finite decimal from a venue string, else None (``''``, None, junk)."""
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        d = Decimal(str(raw).strip())
+    except InvalidOperation:
+        return None
+    return d if d.is_finite() else None
+
+
+def _count(census: dict[str, int], key: str, n: int = 1) -> None:
+    census[key] = census.get(key, 0) + n
+
+
+def _rung(m: Mapping[str, Any]) -> Rung:
+    ticker, st = str(m["ticker"]), m.get("strike_type")
+    if st not in _STRIKES:
+        raise hunt.SpecRefused(f"{ticker}: unknown strike_type {st!r}")
+    bounds = {k: _dec(m.get(k)) for k in ("floor_strike", "cap_strike")}
+    for k in _STRIKES[st]:
+        if bounds[k] is None:
+            raise hunt.SpecRefused(f"{ticker}: {st} rung has no numeric {k}: {m.get(k)!r}")
+    return Rung(ticker, st, bounds["floor_strike"] if st != "less" else None,
+                bounds["cap_strike"] if st != "greater" else None)  # fmt: skip
+
+
+def _events(markets: Iterable[Mapping[str, Any]]) -> dict[str, _Event]:
+    """Group the market rows by event; each event's series, open, close and cluster_key
+    must be one value, and each ticker in one event, else the rows refuse."""
+    rows: dict[str, list[Mapping[str, Any]]] = {}
+    event_of: dict[str, str] = {}
+    for m in markets:
+        ticker, event = str(m["ticker"]), str(m["event_ticker"])
+        if event_of.setdefault(ticker, event) != event:
+            raise hunt.SpecRefused(
+                f"ticker {ticker} is in two events ({event_of[ticker]}, {event})"
+            )
+        rows.setdefault(event, []).append(m)
+    out: dict[str, _Event] = {}
+    for event, ms in rows.items():
+        ms = sorted(ms, key=lambda m: str(m["ticker"]))
+        if len({str(m["ticker"]) for m in ms}) != len(ms):
+            raise hunt.SpecRefused(f"event {event} lists a ticker twice")
+        one: dict[str, Any] = {}
+        for key in ("series", "open_time", "close_time", "cluster_key"):
+            vals = {m.get(key) for m in ms}
+            if len(vals) != 1:
+                raise hunt.SpecRefused(
+                    f"event {event} has several {key} values: {sorted(map(str, vals))}"
+                )
+            one[key] = vals.pop()
+        cluster = one["cluster_key"]
+        if not isinstance(cluster, str) or not cluster:
+            raise hunt.SpecRefused(f"event {event} has no cluster_key: {cluster!r}")
+        open_ts = _ts(one["open_time"], f"{event} open_time")
+        close_ts = _ts(one["close_time"], f"{event} close_time")
+        if not open_ts < close_ts:
+            raise hunt.SpecRefused(f"event {event} does not open before its close")
+        out[event] = _Event(event, str(one["series"]), open_ts, close_ts, cluster,
+                            tuple(_rung(m) for m in ms), tuple(ms))  # fmt: skip
+    return out
+
+
+def prior_anchor(prior_markets: Sequence[Mapping[str, Any]]) -> Anchor | str:
+    """The prior event's anchor from its ONE YES rung (``expiration_value`` and
+    ``settlement_ts``), or the reason it has none: ``anchor_yes_not_one`` (zero or several
+    YES rungs) or ``anchor_unparsable``. Never read from any other rung."""
+    yes = [m for m in prior_markets if str(m.get("result") or "").strip().lower() == "yes"]
+    if len(yes) != 1:
+        return "anchor_yes_not_one"
+    value = _dec(yes[0].get("expiration_value"))
+    if value is None:
+        return "anchor_unparsable"
+    try:
+        settled = _ts(yes[0].get("settlement_ts"), "settlement_ts")
+    except hunt.SpecRefused:
+        return "anchor_unparsable"
+    return Anchor(value, settled)
+
+
+def _contains(r: Rung, v: Decimal) -> bool:
+    """``between`` ``floor <= v <= cap``; ``less`` ``v < cap``; ``greater`` ``v > floor``."""
+    if r.strike_type == "between":
+        return r.floor is not None and r.cap is not None and r.floor <= v <= r.cap
+    if r.strike_type == "less":
+        return r.cap is not None and v < r.cap
+    return r.floor is not None and v > r.floor
+
+
+def _ladder(rungs: Sequence[Rung]) -> list[Rung]:
+    """The rungs by strike position: lower bound (a ``less`` tail by its cap, first among
+    equals), then ticker: ``crypto_backfill.strike_order``'s order."""
+
+    def key(r: Rung) -> tuple[Decimal, int, str]:
+        bound = r.cap if r.strike_type == "less" else r.floor
+        assert bound is not None  # _rung refuses a rung without its bound
+        return (bound, _TYPE_RANK[r.strike_type], r.ticker)
+
+    return sorted(rungs, key=key)
+
+
+def population(rungs: Sequence[Rung], anchor: Decimal, k_bands: int) -> frozenset[str] | str:
+    """The tickers in population: the rung containing the anchor (the first in strike order
+    when several do) and the ``k_bands`` rungs on each side of it in ladder order (a tail
+    only when within ``k_bands`` positions), or ``anchor_in_no_rung``. A function of the
+    strike geometry and the PRIOR event's anchor only."""
+    order = _ladder(rungs)
+    inside = [i for i, r in enumerate(order) if _contains(r, anchor)]
+    if not inside:
+        return "anchor_in_no_rung"
+    at = inside[0]
+    return frozenset(r.ticker for r in order[max(0, at - k_bands) : at + k_bands + 1])
+
+
+def selection_stamp(markets: Sequence[Mapping[str, Any]]) -> dict[str, Any] | str:
+    """The event's outcome-blind selection stamp (:data:`STAMP_KEYS`, one value per event),
+    or why it has none: ``selection_mixed`` (its rows disagree) or
+    ``selection_not_outcome_blind`` (no stamp, a legacy or unknown version or rule)."""
+    out: dict[str, Any] = {}
+    for key in STAMP_KEYS:
+        vals = {(type(m.get(key)), m.get(key)) for m in markets}
+        if len(vals) != 1:
+            return "selection_mixed"
+        out[key] = vals.pop()[1]
+    version = out["selection_version"]
+    if not (type(version) is int and version == SELECTION_VERSION):
+        return "selection_not_outcome_blind"
+    if out["selection_rule"] not in ACCEPTED_RULES:
+        return "selection_not_outcome_blind"
+    return out
+
+
+def _writer_anchor_problem(stamp: Mapping[str, Any], prior: str, anchor: Anchor,
+                           k_bands: int) -> str | None:  # fmt: skip
+    """Why a ``prior_anchor_band`` stamp's anchor or band is not the view's, else None."""
+    if stamp["anchor_source"] != ANCHOR_SOURCE_SETTLEMENT:
+        return "anchor_source_not_settlement"
+    if stamp["anchor_event"] != prior:
+        return "anchor_event_mismatch"
+    value = _dec(stamp["anchor_value"])
+    if value is None or value != anchor.value:
+        return "anchor_value_mismatch"
+    try:
+        public = _ts(stamp["anchor_public_ts"], "anchor_public_ts")
+    except hunt.SpecRefused:
+        return "anchor_public_ts_mismatch"
+    if public != anchor.settled_at:
+        return "anchor_public_ts_mismatch"
+    band = stamp["rungs_band"]
+    if not (type(band) is int and band == k_bands):
+        return "rungs_band_mismatch"
+    return None
+
+
+def _may_anchor(e: _Event) -> bool:
+    """An hourly, or the 17:00 ET daily (at most :data:`DAILY_MAX_S`): never a weekly."""
+    span = (e.close_ts - e.open_ts).total_seconds()
+    if span == HOURLY_S:
+        return True
+    et = e.close_ts.astimezone(_ET)
+    return span <= DAILY_MAX_S and (et.hour, et.minute, et.second) == (DAILY_CLOSE_ET_HOUR, 0, 0)
+
+
+def _snapshot(c: Mapping[str, Any], ticker: str, at: datetime) -> hunt.Snapshot:
+    sides: dict[str, int | None] = {}
+    for side, flag in (("yes_bid", "has_bid"), ("yes_ask", "has_ask")):
+        real = c.get(flag)
+        if type(real) is not bool:
+            raise hunt.SpecRefused(
+                f"candle {ticker}@{at.isoformat()} {flag} {real!r} is not a bool"
+            )
+        try:
+            sides[side] = dollars_to_cents_exact(c[f"{side}_close_dollars"]) if real else None
+        except ValueError as exc:
+            raise hunt.SpecRefused(f"candle {ticker}@{at.isoformat()} {side}: {exc}") from None
+    return hunt.Snapshot(ticker, at, sides["yes_bid"], sides["yes_ask"])
+
+
+def _int(raw: Any, what: str, lo: int) -> int:
+    if type(raw) is not int or raw < lo:
+        raise hunt.SpecRefused(f"{what} {raw!r} is not an int >= {lo}")
+    return raw
+
+
+def build_view(
+    spec: Mapping[str, Any],
+    markets: Iterable[Mapping[str, Any]],
+    candles: Iterable[Mapping[str, Any]],
+    verdicts: Iterable[Mapping[str, Any]] | None,
+    *,
+    k_bands: int,
+    cadence_s: int = CADENCE_S_DEFAULT,
+) -> CryptoView:
+    """The book (and, given ``verdicts``, the outcomes) from backfill-store-shaped rows.
+    ``k_bands`` and ``cadence_s`` are recorded in the census. Pure and deterministic."""
+    check_spec(spec)
+    k = _int(k_bands, "k_bands", 0)
+    cadence = _int(cadence_s, "cadence_s", CANDLE_PERIOD_S)
+    if cadence % CANDLE_PERIOD_S or cadence > HOURLY_S:
+        raise hunt.SpecRefused(f"cadence_s {cadence} is not a whole number of minutes <= 1 h")
+    census: dict[str, int] = {"k_bands": k, "cadence_s": cadence}
+    events = _events(markets)
+    event_of = {r.ticker: e.event for e in events.values() for r in e.rungs}
+
+    stamps: dict[str, dict[str, Any]] = {}
+    for name in sorted(events):
+        stamp = selection_stamp(events[name].markets)
+        if isinstance(stamp, str):
+            _count(census, f"dropped_event:{stamp}")
+            continue
+        stamps[name] = stamp
+    hourly = {n: events[n] for n in stamps
+              if (events[n].close_ts - events[n].open_ts).total_seconds() == HOURLY_S}  # fmt: skip
+    _count(census, "excluded_event:not_hourly", len(stamps) - len(hourly))
+    # a prior's own stamp does not matter: only its settled YES rung is read
+    closing: dict[tuple[str, datetime], list[_Event]] = {}
+    for e in events.values():
+        if _may_anchor(e):
+            closing.setdefault((e.series, e.close_ts), []).append(e)
+
+    kept: dict[str, tuple[_Event, frozenset[str], datetime]] = {}
+    for name in sorted(hourly):
+        e, stamp = hourly[name], stamps[name]
+        priors = closing.get((e.series, e.open_ts), [])
+        if len(priors) != 1:
+            _count(census, f"dropped_event:{'no_prior' if not priors else 'prior_ambiguous'}")
+            continue
+        anchor = prior_anchor(priors[0].markets)
+        if isinstance(anchor, str):
+            _count(census, f"dropped_event:{anchor}")
+            continue
+        banded = stamp["selection_rule"] == RULE_PRIOR_BAND
+        problem = _writer_anchor_problem(stamp, priors[0].event, anchor, k) if banded else None
+        if problem is not None:
+            _count(census, f"dropped_event:{problem}")
+            continue
+        pop = population(e.rungs, anchor.value, k)
+        if isinstance(pop, str):
+            _count(census, f"dropped_event:{pop}")
+            continue
+        pulled = {str(m["ticker"]) for m in e.markets if m.get("candles_pulled") is True}
+        if not pop <= pulled:
+            _count(census, "dropped_event:candles_not_pulled")
+            continue
+        if banded and pulled != pop:
+            _count(census, "dropped_event:pulled_set_mismatch")
+            continue
+        kept[name] = (e, pop, anchor.settled_at)
+    census["events"] = len(kept)
+
+    grid: dict[tuple[str, datetime], hunt.Snapshot] = {}
+    seen: dict[tuple[str, int], Mapping[str, Any]] = {}
+    for c in sorted(candles, key=lambda r: (str(r["ticker"]), int(r["end_period_ts"]))):
+        ticker, end = str(c["ticker"]), int(c["end_period_ts"])
+        owner = event_of.get(ticker)
+        if owner is None or owner not in kept or ticker not in kept[owner][1]:
+            _count(census, "candles_out_of_population")
+            continue
+        if str(c.get("event_ticker")) != owner:
+            raise hunt.SpecRefused(f"candle of {ticker} keyed under {c.get('event_ticker')!r}")
+        if c.get("period_interval") != 1:
+            raise hunt.SpecRefused(
+                f"candle {ticker}@{end} period_interval {c.get('period_interval')!r} is not 1"
+            )
+        prior = seen.get((ticker, end))
+        if prior is not None:
+            if dict(prior) != dict(c):
+                raise hunt.SpecRefused(f"two different candles of {ticker} ending at {end}")
+            _count(census, "duplicate_candle")
+            continue
+        seen[(ticker, end)] = c
+        e = kept[owner][0]
+        at = datetime.fromtimestamp(end, tz=UTC)
+        if not at < e.close_ts:
+            _count(census, "close_candle_excluded")
+            continue
+        if not e.open_ts < at:
+            _count(census, "candles_before_open")
+            continue
+        if end % cadence:
+            _count(census, "candles_off_grid")
+            continue
+        grid[(ticker, at)] = _snapshot(c, ticker, at)
+
+    decisions: list[hunt.Decision] = []
+    used: list[hunt.Snapshot] = []
+    for name in sorted(kept):
+        e, pop, settled_at = kept[name]
+        t_epoch = (int(e.open_ts.timestamp()) // cadence + 1) * cadence
+        while t_epoch < e.close_ts.timestamp():
+            t = datetime.fromtimestamp(t_epoch, tz=UTC)
+            t_epoch += cadence
+            tickers = tuple(sorted(tk for tk in pop if (tk, t) in grid))
+            if not tickers:
+                _count(census, "grid_instant_no_quote")
+                continue
+            if t < settled_at:
+                _count(census, "dropped_before_prior_settlement")
+                continue
+            _count(census, "missing_grid_quote", len(pop) - len(tickers))
+            for tk in tickers:
+                s = grid[(tk, t)]
+                if s.yes_bid is None:
+                    _count(census, "placeholder_bid")
+                if s.yes_ask is None:
+                    _count(census, "placeholder_ask")
+                used.append(s)
+            ttc = {tk: (e.close_ts - t).total_seconds() / 3600.0 for tk in tickers}
+            features = {"ttc_h": ttc, "series": e.series, "et_date": hunt.hunt_day(e.close_ts),
+                        "close_ts": e.close_ts.isoformat()}  # fmt: skip
+            decisions.append(
+                hunt.Decision(f"{name}@{t.isoformat()}", t, e.cluster, tickers, features, t)
+            )
+    census["decisions"] = len(decisions)
+    census["snapshots"] = len(used)
+
+    outcomes: dict[str, str] = {}
+    for v in verdicts if verdicts is not None else ():
+        ticker = str(v["ticker"])
+        side = _SIDES.get(str(v.get("venue_result") or "").strip().lower())
+        if side is None:
+            _count(census, "unsettled_verdicts")
+            continue
+        if outcomes.setdefault(ticker, side) != side:
+            raise hunt.SpecRefused(f"ticker {ticker} has two venue results")
+    return CryptoView(hunt.Book.build(decisions, used), outcomes, census, event_of)
+
+
+# ── one exposure unit per event ─────────────────────────────────────────────────
+
+
+def _fillable(quote: hunt.Snapshot, side: str) -> bool:
+    """``hunt.run_rule``'s no-ask test at the trigger quote: an ask in (0, 100)."""
+    ask, _ = quote.ask(side)
+    return ask is not None and 0 < ask < 100
+
+
+def _pick_score(mode: str, quote: hunt.Snapshot, side: str) -> float:
+    if mode == "nearest_mid":
+        mid = quote.mid
+        return math.inf if mid is None else abs(mid - 50.0)
+    ask, _ = quote.ask(side)
+    if ask is None:
+        return math.inf
+    return float(ask) if mode == "cheapest_ask" else -float(ask)
+
+
+def exposure_rule(
+    rule: hunt.Rule, event_of: Mapping[str, str], pick_one: str, census: dict[str, int]
+) -> hunt.Rule:
+    """``rule`` as one exposure unit per event: per decision ONE of its fillable trades, by
+    ``pick_one`` (``nearest_mid``: the visible YES mid nearest 50c; ``cheapest_ask`` /
+    ``highest_ask``: the ask of the side bought), ties to the lowest ticker (then side); and
+    no trade on an event already traded in this run. A run restarts (its state cleared) at a
+    decision seen before or earlier than the last one, so the adapter is safe to hand to
+    ``hunt.run_rule`` more than once. A rule bug refuses exactly as ``hunt.run_rule`` would.
+    Never fingerprint this adapter: the spec's rule identity is the bound catalog rule."""
+    if pick_one not in hunt.PICK_ONE_MODES:
+        raise hunt.SpecRefused(f"pick_one {pick_one!r} is not one of {list(hunt.PICK_ONE_MODES)}")
+    taken: set[str] = set()
+    seen: set[str] = set()
+    last: list[datetime] = []
+
+    def one_exposure_per_event(rows: Sequence[hunt.DecisionRow]) -> list[tuple[str, str, int]]:
+        trades = rule(rows)
+        if trades is None:
+            raise hunt.SpecRefused("rule returned None (a rule bug is never a no-trade)")
+        trades = list(trades)
+        if not rows:
+            return trades  # nothing shown: hunt.run_rule refuses any trade as not shown
+        d_id, d_ts = rows[0].decision_id, rows[0].decision_ts
+        if d_id in seen or (last and d_ts < last[0]):
+            taken.clear()
+            seen.clear()
+        seen.add(d_id)
+        last[:] = [d_ts]
+        shown = {r.ticker: r.quote for r in rows}
+        events = {event_of.get(r.ticker) for r in rows}
+        if len(events) != 1 or None in events:
+            raise hunt.SpecRefused(
+                f"{PARTITION_EXPOSURE}: decision {d_id} shows the rungs of"
+                f" {sorted(map(str, events))}, not of one event"
+            )
+        event = str(next(iter(events)))
+        fillable: list[tuple[str, str, int]] = []
+        for ticker, side, size in trades:
+            if ticker not in shown:
+                raise hunt.SpecRefused(f"rule traded {ticker!r}, which it was not shown")
+            if side not in hunt.SIDES:
+                raise hunt.SpecRefused(f"rule side {side!r} is not YES or NO")
+            if type(size) is not int or size < 1:
+                raise hunt.SpecRefused(f"rule size {size!r} is not a positive int")
+            if _fillable(shown[ticker], side):
+                fillable.append((ticker, side, size))
+            else:
+                _count(census, "pick_one_unfillable")
+        if not fillable:
+            return []
+        if event in taken:
+            _count(census, "event_already_traded")
+            return []
+        best = min(fillable, key=lambda t: (_pick_score(pick_one, shown[t[0]], t[1]), t[0], t[1]))
+        _count(census, "pick_one_dropped", len(fillable) - 1)
+        taken.add(event)
+        return [best]
+
+    return one_exposure_per_event
+
+
+def run_rule(
+    spec: Mapping[str, Any], rule: hunt.Rule, view: CryptoView, *, census: dict[str, int]
+) -> list[hunt.Fill]:
+    """Every fill of ``rule`` on the view, one exposure unit per event (:func:`exposure_rule`
+    under the spec's ``pick_one``), through ``hunt.run_rule`` at the spec's freshness cap,
+    buffer, size and trigger fill. Refuses ``PARTITION_EXPOSURE`` if any event fills twice."""
+    check_spec(spec)
+    pick = str(spec["trade_rule"]["pick_one"])
+    fills = hunt.run_rule(
+        exposure_rule(rule, view.event_of, pick, census), view.book,
+        quote_max_age_s=hunt.quote_max_age(spec), census=census, buffer=hunt.spec_buffer(spec),
+        declared_size=hunt.declared_size(spec), size_unverified=hunt.size_unverified(spec),
+        fill_at_trigger=hunt.fills_at_trigger(spec),
+    )  # fmt: skip
+    per_event: dict[str, int] = {}
+    for f in fills:
+        event = view.event_of.get(f.ticker, f.ticker)
+        per_event[event] = per_event.get(event, 0) + 1
+    twice = sorted(e for e, n in per_event.items() if n > 1)
+    if twice:
+        raise hunt.SpecRefused(f"{PARTITION_EXPOSURE}: events {twice} fill more than once")
+    return fills
+
+
+def write_view(view: CryptoView, out_dir: Path, *, with_outcomes: bool = False) -> dict[str, Path]:
+    """The weather view's files (:func:`hunt_weather.write_view`, ``run_spec.load_book``'s
+    schema) for this view."""
+    return hunt_weather.write_view(
+        hunt_weather.WeatherView(view.book, view.outcomes, view.census), out_dir,
+        with_outcomes=with_outcomes,
+    )  # fmt: skip
