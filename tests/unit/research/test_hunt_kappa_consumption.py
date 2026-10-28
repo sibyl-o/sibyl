@@ -2,8 +2,10 @@
 50-cluster floor counts ``n / (κ · DE_ub)``, the live bound's SE is inflated by
 ``√(κ · DE_ub)``, and the (c) size and (d) power checks simulate that same inflated test at
 the real n. Every other domain's inflation is exactly 1.0 and runs exactly the uninflated
-test (the statistic digest moved, so cached index-path checks re-simulate once; the count
-path is untouched)."""
+test. The statistic digest moved, and every calibration key's text carries it, so EVERY cached
+calibration entry misses once (index AND count path): every certified weather spec
+re-certifies once, with byte-identical results (tau's #2744 review). The count path's CODE is
+untouched."""
 
 from __future__ import annotations
 
@@ -47,10 +49,11 @@ def calibrated(monkeypatch: pytest.MonkeyPatch) -> None:
 
 # ── weather (and every non-crypto domain) is unchanged ─────────────────────────────────────
 
-#: The count path is untouched (an inflated key runs the index path): its digest is the one
-#: every multinomial cache entry was written under. The statistic and design digests DO move
-#: (the simulations now run the inflated live test), so cached index-path checks re-simulate
-#: once; no verdict changes (I = 1 runs exactly the uninflated test, below).
+#: The count path's CODE is untouched (an inflated key runs the index path), so its digest is
+#: the one it was. The statistic and design digests DO move (the simulations now run the
+#: inflated live test), and every key's text carries the statistic digest, so EVERY cached
+#: entry misses once, multinomial ones included (tau's probe: ran=5, cached=0, results
+#: byte-identical); no verdict changes (I = 1 runs exactly the uninflated test, below).
 COUNT_DIGEST = "cd75abdfccc35cb298706020d6c19734625115bbe27d51be45a388b5e68c9fc3"
 
 

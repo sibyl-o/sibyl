@@ -156,8 +156,11 @@ def test_every_hashed_function_has_a_case(monkeypatch: pytest.MonkeyPatch, diges
 #: Moved with CODE in #2744 (2026-10-28, tau's review): the (c)/(d) simulations run the
 #: crypto inflated live test (``inflated_live_bound``, now hashed), so statistic 36a47565… ->
 #: 0f813101… and design 2b219a7a… -> 86948a40…; count and payoff are unchanged (an inflated
-#: key runs the index path). Cached index-path checks re-simulate once; no verdict moves
-#: (at I = 1 every check is exactly the uninflated test, test_hunt_kappa_consumption).
+#: key runs the index path). Every key's text carries the statistic digest, so EVERY cached
+#: entry misses once, index AND count path: each certified weather spec re-certifies once,
+#: with byte-identical results (tau's probe: ran=5, cached=0). No verdict moves (at I = 1
+#: every check is exactly the uninflated test, test_hunt_kappa_consumption), and nothing
+#: keeps the old entries warm (as #2720 retired caches; 0 hunt charges on gmk, 19:42Z).
 PINNED = {
     "statistic": "0f81310106f2877aa4bccbd5bc976d28d4622a1599ad0ef9359bfdece18c6ec1",
     "design": "86948a408adeb174bc8b6d455f9fed73f18491de44bac4e4fdbf0c5533aab1d0",
