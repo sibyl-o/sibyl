@@ -210,11 +210,20 @@ TRIGGER_ANCHOR = "quote_observed_at"
 TRIGGER_MAX_AGE_S = 120
 NFL_ANCHOR = "kickoff"
 NFL_OFFSET_S = -round(_nfl_props.ANCHOR_HOURS * 3600)
-#: domain -> (anchor, offset_s, the fill mode trade_rule must declare: None = none at all)
+#: domain -> (anchor, offset_s, the fill mode trade_rule must declare: None = none at all).
+#: Crypto (the KXBTC / KXETH hourly brackets, ``hunt_crypto``) is weather's trigger shape:
+#: its candles carry no displayed size either, so fills are size 1, ``size_unverified``.
 DECISION_TIME_SHAPES: dict[str, tuple[str, int, str | None]] = {
     "weather": (TRIGGER_ANCHOR, 0, FILL_MODE_SIZE_UNVERIFIED),
     "nfl": (NFL_ANCHOR, NFL_OFFSET_S, None),
+    "crypto": (TRIGGER_ANCHOR, 0, FILL_MODE_SIZE_UNVERIFIED),
 }
+#: One exposure unit per event (CLAUDE.md's crypto partition rule; crypto plan §8 A3): a
+#: domain here must declare ``trade_rule.pick_one``, the one ticker ``hunt_crypto`` keeps
+#: per decision when a rule names several rungs of the event (and at most one trade per
+#: event over the whole event). Any other domain must NOT declare it (never applied there).
+PICK_ONE_DOMAINS = frozenset({"crypto"})
+PICK_ONE_MODES = ("nearest_mid", "cheapest_ask", "highest_ask")
 
 
 def hunt_day(instant: datetime) -> str:
@@ -1618,7 +1627,28 @@ def decision_time_problems(spec: Mapping[str, Any]) -> list[str]:
     if mode is not None and not (type(size) is int and size == 1):
         out.append(f"trade_rule.size {size!r} must be declared as 1 contract for {domain}'s"
                    f" fill_mode {mode!r}")  # fmt: skip
+    out += pick_one_problems(spec)
     return out
+
+
+def pick_one_problems(spec: Mapping[str, Any]) -> list[str]:
+    """``trade_rule.pick_one``: required, one of :data:`PICK_ONE_MODES`, for a domain in
+    :data:`PICK_ONE_DOMAINS`; absent for any other (a key the harness never applies there
+    would be fingerprinted but never run)."""
+    trade = spec.get("trade_rule")
+    has = isinstance(trade, Mapping) and "pick_one" in trade
+    pick = trade.get("pick_one") if isinstance(trade, Mapping) else None
+    if spec.get("domain") in PICK_ONE_DOMAINS:
+        if not (isinstance(pick, str) and pick in PICK_ONE_MODES):
+            return [
+                f"trade_rule.pick_one {pick!r} is not one of {list(PICK_ONE_MODES)}"
+                f" (required for {spec.get('domain')}: one exposure unit per event)"
+            ]
+        return []
+    if has:
+        return [f"trade_rule.pick_one {pick!r} is never applied for domain"
+                f" {spec.get('domain')!r} (only {sorted(PICK_ONE_DOMAINS)})"]  # fmt: skip
+    return []
 
 
 def fills_at_trigger(spec: Mapping[str, Any]) -> bool:

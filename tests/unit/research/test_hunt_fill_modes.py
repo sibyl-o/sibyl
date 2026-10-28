@@ -236,13 +236,14 @@ def test_nfls_offset_is_minus_the_anchor_hours(off, ok) -> None:
                               "quote_observed_at", "offset": "0s", "quote_max_age_s": 120}),
          "not implemented"),  # attempt 2's shape
         (_spec(decision_time="quote_observed_at"), "mapping"),
-        (_spec(domain="crypto"), "no decision_time shape"),
+        (_spec(domain="mlb"), "no decision_time shape"),
+        (_spec(domain="crypto"), "pick_one"),
         (_spec(domain=None), "no decision_time shape"),
         (_spec(trade_rule={"size": 1}), "fill_mode"),
         (_nfl_spec(trade_rule=dict(TR)), "fill_mode"),
     ],
     ids=["wx-kickoff", "wx-predicted", "nfl-quote", "no-age", "no-anchor", "fill-at",
-         "attempt-2", "not-mapping", "crypto", "no-domain", "wx-sized", "nfl-unverified"],
+         "attempt-2", "not-mapping", "mlb", "crypto-no-pick-one", "no-domain", "wx-sized", "nfl-unverified"],
 )  # fmt: skip
 def test_every_other_shape_is_refused(spec, needle) -> None:
     problems = hunt.decision_time_problems(spec)
