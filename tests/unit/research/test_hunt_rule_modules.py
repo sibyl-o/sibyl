@@ -16,6 +16,7 @@ package modules RELATIVE to their package, so two copies of the same text are on
 
 from __future__ import annotations
 
+import ast
 import importlib
 import inspect
 import sys
@@ -334,3 +335,98 @@ def test_a_helper_made_in_a_deeper_module_binds_that_modules_code(tmp_path: Path
     same = digest("v0", deep)
     assert digest("v1", deep) == same
     assert digest("v2", deep.replace("x > cut", "x >= cut")) != same
+
+
+# ── GUARD (tau 2026-10-27): no module of the package writes into another module ──
+#
+# The identity binds a shared helper's globals by their LIVE value, so a rule module that
+# assigned into _common at import time would move its siblings' behaviour AND digests
+# together (not silent), but would make every identity depend on import order. Forbidden:
+# no hunt_rules module may write into a module it imports.
+
+
+def _module_names(tree: ast.AST) -> set[str]:
+    """The names a module binds to IMPORTED MODULES (``import a.b`` binds ``a``; ``import
+    a.b as c`` / ``from x import mod`` bind ``c`` / ``mod``), plus every ``import`` alias:
+    over-broad on purpose (a name bound by ``from x import y`` may be a module)."""
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names |= {a.asname or a.name.split(".")[0] for a in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            names |= {a.asname or a.name for a in node.names}
+    return names
+
+
+def _root(node: ast.AST) -> str | None:
+    while isinstance(node, ast.Attribute | ast.Subscript):
+        node = node.value
+    return node.id if isinstance(node, ast.Name) else None
+
+
+def foreign_writes(source: str) -> list[str]:
+    """Every statement in ``source`` that writes into an imported module's namespace:
+    ``m.x = …`` (also augmented, annotated, ``del``, a tuple target), ``setattr`` /
+    ``delattr`` (any target: a rule module has no business with either), and
+    ``vars(m)[…] = …`` / ``m.__dict__[…] = …``."""
+    tree = ast.parse(source)
+    mods = _module_names(tree)
+    hits: list[str] = []
+
+    def target(t: ast.AST, line: int) -> None:
+        if isinstance(t, ast.Tuple | ast.List):
+            for e in t.elts:
+                target(e, line)
+        elif isinstance(t, ast.Attribute | ast.Subscript) and _root(t) in mods:
+            hits.append(f"line {line}: writes into {_root(t)}")
+        elif isinstance(t, ast.Subscript) and isinstance(t.value, ast.Call):
+            fn = t.value.func
+            if isinstance(fn, ast.Name) and fn.id in ("vars", "globals"):
+                hits.append(f"line {line}: writes through {fn.id}()")
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            for t in node.targets:
+                target(t, node.lineno)
+        elif isinstance(node, ast.AugAssign | ast.AnnAssign):
+            target(node.target, node.lineno)
+        elif isinstance(node, ast.Delete):
+            for t in node.targets:
+                target(t, node.lineno)
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            if node.func.id in ("setattr", "delattr"):
+                hits.append(f"line {node.lineno}: {node.func.id}()")
+    return hits
+
+
+def test_no_hunt_rules_module_writes_into_another_module() -> None:
+    from sibyl.research import hunt_rules
+
+    pkg = Path(hunt_rules.__file__).parent
+    files = sorted(pkg.glob("*.py"))
+    assert {f.name for f in files} >= {"__init__.py", "_common.py", "band_ttc_side.py"}
+    found = {f.name: foreign_writes(f.read_text()) for f in files}
+    assert {k: v for k, v in found.items() if v} == {}
+
+
+@pytest.mark.parametrize("bad", [
+    "from . import _common\n_common.CUT = 99\n",
+    "from . import _common as c\nc.CUT += 1\n",
+    "from . import _common\n_common.CUT: int = 3\n",
+    "from . import _common\ndel _common.CUT\n",
+    "from . import _common\n_common.TABLE['k'] = 1\n",
+    "from . import _common\na, _common.CUT = 1, 2\n",
+    "import sibyl.research.hunt_rules._common\nsibyl.research.hunt_rules._common.CUT = 1\n",
+    "from . import _common\nsetattr(_common, 'CUT', 1)\n",
+    "from . import _common\nvars(_common)['CUT'] = 1\n",
+    "from . import _common\n_common.__dict__['CUT'] = 1\n",
+    "from . import _common\n\ndef f():\n    _common.CUT = 1\n",  # inside a function too
+])  # fmt: skip
+def test_the_guard_finds_every_write_form(bad: str) -> None:
+    assert foreign_writes(bad), bad
+
+
+def test_the_guard_passes_reads_and_local_writes() -> None:
+    ok = ("from . import _common\nCUT = _common.CUT\nx = {}\nx['k'] = _common.CUT\n"
+          "class K:\n    pass\n\nk = K()\nk.a = 1\n")  # fmt: skip
+    assert foreign_writes(ok) == []
