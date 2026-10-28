@@ -25,9 +25,11 @@ StartLimitBurst=3
 #   venue itself calls tradeable count (status "active" and close_time after the discovery
 #   instant): just after an hourly close the venue's status=open listing still returns part of
 #   the just-closed event (status "closed"; 2026-10-26, the roll race), and that is never a
-#   partition failure. A failed check skips that series (unsubscribed) and it is re-checked at
-#   every later discovery. A series whose event closed with no successor listed yet is listed
-#   again 60 s later, at most 2 times an hour (GET only).
+#   partition failure. A failed check is PER EVENT: the failing event is not subscribed and is
+#   re-checked at every later discovery; the series records its passing events. An event whose
+#   every rung has a non-tradeable status (a uniform pause, no closing evidence) is skipped
+#   and logged PAUSED, never a failure. A series whose event closed with no successor listed
+#   yet is listed again 60 s later, at most 2 times an hour (GET only).
 # - QA: per event and ET hour, the YES-bid touch rung and its 2 neighbours, at most 30 GETs an
 #   hour (one every 120 s).
 # - Append-only parquet under data/crypto_forward/kalshi_book/ (gitignored), flushed every 5
@@ -50,12 +52,16 @@ StartLimitBurst=3
 # EXIT 7, STOPPED FOR GOOD on a limit (down until tau reads it; the capture does NOT block):
 # - the weather unit's limits (more than 3 REST suspensions in an ET day, the re-request and
 #   reconnect limits, unreadable book journals);
-# - more than 2 ladder ROLLS (a NEW event in the set) of one series in an hour, or more than
-#   4 rung RELISTS (rungs changed inside a kept event; each one logged), in separate windows
-#   (the first listing is neither; an event that only closed is an expiry, neither).
+# - more than 2 ladder ROLLS (a change of the CURRENT-HOUR event, slot 1) of one series in an
+#   hour, or more than 4 rung RELISTS (rungs changed inside a kept event; each one logged), in
+#   separate windows (the first listing is neither; an hourly that only closed is an expiry,
+#   neither; a change of the other slot, e.g. the next daily listed, is a logged SLOT2 CHANGE,
+#   neither, and has no budget: it is bounded by the discovery cadence).
 #
 # EXIT 6, PARTITION STOP (down until tau reads it; the capture does NOT block): every series
-# failed its partition check on 4 consecutive discoveries (one failing series is only skipped).
+# failed its partition check on 4 consecutive COUNTED discoveries: its current-hour event
+# failed, or no event of it passed; never a PAUSED event, never in the Thursday 03:00-05:00 ET
+# maintenance window (a failing event is only excluded; one failing series never stops it).
 #
 # EXIT 5, A PEER STOP (down until tau reads it; the capture does NOT block on it, so the
 # capture resumes once weather is fixed):

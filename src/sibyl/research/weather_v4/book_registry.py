@@ -439,6 +439,10 @@ def chosen_events(
       ``CADENCE_PERIOD[spec.cadence]`` of ``at`` (at most one hour away for ``hourly_et``);
     - the other ``max_open_events - 1`` slots are the next earliest-closing events.
 
+    The FIRST returned event is slot 1 exactly when the flag is False. Second review fold (tau
+    2026-10-27): a ladder ROLL is a change of slot 1 only; a change of the other slots (the
+    daily listed a day ahead, the weekly) is a SLOT2 CHANGE, never a roll.
+
     When the venue has not listed the current hour's event yet (its roll race), slot 1 stays
     EMPTY: the ladder keeps only the other slots' events, so the far event (the weekly
     KXBTC-26OCT3017) never shifts into the hourly's place, whether or not the closed rungs are
@@ -454,12 +458,25 @@ def chosen_events(
     return chosen[: spec.max_open_events - (0 if current else 1)], not current
 
 
+def paused_statuses(markets: Sequence[Mapping]) -> tuple[str, ...] | None:
+    """A UNIFORM PAUSE (second review fold, tau 2026-10-27): EVERY rung of an event that
+    ``open_events`` did not call closing carries a status outside ``TRADEABLE_STATUSES`` (e.g.
+    all ``inactive``). Returns those statuses, sorted; None when any rung's status is
+    tradeable (or there is no rung). A paused event is skipped (never checked, never
+    subscribed) and is NOT a partition failure; a PARTIAL non-tradeable ladder (some rungs
+    tradeable, some not, no closing evidence) is one (``check_event``)."""
+    if not markets or any(m.get("status") in TRADEABLE_STATUSES for m in markets):
+        return None
+    return tuple(sorted({str(m.get("status")) for m in markets}))
+
+
 def check_event(
     event_ticker: str, markets: Sequence[Mapping], tick: Decimal, at: datetime
 ) -> PartitionResult:
-    """``check_partition`` of an event ``open_events`` did not call closing, after its rungs
-    are each tradeable at ``at``: a non-tradeable rung with no evidence of a close (an
-    ``inactive`` rung, close_time in the future) FAILS the check (review fold F2)."""
+    """``check_partition`` of an event ``open_events`` did not call closing (and
+    ``paused_statuses`` did not call paused), after its rungs are each tradeable at ``at``: a
+    non-tradeable rung with no evidence of a close (an ``inactive`` rung among active ones,
+    close_time in the future) FAILS the check (review fold F2)."""
     bad = [m for m in markets if not tradeable(m, at)]
     if bad:
         statuses = sorted({str(m.get("status")) for m in bad})

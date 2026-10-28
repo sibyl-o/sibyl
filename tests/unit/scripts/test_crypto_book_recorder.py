@@ -281,13 +281,15 @@ def test_only_the_earliest_closing_open_events_are_recorded(tmp_path):
     assert events == {"KXBTC-26SEP2115", "KXBTC-26SEP2116"} and len(r.tickers["KXBTC"]) == 376
 
 
-# ── G3: a failed partition check skips that series until it passes again ───────────────
+# ── G3: a failed partition check excludes that event until it passes again ────────────
 
 
 def test_a_failed_partition_skips_that_series_and_not_the_other_until_it_passes(tmp_path):
-    """2026-10-27 (tau): a failed check SKIPS the series (unsubscribed, logged loudly) and the
-    next discovery checks it again; a whole ladder records again (never a fix-up of the bad
-    one). The roll race that tripped it on gmk: test_crypto_recorder_roll_race.py."""
+    """2026-10-27 (tau): a failed check EXCLUDES the event (here the series' only one, its
+    current-hour event, so the series records nothing and the failure counts), logged loudly,
+    and the next discovery checks it again; a whole ladder records again (never a fix-up of
+    the bad one). Per-event failure with a passing daily, PAUSED and the maintenance window:
+    test_crypto_recorder_roll_race.py."""
     bad = _event("KXBTC", 15)
     del bad[60]  # a gap
     lines: list[str] = []

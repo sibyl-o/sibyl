@@ -103,6 +103,9 @@ class Venue:
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
         assert request.method == "GET"
+        if request.url.path.endswith("/orderbook"):  # QA's touch sample of a recorded event
+            book = {"orderbook_fp": {"yes_dollars": [], "no_dollars": []}}
+            return httpx.Response(200, json=book)
         p = request.url.params
         series = p["series_ticker"]
         assert p["status"] == "open"
@@ -680,11 +683,12 @@ def test_a_slot2_change_is_never_a_roll_and_each_hourly_close_is_one_roll(tmp_pa
     clock = [datetime(2026, 10, 26, 0, 0, 30, tzinfo=UTC)]
     lines: list[str] = []
     r = _make(tmp_path, venue, clock, BTC_ONLY, lines)
-    seen = []
+    seen, rolls = [], []
     for hh, mm in ((0, 0), (1, 0), (1, 30), (2, 0), (3, 0)):
         clock[0] = datetime(2026, 10, 26, hh, mm, 30, tzinfo=UTC)
         asyncio.run(r.discover())  # never raises
         seen.append(_events(r, "KXBTC"))
+        rolls.append(r.stats["ladder_rolls"])
     assert seen == [
         {"KXBTC-26OCT2521", "KXBTC-26OCT2522"},
         {"KXBTC-26OCT2522", "KXBTC-26OCT3017"},
@@ -693,10 +697,10 @@ def test_a_slot2_change_is_never_a_roll_and_each_hourly_close_is_one_roll(tmp_pa
         {"KXBTC-26OCT2600", "KXBTC-26OCT2617"},
     ], seen
     # exactly one roll per hourly close; the slot-2 changes are logged, never windowed
-    assert [t.strftime("%H:%M:%S") for t in r.rolls["KXBTC"].events] == [
-        "01:00:30", "02:00:30", "03:00:30"
-    ]  # fmt: skip
-    assert r.stats["ladder_rolls"] == 3 and r.stats["slot2_changes"] == 2
+    assert rolls == [0, 1, 1, 2, 3], rolls
+    # the sliding hour at 03:00:30 holds the 02:00:30 and 03:00:30 rolls (01:00:30 aged out)
+    assert [t.strftime("%H:%M:%S") for t in r.rolls["KXBTC"].events] == ["02:00:30", "03:00:30"]
+    assert r.stats["slot2_changes"] == 2
     slot2 = [ln.split("recorder: ", 1)[1] for ln in lines if "SLOT2 CHANGE" in ln]
     assert slot2 == [
         "SLOT2 CHANGE KXBTC: KXBTC-26OCT2522 -> KXBTC-26OCT3017",
@@ -778,9 +782,7 @@ def test_a_wholly_paused_hourly_is_skipped_logged_once_and_never_counted(tmp_pat
     for _ in range(2 * k):
         asyncio.run(r.discover())  # never a PartitionStop
     assert r.partition_fails.get("KXBTC", 0) == 0 and r.stopped_series == set()
-    assert _events(r, "KXBTC") == {"KXBTC-26OCT2617"} and _events(r, "KXETH") == {
-        "KXETH-26OCT2617"
-    }
+    assert _events(r, "KXBTC") == {"KXBTC-26OCT2617"} and _events(r, "KXETH") == {"KXETH-26OCT2617"}
     assert "KXBTC-26OCT2522" not in {c["event_ticker"] for c in _checks(r)}
     assert not any("PARTITION FAILED" in ln for ln in lines), lines
     once = [ln for ln in lines if "PAUSED KXBTC-26OCT2522: all 188 rungs ['inactive']" in ln]

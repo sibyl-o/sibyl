@@ -10,12 +10,12 @@ ONE ENGINE, TWO PROFILES (``--profile``, from ``configs/book_recorder_series.tom
 - ``crypto`` (sibyl-crypto-kalshi-book-recorder, always on): KXBTC + KXETH hourly ladders.
   It differs only where its profile says: verified discovery (paged on cursor, partial ladders
   never subscribed, raw pages stored, only rungs the venue calls tradeable at the discovery
-  instant, a per-event partition check that skips the series until it passes again, an early
-  re-listing of a series whose event closed with no successor listed yet) at each ET :00:30
-  and :30:30; touch-rung QA; a daily byte cap that stops it until the ET day rolls (exit 4); a
-  partition stop when every series has failed 4 discoveries in a row (exit 6); a row-count
-  flush. Probe mode (``--max-runtime``, ``--max-bytes``) prints a
-  PROBE SUMMARY at exit.
+  instant, a per-EVENT partition check that excludes a failing event (the series records its
+  passing events) until it passes again, an early re-listing of a series whose event closed
+  with no successor listed yet) at each ET :00:30 and :30:30; touch-rung QA; a daily byte cap
+  that stops it until the ET day rolls (exit 4); a partition stop when every series has
+  failed 4 counted discoveries in a row (exit 6); a row-count flush. Probe mode
+  (``--max-runtime``, ``--max-bytes``) prints a PROBE SUMMARY at exit.
 - Both read each other's journal (``peer_check``), ASYMMETRICALLY (tau 2026-10-24; the
   profile's ``peer_policy``). Weather (``auth_only``) stops only on crypto's own venue
   401/403/429 (or WS 9/27). Crypto (``yield``) stops on ANY weather ``STOPPED FOR GOOD`` line
@@ -80,10 +80,13 @@ Exit codes:
   429 trip file. Kept down like 3; the capture does not block on it (the peer's own 3 already
   does; the capture refuses on its own trip file).
 - 6: a partition stop (crypto): every series failed its partition check on
-  ``PARTITION_STOP_AFTER`` consecutive discoveries (``STOPPED (partition)`` line; the final
+  ``PARTITION_STOP_AFTER`` consecutive COUNTED discoveries (its current-hour event failed, or
+  no event of it passed; never a PAUSED event, never inside the Thursday 03:00-05:00 ET
+  maintenance window) (``STOPPED (partition)`` line; the final
   SUMMARY carries ``partition_stop=1``). Kept down like 3; the capture does not block on it.
 - 7: any other stop for good (``br.StopForGood``): more than 3 REST suspensions in an ET day,
-  the re-request or reconnect limit, unreadable book journals, the roll or relist budget.
+  the re-request or reconnect limit, unreadable book journals, the roll (a change of the
+  current-hour event, slot 1) or relist budget.
   Kept down like 3; the capture does not block on it.
 """
 
@@ -130,9 +133,13 @@ MAINTENANCE_WAIT_S = 300
 #: venue's listing lags: twice in the recorder's own pages, each time at :00:30).
 EARLY_REDISCOVERY_S = 60
 #: The crypto recorder stops (exit 6) only when EVERY enabled series has failed its partition
-#: check on this many consecutive discoveries (at the :00:30/:30:30 cadence, at least 1.5 h and
-#: two hourly events per series: a persistent geometry change, never one bad listing). One
-#: failing series is only skipped (unsubscribed) and re-checked at each later discovery.
+#: check on this many consecutive COUNTED discoveries (at the :00:30/:30:30 cadence, at least
+#: 1.5 h and two hourly events per series: a persistent geometry change, never one bad
+#: listing). Second review fold (tau 2026-10-27): a discovery counts only when the series'
+#: SLOT-1 (current-hour) event fails, or no event of it passes; a PAUSED event (every rung a
+#: non-tradeable status) is no failure, and a discovery inside the Thursday maintenance
+#: window (``br.in_maintenance``, G11) never counts. A failing event is only excluded (not
+#: subscribed) and re-checked at each later discovery; the series records its passing events.
 PARTITION_STOP_AFTER = 4
 #: Counted from the STOP, so cancelling the tasks counts against it. With the 20 s journal bound
 #: it leaves 5 s under the unit's TimeoutStopSec=60 (a test pins 35 + 20 <= 60 - 5).
@@ -253,16 +260,23 @@ class Recorder:
         # ── the verified (crypto) profile; unused by the weather profile ──
         self.ladders: dict[str, dict[str, tuple[tuple[str, ...], dict[str, dict]]]] = {}
         self.events_of: dict[str, set[str]] = {}
-        #: series whose LAST partition check failed: skipped (unsubscribed), re-checked at each
-        #: later discovery; ``partition_fails`` counts each one's consecutive failures
+        #: series whose last COUNTED discovery failed (``partition_failed``); ``partition_fails``
+        #: counts each one's consecutive counted failures (a failing event is excluded and
+        #: re-checked at each later discovery; the series keeps its passing events)
         self.stopped_series: set[str] = set()
         self.partition_fails: dict[str, int] = {}
+        #: per series, (slot 1, slot 2+) at its last discovery (``count_slots``): a ROLL is a
+        #: change of slot 1 only (second review fold, finding A)
+        self.slots: dict[str, tuple[str | None, tuple[str, ...]]] = {}
+        #: per series, its chosen PAUSED events and (rungs, statuses): logged once per change
+        self.paused_of: dict[str, dict[str, tuple[int, tuple[str, ...]]]] = {}
         #: series whose recorded event closed with no successor listed yet (early re-discovery)
         self.awaiting_roll: set[str] = set()
         self.early_at: dict[str, deque[datetime]] = {}
-        # per series, two windows (review 3): a roll (the event set changed) and a relist (rungs
-        # changed inside a kept event) have separate budgets, so a normal :00:30 roll plus a
-        # :30:30 relist never counts as a third change
+        # per series, two windows (review 3): a roll (slot 1, the current-hour event, changed)
+        # and a relist (rungs changed inside a kept event) have separate budgets, so a normal
+        # :00:30 roll plus a :30:30 relist never counts as a third change; a slot-2 change has
+        # none (``count_slots``)
         self.rolls: dict[str, br.RateWindow] = {}
         self.relists: dict[str, br.RateWindow] = {}
         self.qa_queue: deque[str] = deque()
@@ -498,27 +512,31 @@ class Recorder:
         )  # fmt: skip
         return None
 
-    def stop_series(self, series: str, failed: bk.PartitionResult) -> None:
-        """A failed partition check SKIPS ``series`` for this discovery (never a fix-up): its
-        ladder is dropped and unsubscribed, and it is checked again at the next discovery, with
-        the failure logged loudly every time. When EVERY enabled series has failed
-        ``PARTITION_STOP_AFTER`` discoveries in a row, the recorder stops (``PartitionStop``,
-        exit 6)."""
-        self.stopped_series.add(series)
-        n = self.partition_fails[series] = self.partition_fails.get(series, 0) + 1
-        self.stats["series_stopped"] += 1
-        self.event(
-            f"PARTITION FAILED: {series}: the partition check failed for {failed.event_ticker}: "
-            f"{failed.reason}. The series is unsubscribed and re-checked at the next discovery "
-            f"({n} in a row; the recorder stops when every series has failed "
-            f"{PARTITION_STOP_AFTER} in a row)"
-        )
-        self.ladders.pop(series, None)
-        self.events_of.pop(series, None)
-        self.awaiting_roll.discard(series)
-        if self.tickers.pop(series, None) is not None:
-            self.mark_dirty(series)  # the pump unsubscribes it and subscribes nothing
-        if all(
+    def partition_failed(
+        self, series: str, failed: list[bk.PartitionResult], counted: bool, why: str
+    ) -> None:
+        """Second review fold (tau 2026-10-27, finding B): a failed partition check is PER EVENT.
+        Each failed event is EXCLUDED (never subscribed, never a fix-up; the series keeps
+        recording its passing events), logged loudly every time, and checked again at the next
+        discovery. The series' consecutive count advances only when ``counted`` (its slot-1
+        event failed, or no event of it passed; never inside the maintenance window). When EVERY
+        enabled series has a count of ``PARTITION_STOP_AFTER``, the recorder stops
+        (``PartitionStop``, exit 6)."""
+        if counted:
+            self.stopped_series.add(series)
+            n = self.partition_fails[series] = self.partition_fails.get(series, 0) + 1
+            self.stats["series_stopped"] += 1
+            why = (
+                f"counted toward the partition stop ({n} in a row; the recorder stops when every "
+                f"series has failed {PARTITION_STOP_AFTER} in a row)"
+            )
+        for res in failed:
+            self.stats["events_failed"] += 1
+            self.event(
+                f"PARTITION FAILED {res.event_ticker}: {res.reason}. Not subscribed, re-checked "
+                f"at the next discovery; {series}: {why}"
+            )
+        if counted and all(
             self.partition_fails.get(s.series, 0) >= PARTITION_STOP_AFTER
             for s in self.profile.enabled_series
         ):
@@ -526,6 +544,54 @@ class Recorder:
             raise br.PartitionStop(
                 f"every series failed its partition check {PARTITION_STOP_AFTER} discoveries "
                 "in a row"
+            )
+
+    def log_paused(
+        self, series: str, paused: dict[str, tuple[str, ...]], events: dict[str, list[dict]]
+    ) -> None:
+        """Ruling (1): a chosen event whose EVERY rung has a non-tradeable status, with no
+        closing evidence (``bk.paused_statuses``), is skipped and is no partition failure.
+        Logged once per state change (``PAUSED``, then ``PAUSE ENDED``), not every discovery."""
+        was = self.paused_of.get(series, {})
+        now = {e: (len(events[e]), st) for e, st in paused.items()}
+        for e, (n, st) in sorted(now.items()):
+            if was.get(e) != (n, st):
+                self.stats["events_paused"] += 1
+                self.event(
+                    f"PAUSED {e}: all {n} rungs {list(st)}; not checked, not subscribed, not a "
+                    "partition failure"
+                )
+        for e in sorted(set(was) - set(now)):
+            self.event(f"PAUSE ENDED {e}: no longer a uniform pause")
+        self.paused_of[series] = now
+
+    def count_slots(self, series: str, slot1: str | None, slot2: tuple[str, ...]) -> None:
+        """Second review fold (tau 2026-10-27, finding A): a ladder ROLL is a change of SLOT 1
+        (the current-hour event) only, windowed against ``max_rolls_per_series_hour``. Slot 1
+        emptying (the hourly closed, its successor not listed yet) is an expiry, not a roll:
+        the successor's arrival is the one roll of that close. A slot-2 change (the next 17:00
+        ET daily listed a day ahead, the weekly) is logged ``SLOT2 CHANGE`` and has NO budget:
+        it happens only at a discovery, and a series has at most 2 aligned discoveries plus
+        ``max_rolls_per_series_hour`` early ones in any hour, so it is bounded by the discovery
+        cadence (a budget of 4 could never trip; a lower one would re-create finding A's false
+        stop). The first listing after a start is neither."""
+        prev = self.slots.get(series)
+        self.slots[series] = (slot1, slot2)
+        if prev is None:
+            return
+        p1, p2 = prev
+        if slot1 != p1:
+            if slot1 is None:
+                self.stats["ladder_expiries"] += 1
+                self.event(f"LADDER EXPIRY: {series}: {p1} closed; no successor listed yet")
+            else:
+                self.stats["ladder_rolls"] += 1
+                self.windowed(self.rolls, series, self.profile.max_rolls_per_series_hour,
+                              "ladder rolls")  # fmt: skip
+        if slot2 != p2:
+            self.stats["slot2_changes"] += 1
+            self.event(
+                f"SLOT2 CHANGE {series}: {', '.join(p2) or 'none'} -> {', '.join(slot2) or 'none'}"
             )
 
     def plan_qa(self, ladders: dict[str, tuple[tuple[str, ...], dict[str, dict]]]) -> None:
@@ -555,9 +621,17 @@ class Recorder:
           its slot EMPTY (the far weekly never stands in for it, with or without closed rungs
           in the listing, with or without a prior ladder), and the series is re-listed early
           (``awaiting_roll``);
-        - an event that only CLOSED (no new event) is an expiry, not a roll: no roll budget;
-          the successor's arrival is the one roll of that close.
-        A genuine gap among tradeable rungs still fails the check (``stop_series``)."""
+        - a ROLL is a change of slot 1 only (second fold, finding A; ``count_slots``): slot 1
+          emptying is an expiry, the successor's arrival is the one roll of that close, and a
+          slot-2 change is logged, never a roll;
+        - a chosen event whose every rung has a non-tradeable status (a uniform PAUSE, no
+          closing evidence) is skipped, logged once per change, never a failure (second fold,
+          ruling 1; ``log_paused``).
+        A genuine gap among tradeable rungs, or a PARTIAL non-tradeable ladder, still fails the
+        check: per EVENT (``partition_failed``; second fold, finding B): the failing event is
+        excluded, the series records its passing events, and the series' count toward the
+        partition stop advances only when its slot-1 event failed (or none passed), never
+        inside the Thursday maintenance window (``br.in_maintenance``, G11; ruling 2)."""
         want = None if only is None else set(only)
         for spec in self.profile.enabled_series:
             if want is not None and spec.series not in want:
@@ -588,7 +662,15 @@ class Recorder:
                 self.awaiting_roll.add(spec.series)
             else:
                 self.awaiting_roll.discard(spec.series)
-            results = [bk.check_event(e, events[e], spec.strike_tick, at) for e in chosen]
+            slot1 = chosen[0] if chosen and not awaiting else None
+            slot2 = tuple(chosen[1:] if slot1 is not None else chosen)
+            paused = {e: st for e in chosen if (st := bk.paused_statuses(events[e])) is not None}
+            self.log_paused(spec.series, paused, events)
+            results = [
+                bk.check_event(e, events[e], spec.strike_tick, at)
+                for e in chosen
+                if e not in paused
+            ]
             for res in results:
                 self.sink.add(
                     recv_ns=time.time_ns(), kind="discovery", type="partition_check",
@@ -597,43 +679,52 @@ class Recorder:
                                     "ok": res.ok, "reason": res.reason,
                                     "tickers": list(res.tickers)}).encode(),
                 )  # fmt: skip
+            self.count_slots(spec.series, slot1, slot2)
+            good = [res for res in results if res.ok]
             bad = [res for res in results if not res.ok]
+            slot1_bad = any(res.event_ticker == slot1 for res in bad)
             if bad:
-                self.stop_series(spec.series, bad[0])
-                continue
-            if results and spec.series in self.stopped_series:
-                self.event(
-                    f"PARTITION OK: {spec.series} passes again after "
-                    f"{self.partition_fails.get(spec.series, 0)} failed discoveries; recorded again"
+                maint = br.in_maintenance(at)
+                counted = not maint and (slot1_bad or not good)
+                why = (
+                    "not counted toward the partition stop (inside the Thursday 03:00-05:00 ET "
+                    "maintenance window)"
+                    if maint
+                    else "not counted toward the partition stop (not the current-hour event; "
+                    f"records {sorted(res.event_ticker for res in good)})"
                 )
-            if results:
+                self.partition_failed(spec.series, bad, counted, why)
+            if good and not slot1_bad:
+                if spec.series in self.stopped_series or self.partition_fails.get(spec.series):
+                    self.event(
+                        f"PARTITION OK: {spec.series} passes again after "
+                        f"{self.partition_fails.get(spec.series, 0)} failed discoveries; "
+                        "recorded again"
+                    )
                 self.stopped_series.discard(spec.series)
                 self.partition_fails[spec.series] = 0
+            if not good and (bad or paused):  # nothing of it passes: record nothing
+                self.ladders.pop(spec.series, None)
+                self.events_of.pop(spec.series, None)
+                if self.tickers.pop(spec.series, None) is not None:
+                    self.mark_dirty(spec.series)  # the pump unsubscribes it, subscribes nothing
+                continue
             ladders = {
                 res.event_ticker: (res.tickers, {m["ticker"]: m for m in events[res.event_ticker]})
-                for res in results
+                for res in good
             }
             self.ladders[spec.series] = ladders
             self.plan_qa(ladders)
-            ticks = sorted(t for res in results for t in res.tickers)
+            ticks = sorted(t for res in good for t in res.tickers)
             old = self.tickers.get(spec.series)
             if ticks == old:
                 continue
             self.stats["discovery_changes"] += 1
-            was = self.events_of.get(spec.series, set())
-            # the first listing after a start is not a ladder CHANGE: never counted
-            if old is not None and set(ladders) == was:
+            # rungs changed inside the SAME subscribed events: relists (rolls are slot 1's,
+            # ``count_slots``; an event entering or leaving on a check or a pause is neither).
+            # The first listing after a start is not a ladder CHANGE: never counted
+            if old is not None and set(ladders) == self.events_of.get(spec.series, set()):
                 self.count_relists(spec.series, prev, ladders)
-            elif old is not None and set(ladders) - was:
-                self.stats["ladder_rolls"] += 1
-                self.windowed(self.rolls, spec.series, self.profile.max_rolls_per_series_hour,
-                              "ladder rolls")  # fmt: skip
-            elif old is not None:  # events only CLOSED: bounded by the rolls that added them
-                self.stats["ladder_expiries"] += 1
-                self.event(
-                    f"LADDER EXPIRY: {spec.series}: {sorted(was - set(ladders))} closed; no "
-                    "successor listed yet"
-                )
             self.events_of[spec.series] = set(ladders)
             self.tickers[spec.series] = ticks
             self.mark_dirty(spec.series)
