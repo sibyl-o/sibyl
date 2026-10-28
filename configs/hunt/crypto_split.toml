@@ -1,0 +1,37 @@
+# The crypto hunt's TRAIN / HOLDOUT split (plan §9.1). PRE-REGISTERED: committed after the
+# archive-depth probe gave S and BEFORE any outcome-blind re-pull or TRAIN look. The holdout
+# window is chosen from calendar days only; no crypto outcome inside it informed the choice.
+#
+# Rule (pre-registered by e2's plan §9.1, approved by tau 2026-10-28):
+#   - Every date already read is ineligible for the holdout: crypto backfill runs 1-2
+#     (2026-10-20..10-27), venue_determination crypto from 2026-10-23, the recorder from
+#     2026-10-24, and every critic/probe read on or after 2026-10-20.
+#   - HOLDOUT = the H ET days ending holdout_end (2026-10-19), with H = min(120, floor(0.4 * S)),
+#     where S = days from the oldest archived event to holdout_end.
+#   - TRAIN = archive_first_event .. the day before holdout_start.
+#   - Dates from 2026-10-20 on belong to the FORWARD family only.
+#
+# Resolution (26's live archive-depth probe, 2026-10-28 ~07:5x ET; listing existence and
+# counts only, no outcome fields inside the holdout window):
+#   - /historical/markets serves KXBTC and KXETH back to 2024-10-25 (the 17:00 ET daily
+#     events; hourly events exist from about 2025-01-15).
+#   - S = 724 (2024-10-25 .. 2026-10-19), so floor(0.4 * S) = 289 and H = min(120, 289) = 120.
+#
+# EXCLUSION (disclosed exposure): KXBTC-26JUL1517's listing (results, expiration_value) and
+# candles were read in 26's 2026-10-27 probe and committed in #2724 as
+# tests/unit/scripts/fixtures/crypto_backfill_probe_2026-10-27.json. The whole ET day
+# 2026-07-15 is therefore excluded from the holdout for BOTH series (it is not moved into
+# TRAIN either: TRAIN must end before holdout_start).
+
+rule = "holdout = the H ET days ending holdout_end; H = min(120, floor(0.4 * S)); S = archive_first_event .. holdout_end"
+archive_first_event = "2024-10-25"
+archive_days_S = 724
+holdout_days_H = 120
+holdout_start = "2026-06-22"
+holdout_end = "2026-10-19"
+train_start = "2024-10-25"
+train_end = "2026-06-21"
+forward_start = "2026-10-20"
+excluded_holdout_days = ["2026-07-15"]
+excluded_reason = "KXBTC-26JUL1517 outcome read in the 2026-10-27 probe and committed as a #2724 test fixture"
+series = ["KXBTC", "KXETH"]
