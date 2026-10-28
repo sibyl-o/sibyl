@@ -1608,6 +1608,26 @@ def test_the_prior_candidates_are_1h_then_24h_back() -> None:
     assert cb.event_close_utc(LIVE_EVENT) == datetime(2026, 10, 24, 21, tzinfo=UTC)
 
 
+@pytest.mark.parametrize(
+    ("event", "daily_prior"),
+    [
+        # fall-back day 2024-11-03 (daily era): 24 ELAPSED hours would name 24NOV0218, an
+        # event that never existed; the same clock hour on the previous ET day is 24NOV0217
+        ("KXBTC-24NOV0317", "KXBTC-24NOV0217"),
+        ("KXETH-24NOV0317", "KXETH-24NOV0217"),
+        ("KXBTC-24NOV0417", "KXBTC-24NOV0317"),  # the day after
+        ("KXBTC-25MAR0917", "KXBTC-25MAR0817"),  # spring-forward (24 h elapsed -> 16:00)
+        ("KXBTC-25MAR0117", "KXBTC-25FEB2817"),  # month boundary
+        ("KXBTC-25JAN0117", "KXBTC-24DEC3117"),  # year boundary
+        ("KXBTC-24MAR0117", "KXBTC-24FEB2917"),  # leap day
+    ],
+)
+def test_the_daily_prior_is_the_same_clock_hour_on_the_previous_et_day(
+    event: str, daily_prior: str
+) -> None:
+    assert cb.prior_candidates(event)[1] == daily_prior
+
+
 def _old_archive(ladder: list[dict]) -> list[dict]:
     """The pre-2025 archive's shape (probe 2026-10-28, e.g. KXBTC-24DEC0217-B95250): the
     expiration_value on the YES rung only, '' on every other rung."""

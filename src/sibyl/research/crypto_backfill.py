@@ -259,8 +259,11 @@ RULE_LEGACY = "outcome_selected_v1"
 ANCHOR_PRIOR_VALUE = "prior_expiration_value"
 ANCHOR_PRIOR_YES = "prior_yes_rung"
 ANCHOR_NONE = "none"
-#: Where the prior event is looked for, in order: 1 h back (hourly era), 24 h back (daily era).
-PRIOR_OFFSETS: tuple[timedelta, ...] = (timedelta(hours=1), timedelta(hours=24))
+#: Where the prior event is looked for, in order: 1 h back (hourly era), then the same ET
+#: clock hour on the previous ET calendar day (daily era). The second is a CALENDAR step, not
+#: 24 elapsed hours: across a DST change 24 h lands on another clock hour (24NOV0317 -> 24NOV0218,
+#: an event that never existed), and the daily event is always 17:00 ET.
+PRIOR_OFFSETS: tuple[timedelta, ...] = (timedelta(hours=1), timedelta(days=1))
 #: The venue's cap on a candlesticks request's RANGE, (end_ts - start_ts) / (60 * period).
 CANDLE_RANGE_MAX = 5000
 #: The longest event life the pre-listing reserve assumes (a daily 17:00 ET event: 25 h).
@@ -413,17 +416,26 @@ def event_close_utc(event: str) -> datetime:
 
 def prior_candidates(event: str) -> list[str]:
     """The events the anchor is looked for in, in order (:data:`PRIOR_OFFSETS`): the close
-    1 h back, then 24 h back. A step that lands on ``event``'s own ticker (the repeated
-    fall-back hour) steps one hour further."""
+    1 h back, then the same ET clock hour on the previous ET calendar day. A 1 h step that
+    lands on ``event``'s own ticker (the repeated fall-back hour) steps one hour further."""
     series, close = series_of(event), event_close_utc(event)
-    out: list[str] = []
-    for back in PRIOR_OFFSETS:
-        tick = _event_ticker(series, close - back)
-        if tick == event:
-            tick = _event_ticker(series, close - back - timedelta(hours=1))
-        if tick not in out:
-            out.append(tick)
+    hourly = _event_ticker(series, close - timedelta(hours=1))
+    if hourly == event:
+        hourly = _event_ticker(series, close - timedelta(hours=2))
+    out = [hourly]
+    daily = _same_hour_previous_day(event)
+    if daily not in out:
+        out.append(daily)
     return out
+
+
+def _same_hour_previous_day(event: str) -> str:
+    """``<SERIES>-<YY><MON><DD><HH>`` one ET calendar day earlier, same ``HH``: the ticker is
+    the ET wall clock, so the step is done on the ticker's own fields, never in elapsed time."""
+    series, code = event.split("-", 1)
+    day = date(2000 + int(code[:2]), _MONTHS.index(code[2:5]) + 1, int(code[5:7]))
+    prev = day - timedelta(days=1)
+    return f"{series}-{prev.year % 100:02d}{_MONTHS[prev.month - 1]}{prev.day:02d}{code[7:9]}"
 
 
 @dataclass(frozen=True)
