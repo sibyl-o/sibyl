@@ -23,8 +23,10 @@ parameters. ONE RULE PER MODULE (#2716): each entry's rule is written in its own
 identity of a rule is its own module's text plus the shared helper modules it imports
 (their code joins it, tau ruling 2026-10-27), never another rule's module or this one.
 Adding a rule adds a module and one ``_ENTRIES`` line here: no existing rule re-keys. A
-rule module must never import this ``__init__`` (it changes with every addition). Anything it cannot bind (an unknown name, a missing, extra or ill-typed
-parameter, an inverted band) is refused with :class:`~sibyl.research.hunt.SpecRefused`;
+rule module must never import this ``__init__`` (it changes with every addition).
+
+Anything it cannot bind (an unknown name, a missing, extra or ill-typed parameter, an
+inverted band) is refused with :class:`~sibyl.research.hunt.SpecRefused`;
 nothing is defaulted or ignored. It is pure: no I/O, no clock, no database.
 ``scripts/hunt/run_spec.py`` loads a ``sibyl.research.hunt_rules:<name>`` ``--rule``
 through this same function, so the cycle and the freeze bind a spec identically.
