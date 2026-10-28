@@ -10,14 +10,39 @@ Sources:
 Usage:
     from sibyl.domains.nfl.ingestion.ingest_news import NewsIngester
     ingester = NewsIngester(db=db)
-    count = await ingester.ingest_current(team="KC", season=2024, week=10)
-    count = await ingester.backfill(season=2024)
+    count = await ingester.ingest_team("KC", season=2026, week=7)
+    count = await ingester.backfill(season=2026)
+
+The feeds carry only the latest articles, and nothing in an article names the week it
+belongs to, so the (season, week) an article is stored under is checked against the
+schedule. A week's window CLOSES at its last kickoff (``MAX(games.kickoff)``): by then
+every game of the week has started, so an article published later is post-kickoff
+information for all of them. ``ingest_team`` skips such articles with a warning, and
+refuses outright a week the schedule cannot place; ``backfill`` stores an article under
+the regular-season week whose window contains its publish time and skips the rest.
+Before 2026-10-25 neither checked: devdb01's ``semantic_news`` held 66 rows stamped
+season 2024 week 1 that ESPN published 2026-02-10 to 2026-02-14, 17 months after that
+week's last game (``tests/fixtures/nfl_news_window/``).
+
+The window bounds the week, not the game. An article published before the week's last
+kickoff can still postdate the kickoff of a team that played earlier that week (in 2024,
+508 of 544 regular-season team-games kicked off before their week's close; median gap
+31.2 h), and it is stored under that week. Closing that gap needs the reader to filter on
+the featurized game's own kickoff (``features/semantic_features.py``, TODOS NFL-NEWS-2).
+
+Team matching (``_map_team_from_article``) is a raw substring test on the abbreviation
+(``"ne"`` is in "new", ``"car"`` in "Cards"), so most rows it stores do not name the team
+they are stored under. 10 of those 66 name it by nickname or city [UNVERIFIED in this
+repo: counted in the nfl-analytics salvage on the full article text, which the fixture
+omits]. The Rams are stored as ``LAR`` while ``games`` uses ``LA``. Both are open (TODOS
+NFL-NEWS-1), not fixed here.
 """
 
 from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -88,6 +113,62 @@ def compute_sentiment(text: str) -> float:
 def count_injury_mentions(text: str) -> int:
     """Count injury-related keyword matches in text."""
     return len(INJURY_PATTERN.findall(text))
+
+
+# The last kickoff of one (season, week): where that week's news window closes. All
+# game types, so a playoff week closes at its own last game. kickoff is TIMESTAMPTZ and
+# is compared as an instant; no civil day is involved.
+_WEEK_CLOSE_SQL = """
+    SELECT MAX(kickoff)
+    FROM games
+    WHERE season = %s AND week = %s
+"""
+
+# Every regular-season week's close, for backfill. Regular season only, as before.
+_SEASON_CLOSES_SQL = """
+    SELECT week, MAX(kickoff)
+    FROM games
+    WHERE season = %s AND game_type = 'REG' AND kickoff IS NOT NULL
+    GROUP BY week
+    ORDER BY week
+"""
+
+
+def _is_instant(value: Any) -> bool:
+    """A tz-aware datetime: the only kind an article's publish time can be compared with."""
+    return isinstance(value, datetime) and value.utcoffset() is not None
+
+
+def split_at_close(
+    articles: Sequence[dict[str, Any]], closes_at: datetime
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Split articles into (kept, late): late ones were published after ``closes_at``.
+
+    An article published exactly at the close is kept. ``published_at`` must be an
+    instant; ``_fetch_feed`` makes it one (feedparser's ``*_parsed`` fields are UTC, and an
+    entry without a date gets the fetch time, an upper bound on its publish time, so the
+    comparison stays on the safe side).
+    """
+    kept: list[dict[str, Any]] = []
+    late: list[dict[str, Any]] = []
+    for article in articles:
+        (late if article["published_at"] > closes_at else kept).append(article)
+    return kept, late
+
+
+def week_for_publish_time(
+    published_at: datetime, closes: Sequence[tuple[int, datetime]]
+) -> int | None:
+    """The week whose window contains ``published_at``, or None after the last close.
+
+    ``closes`` is ``(week, last kickoff)`` per week. Week W's window runs from the close of
+    the week before it (exclusive) to its own close (inclusive); the first week's window
+    has no lower bound, so off-season news belongs to week 1 of the coming season.
+    """
+    for week, closes_at in sorted(closes, key=lambda wc: wc[1]):
+        if published_at <= closes_at:
+            return week
+    return None
 
 
 class NewsIngester:
@@ -238,6 +319,12 @@ class NewsIngester:
     ) -> int:
         """Fetch and store news for a specific team and week.
 
+        Articles published after the week's last kickoff are skipped with a warning (they
+        are post-kickoff news for every game of that week), so ingesting the current week
+        stores everything and ingesting a past week from today's feed stores nothing. A
+        week the schedule cannot place (no kickoff in ``games``) is refused before any
+        fetch, because its window cannot be checked.
+
         Args:
             team: NFL team abbreviation (e.g., 'KC')
             season: Season year
@@ -250,6 +337,17 @@ class NewsIngester:
         slug = TEAM_ESPN_SLUGS.get(team)
         if not slug:
             logger.warning("Unknown team abbreviation: %s", team)
+            return 0
+
+        closes_at = self._week_close(season, week)
+        if closes_at is None:
+            logger.warning(
+                "News ingest refused for %s S%dW%d: no kickoff on the schedule for that "
+                "week, so its window cannot be checked",
+                team,
+                season,
+                week,
+            )
             return 0
 
         # Fetch general NFL feed + team-specific page
@@ -269,7 +367,21 @@ class NewsIngester:
                 ):
                     all_articles.append(article)
 
-        rows = [self._article_to_row(a, team, season, week, game_id) for a in all_articles]
+        kept, late = split_at_close(all_articles, closes_at)
+        if late:
+            logger.warning(
+                "News ingest skipped %d of %d %s articles for S%dW%d: published after the "
+                "week's last kickoff %s (latest %s)",
+                len(late),
+                len(all_articles),
+                team,
+                season,
+                week,
+                closes_at.isoformat(),
+                max(a["published_at"] for a in late).isoformat(),
+            )
+
+        rows = [self._article_to_row(a, team, season, week, game_id) for a in kept]
 
         stored = self._store_rows(rows)
         logger.info(
@@ -290,6 +402,21 @@ class NewsIngester:
             total += count
         return total
 
+    def _week_close(self, season: int, week: int) -> datetime | None:
+        """The last kickoff of (season, week), or None when the schedule cannot place it."""
+        if self.db is None:
+            return None
+        row = self.db.fetch_one(_WEEK_CLOSE_SQL, (season, week))
+        closes_at = row[0] if row else None
+        return closes_at if _is_instant(closes_at) else None
+
+    def _season_closes(self, season: int) -> list[tuple[int, datetime]]:
+        """``(week, last kickoff)`` for every regular-season week of ``season``."""
+        if self.db is None:
+            return []
+        rows = self.db.fetch_all(_SEASON_CLOSES_SQL, (season,))
+        return [(int(week), closes_at) for week, closes_at in rows if _is_instant(closes_at)]
+
     async def backfill(
         self,
         season: int,
@@ -299,17 +426,33 @@ class NewsIngester:
         """Backfill news for a season using the general NFL RSS feed.
 
         Note: RSS feeds only contain recent articles (typically last ~50).
-        This is best for the current or very recent season. For historical
-        seasons, articles will be sparse.
+        This is best for the current season. A past season gets nothing: every
+        article in today's feed was published after its last kickoff.
+
+        Each article is stored under the regular-season week whose window contains
+        its publish time (:func:`week_for_publish_time`). An article published after
+        the season's last regular-season kickoff is skipped and counted in a warning,
+        and one that belongs to a week outside ``weeks`` is skipped and counted at INFO.
+        Both used to fall back to week 1, which put present-day articles into week 1 of
+        any past season backfilled.
 
         Args:
             season: NFL season year.
-            weeks: Optional specific weeks. If None, fetches available articles
-                   and assigns to the nearest week based on published date.
+            weeks: Optional specific weeks; articles that belong to any other week
+                   are skipped.
 
         Returns:
             Total articles stored.
         """
+        closes = self._season_closes(season)
+        if not closes:
+            logger.warning(
+                "Backfill refused for season %d: no regular-season kickoff on the schedule",
+                season,
+            )
+            return 0
+        last_close = max(closes_at for _, closes_at in closes)
+
         # Fetch the general feed
         articles = await self._fetch_feed(ESPN_NFL_RSS)
         logger.info("Backfill: fetched %d articles from ESPN NFL RSS", len(articles))
@@ -317,45 +460,19 @@ class NewsIngester:
         if not articles:
             return 0
 
-        # Get the season schedule to map dates → weeks
-        week_dates: dict[int, tuple[datetime, datetime]] = {}
-        if self.db is not None:
-            schedule = self.db.fetch_all(
-                """
-                SELECT week,
-                       MIN(kickoff::date) as start_date,
-                       MAX(kickoff::date) as end_date
-                FROM games
-                WHERE season = %s AND game_type = 'REG'
-                GROUP BY week ORDER BY week
-                """,
-                (season,),
-            )
-            for row in schedule:
-                week_num = row[0]
-                start = datetime.strptime(str(row[1]), "%Y-%m-%d").replace(
-                    tzinfo=UTC,
-                )
-                end = datetime.strptime(str(row[2]), "%Y-%m-%d").replace(
-                    tzinfo=UTC,
-                )
-                week_dates[week_num] = (start, end)
-
         total = 0
+        after_season = 0
+        other_weeks = 0
         for article in articles:
             pub = article["published_at"]
 
-            # Find the best matching week
-            best_week = 1
-            for wk, (start, end) in week_dates.items():
-                if weeks and wk not in weeks:
-                    continue
-                # Article published within the game week window (±3 days)
-                from datetime import timedelta
-
-                if start - timedelta(days=3) <= pub <= end + timedelta(days=1):
-                    best_week = wk
-                    break
+            best_week = week_for_publish_time(pub, closes)
+            if best_week is None:
+                after_season += 1
+                continue
+            if weeks and best_week not in weeks:
+                other_weeks += 1
+                continue
 
             # Try to map to a team
             team = self._map_team_from_article(
@@ -369,5 +486,20 @@ class NewsIngester:
             stored = self._store_rows([row])
             total += stored
 
+        if after_season:
+            logger.warning(
+                "Backfill skipped %d of %d articles published after season %d's last "
+                "regular-season kickoff %s",
+                after_season,
+                len(articles),
+                season,
+                last_close.isoformat(),
+            )
+        if other_weeks:
+            logger.info(
+                "Backfill skipped %d articles belonging to weeks outside %s",
+                other_weeks,
+                weeks,
+            )
         logger.info("Backfill complete: %d articles stored for season %d", total, season)
         return total

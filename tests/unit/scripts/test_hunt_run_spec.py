@@ -1588,6 +1588,101 @@ def test_the_psql_model_prints_a_bare_select_as_pipe_text() -> None:
     assert json.loads(_psql(wrapped, [row])) == row
 
 
+# ── thread (b) (tau 2026-10-27): a bare or unroutable look query refuses BEFORE the look ──
+
+
+def _bare_exports(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every export body the look renders loses its json projection: the defect class of
+    the canary's 10-25 probe, on the export path."""
+    lr = cli._look_reader()
+    real = lr.export_sql
+
+    def bare(spec: Any, bounds: Any) -> str:
+        return real(spec, bounds).replace("SELECT json_build_array(", "SELECT (", 1)
+
+    monkeypatch.setattr(lr, "export_sql", bare)
+
+
+@pytest.mark.parametrize("dry", [True, False])
+def test_a_bare_look_query_refuses_before_the_look_and_leaves_it_unspent(
+    wx_files, capsys, calibrated, on_reg, monkeypatch, dry: bool
+) -> None:
+    """Inside hunt.forward_look any exception is the one non-PASS bit: the router's
+    BARE_QUERY raised there SPENDS the look. Every body the look will send is checked after
+    the ledger read and before the look, so a bare one refuses (exit 2), nothing read past
+    the ledger, nothing written."""
+    db, fp = _registered(wx_files, monkeypatch)
+    capsys.readouterr()
+    made = _look_targets(monkeypatch, db)
+    _bare_exports(monkeypatch)
+    before = list(db.rows)
+    rc = cli.forward_look_main(
+        _look_argv(wx_files, fp, "--data-ssh-host", "gmk-ts", *(("--dry-run",) if dry else ())),
+        db_factory=lambda: db,
+    )  # fmt: skip
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 2 and out["refused"].startswith("BARE_QUERY wx_export_quotes.sql"), out
+    assert db.rows == before  # the look is unspent
+    lr = cli._look_reader()
+    assert {k: r.names for k, r in made.items()} == {
+        ("psql", "sibyl-mac-db-1", "sibyl_gmk"): [lr.LEDGER_QUERY],  # the ledger read only
+        ("ssh", "gmk-ts"): [],
+    }
+
+
+@pytest.mark.parametrize("dry", [True, False])
+def test_an_unroutable_look_body_refuses_before_the_look(
+    wx_files, capsys, calibrated, on_reg, monkeypatch, dry: bool
+) -> None:
+    db, fp = _registered(wx_files, monkeypatch)
+    capsys.readouterr()
+    made = _look_targets(monkeypatch, db)
+    lr = cli._look_reader()
+    real = lr.look_query_bodies
+    monkeypatch.setattr(lr, "look_query_bodies", lambda b, s: [
+        *real(b, s), ("x.sql", lr.bp.json_objects_sql("SELECT 1"))])  # fmt: skip
+    before = list(db.rows)
+    rc = cli.forward_look_main(
+        _look_argv(wx_files, fp, "--data-ssh-host", "gmk-ts", *(("--dry-run",) if dry else ())),
+        db_factory=lambda: db,
+    )  # fmt: skip
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 2 and out["refused"].startswith("UNROUTED x.sql"), out
+    assert db.rows == before and made[("ssh", "gmk-ts")].names == []
+
+
+@pytest.mark.parametrize("v4", [False, True])
+def test_the_look_sends_exactly_the_bodies_the_pre_look_check_saw(
+    wx_files, capsys, calibrated, on_reg, monkeypatch, tmp_path, v4: bool
+) -> None:
+    """One renderer for the check and the read: what was checked is what is sent."""
+    if v4:
+        db, fp, ex = _registered_v4(wx_files, monkeypatch, tmp_path)
+        extra: tuple[str, ...] = ("--wx-quotes-v4", str(ex))
+    else:
+        db, fp = _registered(wx_files, monkeypatch)
+        extra = ()
+    capsys.readouterr()
+    made = _look_targets(monkeypatch, db)
+    lr = cli._look_reader()
+    real, seen = lr.look_query_bodies, []
+
+    def record(b: Any, s: Any) -> Any:
+        got = real(b, s)
+        seen.append(got)
+        return got
+
+    monkeypatch.setattr(lr, "look_query_bodies", record)
+    rc = cli.forward_look_main(
+        _look_argv(wx_files, fp, "--data-ssh-host", "gmk-ts", *extra), db_factory=lambda: db
+    )  # fmt: skip
+    assert rc == 0, capsys.readouterr().out
+    checked = seen[0]  # the pre-look check's render
+    data = made[("ssh", "gmk-ts")]
+    assert list(zip(data.names, data.sqls, strict=True)) == checked
+    assert [r["stage"] for r in db.hunt] == ["forward_charge", "forward"]
+
+
 # ── #2721 (tau 2026-10-27): a charge written under another Python minor ────────
 
 

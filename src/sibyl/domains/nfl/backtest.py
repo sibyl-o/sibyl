@@ -2,7 +2,13 @@
 
 Trains on seasons 1..N, predicts season N+1, advances the window.
 Evaluates: accuracy, Brier score, log loss, calibration, ROI at
-various Kelly fractions, and closing-line value (CLV).
+various Kelly fractions, and the mean model edge against the closing line.
+
+Spreads are graded in the nflverse convention of ``games.spread_close`` (expected home
+margin, positive = home favored) through :mod:`sibyl.domains.nfl.spread_convention`.
+Until 2026-10-25 this module added the line instead (the sportsbook rule), which graded
+Game Outcome v2's 2025 regular season 73.9% against the spread; correctly graded it is
+131-140-1 (48.3%). Every ATS, edge and Kelly figure computed before that date is wrong.
 
 Usage:
     from sibyl.domains.nfl.backtest import NFLBacktester
@@ -30,6 +36,7 @@ import numpy as np
 import pandas as pd
 
 from sibyl.backtesting.winprob import WalkForwardDeadline
+from sibyl.domains.nfl import spread_convention
 
 logger = logging.getLogger(__name__)
 
@@ -96,21 +103,21 @@ class GamePrediction:
 
     @property
     def spread_prob(self) -> float | None:
-        """P(home covers closing spread)."""
+        """P(home covers the closing line); ``spread_close`` is nflverse (+ = home favored)."""
         if self.spread_close is None:
             return None
-        return _normal_cdf(
-            self.predicted_spread + self.spread_close,
-            loc=0,
-            scale=self.spread_std,
+        return spread_convention.home_cover_probability(
+            self.predicted_spread, self.spread_close, self.spread_std
         )
 
     @property
     def home_covered(self) -> bool | None:
-        """Did home team cover the closing spread?"""
-        if self.spread_close is None:
-            return None
-        return self.actual_spread + self.spread_close > 0
+        """Did home cover the closing line? None for a push or a missing line.
+
+        A push drops out of ATS accuracy, the edge average and the Kelly simulation
+        through their ``home_covered is not None`` / ``won is None`` filters.
+        """
+        return spread_convention.home_covered(self.actual_spread, self.spread_close)
 
     # --- Total betting ---
 
@@ -149,8 +156,13 @@ class SeasonReport:
     # Spread metrics
     spread_mae: float = 0.0
     spread_rmse: float = 0.0
-    spread_ats_accuracy: float = 0.0  # Against the spread
-    spread_clv: float = 0.0  # Closing line value
+    spread_ats_accuracy: float = 0.0  # Against the spread, pushes excluded
+    # Mean signed model edge against the close, predicted margin - spread_close, in points,
+    # over every graded game: the model's average home lean against the line, not the edge
+    # on the bets it takes (a model whose large leans cancel prints +0.0). The name is
+    # historical: this is not closing-line value either (the backtest bets AT the close, so
+    # there is no earlier price to compare). summary_line prints it as "edge".
+    spread_clv: float = 0.0
 
     # Total metrics
     total_mae: float = 0.0
@@ -174,7 +186,7 @@ class SeasonReport:
             f"{self.season}: {self.n_games}g | "
             f"win={self.win_accuracy:.1%} brier={self.win_brier:.4f} | "
             f"spread_mae={self.spread_mae:.1f} ATS={self.spread_ats_accuracy:.1%} "
-            f"CLV={self.spread_clv:+.1f} | "
+            f"edge={self.spread_clv:+.1f} | "
             f"ROI(½K)={self.roi_half_kelly:+.1%}"
         )
 
@@ -369,6 +381,11 @@ class NFLBacktester:
 
         Returns:
             BacktestReport with per-season and aggregate metrics.
+
+        Raises:
+            spread_convention.SpreadConventionError: a test season's lines are not
+                nflverse (:meth:`_check_line_convention`). Every test season is checked
+                before the first fold trains, so a refused run trains nothing.
         """
         available = self._available_seasons()
         if not available:
@@ -394,8 +411,8 @@ class NFLBacktester:
         deadline = WalkForwardDeadline(max_runtime_seconds)
         season_reports: list[SeasonReport] = []
 
+        folds: list[tuple[int, list[int]]] = []
         for test_season in test_seasons:
-            deadline.check(domain="nfl", completed_folds=len(season_reports))
             train_seasons = [s for s in available if train_start <= s < test_season]
             if len(train_seasons) < min_train_seasons:
                 logger.warning(
@@ -405,13 +422,24 @@ class NFLBacktester:
                     min_train_seasons,
                 )
                 continue
+            folds.append((test_season, train_seasons))
 
+        # Every fold's test games and lines come first, so a season whose lines are not
+        # nflverse is refused before any fold trains. Checked fold by fold, a negation in
+        # the current season's ingest surfaced only after the earlier folds had trained.
+        test_games = {season: self._fetch_test_games(season) for season, _ in folds}
+        for season, games in test_games.items():
+            if not games.empty:
+                self._check_line_convention(season, games)
+
+        for test_season, train_seasons in folds:
+            deadline.check(domain="nfl", completed_folds=len(season_reports))
             logger.info(
                 "Testing season %d (training on %s)",
                 test_season,
                 train_seasons,
             )
-            report = self._run_single_season(train_seasons, test_season)
+            report = self._run_single_season(train_seasons, test_season, test_games[test_season])
             season_reports.append(report)
 
         return BacktestReport(
@@ -437,9 +465,18 @@ class NFLBacktester:
         self,
         train_seasons: list[int],
         test_season: int,
+        test_games: pd.DataFrame,
     ) -> SeasonReport:
-        """Train model, predict test season, compute metrics."""
+        """Train, predict the test season, compute metrics.
+
+        ``test_games`` is the season's ``_fetch_test_games`` frame, whose lines ``run()``
+        has already checked. A season without completed games gets an empty report and no
+        fold model: training on it would fail ("Validation set is empty") and abort the run.
+        """
         from sibyl.domains.nfl.trainer import NFLModelTrainer
+
+        if test_games.empty:
+            return SeasonReport(season=test_season, n_games=0, predictions=[])
 
         # Train model for this fold
         output_dir = self._model_dir / f"fold_{test_season}"
@@ -475,11 +512,6 @@ class NFLBacktester:
             logger.error("Model failed to load for fold %d", test_season)
             return SeasonReport(season=test_season, n_games=0, predictions=[])
 
-        # Get test games with closing lines
-        test_games = self._fetch_test_games(test_season)
-        if test_games.empty:
-            return SeasonReport(season=test_season, n_games=0, predictions=[])
-
         # Generate predictions
         predictions = self._predict_games(model, test_games, test_season)
 
@@ -495,7 +527,8 @@ class NFLBacktester:
             """
             SELECT game_id, season, week, home_team, away_team,
                    home_score, away_score,
-                   spread_close, total_close
+                   spread_close, total_close,
+                   home_moneyline, away_moneyline
             FROM games
             WHERE season = %s
               AND game_type = 'REG'
@@ -509,6 +542,44 @@ class NFLBacktester:
             return pd.DataFrame()
         logger.info("Test season %d: %d games", season, len(df))
         return df
+
+    @staticmethod
+    def _check_line_convention(season: int, games: pd.DataFrame) -> None:
+        """Refuse to grade a season whose lines are not nflverse; warn when it cannot tell.
+
+        Every ATS, edge and Kelly figure assumes ``spread_close`` is nflverse
+        ``spread_line`` (positive = home favored). The check compares the line's sign with
+        the moneyline favorite (:func:`spread_convention.check_nflverse_convention`); on
+        nflverse's 2018-2025 seasons they disagree in at most two games a season. Raises
+        :class:`spread_convention.SpreadConventionError` when fewer than 90% of the decided
+        games agree (``MIN_FAVORITE_AGREEMENT``). Logs a WARNING and goes on when fewer than
+        20 games decide anything (``MIN_DECIDED_GAMES``): a game decides nothing without a
+        nonzero line and two valid moneylines that name a favorite.
+        """
+
+        def column(name: str) -> list[float | None]:
+            if name not in games.columns:
+                return [None] * len(games)
+            return [_safe_float(v) for v in games[name]]
+
+        result = spread_convention.check_nflverse_convention(
+            zip(column("spread_close"), column("home_moneyline"), column("away_moneyline"))
+        )
+        if result.verdict == "not_nflverse":
+            raise spread_convention.SpreadConventionError(
+                f"season {season}: spread_close names the moneyline favorite in only "
+                f"{result.agreeing} of {result.decided} games, so it is not nflverse "
+                "spread_line (positive = home favored) and cannot be graded"
+            )
+        if result.verdict == "insufficient":
+            logger.warning(
+                "Test season %d: only %d games have a nonzero line and two valid moneylines "
+                "that name a favorite (%d needed), too few to check that spread_close is "
+                "nflverse; grading it unchecked",
+                season,
+                result.decided,
+                spread_convention.MIN_DECIDED_GAMES,
+            )
 
     def _predict_games(
         self,
@@ -602,9 +673,9 @@ class NFLBacktester:
             )
             report.spread_ats_accuracy = ats_correct / len(ats_preds)
 
-            # CLV: average difference between model spread and closing spread
+            # Mean model edge against the closing line (see SeasonReport.spread_clv).
             clv_values = [
-                p.predicted_spread - (-p.spread_close)  # type: ignore[operator]
+                spread_convention.model_edge(p.predicted_spread, p.spread_close)
                 for p in ats_preds
                 if p.spread_close is not None
             ]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 from unittest.mock import MagicMock, patch
 
@@ -9,6 +10,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from sibyl.backtesting.winprob import WalkForwardDeadline
 from sibyl.domains.nfl.backtest import (
     BacktestReport,
     GamePrediction,
@@ -19,6 +21,8 @@ from sibyl.domains.nfl.backtest import (
     _normal_cdf,
     _safe_float,
 )
+from sibyl.domains.nfl.spread_convention import SpreadConventionError
+from unit.domains.nfl.test_spread_convention import REAL_GAMES, load_v2_2025
 
 # ============================================================
 # Helper functions
@@ -102,9 +106,16 @@ class TestSafeFloat:
 
 
 def _make_prediction(**overrides) -> GamePrediction:
-    """Create a GamePrediction with sensible defaults."""
+    """Create a GamePrediction with sensible defaults.
+
+    The default game is made up, and its id says so: a real-looking nflverse id
+    (``{season}_{week}_{away}_{home}``) would name a game that never happened. Tests that
+    pin the convention use real games (``REAL_GAMES``, the v2-2025 fixture).
+    ``spread_close`` is nflverse (expected home margin, + = home favored), so the default
+    3.0 is "KC -3".
+    """
     defaults = {
-        "game_id": "2025_01_KC_BUF",
+        "game_id": "toy-KC-home-BUF-away",
         "season": 2025,
         "week": 1,
         "home_team": "KC",
@@ -116,7 +127,7 @@ def _make_prediction(**overrides) -> GamePrediction:
         "total_std": 13.1,
         "home_score": 27,
         "away_score": 20,
-        "spread_close": -3.0,
+        "spread_close": 3.0,
         "total_close": 47.5,
     }
     defaults.update(overrides)
@@ -137,26 +148,40 @@ class TestGamePrediction:
         assert _make_prediction(home_score=17, away_score=24).home_won is False
 
     def test_spread_prob(self):
-        p = _make_prediction(predicted_spread=3.0, spread_close=-3.0, spread_std=13.5)
+        p = _make_prediction(predicted_spread=3.0, spread_close=3.0, spread_std=13.5)
         prob = p.spread_prob
         assert prob is not None
-        # Model says home wins by 3, spread is -3 (home favored by 3)
-        # predicted_spread + spread_close = 3 + (-3) = 0 → CDF(0) = 0.5
-        assert prob == pytest.approx(0.5, abs=0.05)
+        # Model says home wins by 3; spread_close +3 (nflverse: home favored by 3)
+        # edge = predicted_spread - spread_close = 0 → CDF(0) = 0.5
+        assert prob == pytest.approx(0.5, abs=1e-9)
+
+    def test_spread_prob_favors_the_side_the_model_likes(self):
+        # Model: home by 3. Line: home is a 3-point underdog (away favored by 3).
+        p = _make_prediction(predicted_spread=3.0, spread_close=-3.0, spread_std=13.5)
+        assert p.spread_prob == pytest.approx(_normal_cdf(6.0 / 13.5), abs=1e-12)
+        assert p.spread_prob > 0.5
 
     def test_spread_prob_no_line(self):
         p = _make_prediction(spread_close=None)
         assert p.spread_prob is None
 
     def test_home_covered(self):
-        # Actual spread 7, line -3: 7 + (-3) = 4 > 0 → covered
-        p = _make_prediction(home_score=27, away_score=20, spread_close=-3.0)
+        # Home won by 7, spread_close +3: 7 - 3 = 4 > 0 → covered
+        p = _make_prediction(home_score=27, away_score=20, spread_close=3.0)
         assert p.home_covered is True
 
     def test_home_not_covered(self):
-        # Actual spread 1, line -3: 1 + (-3) = -2 < 0 → not covered
-        p = _make_prediction(home_score=21, away_score=20, spread_close=-3.0)
+        # Home won by 1, spread_close +3: 1 - 3 = -2 < 0 → not covered
+        p = _make_prediction(home_score=21, away_score=20, spread_close=3.0)
         assert p.home_covered is False
+
+    @pytest.mark.parametrize(
+        ("game_id", "home", "away", "line", "home_ml", "away_ml", "covered"), REAL_GAMES
+    )
+    def test_home_covered_on_real_games(self, game_id, home, away, line, home_ml, away_ml, covered):
+        # Includes the push 2025_12_PIT_CHI (CHI -3, won 31-28): neither cover nor loss.
+        p = _make_prediction(game_id=game_id, home_score=home, away_score=away, spread_close=line)
+        assert p.home_covered is covered
 
     def test_total_over_prob(self):
         p = _make_prediction(predicted_total=50.0, total_close=47.5, total_std=13.1)
@@ -569,7 +594,7 @@ class TestRunIntegration:
         test_df = pd.DataFrame(
             [
                 {
-                    "game_id": "2025_01_KC_BUF",
+                    "game_id": "toy-KC-home-BUF-away",
                     "season": 2025,
                     "week": 1,
                     "home_team": "KC",
@@ -580,7 +605,7 @@ class TestRunIntegration:
                     "total_close": 47.5,
                 },
                 {
-                    "game_id": "2025_01_DET_SF",
+                    "game_id": "toy-DET-home-SF-away",
                     "season": 2025,
                     "week": 1,
                     "home_team": "DET",
@@ -613,3 +638,255 @@ class TestRunIntegration:
         mock_trainer.train.assert_called_once()
         call_args = mock_trainer.train.call_args
         assert 2025 in call_args.kwargs.get("seasons", call_args.args[0] if call_args.args else [])
+
+
+# ============================================================
+# Real predictions: Game Outcome v2 on the 2025 season
+# ============================================================
+
+
+def _v2_predictions(game_types: set[str] | None = None) -> list[GamePrediction]:
+    """GamePredictions built from the v2-2025 fixture exactly as _predict_games builds them."""
+    return [
+        GamePrediction(
+            game_id=r["game_id"],
+            season=int(r["season"]),
+            week=int(r["week"]),
+            home_team=r["home_team"],
+            away_team=r["away_team"],
+            predicted_spread=float(r["pred_home_spread"]),
+            predicted_total=float(r["pred_total"]),
+            predicted_win_prob=float(r["pred_home_win_prob"]),
+            spread_std=float(r["spread_std"]),
+            total_std=float(r["total_std"]),
+            home_score=int(r["home_score"]),
+            away_score=int(r["away_score"]),
+            spread_close=_safe_float(r["spread_close"]),
+            total_close=_safe_float(r["total_close"]),
+        )
+        for r in load_v2_2025()
+        if game_types is None or r["game_type"] in game_types
+    ]
+
+
+class TestV2Season2025:
+    """The grading that `sibyl backtest nfl` prints, on real model output and real lines.
+
+    The same predictions graded with the sportsbook rule this module used until
+    2026-10-25 read 201/272 = 73.9% ATS on the regular season (213/285 = 74.7% on all
+    games), "CLV" +4.12 and a half-Kelly bankroll x15,873. nfl-analytics'
+    market_benchmark, which shares no code with this module, grades them 131-140-1.
+    """
+
+    def test_regular_season_against_the_spread(self, mock_db: MagicMock):
+        preds = _v2_predictions({"REG"})
+        report = NFLBacktester(mock_db)._compute_metrics(2025, preds)
+        graded = [p for p in preds if p.home_covered is not None]
+        wins = sum((p.spread_prob >= 0.5) == p.home_covered for p in graded)
+        assert (report.n_games, len(graded), wins) == (272, 271, 131)
+        assert report.spread_ats_accuracy == pytest.approx(131 / 271)
+        # The one push is 2025_12_PIT_CHI, which the old rule graded as a home cover.
+        assert [p.game_id for p in preds if p.home_covered is None] == ["2025_12_PIT_CHI"]
+
+    def test_all_games_against_the_spread(self, mock_db: MagicMock):
+        preds = _v2_predictions()
+        report = NFLBacktester(mock_db)._compute_metrics(2025, preds)
+        assert report.n_games == 285
+        assert report.spread_ats_accuracy == pytest.approx(139 / 284)
+
+    def test_edge_and_kelly(self, mock_db: MagicMock):
+        preds = _v2_predictions({"REG"})
+        report = NFLBacktester(mock_db)._compute_metrics(2025, preds)
+        graded = [p for p in preds if p.home_covered is not None]
+        mean_edge = sum(p.predicted_spread - p.spread_close for p in graded) / len(graded)
+        assert report.spread_clv == pytest.approx(mean_edge)
+        assert report.spread_clv == pytest.approx(1.112, abs=5e-4)
+        # A model with no edge loses at -110; graded correctly, every fraction loses.
+        assert report.roi_half_kelly == pytest.approx(-0.8769, abs=5e-4)
+        assert report.roi_quarter_kelly < 0 and report.roi_full_kelly < 0
+        assert "ATS=48.3%" in report.summary_line()
+        assert "edge=+1.1" in report.summary_line()
+
+    def test_the_old_rule_reproduces_the_retracted_number(self):
+        # Counterfactual, computed inline: the rule backtest.py used before 2026-10-25.
+        preds = _v2_predictions({"REG"})
+        old = sum(
+            ((p.predicted_spread + p.spread_close) >= 0)  # sign-ok: the old rule, on purpose
+            == ((p.actual_spread + p.spread_close) > 0)  # sign-ok: the old rule, on purpose
+            for p in preds
+        )
+        assert (old, len(preds)) == (201, 272)
+
+
+class TestLineConventionGuard:
+    """The backtest refuses to grade a test season whose lines are not nflverse."""
+
+    @staticmethod
+    def _season(negate: bool = False) -> pd.DataFrame:
+        """The fixture's 272 regular-season games as _fetch_test_games returns them."""
+        sign = -1.0 if negate else 1.0
+        return pd.DataFrame(
+            [
+                {
+                    "game_id": r["game_id"],
+                    "season": int(r["season"]),
+                    "week": int(r["week"]),
+                    "home_team": r["home_team"],
+                    "away_team": r["away_team"],
+                    "home_score": int(r["home_score"]),
+                    "away_score": int(r["away_score"]),
+                    "spread_close": sign * float(r["spread_close"]),
+                    "total_close": float(r["total_close"]),
+                    "home_moneyline": float(r["home_moneyline"]),
+                    "away_moneyline": float(r["away_moneyline"]),
+                }
+                for r in load_v2_2025()
+                if r["game_type"] == "REG"
+            ]
+        )
+
+    def test_the_real_season_passes_quietly(self, caplog: pytest.LogCaptureFixture):
+        with caplog.at_level(logging.WARNING, logger="sibyl.domains.nfl.backtest"):
+            NFLBacktester._check_line_convention(2025, self._season())
+        assert caplog.records == []
+
+    def test_negated_lines_are_refused(self):
+        # 271 of the 272 games are decided (2025_10_PHI_GB is -110/-110).
+        with pytest.raises(SpreadConventionError, match="only 0 of 271 games"):
+            NFLBacktester._check_line_convention(2025, self._season(negate=True))
+
+    def test_without_moneylines_it_warns_and_grades(self, caplog: pytest.LogCaptureFixture):
+        season = self._season().drop(columns=["home_moneyline", "away_moneyline"])
+        with caplog.at_level(logging.WARNING, logger="sibyl.domains.nfl.backtest"):
+            NFLBacktester._check_line_convention(2025, season)
+        assert "only 0 games have a nonzero line and two valid moneylines" in caplog.text
+        assert "too few to check that spread_close is nflverse" in caplog.text
+
+    @patch("sibyl.domains.nfl.trainer.NFLModelTrainer")
+    def test_run_refuses_before_training(self, mock_trainer_cls: MagicMock, mock_db: MagicMock):
+        mock_db.fetch_dataframe = MagicMock(return_value=self._season(negate=True))
+        with pytest.raises(SpreadConventionError):
+            NFLBacktester(mock_db).run(train_start=2022, test_seasons=[2025], min_train_seasons=2)
+        mock_trainer_cls.assert_not_called()
+
+    @patch("sibyl.domains.nfl.trainer.NFLModelTrainer")
+    def test_run_checks_every_season_before_the_first_fold_trains(
+        self, mock_trainer_cls: MagicMock, mock_db: MagicMock
+    ):
+        # The first fold gets the fixture's real 2025 regular season, the second the same
+        # lines negated (constructed), as a negation in the current season's ingest would
+        # leave them. Checked fold by fold, the first fold trained before the refusal.
+        real, negated = self._season(), self._season(negate=True)
+        mock_db.fetch_dataframe = MagicMock(
+            side_effect=lambda query, params: real if params == (2025,) else negated
+        )
+        with pytest.raises(SpreadConventionError, match="season 2026: .* only 0 of 271 games"):
+            NFLBacktester(mock_db).run(
+                train_start=2022, test_seasons=[2025, 2026], min_train_seasons=2
+            )
+        mock_trainer_cls.assert_not_called()
+
+    @patch("sibyl.domains.nfl.trainer.NFLModelTrainer")
+    def test_an_earlier_bad_season_is_refused_too(
+        self, mock_trainer_cls: MagicMock, mock_db: MagicMock
+    ):
+        # The reverse order: the negated lines (constructed) as the FIRST fold, the real
+        # 2025 lines as the second. A check of only the last fold's season would pass it.
+        real, negated = self._season(), self._season(negate=True)
+        mock_db.fetch_dataframe = MagicMock(
+            side_effect=lambda query, params: negated if params == (2025,) else real
+        )
+        with pytest.raises(SpreadConventionError, match="season 2025: .* only 0 of 271 games"):
+            NFLBacktester(mock_db).run(
+                train_start=2022, test_seasons=[2025, 2026], min_train_seasons=2
+            )
+        mock_trainer_cls.assert_not_called()
+
+    def test_the_query_reads_both_moneylines(self, mock_db: MagicMock):
+        mock_db.fetch_dataframe = MagicMock(return_value=self._season())
+        NFLBacktester(mock_db)._fetch_test_games(2025)
+        query = mock_db.fetch_dataframe.call_args.args[0]
+        assert "home_moneyline" in query and "away_moneyline" in query
+
+
+class TestEmptyTestSeason:
+    """A test season without completed games (a future one) gets a 0-game report and no fold.
+
+    Until 2026-10-25 every fold trained first, and on such a season the trainer raised
+    "Validation set is empty" and aborted the whole run.
+    """
+
+    @patch("sibyl.domains.nfl.trainer.NFLModelTrainer")
+    def test_it_trains_nothing(self, mock_trainer_cls: MagicMock, mock_db: MagicMock):
+        mock_db.fetch_dataframe = MagicMock(return_value=pd.DataFrame())
+        report = NFLBacktester(mock_db).run(
+            train_start=2022, test_seasons=[2026], min_train_seasons=2
+        )
+        assert [(r.season, r.n_games) for r in report.season_reports] == [(2026, 0)]
+        mock_trainer_cls.assert_not_called()
+
+    @patch("sibyl.domains.nfl.model.NFLPredictionModel")
+    @patch("sibyl.domains.nfl.trainer.NFLModelTrainer")
+    def test_the_sweep_goes_on_past_it(
+        self, mock_trainer_cls: MagicMock, mock_model_cls: MagicMock, mock_db: MagicMock
+    ):
+        mock_model = MagicMock()
+        mock_model._loaded = True
+        mock_model.predict_full.return_value = {
+            "home_spread": 3.0,
+            "total_points": 48.0,
+            "home_win_probability": 0.6,
+            "spread_std": 13.5,
+            "total_std": 13.1,
+        }
+        mock_model_cls.return_value = mock_model
+        real = TestLineConventionGuard._season()  # the fixture's real 2025 regular season
+        mock_db.fetch_dataframe = MagicMock(
+            side_effect=lambda query, params: real if params == (2025,) else pd.DataFrame()
+        )
+        report = NFLBacktester(mock_db).run(
+            train_start=2022, test_seasons=[2025, 2026], min_train_seasons=2
+        )
+        assert [(r.season, r.n_games) for r in report.season_reports] == [(2025, 272), (2026, 0)]
+        assert mock_trainer_cls.call_count == 1
+
+
+class TestDeadline:
+    """The per-fold wall-clock budget (OPS #2306), as tests/unit/domains/mlb pins it for MLB.
+
+    A sweep that outruns ``max_runtime_seconds`` raises TimeoutError between folds, so the
+    autopilot records ``backtest_timeout`` instead of being killed mid-sweep.
+    """
+
+    @patch("sibyl.domains.nfl.model.NFLPredictionModel")
+    @patch("sibyl.domains.nfl.trainer.NFLModelTrainer")
+    def test_run_raises_timeout_between_folds(
+        self, mock_trainer_cls: MagicMock, mock_model_cls: MagicMock, mock_db: MagicMock
+    ):
+        mock_model = MagicMock()
+        mock_model._loaded = True
+        mock_model.predict_full.return_value = {
+            "home_spread": 3.0,
+            "total_points": 48.0,
+            "home_win_probability": 0.6,
+            "spread_std": 13.5,
+            "total_std": 13.1,
+        }
+        mock_model_cls.return_value = mock_model
+        mock_db.fetch_dataframe = MagicMock(return_value=TestLineConventionGuard._season())
+        # The injected clock's ticks: construction (0), the first fold's check (0, within the
+        # 1800 s budget, so the fold runs), the second fold's check (10_000: over, raise).
+        ticks = iter([0.0, 0.0, 10_000.0])
+
+        def deadline(budget: float | None) -> WalkForwardDeadline:
+            return WalkForwardDeadline(budget, clock=lambda: next(ticks, 10_000.0))
+
+        with patch("sibyl.domains.nfl.backtest.WalkForwardDeadline", deadline):
+            with pytest.raises(TimeoutError, match="exceeded its 1800s .* after 1 completed fold"):
+                NFLBacktester(mock_db).run(
+                    train_start=2022,
+                    test_seasons=[2024, 2025],
+                    min_train_seasons=2,
+                    max_runtime_seconds=1800,
+                )
+        assert mock_trainer_cls.call_count == 1

@@ -184,6 +184,10 @@ pre-push: check
     uv run python scripts/check_observability_pairs.py
     uv run python scripts/check_risk_pct_units.py
     uv run python scripts/check_civil_day_basis.py
+    # NFL: games.spread_close is nflverse (positive = home favored). Rejects the
+    # shipped spellings of the sportsbook cover rule in NFL code, which graded v2's
+    # 2025 regular season 73.9% ATS (correctly 48.3%) until 2026-10-25.
+    uv run python scripts/check_spread_sign_convention.py
     # #2117: the deploy-side twin. It shipped in #2129 and was never wired into
     # this recipe or CI, while deploy/README.md said it was — so 42 untokenized
     # timers sat behind a gate nobody ran.

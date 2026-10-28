@@ -411,7 +411,14 @@ def forward_look_main(
             # every refusal the reader can make from the ledger alone, before the look
             bounds = lr.look_bounds(lr.read_ledger(runner), args.fingerprint, "forward")
             lr.look_partition(bounds)
-            lr.look_source(bounds, args.wx_quotes_v4)
+            source = lr.look_source(bounds, args.wx_quotes_v4)
+            # the data reads run INSIDE hunt.forward_look, where any exception is the one
+            # non-PASS bit: every body the look will send is checked here, where it is free
+            for name, sql in lr.look_query_bodies(bounds, source):
+                try:
+                    lr.bp.check_query(name, sql)
+                except (lr.bp.BareQuery, lr.bp.UnroutedQuery) as exc:
+                    raise hunt.SpecRefused(str(exc)) from None
         except (hunt.SpecRefused, lr.LookRefused) as exc:
             why = exc.reason if isinstance(exc, hunt.SpecRefused) else str(exc)
             print(json.dumps({"mode": mode, "refused": why, "result": None}, indent=1))
