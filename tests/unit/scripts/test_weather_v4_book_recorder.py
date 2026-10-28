@@ -115,7 +115,20 @@ class Http:
             return httpx.Response(200, json={"markets": self.market_rows, "cursor": ""})
         series = request.url.params.get("series_ticker")
         ticks = self.markets.get(series, [])
-        return httpx.Response(200, json={"markets": [{"ticker": t} for t in ticks], "cursor": ""})
+        return httpx.Response(200, json={"markets": [_rung(t) for t in ticks], "cursor": ""})
+
+
+#: A weather rung's close, as the venue's real KXHIGHNY page carries it
+#: (tests/fixtures/kalshi/venue_20261002T211721Z/markets_open_kxhighny.json: every rung
+#: ``"status": "active"``, ``"close_time": "2026-10-04T05:00:00Z"``), after T0.
+OPEN_CLOSE = "2026-10-04T05:00:00Z"
+
+
+def _rung(ticker, status="active", close_time=OPEN_CLOSE):
+    """A listed market with the venue fields the discovery filter reads (#2719): a fixture
+    that carried only ``ticker`` could not model a just-closed rung."""
+    return {"ticker": ticker, "event_ticker": ticker.rsplit("-", 1)[0], "status": status,
+            "close_time": close_time}  # fmt: skip
 
 
 def _recorder(
@@ -1981,3 +1994,139 @@ def test_a_cancelled_final_write_returns_false_and_never_raises(tmp_path):
         return await r._bounded_final_writes(0, asyncio.get_running_loop().time() + 5)
 
     assert asyncio.run(go()) is False
+
+
+# #2719 ── weather discovery: only tradeable rungs, and every page stored raw ───────────────
+
+#: The venue's real ``GET /markets?series_ticker=KXHIGHNY&status=open`` page (2026-10-02, gmk,
+#: #2473), verbatim: three rungs, each ``"status": "active"``, ``"close_time":
+#: "2026-10-04T05:00:00Z"`` (the fields ``bk.tradeable`` reads).
+VENUE_KXHIGHNY = (
+    Path(__file__).resolve().parents[2]
+    / "fixtures" / "kalshi" / "venue_20261002T211721Z" / "markets_open_kxhighny.json"
+).read_bytes()  # fmt: skip
+#: the just-closed event of the roll race (#2722's crypto pages, #2719): its rungs still listed
+#: under ``status=open``, each ``closed`` with a close_time before T0
+CLOSED = "2026-10-03T05:00:00Z"
+
+
+def _rows_of(tmp_path, typ):
+    return [x for x in _parquet_rows(tmp_path) if x["kind"] == "discovery" and x["type"] == typ]
+
+
+def _drop_lines(lines):
+    return [ln for ln in lines if "rungs not tradeable at" in ln]
+
+
+def test_just_closed_rungs_are_dropped_and_never_subscribed(tmp_path):
+    rows = [
+        _rung("KXHIGHNY-26OCT02-B70.5", "closed", CLOSED),
+        _rung("KXHIGHNY-26OCT02-B72.5", "closed", CLOSED),
+        _rung("KXHIGHNY-26OCT03-B60.5", "active", "2026-10-03T15:59:59Z"),  # active, close past
+        _rung("KXHIGHNY-26OCT03-B70.5"),
+        _rung("KXHIGHNY-26OCT03-B72.5"),
+    ]
+    lines: list[str] = []
+    r, _, _ = _recorder(tmp_path, Http(market_rows=rows), lines=lines)
+    r.ws = FakeWS()
+    asyncio.run(r.discover())
+    keep = ["KXHIGHNY-26OCT03-B70.5", "KXHIGHNY-26OCT03-B72.5"]
+    assert set(map(tuple, r.tickers.values())) == {tuple(keep)} and len(r.tickers) == 20
+    asyncio.run(r.drain())
+    subs = [c for c in r.ws.sent if c["cmd"] == "subscribe"]
+    assert len(subs) == 40 and all(c["params"]["market_tickers"] == keep for c in subs)
+    # ONE line per series per discovery (never one per rung), with the count and the reasons
+    drops = _drop_lines(lines)
+    assert len(drops) == 20 and all("dropped 3 of 5" in ln for ln in drops), drops
+    assert "status 'closed' x2" in drops[0] and "close_time at or before" in drops[0], drops[0]
+    assert r.stats["rungs_not_open"] == 60 and r.stats["discoveries"] == 20
+
+
+def test_the_tickers_row_holds_the_filtered_list(tmp_path):
+    rows = [_rung("KXHIGHNY-26OCT02-B70.5", "closed", CLOSED), _rung("KXHIGHNY-26OCT03-B70.5")]
+    r, _, _ = _recorder(tmp_path, Http(market_rows=rows))
+    asyncio.run(r.discover())
+    r.sink.flush()
+    got = _rows_of(tmp_path, "markets")
+    assert len(got) == 20
+    assert {json.loads(x["raw"]) == ["KXHIGHNY-26OCT03-B70.5"] for x in got} == {True}
+
+
+def test_every_discovery_page_is_stored_raw_byte_for_byte(tmp_path):
+    # the venue's real page: all three rungs active, close_time after T0, so all are kept
+    r, _, _ = _recorder(tmp_path, Http(body=VENUE_KXHIGHNY))
+    asyncio.run(r.discover())
+    r.sink.flush()
+    pages = _rows_of(tmp_path, "markets_page")
+    assert [x["raw"] for x in pages] == [VENUE_KXHIGHNY] * 20
+    assert [x["ticker"] for x in pages] == [s.series for s in rec_mod.STATIONS]
+    real = sorted(m["ticker"] for m in json.loads(VENUE_KXHIGHNY)["markets"])
+    assert len(real) == 3 and r.tickers["KXHIGHNY"] == real
+    # a page is stored even when its body is then refused (as the crypto profile stores it)
+    bad = json.dumps({"markets": [{"title": "no ticker"}], "cursor": ""}).encode()
+    r2, _, _ = _recorder(tmp_path / "bad", Http(body=bad))
+    asyncio.run(r2.discover())
+    r2.sink.flush()
+    assert [x["raw"] for x in _rows_of(tmp_path / "bad", "markets_page")] == [bad] * 20
+    assert r2.tickers == {}
+
+
+def test_a_malformed_rung_is_dropped_and_counted_and_discovery_continues(tmp_path):
+    rows = [
+        _rung("KXHIGHNY-26OCT03-M1", ["active"]),  # an unhashable status: never a crash
+        _rung("KXHIGHNY-26OCT03-M2", None),
+        dict(_rung("KXHIGHNY-26OCT03-M3"), close_time="not a time"),
+        dict(_rung("KXHIGHNY-26OCT03-M4"), close_time="2026-10-04T05:00:00"),  # naive
+        dict(_rung("KXHIGHNY-26OCT03-M5"), close_time=1791090000),  # not a string
+        {"ticker": "KXHIGHNY-26OCT03-M6"},  # neither field
+        _rung("KXHIGHNY-26OCT03-B70.5"),
+    ]
+    lines: list[str] = []
+    r, _, _ = _recorder(tmp_path, Http(market_rows=rows), lines=lines)
+    asyncio.run(r.discover())
+    assert r.stats["discoveries"] == 20  # every series was discovered: nothing crashed
+    assert set(map(tuple, r.tickers.values())) == {("KXHIGHNY-26OCT03-B70.5",)}
+    # every one of M1..M6 has a malformed field (M1, M2, M6 its status; M3..M5 its close_time)
+    assert r.stats["rungs_not_open"] == 6 * 20 and r.stats["rungs_malformed"] == 6 * 20
+    drops = _drop_lines(lines)
+    assert len(drops) == 20 and all("dropped 6 of 7" in ln for ln in drops), drops
+
+
+@pytest.mark.parametrize(
+    "close_time, kept",
+    [
+        ("2026-10-03T16:00:00Z", False),  # == the discovery instant: closed (strict >)
+        ("2026-10-03T15:59:59Z", False),
+        ("2026-10-03T16:00:01Z", True),  # one second after: tradeable
+        ("2026-10-03T16:00:00.000001Z", True),
+    ],
+)
+def test_the_close_instant_boundary_is_tradeables_own(tmp_path, close_time, kept):
+    rows = [_rung("KXHIGHNY-26OCT03-B70.5", "active", close_time), _rung("KXHIGHNY-26OCT03-B72.5")]
+    r, _, _ = _recorder(tmp_path, Http(market_rows=rows))  # the discovery instant is T0
+    asyncio.run(r.discover())
+    want = ["KXHIGHNY-26OCT03-B70.5"] if kept else []
+    assert r.tickers["KXHIGHNY"] == [*want, "KXHIGHNY-26OCT03-B72.5"]
+
+
+def test_a_wholly_closed_listing_records_nothing_as_the_crypto_path_does(tmp_path):
+    """Mirrors #2722: a crypto series none of whose events is tradeable (closed, or a uniform
+    PAUSE) subscribes nothing; its cached ladder does not stand. So a weather series whose
+    every listed rung is filtered unsubscribes and records nothing until a later discovery
+    lists a tradeable rung (an EMPTY listing already did exactly this). A malformed BODY still
+    leaves the cached tickers (``test_a_market_without_a_ticker_leaves_the_cached_tickers``)."""
+    http = Http(markets=_two_legs())
+    lines: list[str] = []
+    r, _, _ = _recorder(tmp_path, http, lines=lines)
+    asyncio.run(r.discover())
+    _subscribed(r, "KXHIGHNY", tuple(r.tickers["KXHIGHNY"]))
+    r.dirty.clear()
+    r.ws.sent.clear()
+    http.market_rows = [_rung("KXHIGHNY-26OCT03-B1", "closed", CLOSED),
+                        _rung("KXHIGHNY-26OCT03-B2", "closed", CLOSED)]  # fmt: skip
+    asyncio.run(r.discover())
+    assert r.tickers["KXHIGHNY"] == [] and "KXHIGHNY" in r.dirty
+    asyncio.run(r.drain())
+    assert [c["cmd"] for c in r.ws.sent] == ["unsubscribe"]  # and never market_tickers: []
+    ny = next(ln for ln in _drop_lines(lines) if "for KXHIGHNY:" in ln)
+    assert "dropped 2 of 2" in ny and "records nothing" in ny, ny

@@ -3,7 +3,8 @@
 # Loaded by sibyl.research.weather_v4.book_registry, which fails closed on any missing,
 # mistyped or unknown key. Rationale for each number: that module's docstring and the PR.
 #
-# weather: EXACTLY the recorder as it ran before the registry (a golden test pins its output);
+# weather: the recorder as it ran before the registry, plus #2719 (raw discovery pages, only
+#   tradeable rungs kept); a golden test pins its output;
 #   the 20 series, in this order, are weather_v4.stations.STATIONS (a test pins equality).
 # crypto: KXBTC + KXETH hourly bracket ladders; KXSOL listed but OFF (--enable-series KXSOL).
 
@@ -21,7 +22,7 @@ peer_policy = "auth_only"
 # line with "HTTP 429"; absent, unreadable, empty or marker-less never trips weather. STICKY:
 # one capture 429 stops weather until a human removes the file (as weather's own 429 does).
 peer_trip_files = ["/home/sibyl/sibyl/data/crypto_forward/crypto_determinations.429-TRIPPED"]
-discovery = "legacy"        # one GET of limit=200 per series, a tickers-only row (unchanged)
+discovery = "legacy"        # one GET of limit=200 per series: the raw page + the tradeable tickers (#2719)
 qa = "rotation"             # one continuous rotation, 30 GETs an hour (unchanged)
 page_limit = 200
 max_pages = 1
@@ -241,9 +242,13 @@ max_resubscribes_per_hour = 20
 # hour from one :30:30 to the next includes both ends; an event exactly 1 h old is kept). Two
 # budgets per series, in SEPARATE windows (review 3: one shared window false-stopped the
 # normal roll 19:00:30, relist 19:30:30, roll 20:00:30):
-# - a ROLL is a change of the event set (the hour's event closed, the next is listed). A normal
-#   schedule rolls at most twice in an inclusive hour (19:00:30 and 20:00:30); more than 2 rolls
-#   of one series in an hour stops for good;
+# - a ROLL is a change of SLOT 1 only (bk.chosen_events: the current-hour event, i.e. the
+#   earliest-closing event when it closes within one hour of the discovery; #2722). Slot 1
+#   emptying (the hour's event closed, its successor not listed yet) is an expiry, not a roll;
+#   the successor's arrival is the one roll of that close. A change of the other slots is a
+#   SLOT2 CHANGE: logged, never a roll, no budget. A normal schedule rolls at most twice in an
+#   inclusive hour (19:00:30 and 20:00:30); more than 2 rolls of one series in an hour stops
+#   for good;
 # - a RELIST is a change of the rungs inside a kept event, counted per event (2 open events, so
 #   up to 2 per checkpoint). Relists are [UNVERIFIED] venue behaviour: EVERY relist is logged
 #   ("RUNG RELIST: <series> <event>: rung diff N") so the probe measures the real rate; more
@@ -258,7 +263,9 @@ series = "KXBTC"
 domain = "crypto"
 geometry = "partition"
 cadence = "hourly_et"
-max_open_events = 2         # the current hour's event and the next one
+max_open_events = 2         # slot 1: the current-hour event (closing within 1 h); slot 2: the
+                            # next-earliest-closing event (in practice the 17:00 ET daily,
+                            # listed a day ahead) (bk.chosen_events)
 strike_tick = "0.01"        # B70750 is [70700, 70799.99] (execution/price_feed.py)
 enabled = true
 
