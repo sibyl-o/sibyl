@@ -94,7 +94,8 @@ file-backed RAG index over Sibyl's decision history.
   (`period_interval=1`, yes bid/ask OHLC) for the rungs nearest the money (`select_rungs`; the
   YES rung always included), from the live or `/historical` candlesticks endpoint.
   `BackfillClient` is the only way out: a GET-only allowlist (`guard_url`), a hard request
-  budget, 1.0 s between GETs, and a 429 waited out (Retry-After, else exponential backoff) and
+  budget, 3.0 s between GETs (measured on gmk: 1 req/s drew a 429 after about 75 live-candle
+  requests), and a 429 waited out (Retry-After, else exponential backoff) and
   retried up to N times, each one logged by endpoint class (`path_class`).
   `normalize_candles` maps both candle schemas onto one store whose price columns are the
   venue's decimal strings (`*_dollars`); `dollars_to_cents_exact` converts explicitly and
