@@ -87,8 +87,9 @@ TRAIN_DAYS = 522
 
 
 def test_iid_at_train_length_certifies_at_least_14_of_16_seeds() -> None:
+    """At the rule's own 2000 replicates (κ is a 0.99 quantile; 400 would be noisy)."""
     reports = [hr.measure(day_regime(TRAIN_DAYS, phi=0.0, sigma=0.0, seed=200 + s),
-                          n_boot=N_BOOT) for s in range(16)]  # fmt: skip
+                          n_boot=hr.N_BOOT) for s in range(16)]  # fmt: skip
     certified = [r for r in reports if r["status"] == hr.STATUS_CERTIFIED]
     assert len(certified) >= 14
     for r in certified:
@@ -520,3 +521,41 @@ def test_the_evidence_flag_reads_points_never_upper_bounds() -> None:
             if v["de_max_point"] <= hr.DE_BOUND < v["de_max_upper"]:
                 discriminating += 1
     assert discriminating > 0
+
+
+# ── κ's coverage at TRAIN's length (tau's #2739 coverage review) ─────────────────────────
+
+
+def _ar1(rng: np.random.Generator, n: int, phi: float) -> np.ndarray:
+    e = rng.standard_normal(n + 200)
+    y = np.zeros_like(e)
+    for t in range(1, len(e)):
+        y[t] = phi * y[t - 1] + e[t]
+    return y[200:]
+
+
+def _true_vr_ar1(phi: float, m: int) -> float:
+    k = np.arange(1, m)
+    return float(1 + 2 * np.sum((1 - k / m) * phi**k))
+
+
+CALIBRATION_RUNS = 300
+
+
+@pytest.mark.parametrize("phi", [0.0, 0.2, 0.3])
+def test_kappas_vr_upper_bound_covers_at_train_length(phi: float) -> None:
+    """At D=522 with the rule's own bootstrap (2000 replicates, 28-day runs), the VR(7) and
+    VR(14) upper bounds cover the true VR in >= 0.92 of runs. A nominal 0.95 percentile
+    covered 0.84-0.89 here and the 0.975 percentile 0.89-0.93 (the bootstrap's spread is
+    ~0.89 of the truth), so κ would be charged low."""
+    order = hr.day_order(TRAIN_DAYS, hr.N_BOOT)
+    rng = np.random.default_rng(11)
+    hits = {7: 0, 14: 0}
+    for _ in range(CALIBRATION_RUNS):
+        y = _ar1(rng, TRAIN_DAYS, phi)
+        for m in hits:
+            upper = hr.variance_ratio(y, order, m).upper
+            assert upper is not None
+            hits[m] += upper >= _true_vr_ar1(phi, m)
+    coverage = {m: h / CALIBRATION_RUNS for m, h in hits.items()}
+    assert min(coverage.values()) >= 0.92, coverage

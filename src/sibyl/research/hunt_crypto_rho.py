@@ -119,6 +119,13 @@ RHO_BOUND = 0.10
 DE_BOUND = 1.2
 #: The cross-day multiplier κ: the variance ratios over these windows (days), floored, capped.
 VR_WINDOWS = (7, 14)
+#: The bootstrap quantile κ's VR bounds are read at: CALIBRATED, not nominal (tau's #2739
+#: coverage review). At TRAIN's length the moving-block bootstrap's spread is ~0.89 of VR's
+#: true sampling spread, so a nominal 0.95 percentile covered only 0.86-0.91, and the basic
+#: (reflected) and BC bounds 0.82-0.93, and the 0.975 percentile 0.89-0.93. The 0.99
+#: percentile covers 0.93-0.95 at D=522 for day AR(1) phi in {0, 0.2, 0.3}, VR(7) and VR(14)
+#: (400 runs a cell, 2000 replicates; the calibration test pins >= 0.92).
+KAPPA_UPPER_Q = 0.99
 KAPPA_FLOOR = hunt_clusters.KAPPA_FLOOR
 KAPPA_CAP = hunt_clusters.KAPPA_CAP
 #: DE_ub(L*) is floored like κ before it is charged (a design effect below 1 credits nothing).
@@ -432,12 +439,12 @@ class Bound:
         return {"point": self.point, "upper": self.upper, "n_days": self.n_days, "n": self.n}
 
 
-def _bound(values: Floats, n_days_used: int, n: int) -> Bound:
+def _bound(values: Floats, n_days_used: int, n: int, q: float = UPPER_Q) -> Bound:
     point = float(values[0]) if math.isfinite(values[0]) else None
     boot = values[1:][np.isfinite(values[1:])]
     if point is None or boot.size < 0.99 * (values.size - 1):
         return Bound(point, None, n_days_used, n)
-    return Bound(point, float(np.quantile(boot, UPPER_Q)), n_days_used, n)
+    return Bound(point, float(np.quantile(boot, q)), n_days_used, n)
 
 
 def _corr(a: Floats, b: Floats, day: npt.NDArray[np.int64], n_days: int,
@@ -511,7 +518,7 @@ def variance_ratio(y: Floats, order: Ints, window: int) -> Bound:
     var_d, _ = _masked_var(ys, ok)
     with np.errstate(divide="ignore", invalid="ignore"):
         vr = np.where((n_w >= 3) & (var_d > 0), var_w / (window * var_d), np.nan)
-    return _bound(vr, int(np.isfinite(y).sum()), int(n_w[0]))
+    return _bound(vr, int(np.isfinite(y).sum()), int(n_w[0]), KAPPA_UPPER_Q)
 
 
 def cross_day(y: Floats, order: Ints) -> dict[str, Any]:

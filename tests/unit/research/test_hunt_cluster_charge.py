@@ -12,6 +12,7 @@ look could only refuse) and any partition but the pre-committed
 
 from __future__ import annotations
 
+import ast
 import json
 from pathlib import Path
 from typing import Any
@@ -218,3 +219,61 @@ def test_a_crypto_charge_refuses_a_block_map_that_is_not_the_committed_one(
     card = {"cluster_partition": {**hk.load("crypto_block").card(), **over}}
     with pytest.raises(SpecRefused, match="cluster_partition"):
         hunt._cluster_detail("crypto", card)
+
+
+# ── the κ consumption switch (tau's #2739 review, MINOR) ──────────────────────────────────
+
+
+HUNT_PY = Path(hunt.__file__)
+
+
+def _consumption_problems(source: str) -> list[str]:
+    """Why ``source`` (hunt.py) may not set CRYPTO_KAPPA_CONSUMED: with the flag True, its
+    cluster floor and its SE must call ``hunt_clusters.effective_clusters`` and
+    ``hunt_clusters.inflated_se``; flipping the flag alone is a charge that counts days as
+    independent while claiming otherwise."""
+    tree = ast.parse(source)
+    flag = [
+        n.value.value
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Assign)
+        and any(isinstance(t, ast.Name) and t.id == "CRYPTO_KAPPA_CONSUMED" for t in n.targets)
+        and isinstance(n.value, ast.Constant)
+    ]
+    if flag != [True] and flag != [False]:
+        return [f"CRYPTO_KAPPA_CONSUMED is not ONE literal bool: {flag}"]
+    if flag == [False]:
+        return []
+    called = {
+        n.func.attr
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Call)
+        and isinstance(n.func, ast.Attribute)
+        and isinstance(n.func.value, ast.Name)
+        and n.func.value.id == "hunt_clusters"
+    }
+    return [f"the flag is True but hunt.py never calls hunt_clusters.{fn}"
+            for fn in ("effective_clusters", "inflated_se") if fn not in called]  # fmt: skip
+
+
+def test_the_kappa_switch_is_off_or_wired() -> None:
+    assert _consumption_problems(HUNT_PY.read_text(encoding="utf-8")) == []
+
+
+def test_flipping_the_kappa_switch_alone_goes_red() -> None:
+    """The control: hunt.py with only the flag flipped is refused; with both calls, not."""
+    src = HUNT_PY.read_text(encoding="utf-8")
+    flipped = src.replace("CRYPTO_KAPPA_CONSUMED = False", "CRYPTO_KAPPA_CONSUMED = True", 1)
+    assert flipped != src
+    problems = _consumption_problems(flipped)
+    assert any("effective_clusters" in p for p in problems)
+    assert any("inflated_se" in p for p in problems)
+    wired = flipped + (
+        "\n\ndef _wired(n, se, i):\n"
+        "    return hunt_clusters.effective_clusters(n, i), hunt_clusters.inflated_se(se, i)\n"
+    )
+    assert _consumption_problems(wired) == []
+    half = flipped + "\n\ndef _half(n, i):\n    return hunt_clusters.effective_clusters(n, i)\n"
+    assert _consumption_problems(half) == [
+        "the flag is True but hunt.py never calls hunt_clusters.inflated_se"
+    ]
