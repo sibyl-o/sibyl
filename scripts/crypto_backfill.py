@@ -611,6 +611,24 @@ def _hmm(seconds: float) -> str:
     return f"{minutes // 60}:{minutes % 60:02d}"
 
 
+#: The signed run's account reads, as answered (tau's #2749 review: the first signed run's
+#: real /account/endpoint_costs body becomes a fixture). Tier and cost metadata only.
+ACCOUNT_CAPTURE_NAME = "signed_account_check.json"
+
+
+def _capture_account(root: Path, bodies: dict[str, Any]) -> None:
+    """Write the account reads' 200 bodies to ``root``/:data:`ACCOUNT_CAPTURE_NAME`
+    (best-effort: a failed write never stops the run)."""
+    import json
+
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        doc = {"captured_at": datetime.now(UTC).isoformat(), "bodies": bodies}
+        (root / ACCOUNT_CAPTURE_NAME).write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n")
+    except OSError:
+        print(f"{_TAG} note: could not write {root / ACCOUNT_CAPTURE_NAME}")
+
+
 def _default_throttle(*, signed: bool) -> float:
     """The gap when --throttle-s is not given: 3 s public, 0.25 s (4 GETs a second) signed."""
     return cb.SIGNED_THROTTLE_S if signed else cb.DEFAULT_THROTTLE_S
@@ -753,12 +771,14 @@ def _run(
 
         inner = httpx.Client(timeout=30.0, headers={"User-Agent": "sibyl-research-backfill"})
     if args.signed:
-        inner = cb.SignedGetSession(inner, signer)
+        inner = cb.SignedGetSession(inner, signer, clock=clock, sleep=sleep)
+        bodies: dict[str, Any] = {}
         try:
-            problem = cb.account_problem(inner)
+            problem = cb.account_problem(inner, bodies=bodies)
         except cb.AuthRefused as exc:
             inner.close()
             return _auth_stop(args, exc)
+        _capture_account(router.train.root, bodies)
         if problem is not None:
             inner.close()
             print(f"{_TAG} REFUSED: --signed startup check: {problem}; nothing else asked")

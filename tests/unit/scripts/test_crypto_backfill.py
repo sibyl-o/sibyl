@@ -3786,7 +3786,7 @@ def test_the_account_check_passes_a_basic_tier_at_default_costs(rsa_key: Any) ->
     (None, {"default_cost": 10}, "no endpoint_costs list"),
     (None, {"default_cost": 10, "endpoint_costs": [
         {"method": "GET", "path": "/historical/markets/{ticker}/candlesticks", "cost": 20}]},
-     "historical/markets/{ticker}/candlesticks costs 20"),
+     "historical/markets/{}/candlesticks costs 20"),
     (None, {"default_cost": 10, "endpoint_costs": [
         {"method": "GET", "path": "/trade-api/v2/markets", "cost": 15}]}, "GET /markets costs 15"),
     (None, _Resp(404, None), "/account/endpoint_costs answered 404"),
@@ -3816,10 +3816,10 @@ def test_a_refused_key_mid_run_stops_a_signed_client_only(status: int) -> None:
 
 
 def _signed_cli(base: Path, venue: Venue, monkeypatch: pytest.MonkeyPatch, rsa_key: Any,
-                *extra: str) -> int:  # fmt: skip
+                *extra: str, clock: Clock | None = None) -> int:  # fmt: skip
     monkeypatch.setenv("KALSHI_KEY_ID", KEY_ID)
     monkeypatch.setenv("KALSHI_PRIVATE_KEY", _pem(rsa_key))
-    clock = Clock()
+    clock = clock or Clock()
     argv = ["--start", "2026-10-24", "--end", "2026-10-24", "--series", "KXBTC",
             "--data-base", str(base), "--split", str(small_split(base)), "--peer-trip-file",
             str(base / "capture"), "--skip-recorder-check", "--signed", *extra]  # fmt: skip
@@ -3898,3 +3898,166 @@ def test_a_signed_run_with_no_key_refuses_before_any_request(
     rc = split_cli(tmp_path, Venue(), "2026-10-24", "2026-10-24", "--signed", built=built)
     assert rc == script.EXIT_REFUSED and built == []
     assert "KALSHI_KEY_ID is not set" in capsys.readouterr().out
+
+
+# ── P1 security folds (tau's #2749 review) ────────────────────────────────────────────────
+
+
+def _key_lines(pem: str) -> list[str]:
+    return [ln for ln in pem.splitlines() if ln and "-----" not in ln]
+
+
+@pytest.mark.parametrize("lead", ["\n", " ", '"', "\t", "'"])
+def test_no_key_text_reaches_a_filesystem_call_or_an_exception(
+    rsa_key: Any, monkeypatch: pytest.MonkeyPatch, lead: str
+) -> None:
+    """A PEM with a leading newline, space or quote is never stat-ed (an OSError would name it),
+    and a bad one raises an error carrying no key line in its str, repr, cause or context."""
+    pem = _pem(rsa_key)
+    statted: list[str] = []
+    real = Path.is_file
+
+    def spy(self: Path) -> bool:
+        statted.append(str(self))
+        return real(self)
+
+    monkeypatch.setattr(Path, "is_file", spy)
+    broken = lead + pem.replace(_key_lines(pem)[3], "!!!!")  # a PEM that cannot load
+    with pytest.raises(ValueError) as err:
+        cb.GetSigner.from_env({"KALSHI_KEY_ID": KEY_ID, "KALSHI_PRIVATE_KEY": broken})
+    assert statted == []
+    exc = err.value
+    texts = [str(exc), repr(exc), repr(exc.__cause__), repr(exc.__context__)]
+    assert exc.__cause__ is None and exc.__context__ is None
+    for line in _key_lines(pem):
+        assert not any(line in t for t in texts)
+    assert not any(KEY_ID in t for t in texts)
+
+
+@pytest.mark.parametrize("value", ["x" * 256, "a\nb", "-----BEGIN", "  -----BEGIN"])
+def test_a_value_that_may_be_key_text_is_never_a_path(value: str) -> None:
+    assert not cb._may_be_key_path(value)
+    assert cb._may_be_key_path("/etc/sibyl/kalshi.pem")
+
+
+def test_an_unreadable_key_file_names_no_path(tmp_path: Path) -> None:
+    missing = str(tmp_path / "nope.pem")
+    with pytest.raises(ValueError, match="names no readable file") as err:
+        cb.GetSigner.from_env({"KALSHI_KEY_ID": KEY_ID, "KALSHI_PRIVATE_KEY": missing})
+    assert missing not in str(err.value) and err.value.__context__ is None
+
+
+def test_every_signed_get_is_a_quarter_second_apart_from_startup(rsa_key: Any) -> None:
+    """The two account reads and the first market GET used to leave at ~0 s; the session now
+    spaces EVERY signed GET (whoever asks) by SIGNED_THROTTLE_S."""
+    clock = Clock()
+    v = _account_venue()
+    sent: list[float] = []
+
+    class _Timed:
+        def get(self, url: str, headers: dict | None = None) -> _Resp:
+            sent.append(clock.now())
+            return v.get(url)
+
+    sess = cb.SignedGetSession(_Timed(), cb.GetSigner(KEY_ID, rsa_key), clock=clock.now,
+                               sleep=clock.sleep)  # fmt: skip
+    assert cb.account_problem(sess) is None
+    bc = cb.BackfillClient(sess, throttle_s=cb.SIGNED_THROTTLE_S, clock=clock.now,
+                           sleep=clock.sleep, stop_on_auth=True)  # fmt: skip
+    bc.get(cb.listing_url(cb.HISTORICAL, HIST_EVENT))
+    bc.get(cb.listing_url(cb.HISTORICAL, HIST_EVENT))
+    assert len(sent) == 4
+    gaps = [b - a for a, b in zip(sent, sent[1:], strict=False)]
+    assert all(g >= cb.SIGNED_THROTTLE_S - 1e-9 for g in gaps), gaps
+
+
+@pytest.mark.parametrize(("path", "cost", "refused"), [
+    ("/trade-api/v2/historical/markets/{market_ticker}/candlesticks/", 20, True),
+    ("/historical/markets/{ticker}/candlesticks", 10, False),  # the default: fine
+    ("/series/{series}/markets/{market}/candlesticks", 15, True),
+    ("/trade-api/v2/markets/", 12, True),
+    ("/markets/candlesticks", 30, True),
+    ("/historical/cutoff", 11, True),
+    ("/markets/{ticker}/orderbook", 50, False),  # not a path the backfill asks
+    ("/portfolio/balance", 5, False),
+])  # fmt: skip
+def test_the_cost_check_reads_every_spelling(rsa_key: Any, path: str, cost: int,
+                                             refused: bool) -> None:  # fmt: skip
+    costs = {"default_cost": 10, "endpoint_costs": [{"method": "GET", "path": path, "cost": cost}]}
+    sess = cb.SignedGetSession(
+        _Recorder(_account_venue(costs=costs)), cb.GetSigner(KEY_ID, rsa_key)
+    )
+    assert (cb.account_problem(sess) is not None) is refused
+
+
+@pytest.mark.parametrize(("entry", "refused"), [
+    ({"method": "GET", "path": "/markets", "cost": "20"}, True),  # unreadable cost
+    ({"method": None, "path": "/historical/markets", "cost": 10}, True),  # unreadable method
+    ({"method": "GET", "path": 5, "cost": 10}, True),  # unreadable path
+    ("not an object", True),
+    ({"method": "GET", "path": "/series/{s}/x", "cost": "?"}, True),
+    ({"method": "GET", "path": "/portfolio/orders", "cost": "?"}, False),  # not under ours
+])  # fmt: skip
+def test_an_unreadable_cost_entry_under_our_paths_fails_closed(
+    rsa_key: Any, entry: Any, refused: bool
+) -> None:
+    costs = {"default_cost": 10, "endpoint_costs": [entry]}
+    sess = cb.SignedGetSession(
+        _Recorder(_account_venue(costs=costs)), cb.GetSigner(KEY_ID, rsa_key)
+    )
+    assert (cb.account_problem(sess) is not None) is refused
+
+
+def test_cost_path_normalizes() -> None:
+    assert cb.cost_path("/trade-api/v2/historical/markets/{market_ticker}/candlesticks/") == (
+        "/historical/markets/{}/candlesticks"
+    )
+    assert cb.cost_path("/markets/") == "/markets" and cb.cost_path("/") == "/"
+
+
+def test_a_signed_run_captures_the_account_bodies_without_the_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rsa_key: Any, capsys
+) -> None:
+    _seed_hold(tmp_path)
+    v = _account_venue()
+    v.live = {HOLD_EV: live_ladder(HOLD_EV)}
+    assert _signed_cli(tmp_path, v, monkeypatch, rsa_key) == script.EXIT_OK
+    cap = tmp_path / "train" / script.ACCOUNT_CAPTURE_NAME
+    doc = json.loads(cap.read_text())
+    assert set(doc["bodies"]) == {"/account/limits", "/account/endpoint_costs"}
+    assert doc["bodies"]["/account/endpoint_costs"]["default_cost"] == 10
+    assert KEY_ID not in cap.read_text() and "BEGIN" not in cap.read_text()
+
+
+def test_a_signed_cli_run_spaces_every_get_from_the_account_reads_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rsa_key: Any
+) -> None:
+    """End to end, on the run's own clock: the account reads and every market GET after them
+    are at least SIGNED_THROTTLE_S apart (the session is given the run's clock)."""
+    _seed_hold(tmp_path)
+    clock = Clock()
+    v = _account_venue()
+    v.live = {HOLD_EV: live_ladder(HOLD_EV)}
+    sent: list[tuple[float, str]] = []
+    real = v.get
+
+    def timed(url: str) -> _Resp:
+        sent.append((clock.now(), urlsplit(url).path))
+        return real(url)
+
+    v.get = timed  # type: ignore[method-assign]
+    assert _signed_cli(tmp_path, v, monkeypatch, rsa_key, clock=clock) == script.EXIT_OK
+    assert [p for _, p in sent[:2]] == ["/trade-api/v2/account/limits",
+                                        "/trade-api/v2/account/endpoint_costs"]  # fmt: skip
+    times = [t for t, _ in sent]
+    assert len(times) > 3
+    assert all(b - a >= cb.SIGNED_THROTTLE_S - 1e-9 for a, b in zip(times, times[1:], strict=False))
+
+
+@pytest.mark.parametrize("default", [10.0, "10", None, True])
+def test_a_default_cost_that_is_not_the_int_10_refuses(rsa_key: Any, default: Any) -> None:
+    costs = {"default_cost": default, "endpoint_costs": []}
+    sess = cb.SignedGetSession(
+        _Recorder(_account_venue(costs=costs)), cb.GetSigner(KEY_ID, rsa_key)
+    )
+    assert "default_cost" in (cb.account_problem(sess) or "")
