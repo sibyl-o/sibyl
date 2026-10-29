@@ -789,9 +789,14 @@ def look_view(
     src = rows.look_source
     if src is not None and src.kind == hunt.QUOTE_SOURCE_CRYPTO_REPLAY:
         assert src.k_bands is not None and src.cadence_s is not None
+        # check_rules_text=False (tau ruling (B), 2026-10-29): forward rows carry no rules
+        # text (hunt_crypto_forward.forward_rows copies only the ticker, event, strike and
+        # time fields), so the per-market rules-text check cannot run here; forward
+        # rules-text drift is follow-up #2755. The rule-regime date check still runs.
         return hunt_crypto.build_view(spec, rows.markets, rows.quotes, verdicts,
                                       k_bands=src.k_bands, cadence_s=src.cadence_s,
-                                      require_settlement_ts=True)  # fmt: skip
+                                      require_settlement_ts=True,
+                                      check_rules_text=False)  # fmt: skip
     return hunt_weather.build_view(spec, rows.quotes, verdicts)
 
 

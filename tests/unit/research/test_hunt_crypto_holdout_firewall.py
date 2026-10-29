@@ -192,6 +192,37 @@ def test_load_holdout_builds_the_view_in_memory_and_writes_nothing(tmp_path: Pat
                         "window_id": WINDOW, "charge_verdict_id": CHARGE_ID}  # fmt: skip
 
 
+def test_the_holdout_view_checks_every_markets_rules_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The holdout path builds with ``check_rules_text=True`` (tau ruling (B), 2026-10-29):
+    the call's own keyword, and its effect (an unrecognised rules text refuses the read)."""
+    seen: list[dict[str, Any]] = []
+    real = hunt_crypto.build_view
+
+    def spy(*a: Any, **kw: Any) -> hunt_crypto.CryptoView:
+        seen.append(kw)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(hunt_crypto, "build_view", spy)
+    _load(_db(_store(tmp_path)), tmp_path)
+    assert [kw["check_rules_text"] for kw in seen] == [True]
+    assert [kw["require_settlement_ts"] for kw in seen] == [False]
+
+
+def test_an_unrecognised_rules_text_in_the_holdout_refuses_the_read(tmp_path: Path) -> None:
+    root = _store(tmp_path)
+    path = root / "markets" / "KXBTC" / f"{EV1}.parquet"
+    rows = pq.read_table(path).to_pylist()
+    obj = json.loads(rows[0]["raw_json"])
+    obj["rules_primary"] = obj["rules_primary"].replace("sixty seconds", "thirty seconds")
+    rows[0]["raw_json"] = json.dumps(obj)
+    _write(path, rows)
+    _manifest(root)
+    with pytest.raises(hunt.SpecRefused, match="RULE_TEXT_UNRECOGNISED"):
+        _load(_db(root), tmp_path)
+
+
 def test_the_read_record_carries_no_outcome_field(tmp_path: Path) -> None:
     root = _store(tmp_path)
     assert set(_load(_db(root), tmp_path).read) == {"manifest_sha256", "n_files", "window_id",
@@ -1775,6 +1806,8 @@ TESTS_NAMING_IT = frozenset({
     "tests/unit/research/test_hunt_crypto_split.py",
     "tests/unit/scripts/test_crypto_backfill.py",
     "tests/unit/scripts/test_crypto_block_rho.py",
+    # its holdout-root refusal test builds a tmp store under the split's holdout root name
+    "tests/unit/scripts/test_hunt_crypto_rule_regime_count.py",
 })  # fmt: skip
 
 
@@ -2109,5 +2142,5 @@ def test_the_view_drops_exactly_the_calendars_no_prior_events() -> None:
             markets += _ladder(e, close - life, close_ts=close, yes="B80350",
                                expval="80377.10", series=s)  # fmt: skip
     view = hunt_crypto.build_view(_crypto_spec(), markets, [], None, k_bands=1, cadence_s=300,
-                                  require_settlement_ts=False)  # fmt: skip
+                                  require_settlement_ts=False, check_rules_text=True)  # fmt: skip
     assert view.census.get("dropped_event:no_prior") == 2 * len(SPLIT.series), view.census

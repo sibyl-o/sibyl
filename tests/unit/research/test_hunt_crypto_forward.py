@@ -108,7 +108,8 @@ def _rows(ex: hcf.Extract, verdicts: list[dict[str, Any]], *, after: datetime | 
 def _view(rows: hcf.ForwardRows) -> hunt_crypto.CryptoView:
     """As the forward look builds it (look_reader.look_view): settlement required."""
     return hunt_crypto.build_view(_spec(), rows.markets, rows.candles, None, k_bands=K,
-                                  cadence_s=CADENCE, require_settlement_ts=True)  # fmt: skip
+                                  cadence_s=CADENCE, require_settlement_ts=True,
+                                  check_rules_text=False)  # fmt: skip
 
 
 def _shape(view: hunt_crypto.CryptoView) -> tuple[Any, Any]:
@@ -140,7 +141,7 @@ def _train(markets: list[dict[str, Any]], candles: list[dict[str, Any]], settle:
         rows.append(m)
     pulled = [c for c in candles if c["ticker"].rsplit("-", 1)[1] in pop]
     return hunt_crypto.build_view(_spec(), rows, pulled, None, k_bands=K, cadence_s=CADENCE,
-                                  require_settlement_ts=False)  # fmt: skip
+                                  require_settlement_ts=False, check_rules_text=True)  # fmt: skip
 
 
 def test_a_recorded_event_has_the_train_events_population_and_decisions() -> None:

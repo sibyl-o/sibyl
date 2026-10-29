@@ -175,6 +175,26 @@ def _read(tmp: Path, gmk: Gmk, **kw: Any) -> Any:
 
 
 # ---- the replay, end to end ------------------------------------------------------------
+def test_the_forward_look_skips_the_rules_text_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``look_view`` (the FORWARD caller) builds with ``check_rules_text=False`` (tau ruling
+    (B), 2026-10-29): forward rows carry no rules text (``hunt_crypto_forward.forward_rows``
+    copies the strike and time fields only; forward drift is #2755)."""
+    rows = _read(tmp_path, Gmk([_charge()]))
+    assert not any("raw_json" in m or "rules_primary" in m for m in rows.markets)
+    seen: list[dict[str, Any]] = []
+    real = hunt_crypto.build_view
+
+    def spy(*a: Any, **kw: Any) -> hunt_crypto.CryptoView:
+        seen.append(kw)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(hunt_crypto, "build_view", spy)
+    lr.look_view(_spec(), rows, outcomes=False)
+    assert [(kw["check_rules_text"], kw["require_settlement_ts"]) for kw in seen] == [(False, True)]
+
+
 def test_a_recorded_hour_replays_into_trains_view(tmp_path: Path) -> None:
     gmk = Gmk([_charge()])
     rows = _read(tmp_path, gmk)
