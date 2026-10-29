@@ -1683,26 +1683,31 @@ def guard_signed_url(url: str) -> str:
 class SignedGetSession:
     """A signed run's inner client: :meth:`get` ONLY, each URL through
     :func:`guard_signed_url` BEFORE it is signed, then sent with the signer's GET headers. No
-    attribute delegation: the wrapped client's other verbs are unreachable."""
+    attribute delegation: the wrapped client's other verbs are unreachable. ``gap_s`` is the
+    minimum spacing of its signed GETs, never below :data:`SIGNED_THROTTLE_S` (the signed
+    determination capture asks 1 s). A context manager too (the capture's ``with``)."""
 
-    __slots__ = ("__inner", "__signer", "__clock", "__sleep", "__last")
+    __slots__ = ("__inner", "__signer", "__clock", "__sleep", "__last", "__gap")
 
     def __init__(
         self, inner: Any, signer: GetSigner, *, clock: Callable[[], float] = time.monotonic,
-        sleep: Callable[[float], None] = time.sleep,
+        sleep: Callable[[float], None] = time.sleep, gap_s: float = SIGNED_THROTTLE_S,
     ) -> None:  # fmt: skip
+        if not gap_s >= SIGNED_THROTTLE_S:  # a NaN refuses too
+            raise ValueError(f"gap_s {gap_s} is below the {SIGNED_THROTTLE_S} s signed floor")
         self.__inner = inner
         self.__signer = signer
         self.__clock = clock
         self.__sleep = sleep
         self.__last: float | None = None
+        self.__gap = gap_s
 
     def get(self, url: str) -> Any:
-        """Guard, wait until :data:`SIGNED_THROTTLE_S` after the last signed GET (whoever
-        asked it: the account check or :class:`BackfillClient`), sign, send."""
+        """Guard, wait until ``gap_s`` after the last signed GET (whoever asked it: the
+        account check, :class:`BackfillClient` or the capture), sign, send."""
         guard_signed_url(url)
         if self.__last is not None:
-            wait = self.__last + SIGNED_THROTTLE_S - self.__clock()
+            wait = self.__last + self.__gap - self.__clock()
             if wait > 0:
                 self.__sleep(wait)
         self.__last = self.__clock()
@@ -1712,6 +1717,12 @@ class SignedGetSession:
         close = getattr(self.__inner, "close", None)
         if callable(close):
             close()
+
+    def __enter__(self) -> SignedGetSession:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
 
 
 def account_problem(

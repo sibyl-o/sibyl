@@ -1026,7 +1026,9 @@ def _run(
 
         inner = httpx.Client(timeout=30.0, headers={"User-Agent": "sibyl-research-backfill"})
     if args.signed:
-        inner = cb.SignedGetSession(inner, signer, clock=clock, sleep=sleep)
+        inner = cb.SignedGetSession(
+            inner, signer, clock=clock, sleep=sleep, gap_s=args.throttle_s
+        )  # the account reads too
         bodies: dict[str, Any] = {}
         try:
             watch()  # the two account reads are GETs too: yield and check first

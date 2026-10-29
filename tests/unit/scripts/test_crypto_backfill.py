@@ -4654,3 +4654,51 @@ def test_a_yield_on_a_later_get_is_followed_by_a_health_check(tmp_path: Path) ->
 def test_an_unreadable_capture_state_is_named_as_unreadable(tmp_path: Path) -> None:
     w, _, _ = _watch(tmp_path, state=lambda unit: None)
     assert w.capture_busy() == "sibyl-crypto-determinations.service's state is unreadable"
+
+
+# ── SignedGetSession's gap (the signed capture asks 1 s; dro 2026-10-29) ─────────────────
+
+
+@pytest.mark.parametrize("gap", [0.2499, float("nan"), -1.0])
+def test_a_signed_session_refuses_a_gap_under_the_floor(rsa_key: Any, gap: float) -> None:
+    with pytest.raises(ValueError, match="signed floor"):
+        cb.SignedGetSession(_Recorder(Venue()), cb.GetSigner(KEY_ID, rsa_key), gap_s=gap)
+    cb.SignedGetSession(_Recorder(Venue()), cb.GetSigner(KEY_ID, rsa_key), gap_s=0.25)
+
+
+def test_a_signed_session_spaces_its_gets_by_its_gap_and_closes_as_a_context(
+    rsa_key: Any,
+) -> None:
+    v = _account_venue()
+    clock = Clock()
+
+    class Closing(_Recorder):
+        def close(self) -> None:
+            self.venue.close()
+
+    rec = Closing(v)
+    with cb.SignedGetSession(rec, cb.GetSigner(KEY_ID, rsa_key), clock=clock.now,
+                             sleep=clock.sleep, gap_s=1.0) as sess:  # fmt: skip
+        assert cb.account_problem(sess) is None
+    assert clock.slept == [1.0] and v.closed  # the two account reads, 1 s apart; then closed
+
+
+def test_a_signed_backfill_spaces_its_account_reads_by_its_throttle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rsa_key: Any
+) -> None:
+    _seed_hold(tmp_path)
+    clock = Clock()
+    v = _account_venue()
+    v.live = {HOLD_EV: live_ladder(HOLD_EV)}
+    asked: list[tuple[float, str]] = []
+    real = v.get
+
+    def timed(url: str) -> _Resp:
+        asked.append((clock.t, urlsplit(url).path))
+        return real(url)
+
+    v.get = timed  # type: ignore[method-assign]
+    assert _signed_cli(tmp_path, v, monkeypatch, rsa_key, clock=clock) == script.EXIT_OK
+    (t1, p1), (t2, p2) = asked[:2]
+    assert p1.endswith("/account/limits") and p2.endswith("/account/endpoint_costs")
+    assert t2 - t1 >= 1.0  # the 1 s signed default, not the 0.25 s floor

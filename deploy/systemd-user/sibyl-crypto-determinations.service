@@ -21,9 +21,14 @@ Wants=network-online.target
 # Cost: 48 events a day (2 series x 24 hours) x 2-3 GETs, about 100-150 GETs a day, plus the
 # re-asks of events not yet finalized.
 #
-# NETWORK. Kalshi's public, unauthenticated listing endpoint only (an allowlist refuses every
-# other URL; no key, no signer). >= 0.15 s between requests. A 429 stops the run at once and
-# writes data/crypto_forward/crypto_determinations.429-TRIPPED; every later run refuses
+# NETWORK. Kalshi's listing endpoint only (an allowlist refuses every other URL), SIGNED with
+# the account key from /etc/sibyl/env (--signed; dro 2026-10-29, after the unsigned capture
+# drew a 429 while a signed backfill ran from the same IP): GET only, >= 1 s between requests,
+# a startup /account/limits + /account/endpoint_costs check (exit 2 on failure), and a 401/403
+# stops the run (exit 10) with an AUTH line in the trip file below (no HTTP 429 token: the
+# recorders ignore it; this capture and the backfill refuse on the file until it is
+# removed). A 429 stops the run at once and writes
+# data/crypto_forward/crypto_determinations.429-TRIPPED; every later run refuses
 # (exit 8) until the operator removes it; both order-book recorders read that file too and
 # stop for good on its 429 line (#2706). A run also refuses while EITHER order-book recorder
 # (sibyl-v4-kalshi-book-recorder.service, sibyl-crypto-kalshi-book-recorder.service) is
@@ -44,9 +49,9 @@ Type=oneshot
 WorkingDirectory=/home/sibyl/sibyl
 # Zombie guard (postmortem 2026-05-13 #14): refuse to run from a stale cwd.
 ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD: cwd=$$PWD != /home/sibyl/sibyl"; exit 1; }'
-# DB credentials for the venue_determination read and INSERT.
+# DB credentials for the venue_determination read and INSERT, and the Kalshi key (--signed).
 EnvironmentFile=/etc/sibyl/env
-ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/crypto_capture_determinations.py --lookback-hours 48
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/crypto_capture_determinations.py --lookback-hours 48 --signed
 # WORST CASE: 600 GETs x (0.15 s + up to the 10 s timeout) is about 100 min; a normal hour is
 # 2 events x 2-3 GETs, a few seconds. Bounded at 30 min: a run that slow is a venue problem.
 TimeoutStartSec=1800

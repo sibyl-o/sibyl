@@ -588,9 +588,18 @@ _ALLOWED_SIBYL = {
     "sibyl.reality.determination_store",
     "sibyl.reality.kalshi_determination",
     "sibyl.research",
+    # the backfill's GET-only signer and session, for --signed (dro 2026-10-29)
+    "sibyl.research.crypto_backfill",
     "sibyl.research.crypto_determinations",
     "sibyl.research.hunt_crypto_split",  # FORWARD ONLY: the committed split's forward_start
 }
+
+
+def _is_module(parent: str, name: str) -> bool:
+    try:
+        return importlib.util.find_spec(f"{parent}.{name}") is not None
+    except ModuleNotFoundError:  # the parent is a plain module: ``name`` is an attribute
+        return False
 
 
 def _sibyl_imports(path: Path) -> set[str]:
@@ -601,10 +610,11 @@ def _sibyl_imports(path: Path) -> set[str]:
         elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
             if node.module.split(".")[0] == "sibyl":
                 found.add(node.module)
+                # ``from sibyl.research import X`` imports the SUBMODULE X when one exists: it
+                # is recorded whether or not it is allowlisted (the old walk recorded only
+                # allowlisted names, so any new submodule import slipped through)
                 found |= {
-                    f"{node.module}.{a.name}"
-                    for a in node.names
-                    if f"{node.module}.{a.name}" in _ALLOWED_SIBYL
+                    f"{node.module}.{a.name}" for a in node.names if _is_module(node.module, a.name)
                 }
     return found
 
@@ -635,6 +645,9 @@ def test_a_fresh_interpreter_loads_no_exchange_or_order_module():
 
 
 def test_no_exchange_client_signer_or_key_is_reachable():
+    """No trading client, and no signing HERE: a --signed run signs only through the
+    backfill's GET-only ``cb.GetSigner``/``cb.SignedGetSession`` (pinned by the backfill's own
+    tests and by the signed tests below)."""
     for path in (_PATH, _MODULE):
         text = path.read_text()
         for needle in ("sibyl.exchanges", "KALSHI_API_KEY", "private_key", "sign("):
@@ -673,3 +686,233 @@ def test_timer_fires_hourly_in_utc_after_the_margin_and_is_persistent():
     assert timer["Timer"]["Unit"] == _SERVICE.name
     # 35 minutes past the hour is after the default margin past the close
     assert cap_mod.DEFAULT_MARGIN_MIN < 35
+
+
+# ─────────────────────────────────────────── --signed (dro 2026-10-29, "Yes, sign it")
+
+KEY_ID = "kid-capture-5e4d3c2b1a09"  # a test key ID; it must never reach any output
+
+
+@pytest.fixture(scope="module")
+def rsa_key():
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    return rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+
+def _pem(key) -> str:
+    from cryptography.hazmat.primitives import serialization
+
+    return key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                             serialization.NoEncryption()).decode()  # fmt: skip
+
+
+def _verifies(key, headers: dict, path: str) -> bool:
+    import base64
+
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import padding
+
+    msg = f"{headers['KALSHI-ACCESS-TIMESTAMP']}GET{path}".encode()
+    try:
+        key.public_key().verify(
+            base64.b64decode(headers["KALSHI-ACCESS-SIGNATURE"]), msg,
+            padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=padding.PSS.DIGEST_LENGTH),
+            hashes.SHA256(),
+        )  # fmt: skip
+    except InvalidSignature:
+        return False
+    return True
+
+
+_BASIC = {"usage_tier": "basic", "read": {"refill_rate": 200, "bucket_capacity": 600},
+          "write": {"refill_rate": 100, "bucket_capacity": 100}, "grants": []}  # fmt: skip
+_COSTS = {"default_cost": 10, "endpoint_costs": [
+    {"method": "GET", "path": "/trade-api/v2/cfbenchmarks", "cost": 50}]}  # fmt: skip
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.t = 100.0
+
+    def now(self) -> float:
+        return self.t
+
+    def sleep(self, s: float) -> None:
+        self.t += s
+
+
+class _SignedVenue(_Venue):
+    """The venue for a signed run: records each GET's headers and instant, answers the two
+    account reads, and ``fail`` (event -> status) on market GETs."""
+
+    def __init__(self, clock: _Clock, *, limits=None, costs=None, **kw) -> None:
+        super().__init__(**kw)
+        self.clock, self.sent, self.at = clock, [], []
+        self.limits = _BASIC if limits is None else limits
+        self.costs = _COSTS if costs is None else costs
+
+    def get(self, url: str, headers: dict | None = None) -> _Resp:
+        self.sent.append((url, dict(headers or {})))
+        self.at.append(self.clock.t)
+        path = urlsplit(url).path
+        for name, body in (("limits", self.limits), ("endpoint_costs", self.costs)):
+            if path.endswith(f"/account/{name}"):
+                self.urls.append(url)
+                return body if isinstance(body, _Resp) else _Resp(200, body)
+        return super().get(url)
+
+
+def _signed(tmp_path, monkeypatch, rsa_key, *extra, venue=None, clock=None, key=True):
+    clock = clock or _Clock()
+    if key:
+        monkeypatch.setenv("KALSHI_KEY_ID", KEY_ID)
+        monkeypatch.setenv("KALSHI_PRIVATE_KEY", _pem(rsa_key))
+    else:
+        monkeypatch.delenv("KALSHI_KEY_ID", raising=False)
+        monkeypatch.delenv("KALSHI_PRIVATE_KEY", raising=False)
+    venue = venue if venue is not None else _SignedVenue(clock)
+    rc = cap_mod.main(_args(tmp_path, "--signed", *extra), now=NOW, db=_Db(),
+                      client_factory=venue, systemctl_show=_show({}), sleep=clock.sleep,
+                      clock=clock.now)  # fmt: skip
+    return rc, venue
+
+
+def _no_key_in(text: str, rsa_key) -> None:
+    pem = _pem(rsa_key)
+    for needle in (KEY_ID, KEY_ID[:8], "BEGIN", "PRIVATE KEY", pem.splitlines()[1][:24]):
+        assert needle not in text, needle
+
+
+def test_a_signed_run_signs_every_get_checks_the_account_first_and_records_the_same_rows(
+    tmp_path, monkeypatch, rsa_key, capsys
+):
+    pub_db = _Db()
+    assert cap_mod.main(_args(tmp_path / "pub"), now=NOW, db=pub_db, client_factory=_Venue(),
+                        systemctl_show=_show({}), sleep=lambda s: None) == 0  # fmt: skip
+    capsys.readouterr()
+    clock = _Clock()
+    db = _Db()
+    venue = _SignedVenue(clock)
+    monkeypatch.setenv("KALSHI_KEY_ID", KEY_ID)
+    monkeypatch.setenv("KALSHI_PRIVATE_KEY", _pem(rsa_key))
+    rc = cap_mod.main(_args(tmp_path, "--signed"), now=NOW, db=db, client_factory=venue,
+                      systemctl_show=_show({}), sleep=clock.sleep, clock=clock.now)  # fmt: skip
+    out = capsys.readouterr()
+    assert rc == cap_mod.EXIT_OK, out.out
+    paths = [urlsplit(u).path for u, _ in venue.sent]
+    assert paths[:2] == ["/trade-api/v2/account/limits", "/trade-api/v2/account/endpoint_costs"]
+    assert set(paths[2:]) == {"/trade-api/v2/markets"} and len(paths) > 3
+    for (url, headers), path in zip(venue.sent, paths, strict=True):
+        assert headers["KALSHI-ACCESS-KEY"] == KEY_ID and _verifies(rsa_key, headers, path)
+    # signing changes nothing the venue's verdict puts in a row (ticker, side, status, value);
+    # each row's id and capture instant are its own
+    assert [r[1:5] for r in db.rows] == [r[1:5] for r in pub_db.rows] and db.rows
+    assert "signed=True auth_refused=False" in out.out
+    _no_key_in(out.out + out.err, rsa_key)
+
+
+def test_every_signed_get_is_at_least_one_second_apart(tmp_path, monkeypatch, rsa_key):
+    rc, venue = _signed(tmp_path, monkeypatch, rsa_key)
+    assert rc == cap_mod.EXIT_OK
+    gaps = [b - a for a, b in zip(venue.at, venue.at[1:], strict=False)]
+    assert gaps and min(gaps) >= 1.0  # the account reads included
+    assert cap_mod.SIGNED_MIN_GAP_S == 1.0
+
+
+@pytest.mark.parametrize(("throttle", "refused"), [("0.99", True), ("1.0", False), ("2", False)])
+def test_a_signed_run_refuses_a_gap_under_one_second(
+    tmp_path, monkeypatch, rsa_key, capsys, throttle, refused
+):
+    rc, venue = _signed(tmp_path, monkeypatch, rsa_key, "--throttle-s", throttle)
+    if refused:
+        assert rc == cap_mod.EXIT_REFUSED and venue.sent == [] and venue.built == 0
+        assert "at most 1 GET a second" in capsys.readouterr().out
+    else:
+        assert rc == cap_mod.EXIT_OK
+
+
+def test_an_unsigned_run_keeps_its_own_floor_and_default(tmp_path):
+    args = cap_mod._parser().parse_args(_args(tmp_path))
+    assert args.throttle_s is None and args.signed is False  # resolved in main()
+    assert _main(tmp_path, "--throttle-s", "0.15") == cap_mod.EXIT_OK
+
+
+@pytest.mark.parametrize(("limits", "costs", "needle"), [
+    ({"read": {"refill_rate": 100}}, None, "refill_rate 100 < 200"),
+    (None, {"default_cost": 10, "endpoint_costs": [
+        {"method": "GET", "path": "/trade-api/v2/markets", "cost": 20}]}, "fail closed"),
+])  # fmt: skip
+def test_a_failed_account_check_refuses_and_asks_no_market(
+    tmp_path, monkeypatch, rsa_key, capsys, limits, costs, needle
+):
+    clock = _Clock()
+    venue = _SignedVenue(clock, limits=limits, costs=costs)
+    rc, _ = _signed(tmp_path, monkeypatch, rsa_key, venue=venue, clock=clock)
+    out = capsys.readouterr().out
+    assert rc == cap_mod.EXIT_REFUSED and needle in out
+    assert all("/account/" in u for u, _ in venue.sent)
+    assert not (tmp_path / "TRIPPED").exists()
+
+
+def _trip_text(tmp_path) -> str:
+    return (tmp_path / "TRIPPED").read_text()
+
+
+def test_a_refused_key_at_startup_stops_and_writes_an_auth_line(
+    tmp_path, monkeypatch, rsa_key, capsys
+):
+    from sibyl.research.weather_v4 import book_registry as bk
+
+    clock = _Clock()
+    venue = _SignedVenue(clock, limits=_Resp(401))
+    rc, _ = _signed(tmp_path, monkeypatch, rsa_key, venue=venue, clock=clock)
+    out = capsys.readouterr()
+    assert rc == cap_mod.EXIT_AUTH == 10
+    assert [urlsplit(u).path for u, _ in venue.sent] == ["/trade-api/v2/account/limits"]
+    text = _trip_text(tmp_path)
+    assert cap_mod.AUTH_TRIP_LINE in text
+    assert bk.trip_file_429(text) is None  # the recorders never read it as a peer 429
+    _no_key_in(out.out + out.err, rsa_key)
+    # and every later run refuses on the file, asking nothing
+    rc2, v2 = _signed(tmp_path, monkeypatch, rsa_key)
+    assert rc2 == cap_mod.EXIT_TRIPWIRE and v2.sent == []
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_refused_key_mid_run_stops_at_once(tmp_path, monkeypatch, rsa_key, capsys, status):
+    clock = _Clock()
+    venue = _SignedVenue(clock, fail={EVENT: status})
+    rc, _ = _signed(tmp_path, monkeypatch, rsa_key, venue=venue, clock=clock)
+    out = capsys.readouterr()
+    assert rc == cap_mod.EXIT_AUTH
+    asked = [parse_qs(urlsplit(u).query)["event_ticker"][0]
+             for u, _ in venue.sent if "/markets" in u]  # fmt: skip
+    assert asked[-1] == EVENT  # nothing asked after the refusal
+    assert "auth_refused=True" in out.out and cap_mod.AUTH_TRIP_LINE in _trip_text(tmp_path)
+    _no_key_in(out.out + out.err, rsa_key)
+
+
+def test_an_unsigned_401_is_still_an_event_failure_the_run_moves_past(tmp_path):
+    venue = _Venue(fail={EVENT: 401})
+    rc = _main(tmp_path, venue=venue)
+    assert rc == cap_mod.EXIT_OK and not (tmp_path / "TRIPPED").exists()
+
+
+def test_a_signed_run_with_no_key_refuses_before_any_request(
+    tmp_path, monkeypatch, rsa_key, capsys
+):
+    rc, venue = _signed(tmp_path, monkeypatch, rsa_key, key=False)
+    assert rc == cap_mod.EXIT_REFUSED and venue.built == 0 and venue.sent == []
+    assert "KALSHI_KEY_ID is not set" in capsys.readouterr().out
+
+
+def test_a_signed_dry_run_asks_nothing_and_needs_no_key(tmp_path, monkeypatch, rsa_key):
+    rc, venue = _signed(tmp_path, monkeypatch, rsa_key, "--dry-run", key=False)
+    assert rc == cap_mod.EXIT_OK and venue.built == 0
+
+
+def test_the_unit_runs_signed():
+    exec_start = _ini(_SERVICE)["Service"]["ExecStart"]
+    assert "--signed" in exec_start and "--throttle-s" not in exec_start

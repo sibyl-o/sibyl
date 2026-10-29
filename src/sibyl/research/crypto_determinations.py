@@ -85,13 +85,16 @@ carries each market's ``settlement_ts`` too (:data:`EVIDENCE_EXTRA_KEYS`), outsi
 market's IDENTITY (:func:`market_sha256`), so a stray that settles later is still the same
 stray. No migration: nothing reaches ``venue_determination``.
 
-TRAFFIC. GET only, public and unauthenticated (no key, no signer), through
+TRAFFIC. GET only, public and unauthenticated by default (no key, no signer here), through
 :class:`GetOnlyClient`, which refuses every URL but ``https://api.elections.kalshi.com
 /trade-api/v2/markets`` with only ``event_ticker``/``limit``/``cursor`` parameters, and
 exposes nothing but ``get``. A 429 stops the run at once (no retry). A 5xx or a network error
 is recorded and the run moves on, until ``max_consecutive_failures`` events in a row failed
 that way. A run refuses before any request when it plans more events than ``cap`` GETs, and
-never starts an event it could not finish inside ``cap``.
+never starts an event it could not finish inside ``cap``. SIGNED (the script's ``--signed``;
+dro 2026-10-29, "Yes, sign it"): the client the script hands in is the backfill's
+``SignedGetSession`` (GET only, its own allowlist before signing, >= 1 s apart), and
+``stop_on_auth=True`` makes a 401/403 stop the run at once (``RunResult.auth_refused``).
 """
 
 from __future__ import annotations
@@ -285,6 +288,8 @@ class EventFetch:
     truncated: bool = False
     rate_limited: bool = False
     transient: bool = False
+    #: A SIGNED run's 401/403: the key was refused (``stop_on_auth``); the run stops at once.
+    auth_refused: bool = False
 
 
 def fetch_event(
@@ -294,9 +299,12 @@ def fetch_event(
     max_pages: int = MAX_PAGES,
     throttle_s: float = MIN_THROTTLE_S,
     sleep: Callable[[float], None] = time.sleep,
+    stop_on_auth: bool = False,
 ) -> EventFetch:
     """Every market the venue lists for ``event``, following ``cursor`` until it is empty or
-    a page is empty, at most ``max_pages`` GETs. Never raises (but a ForbiddenRequest)."""
+    a page is empty, at most ``max_pages`` GETs. Never raises (but a ForbiddenRequest).
+    ``stop_on_auth`` (a signed run): a 401/403 is ``auth_refused``, never a recorded HTTP
+    error the run moves past."""
     f = EventFetch(event=event)
     cursor: str | None = None
     while True:
@@ -314,6 +322,9 @@ def fetch_event(
         f.http_status = getattr(resp, "status_code", None)
         if f.http_status == 429:
             f.error, f.rate_limited = "HTTP 429", True
+            return f
+        if stop_on_auth and f.http_status in (401, 403):
+            f.error, f.auth_refused = f"HTTP {f.http_status} (the key was refused)", True
             return f
         if f.http_status != 200:
             f.error = f"HTTP {f.http_status}"
@@ -678,6 +689,8 @@ class RunResult:
     event_errors: int = 0
     refused: bool = False
     rate_limited: bool = False
+    #: A signed run's 401/403 (``capture(stop_on_auth=True)``): the run stopped at once.
+    auth_refused: bool = False
     breaker_tripped: bool = False
     cap_reached: bool = False
     events_completed: int = 0
@@ -732,6 +745,7 @@ def capture(
     client_factory: Callable[[float], Any] | None = None,
     timeout_s: float = 10.0,
     sleep: Callable[[float], None] = time.sleep,
+    stop_on_auth: bool = False,
 ) -> RunResult:
     """Ask the venue about each event and record every answer. See the module docstring."""
     if store.table != VENUE_TABLE:
@@ -760,7 +774,8 @@ def capture(
                 break
             if i:
                 sleep(throttle_s)
-            f = fetch_event(client, event, max_pages=max_pages, throttle_s=throttle_s, sleep=sleep)
+            f = fetch_event(client, event, max_pages=max_pages, throttle_s=throttle_s,
+                            sleep=sleep, stop_on_auth=stop_on_auth)  # fmt: skip
             result.requests += f.pages
             result.events_asked += 1
             if f.error is not None or not f.markets:
@@ -793,6 +808,9 @@ def capture(
                         result.completion_failed += 1
             if f.rate_limited:
                 result.rate_limited = True
+                break
+            if f.auth_refused:
+                result.auth_refused = True
                 break
             consecutive = consecutive + 1 if f.transient else 0
             if consecutive >= max_consecutive_failures:
