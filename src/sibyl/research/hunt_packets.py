@@ -1084,8 +1084,8 @@ def _crypto_terms_card(
         # only from what this build read, and only when it carries the card's fee terms
         read = "; ".join(
             f"{n} {fee['series'][n]['fee_type']} x {fee['series'][n]['fee_multiplier']}"
-            f" ({len(fee['fee_changes'][n])} fee changes, none on or after"
-            f" {CRYPTO_FEE_TERMS_SEEN_THROUGH.date()})" for n in sorted(CRYPTO_FEE_TERMS)
+            f" ({len(fee['fee_changes'][n])} fee changes, none on or after "
+            f"{CRYPTO_FEE_TERMS_SEEN_THROUGH:%Y-%m-%dT%H:%M:%SZ})" for n in sorted(CRYPTO_FEE_TERMS)
         )  # fmt: skip
         notes.insert(0, f"Fee type and multiplier: VERIFIED (venue objects read"
                         f" {fee['retrieved_at']}: {read}; no maker fee on a quadratic series;"
