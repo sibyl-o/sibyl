@@ -13,6 +13,7 @@ import copy
 import hashlib
 import json
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -463,26 +464,107 @@ def _fee(**over: Any) -> dict[str, Any]:
     return fee
 
 
-def test_the_crypto_card_is_unverified_on_the_fee_coefficient_even_when_r1_to_r3_pass() -> None:
-    """The venue-declared fee terms are verified (the card's note, built from THIS read), but
-    the base coefficient 0.07 rests on secondary sources only, so the card stays UNVERIFIED
-    (tau 2026-10-29)."""
+def test_the_crypto_card_lifts_the_fee_gate_when_r1_to_r3_pass_and_the_fee_read_is_clean() -> None:
+    """The venue-declared fee terms are verified (the card's note, built from THIS read) and the
+    0.07 coefficient by every readable archived fee schedule from 2024-11-07 (a static note);
+    nothing is always depended on any more, so the card is rules_primary (tau 2026-10-29)."""
     rows = _all_rows()
     terms = hp.build_crypto_terms("w", rows, train_end=TE)
     card = hp.terms_card("crypto", "w", TE, AS_OF, terms, reality=_passing_reality(rows), fee=FEE)
-    assert card["status"] == hp.TERMS_UNVERIFIED
-    assert any("base taker coefficient 0.07" in u for u in card["unverified_items"])
+    assert card["status"] == "rules_primary"
+    assert hp._CRYPTO_ALWAYS_DEPENDED == ()
+    assert not any("coefficient" in u for u in card["unverified_items"])
     (note,) = [n for n in card["notes"] if n.startswith("Fee type and multiplier: VERIFIED")]
     assert FEE["retrieved_at"] in note and "KXBTC quadratic x 1 (0 fee changes" in note
+    (coeff,) = [n for n in card["notes"] if n.startswith("Base taker coefficient 0.07: VERIFIED")]
+    assert "VERIFIED from 2024-11-07" in coeff and hp.CRYPTO_FEE_SCHEDULE_SHA256 in coeff
+    (gap,) = [n for n in card["notes"] if n.startswith("Disclosed: TRAIN's first 13 days")]
+    assert "2024-10-25..2024-11-06" in gap
     assert card["fee_read"] == {k: FEE[k] for k in ("retrieved_at", "series", "fee_changes")}
-    assert hp.crypto_terms_problems(terms, _passing_reality(rows), FEE, AS_OF) == [
-        f"[UNVERIFIED] always depended on: {hp._CRYPTO_FEE_COEFF_ITEM}"
-    ]
+    assert hp.crypto_terms_problems(terms, _passing_reality(rows), FEE, AS_OF) == []
     assert [r["x_of_n"] for r in card["reality"]] == ["3 of 3", "3 of 3", "27 of 27"]
     hp.assert_cards_train_only(
         {"data_card": {"inputs": {"max_cluster_date": None}, "coverage": [], "facts": []},
          "terms_card": card, "anomalies": {"anomalies": []}}, TE,
     )  # fmt: skip
+
+
+def test_without_a_clean_fee_read_or_reality_the_card_stays_unverified() -> None:
+    rows = _all_rows()
+    terms = hp.build_crypto_terms("w", rows, train_end=TE)
+    reality = _passing_reality(rows)
+    assert hp.terms_card("crypto", "w", TE, AS_OF, terms, reality=reality, fee=None)[
+        "status"] == hp.TERMS_UNVERIFIED  # fmt: skip
+    assert hp.terms_card("crypto", "w", TE, AS_OF, terms, reality=reality[:2], fee=FEE)[
+        "status"] == hp.TERMS_UNVERIFIED  # fmt: skip
+
+
+_HISTORY = json.loads(
+    (Path(__file__).resolve().parents[3] / "configs/hunt/kalshi_fee_schedule_history.json")
+    .read_text("utf-8")
+)  # fmt: skip
+
+
+def test_the_schedule_list_is_the_committed_manifests_readable_captures() -> None:
+    """The record (tau's Wayback CDX pull, re-read 2026-10-29; the PDFs are not committed): the
+    card's list is exactly its readable captures, each carrying the 0.07 taker formula."""
+    readable = [r for r in _HISTORY["schedules"] if r["readable"]]
+    assert [(r["capture"], r["effective"], r["sha256"][:12]) for r in readable] == list(
+        hp.CRYPTO_FEE_SCHEDULES
+    )
+    assert len(readable) == 16 and len(_HISTORY["schedules"]) == 19
+    assert {r["taker_formula"] for r in readable} == {
+        "fees = round up(0.07 x C x P x (1-P))", "fees = round up(M x 0.07 x C x P x (1-P))"}  # fmt: skip
+    assert [r["capture"][:10] for r in _HISTORY["schedules"] if not r["readable"]] == [
+        "2023-12-02", "2024-11-05", "2024-11-10"]  # fmt: skip
+    assert hp.CRYPTO_FEE_VERIFIED_FROM.isoformat() == readable[0]["capture"][:10] == "2024-11-07"
+    assert (
+        readable[-1]["sha256"]
+        == hp.CRYPTO_FEE_SCHEDULE_SHA256
+        == ("c326a69f596a11e8f8be2620402d39a8d4823920c21cc97c93a114d862699601")
+    )
+    rounding = [r["round_up"] for r in readable]
+    assert set(rounding[:-1]) == {"round up = rounds to the next cent"}
+    assert rounding[-1] == (
+        "round up = rounds up such that the fee + positionCost is rounded to a centicent"
+    )
+
+
+def test_the_coefficient_note_quotes_the_fee_schedules_verbatim() -> None:
+    """A reworded note is a re-read, not an edit."""
+    from fractions import Fraction
+
+    note = hp._CRYPTO_FEE_COEFF_NOTE
+    for quote in (
+        "fees = round up(0.07 x C x P x (1-P))",
+        "fees = round up(M x 0.07 x C x P x (1-P))",
+        "M = the multiplier for each contract (default is 1 unless otherwise indicated)",
+        "round up = rounds to the next cent",
+        "round up = rounds up such that the fee + positionCost is rounded to a centicent",
+        "fees = round up(M x 0.0175 x C x P x (1-P))",
+        "M = the multiplier for each contract (default is 0 unless otherwise indicated)",
+        "fees = round up(0.0025 x C)",
+    ):
+        assert f'"{quote}"' in note, quote
+    for c, e, s in hp.CRYPTO_FEE_SCHEDULES:
+        assert f"{c}, {e or 'undated'}, {s}" in note
+    assert hp.CRYPTO_FEE_BASE_COEFFICIENT == Fraction(7, 100)
+
+
+@pytest.mark.parametrize(
+    ("price_c", "count", "fee_c"),
+    [(1, 1, 1), (1, 100, 7), (5, 1, 1), (5, 100, 34), (10, 1, 1), (10, 100, 63),
+     (15, 100, 90), (50, 1, 2), (50, 100, 175), (55, 100, 174), (95, 100, 34), (99, 1, 1),
+     (99, 100, 7)],
+)  # fmt: skip
+def test_the_fee_schedules_general_table_is_what_kalshi_fee_cents_charges(
+    price_c: int, count: int, fee_c: int
+) -> None:
+    """The PDF's General Trading Fees Table (pp. 4-5), as read 2026-10-29: e.g. $0.05 x 100
+    -> $0.34 (0.3325 rounded up), $0.50 x 1 -> $0.02, $0.50 x 100 -> $1.75."""
+    from sibyl.learning.alpha_event_ledger import kalshi_fee_cents
+
+    assert kalshi_fee_cents(price_c, count) == fee_c
 
 
 def test_the_crypto_card_names_a_failing_or_missing_reality_check() -> None:
