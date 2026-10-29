@@ -119,6 +119,7 @@ from zoneinfo import ZoneInfo
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from sibyl.civil import Basis, civil_day
 from sibyl.research import hunt, hunt_clusters, hunt_weather
 from sibyl.research import hunt_crypto_terms as hct
 from sibyl.research.crypto_backfill import EVENTS_LOG_NAME, dollars_to_cents_exact, event_et_date
@@ -853,10 +854,10 @@ def assert_train_book(book: hunt.Book, outcomes: Mapping[str, str], split: Crypt
     every outcome by the ET day its ticker names (``run_spec``'s ``--train-*`` inputs,
     checked before any scoring). Dates only: nothing is opened."""
     dated: list[tuple[str, date | None]] = []
-    dated += [(f"decision {d.decision_id}", d.decision_ts.astimezone(_ET).date())
+    dated += [(f"decision {d.decision_id}", civil_day(d.decision_ts, Basis.KALSHI_ET))
               for d in book.decisions]  # fmt: skip
     dated += [(f"snapshot {s.ticker}@{s.observed_at.isoformat()}",
-               s.observed_at.astimezone(_ET).date())
+               civil_day(s.observed_at, Basis.KALSHI_ET))
               for ss in book.snapshots.values() for s in ss]  # fmt: skip
     dated += [(f"outcome {t}", hct.ticker_et_date(str(t))) for t in outcomes]
     for what, d in dated:

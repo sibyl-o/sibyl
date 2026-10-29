@@ -42,7 +42,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 #: The checkout this module lives in: the data base the split's relative roots join to when
-#: a caller names none (on gmk it IS the writer's ``--data-base``, ``/home/sibyl/sibyl``).
+#: a caller names none (on gmk it IS the writer's default ``--data-base``: gmk's checkout).
 REPO_ROOT = Path(__file__).resolve().parents[3]
 #: The committed split (``configs/hunt/crypto_split.toml``), resolved from this file.
 DEFAULT_SPLIT_PATH = REPO_ROOT / "configs" / "hunt" / "crypto_split.toml"
