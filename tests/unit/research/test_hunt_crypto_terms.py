@@ -440,14 +440,43 @@ def test_crypto_terms_refuse_a_row_after_train_end() -> None:
     assert exc.value.args and "ROW_AFTER_TRAIN_END" in str(exc.value)
 
 
-def test_the_crypto_card_is_unverified_on_the_fee_multiplier_even_when_r1_to_r3_pass() -> None:
+#: The venue fee read (scripts/hunt/crypto_series_fees.py's whole file) as the venue answered
+#: 2026-10-29 (GET /series/<S> fee fields; /series/fee_changes ... show_historical=true: []),
+#: stamped 6 h before the card's AS_OF.
+FEE: dict[str, Any] = {
+    "retrieved_at": "2026-10-26T18:00:00.000000Z",
+    "series": {
+        "KXBTC": {"fee_type": "quadratic", "fee_multiplier": 1,
+                  "last_updated_ts": "2026-10-21T18:20:53.72692Z"},
+        "KXETH": {"fee_type": "quadratic", "fee_multiplier": 1,
+                  "last_updated_ts": "2026-10-21T18:21:09.210479Z"},
+    },
+    "fee_changes": {"KXBTC": [], "KXETH": []},
+}  # fmt: skip
+
+
+def _fee(**over: Any) -> dict[str, Any]:
+    import copy
+
+    fee = copy.deepcopy(FEE)
+    fee.update(over)
+    return fee
+
+
+def test_the_crypto_card_is_unverified_on_the_fee_coefficient_even_when_r1_to_r3_pass() -> None:
+    """The venue-declared fee terms are verified (the card's note, built from THIS read), but
+    the base coefficient 0.07 rests on secondary sources only, so the card stays UNVERIFIED
+    (tau 2026-10-29)."""
     rows = _all_rows()
     terms = hp.build_crypto_terms("w", rows, train_end=TE)
-    card = hp.terms_card("crypto", "w", TE, AS_OF, terms, reality=_passing_reality(rows))
+    card = hp.terms_card("crypto", "w", TE, AS_OF, terms, reality=_passing_reality(rows), fee=FEE)
     assert card["status"] == hp.TERMS_UNVERIFIED
-    assert any("fee multiplier" in u for u in card["unverified_items"])
-    assert [p for p in hp.crypto_terms_problems(terms, _passing_reality(rows))] == [
-        f"[UNVERIFIED] always depended on: {hp._CRYPTO_FEE_ITEM}"
+    assert any("base taker coefficient 0.07" in u for u in card["unverified_items"])
+    (note,) = [n for n in card["notes"] if n.startswith("Fee type and multiplier: VERIFIED")]
+    assert FEE["retrieved_at"] in note and "KXBTC quadratic x 1 (0 fee changes" in note
+    assert card["fee_read"] == {k: FEE[k] for k in ("retrieved_at", "series", "fee_changes")}
+    assert hp.crypto_terms_problems(terms, _passing_reality(rows), FEE, AS_OF) == [
+        f"[UNVERIFIED] always depended on: {hp._CRYPTO_FEE_COEFF_ITEM}"
     ]
     assert [r["x_of_n"] for r in card["reality"]] == ["3 of 3", "3 of 3", "27 of 27"]
     hp.assert_cards_train_only(
@@ -462,16 +491,18 @@ def test_the_crypto_card_names_a_failing_or_missing_reality_check() -> None:
     bad = _all_rows()
     bad[1]["result"] = "yes"  # two YES rungs in the KXBTC 12:00 event
     reality = hct.reality_contact(bad, _vd(rows), max_close_date=TE)
-    problems = hp.crypto_terms_problems(terms, reality)
+    problems = hp.crypto_terms_problems(terms, reality, FEE, AS_OF)
     assert any(
         p.startswith("[UNVERIFIED] reality contact R1 failed: 2 of 3 events") for p in problems
     )
     assert any(p.startswith("[UNVERIFIED] reality contact R2 failed") for p in problems)
-    missing = hp.crypto_terms_problems(terms, None)
+    missing = hp.crypto_terms_problems(terms, None, FEE, AS_OF)
     assert {p for p in missing if "was not run" in p} == {
         f"[UNVERIFIED] reality contact {c} was not run" for c in ("R1", "R2", "R3")
     }
-    assert "[UNVERIFIED] no crypto venue terms were read" in hp.crypto_terms_problems([], None)
+    assert "[UNVERIFIED] no crypto venue terms were read" in hp.crypto_terms_problems(
+        [], None, FEE, AS_OF
+    )
 
 
 # ---- Fold 1: the card's reality is tied to its train_end ------------------------------------
@@ -624,3 +655,115 @@ def test_weather_and_nfl_cards_are_byte_identical_to_before() -> None:
     assert _sha(hp.terms_card("nfl", "w", te, as_of, [])) == (
         "168d4cb3d52ee88044e17e656f92678d30f7618f7a52276ffcc5fbc056cab1e1"
     )
+
+
+# ── fee terms: the venue's read at card build (tau 2026-10-29) ───────────────────────
+
+
+def _card(fee: Any) -> dict[str, Any]:
+    rows = _all_rows()
+    terms = hp.build_crypto_terms("w", rows, train_end=TE)
+    return hp.terms_card("crypto", "w", TE, AS_OF, terms, reality=_passing_reality(rows), fee=fee)
+
+
+def _no_verified_note(card: dict[str, Any]) -> bool:
+    return not any("VERIFIED (venue" in n for n in card["notes"])
+
+
+def test_the_cards_multiplier_times_the_base_coefficient_is_kalshi_fee_cents() -> None:
+    """The pin: every crypto series' multiplier x the base coefficient is exactly the 7/100
+    ``kalshi_fee_cents`` charges, at every price and size (ceil once on the aggregate)."""
+    import math
+    from fractions import Fraction
+
+    from sibyl.learning.alpha_event_ledger import kalshi_fee_cents
+
+    for name, (fee_type, mult) in hp.CRYPTO_FEE_TERMS.items():
+        rate = Fraction(mult) * hp.CRYPTO_FEE_BASE_COEFFICIENT
+        assert (fee_type, rate) == ("quadratic", Fraction(7, 100)), name
+        for p in range(1, 100):
+            for c in (1, 2, 7, 100, 1000):
+                assert kalshi_fee_cents(p, c) == math.ceil(rate * c * p * (100 - p) / 100), (p, c)
+
+
+def test_the_venues_read_as_answered_carries_the_cards_fee_terms() -> None:
+    assert hp.crypto_fee_problems(FEE, AS_OF) == []
+
+
+@pytest.mark.parametrize(
+    ("ticker", "field", "value"),
+    [("KXBTC", "fee_type", "quadratic_with_maker_fees"), ("KXETH", "fee_type", "flat"),
+     ("KXBTC", "fee_multiplier", 0.5), ("KXETH", "fee_multiplier", 2),
+     ("KXBTC", "fee_multiplier", "1"), ("KXBTC", "fee_multiplier", True),
+     ("KXETH", "fee_multiplier", None)],
+)  # fmt: skip
+def test_a_venue_fee_change_refuses_the_card(ticker: str, field: str, value: Any) -> None:
+    """TERMS_FEE_DRIFT: a venue change after the card's verification fails closed, and the
+    VERIFIED note is not emitted."""
+    fee = _fee()
+    fee["series"][ticker][field] = value
+    (problem,) = hp.crypto_fee_problems(fee, AS_OF)
+    assert problem.startswith(f"[TERMS_FEE_DRIFT] {ticker}:")
+    card = _card(fee)
+    assert card["status"] == hp.TERMS_UNVERIFIED and problem in card["unverified_items"]
+    assert _no_verified_note(card)
+
+
+@pytest.mark.parametrize(
+    ("scheduled", "drift"),
+    [("2026-10-21T23:59:59Z", False), ("2026-10-22T00:00:00Z", True),
+     ("2026-11-15T00:00:00Z", True), ("not a time", True), (None, True)],
+)  # fmt: skip
+def test_a_fee_change_the_card_has_not_seen_refuses(scheduled: Any, drift: bool) -> None:
+    """Any series fee change scheduled on or after 2026-10-22 (the day after the series'
+    last update), or one whose time cannot be read, is TERMS_FEE_DRIFT; both sides of the
+    bound."""
+    entry = {"id": "x", "series_ticker": "KXETH", "fee_type": "quadratic",
+             "fee_multiplier": 1, "scheduled_ts": scheduled}  # fmt: skip
+    fee = _fee()
+    fee["fee_changes"]["KXETH"] = [entry]
+    problems = hp.crypto_fee_problems(fee, AS_OF)
+    assert bool(problems) is drift
+    if drift:
+        assert problems[0].startswith("[TERMS_FEE_DRIFT] KXETH: a venue fee change")
+
+
+@pytest.mark.parametrize(
+    ("retrieved_at", "stale"),
+    [("2026-10-26T00:00:00Z", False), ("2026-10-25T23:59:59Z", True),
+     ("2026-10-28T00:00:00Z", False), ("2026-10-28T00:00:01Z", True),
+     ("2026-10-26T00:00:00+00:00", True), (None, True)],
+)  # fmt: skip
+def test_a_fee_read_more_than_a_day_from_the_card_is_stale(retrieved_at: Any, stale: bool) -> None:
+    """TERMS_FEE_STALE: the read must be within 24 h of the card's as_of (both sides of both
+    bounds); an unreadable stamp is stale, never current."""
+    fee = _fee(retrieved_at=retrieved_at)
+    problems = hp.crypto_fee_problems(fee, AS_OF)
+    assert any(p.startswith("[TERMS_FEE_STALE]") for p in problems) is stale
+    if stale:
+        assert _no_verified_note(_card(fee))
+
+
+def test_a_fee_read_not_made_refuses_the_card() -> None:
+    """TERMS_FEE_UNREAD: no read, a series object missing, or its fee-change history missing."""
+    assert hp.crypto_fee_problems(None, AS_OF) == [
+        "[TERMS_FEE_UNREAD] no venue fee read at card build"
+    ]
+    fee = _fee()
+    del fee["series"]["KXETH"]
+    assert hp.crypto_fee_problems(fee, AS_OF) == [
+        "[TERMS_FEE_UNREAD] KXETH: no venue series object"
+    ]
+    fee = _fee()
+    del fee["fee_changes"]["KXBTC"]
+    assert hp.crypto_fee_problems(fee, AS_OF) == [
+        "[TERMS_FEE_UNREAD] KXBTC: no venue fee-change history"
+    ]
+    card = _card(None)
+    assert any(u.startswith("[TERMS_FEE_UNREAD]") for u in card["unverified_items"])
+    assert _no_verified_note(card) and card["fee_read"] is None
+
+
+def test_only_the_crypto_card_takes_a_fee_read() -> None:
+    with pytest.raises(PacketRefused, match="BAD_FEE_SERIES"):
+        hp.terms_card("weather", "w", TE, AS_OF, [], fee=FEE)
