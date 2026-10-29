@@ -782,7 +782,8 @@ def _run(
         f"cap_reached={res.cap_reached} breaker={'TRIPPED' if res.breaker_tripped else 'ok'} "
         f"http_429={client.http_429} gap_s={client.gap_s:g} "
         f"requests_by_class={cb._counts(client.requests_by_class)} "
-        f"http_429_by_class={cb._counts(client.http_429_by_class)}"
+        f"http_429_by_class={cb._counts(client.http_429_by_class)} "
+        f"cutoff_unreadable={res.cutoff_unreadable} live_batch_fallback={res.live_batch_fallback}"
     )
     if res.log_failed:
         return EXIT_BROKEN

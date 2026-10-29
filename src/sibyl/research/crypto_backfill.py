@@ -286,15 +286,19 @@ at least :data:`CUTOFF_MARGIN` before it is listed ARCHIVE first (:func:`listing
 saving the empty live listing an archived event used to cost (its prior's too). Only the
 ORDER changes: :func:`list_event` asks the other listing whenever the first lists nothing, so
 a cutoff wrong in either direction costs a request and never an event. An unreadable cutoff
-(any status but 200, or not an aware instant) lists live first, as before.
+(any status but 200, not an aware instant, a network error, a non-JSON body) lists live first,
+as before, and is counted per chunk (``cutoff_unreadable``).
 
 LIVE BATCH CANDLES (``live_batch``, the script's default). A live-listed event's band rungs
 are pulled by the venue's batch GET (``/markets/candlesticks``: at most
 :data:`BATCH_MAX_TICKERS` tickers and :data:`BATCH_MAX_CANDLES` candles a call; the archive has
 no batch) when the event's range is one candle window (:func:`pull_live_batch`). Each entry
 goes through :func:`normalize_candles` exactly as a single-market live response, so a stored
-row is the per-market path's row; a ticker the batch omits, or a group answered other than
-200, is pulled per market (live, then the archive); any other shape is :class:`SchemaDrift`.
+row is the per-market path's row (pinned to a REAL batch response and the same instant's
+single GET, the probe fixture's ``live_batch``). A ticker the batch omits or returns with no
+candle, or a group answered other than 200, is pulled per market (live, then the archive);
+a batch of any other shape pulls the whole event per market and is counted
+(``live_batch_fallback``), never an event failure. The batch GETs join both reserves.
 The guard admits a batch only of ONE event's tickers, so a batch belongs to one root (TRAIN or
 holdout) by construction and goes through that root's writer like any other pull.
 
@@ -742,6 +746,19 @@ def _guard_batch(url: str, keys: list[str], params: dict[str, str]) -> None:
 def batch_candles_per_market(start_ts: int, end_ts: int, period: int) -> int:
     """The most candles one market can return over ``[start_ts, end_ts]`` at ``period``."""
     return (end_ts - start_ts) // (60 * period) + 1
+
+
+def batch_group_size(start_ts: int, end_ts: int, period: int) -> int:
+    """Tickers one batch GET may carry over that range: <= :data:`BATCH_MAX_TICKERS` and
+    within :data:`BATCH_MAX_CANDLES` candles in all."""
+    per = max(1, BATCH_MAX_CANDLES // batch_candles_per_market(start_ts, end_ts, period))
+    return min(BATCH_MAX_TICKERS, per)
+
+
+def batch_groups(n: int, start_ts: int, end_ts: int, period: int) -> int:
+    """The batch GETs ``n`` tickers take over that range (``ceil(n / group)``)."""
+    size = batch_group_size(start_ts, end_ts, period)
+    return -(-n // size)
 
 
 def cutoff_url() -> str:
@@ -2181,24 +2198,27 @@ def event_reserve(
     period: int = DEFAULT_PERIOD,
     prior: int = 0,
     listing: int = LISTING_RESERVE,
+    batch: bool = False,
 ) -> int:
-    """The worst-case GETs to finish an event. A stored new-rule event: its missing candles
-    (:func:`candle_reserve`, the anchor is stored). A LEGACY event being reselected: ``prior``
+    """The worst-case GETs to finish an event (with ``batch``: plus a live batch GET per
+    candidate rung, the bound on :func:`batch_groups` before the listing names the sources).
+    A stored new-rule event: its missing candles (:func:`candle_reserve`, the anchor is
+    stored). A LEGACY event being reselected: ``prior``
     (its anchor's listings) plus two candle requests per window per rung the band can select.
     An unstored event: ``listing`` (every listing page; 0 when this run already holds it),
     ``prior``, and two candle requests per window (an event's life is at most
     :data:`MAX_EVENT_LIFE`) per market the filter can select."""
     if state.stored and not state.legacy:
         rows = state.markets or []
-        return candle_reserve((r for r in rows if r["ticker"] in state.missing),
-                              _windows(rows, period))  # fmt: skip
+        missing = [r for r in rows if r["ticker"] in state.missing]
+        return candle_reserve(missing, _windows(rows, period)) + (len(missing) if batch else 0)
     if state.stored:
         rows = state.markets or []
         n = len(rows) if band is None else min(2 * band + 1, len(rows))
-        return prior + 2 * n * _windows(rows, period)
+        return prior + 2 * n * _windows(rows, period) + (n if batch else 0)
     windows = len(candle_windows(0, int(MAX_EVENT_LIFE.total_seconds()), period))
     candles = 2 * band + 1 if band is not None else MARKETS_PER_EVENT[series]
-    return listing + prior + 2 * candles * windows
+    return listing + prior + 2 * candles * windows + (candles if batch else 0)
 
 
 def _epoch(value: Any, what: str) -> int:
@@ -2272,10 +2292,11 @@ def pull_live_batch(
     groups of :data:`BATCH_MAX_TICKERS` within :data:`BATCH_MAX_CANDLES`: ``{ticker: rows}``,
     each ticker's entry through :func:`normalize_candles` exactly as a single-market live
     response (so a row is the per-market path's row). A ticker the batch did not return, or a
-    group answered other than 200, is ABSENT (the caller pulls it per market). A ticker
-    returned twice, or one not asked, is :class:`SchemaDrift`."""
-    per = max(1, BATCH_MAX_CANDLES // batch_candles_per_market(start_ts, end_ts, period))
-    size = min(BATCH_MAX_TICKERS, per)
+    group answered other than 200, or an entry with no candle, is ABSENT (the caller pulls it
+    per market). A ticker returned twice, one not asked, or any other shape is
+    :class:`SchemaDrift`; the caller then pulls the whole event per market and counts it.
+    Pinned to a REAL batch response (the probe fixture's ``live_batch``, 2026-10-29)."""
+    size = batch_group_size(start_ts, end_ts, period)
     out: dict[str, list[dict[str, Any]]] = {}
     ordered = sorted(tickers)
     for i in range(0, len(ordered), size):
@@ -2294,6 +2315,9 @@ def pull_live_batch(
             t = e["market_ticker"]
             if t not in group or t in out:
                 raise SchemaDrift(f"{event}: batch entry for {t!r}, not asked or repeated")
+            if isinstance(e["candlesticks"], list) and not e["candlesticks"]:
+                # no candle: OMITTED, so the per-market path follows a live 404 to the archive
+                continue
             body = {"candlesticks": e["candlesticks"], "ticker": t}
             out[t] = normalize_candles(body, ticker=t, source=LIVE, period=period, event=event)
     return out
@@ -2321,6 +2345,7 @@ class EventResult:
     candles_pulled: int = 0  # markets whose candles this run pulled
     rungs_skipped: int = 0  # markets left without candles by the filter
     no_anchor: str = ""  # stored with no anchor: why (module docstring, NO ANCHOR)
+    live_batch_fallback: int = 0  # 1: the live batch drifted; the event was pulled per market
 
     def withheld(self) -> EventResult:
         """This result with every free-text field replaced by :data:`WITHHELD` (an empty one
@@ -2328,7 +2353,8 @@ class EventResult:
         becomes before anything reads it (module docstring, NO LEAK)."""
         return EventResult(self.event, self.outcome, WITHHELD if self.reason else "",
                            self.candles_pulled, self.rungs_skipped,
-                           WITHHELD if self.no_anchor else "")  # fmt: skip
+                           WITHHELD if self.no_anchor else "",
+                           self.live_batch_fallback)  # fmt: skip
 
 
 _RESET = {"candles_pulled": False, "candle_period": None, "candle_source": None,
@@ -2443,19 +2469,28 @@ def process_event(
         for r in rows:
             r["candle_skip_reason"] = SKIP_NO_ANCHOR
     start_ts, end_ts = _event_window(rows)
+    source_of = {r["ticker"]: r["source"] for r in rows}
+    live_todo = sorted(t for t in todo if source_of[t] == LIVE)
+    batching = (live_batch and bool(live_todo)
+                and len(candle_windows(start_ts, end_ts, period)) == 1)  # fmt: skip
     if not (state.stored and not state.legacy):
         need = candle_reserve((r for r in rows if r["ticker"] in todo),
                               len(candle_windows(start_ts, end_ts, period)))  # fmt: skip
+        if batching:  # the batch GETs, on top of every per-market fallback
+            need += batch_groups(len(live_todo), start_ts, end_ts, period)
         if need > client.remaining:
             return EventResult(event, OUT_OVER_BUDGET, f"up to {need} candle requests exceed "
                                f"the {client.remaining} left in the budget")  # fmt: skip
     pulled: list[dict[str, Any]] = []
     by_ticker = {r["ticker"]: r for r in rows}
     batched: dict[str, list[dict[str, Any]]] = {}
-    live_todo = sorted(t for t in todo if by_ticker[t]["source"] == LIVE)
-    if live_batch and live_todo and len(candle_windows(start_ts, end_ts, period)) == 1:
-        batched = pull_live_batch(client, live_todo, event=event, start_ts=start_ts,
-                                  end_ts=end_ts, period=period)  # fmt: skip
+    fallback = 0
+    if batching:
+        try:
+            batched = pull_live_batch(client, live_todo, event=event, start_ts=start_ts,
+                                      end_ts=end_ts, period=period)  # fmt: skip
+        except SchemaDrift:
+            fallback = 1  # the whole event per market (counted; module docstring)
     for ticker in sorted(todo):
         row = by_ticker[ticker]
         if ticker in batched:  # the live batch's rows ARE the per-market live path's rows
@@ -2490,7 +2525,7 @@ def process_event(
         reason = f"anchor {anchor.source if anchor else RULE_ALL}"
     return EventResult(event, outcome, reason, candles_pulled=len(todo), rungs_skipped=skipped,
                        no_anchor=(anchor.reason or "no anchor") if unanchored and anchor
-                       else "")  # fmt: skip
+                       else "", live_batch_fallback=fallback)  # fmt: skip
 
 
 # ── a run ──────────────────────────────────────────────────────────────────────────────────
@@ -2537,6 +2572,11 @@ class RunResult:
     excluded_dates: set[date] = field(default_factory=set)
     #: The venue cutoff read at each chunk's start (``route_by_cutoff``; None: unreadable).
     cutoffs: list[datetime | None] = field(default_factory=list)
+    #: Chunks whose cutoff could not be used (any status but 200, a body without an aware
+    #: market_settled_ts, a network error, a non-JSON 200): listed live first, counted.
+    cutoff_unreadable: int = 0
+    #: Stored events whose live batch drifted, so they were pulled per market instead.
+    live_batch_fallback: int = 0
 
     @property
     def failures(self) -> list[EventResult]:
@@ -2612,6 +2652,8 @@ def backfill_chunks(
         if route_by_cutoff and client.remaining > 0:  # re-read per chunk: it advances
             try:
                 resolver.cutoff = fetch_cutoff(client)
+            except EventError:  # a network error or a non-JSON body: live first
+                resolver.cutoff = None
             except RateLimited:
                 result.rate_limited = stop = True
                 break
@@ -2619,6 +2661,9 @@ def backfill_chunks(
                 result.cap_reached = stop = True
                 break
             result.cutoffs.append(resolver.cutoff)
+            # any chunk without a usable cutoff (a status, a format, a network error) is
+            # counted: a format change must show, not quietly cost a request an event
+            result.cutoff_unreadable += resolver.cutoff is None
         for event in chunk.events:
             kind = router.kind(event)
             if kind == ROUTE_EXCLUDED:
@@ -2649,6 +2694,7 @@ def backfill_chunks(
                     series_of(event), state, band, period=period,
                     prior=resolver.cost(event) if needs_anchor else 0,
                     listing=0 if event in resolver.listings else LISTING_RESERVE,
+                    batch=live_batch,
                 )  # fmt: skip
                 if reserve > client.remaining:
                     result.cap_reached = stop = True
@@ -2683,6 +2729,7 @@ def backfill_chunks(
                 result.reselected += res.outcome == OUT_RESELECTED
                 result.candles_pulled += res.candles_pulled
                 result.rungs_skipped += res.rungs_skipped
+                result.live_batch_fallback += res.live_batch_fallback
                 if res.outcome == OUT_ANOMALOUS:
                     result.anomalies.append(res)
                 if res.no_anchor:
