@@ -1515,6 +1515,9 @@ def freeze_problems(
         shapes.append(f"the card's holdout {card.get('holdout')!r} is not a mapping {{start, end}}")
     if shapes:  # every check below reads these as mappings
         return shapes
+    steered = _crypto_steering_problems(spec, card)
+    if steered:  # first, and alone: refused before every other check, so no row of any kind
+        return steered
     problems: list[str] = []
     if spec.get("spec_version") != SPEC_VERSION:
         problems.append(f"spec_version is not {SPEC_VERSION}")
@@ -1651,6 +1654,15 @@ def freeze_problems(
         except SpecRefused as exc:
             problems.append(exc.reason)
     return problems
+
+
+def _crypto_steering_problems(spec: Mapping[str, Any], card: Mapping[str, Any]) -> list[str]:
+    """The crypto holdout steering ban over the spec and card this freeze serializes
+    (``hunt_crypto_steering.freeze_problems``, ADR-032 Amendment 2026-10-29 (c)); ``[]``
+    for any other domain."""
+    from sibyl.research import hunt_crypto_steering  # noqa: PLC0415 — crypto-side, lazy
+
+    return hunt_crypto_steering.freeze_problems(spec, card, canonical=_canonical)
 
 
 def quote_max_age(spec: Mapping[str, Any]) -> float:

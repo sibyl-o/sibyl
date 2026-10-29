@@ -1700,6 +1700,12 @@ def run_cycle(
         raise CycleError("DRY_ONLY", "PR3 runs DRY only: no alpha, no research_verdicts")
     pdir = Path(packet_dir)
     packets, domain, sandbox_path = _open_packet(pdir)
+    # The state brief reaches the red team, and through its objections the graveyard: a
+    # crypto one passes the steering ban before the run dir exists (fold 2, tau m1).
+    try:
+        steering.check_generator_text(state_brief, domain=domain, where="state_brief (red team)")
+    except steering.CryptoHoldoutSteering as exc:
+        raise CycleError(steering.CRYPTO_HOLDOUT_STEERING, str(exc)) from exc
     extra = [Path(p) for p in graveyard_extra]
     run_dir = Path(run_dir)
     with run_dir_lock(run_dir):

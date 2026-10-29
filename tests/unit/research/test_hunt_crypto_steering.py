@@ -13,14 +13,18 @@ from __future__ import annotations
 import ast
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from sibyl.research import hunt
 from sibyl.research import hunt_crypto_steering as st
 from sibyl.research import hunt_cycle as hc
 from sibyl.research import hunt_packets as hp
 from sibyl.research import hunt_spec as hs
 from sibyl.research.hunt_crypto_split import load_crypto_split
+from unit.research import test_hunt_crypto_holdout_firewall as _fw
+from unit.research.test_hunt import _spec as _hunt_spec
 
 REPO = Path(__file__).resolve().parents[3]
 
@@ -113,14 +117,20 @@ def test_a_date_range_overlapping_the_window_is_refused(text: str, refused: bool
         ("Aug 2026", True),
         ("September, 2026", True),
         ("2026-08", True),
-        ("June 2026", False),  # partly TRAIN: not a holdout month
-        ("October 2026", False),  # partly forward
-        ("2026-06", False),
-        ("2026-10", False),
+        # Fold 2 (tau m3): a month that OVERLAPS the window names holdout days and refuses
+        # (June 2026 holds 06-22..06-30, October 2026 holds 10-01..10-19).
+        ("June 2026", True),
+        ("October 2026", True),
+        ("2026-06", True),
+        ("2026-10", True),
+        ("May 2026", False),  # wholly TRAIN
+        ("November 2026", False),  # wholly forward
+        ("2026-05", False),
+        ("2026-11", False),
         ("July 2025", False),
     ],
 )
-def test_a_month_wholly_inside_the_window_is_refused(text: str, refused: bool) -> None:
+def test_a_month_overlapping_the_window_is_refused(text: str, refused: bool) -> None:
     assert _refused(text) is refused
 
 
@@ -132,7 +142,8 @@ def test_a_month_wholly_inside_the_window_is_refused(text: str, refused: bool) -
         "sha256 a20260704b0f1c2d3",  # digits inside a hex run
         "price 107000.26 at 0.0704",
         "n 20260622123",  # 11 digits: not a compact date, not an epoch second
-        "version 2026.07.04",
+        "version 1.26.4",  # a dotted version (2026.07.04 is a date: refused, fold 2 F2)
+        "release 2.7.4",
         "KXBTC-25JUL0417-B64875",
         "week 2026-W30",
     ],
@@ -169,11 +180,14 @@ def test_findings_name_form_and_offset_and_the_refusal_names_where() -> None:
 def test_the_committed_generator_prompt_passes_the_checker() -> None:
     """The committed generator prompt carries no crypto holdout date or ticker (tau ruling
     2026-10-29: its worked format example's ``inspired_by_data_seen`` moved from
-    2026-09-07..2026-10-11, inside the holdout, to 2026-10-20..2026-10-26, forward)."""
+    2026-09-07..2026-10-11, inside the holdout; fold 2: to 2026-05-11..2026-06-14, before
+    the holdout AND before the example's own train_end 2026-10-11, since 2026-10-20..10-26
+    postdated it and the spec validator refused the example SEEN_NOT_A_RANGE,
+    ``test_hunt_prompt_class.py``)."""
     text = hs.load_prompt("generator")
     assert st.steering_findings(text, *st.holdout_window()) == []
     st.check_generator_text(text, domain="crypto", where="hunt_prompts/generator.md")
-    assert '"inspired_by_data_seen": [{"start": "2026-10-20", "end": "2026-10-26"' in text
+    assert '"inspired_by_data_seen": [{"start": "2026-05-11", "end": "2026-06-14"' in text
 
 
 def test_a_crypto_cycle_with_the_committed_prompt_is_not_refused() -> None:
@@ -301,6 +315,8 @@ def test_the_chokepoint_set_is_pinned() -> None:
     assert _calls(writers[0][1], "check_generator_text")
     # the cycle builds its generator request only through the chokepoint
     assert _calls(fns["_run_cycle_locked"], "generator_request")
+    # and checks the red team's state brief before the run dir (fold 2, tau m1)
+    assert _calls(fns["run_cycle"], "check_generator_text")
 
 
 @pytest.mark.parametrize(
@@ -317,3 +333,350 @@ def test_the_range_form_itself_is_pinned_at_the_edges(text: str, is_range: bool)
     finding, so the refusal alone cannot pin the range comparator)."""
     forms = {f.form for f in st.steering_findings(text, *st.holdout_window())}
     assert ("range" in forms) is is_range
+
+
+# ── fold 2: more spellings (e2 F1/F2, tau m3) ────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("text", "refused"),
+    [
+        # F1: an ISO timestamp WITH a time and an offset / Z is read on its ET day (EDT, -4h)
+        ("2026-06-22T03:59:59Z", False),  # = 2026-06-21 23:59:59 ET: TRAIN
+        ("2026-06-22T04:00:00Z", True),  # = 2026-06-22 00:00:00 ET: the first holdout day
+        ("2026-10-20T03:59:59Z", True),  # = 2026-10-19 23:59:59 ET: the last holdout day
+        ("2026-10-20T04:00:00Z", False),  # = 2026-10-20 00:00:00 ET: forward
+        ("2026-06-22T03:59:59+00:00", False),
+        ("2026-10-20T03:59:59+00:00", True),
+        ("2026-10-20 03:59:59 UTC", True),
+        ("2026-10-19T23:59:59-04:00", True),
+        ("2026-10-20T00:00:00-04:00", False),
+        # a bare date (and a timestamp with no offset) stays as printed
+        ("2026-06-22", True),
+        ("2026-10-20", False),
+        ("2026-10-20T03:59:59", False),
+        ("2026-06-22T03:59:59", True),
+        # F2: the compact timestamp, on its ET day too
+        ("20260704T120000Z", True),
+        ("20260622T035959Z", False),
+        ("20260622T040000Z", True),
+        ("20261020T035959Z", True),
+        ("20261020T040000Z", False),
+    ],
+)
+def test_a_timestamp_with_an_offset_is_read_on_its_et_day(text: str, refused: bool) -> None:
+    assert _refused(f"as_of {text} here") is refused, text
+
+
+FOLD2_EDGES = [
+    ("month_name_comma", "Jun 21,2026", "Jun 22,2026", "Oct 19,2026", "Oct 20,2026"),
+    ("dmy_compact", "21JUN2026", "22JUN2026", "19OCT2026", "20OCT2026"),
+    ("dmy_compact_lower", "21jun2026", "22jun2026", "19oct2026", "20oct2026"),
+    ("iso_underscore", "2026_06_21", "2026_06_22", "2026_10_19", "2026_10_20"),
+    ("iso_dot", "2026.06.21", "2026.06.22", "2026.10.19", "2026.10.20"),
+    ("token_t_hour", "26JUN21T17", "26JUN22T00", "26OCT19T23", "26OCT20T09"),
+    ("dmy_yy", "21 Jun 26", "22 Jun 26", "19 Oct 26", "20 Oct 26"),
+    ("dmy_yy_dash", "21-Jun-26", "22-Jun-26", "19-Oct-26", "20-Oct-26"),
+    ("mdy_apostrophe", "Jun 21 '26", "Jun 22 '26", "Oct 19 '26", "Oct 20 '26"),
+    ("us_yy_dash", "06-21-26", "06-22-26", "10-19-26", "10-20-26"),
+    ("epoch_ms", "1782100799000", "1782100800000", "1792468799999", "1792468800000"),
+    ("epoch_float", "1782100799.5", "1782100800.5", "1792468799.5", "1792468800.5"),
+    ("epoch_ms_float", "1782100799999.5", "1782100800000.5", "1792468799999.5",
+     "1792468800000.5"),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(("form", "before", "first", "last", "after"), FOLD2_EDGES)
+def test_each_fold2_form_is_refused_inside_and_passes_outside_at_both_edges(
+    form: str, before: str, first: str, last: str, after: str
+) -> None:
+    for text in (before, after):
+        assert not _refused(f"the facts end {text} here"), (form, text)
+    for text in (first, last):
+        assert _refused(f"the facts end {text} here"), (form, text)
+
+
+def test_the_e2_spellings_verbatim_are_refused() -> None:
+    """e2's list, with one substitution: its epoch-ms example ``1782000000000`` is
+    2026-06-20 20:00 ET (TRAIN), so it passes by the rule; ``1783137600000`` (2026-07-04
+    00:00 ET) stands in for it, and the ms form is pinned at both edges above."""
+    assert not _refused("1782000000000")
+    for text in ("20260704T120000Z", "Jul 4,2026", "04JUL2026", "Aug-2026", "2026_07_04",
+                 "2026.07.04", "26JUL04T17", "1783137600000", "1783137600.5", "07/04/26",
+                 "4 Jul 26", "Jul '26"):  # fmt: skip
+        assert _refused(text), text
+
+
+@pytest.mark.parametrize(
+    ("text", "refused"),
+    [
+        ("Aug-2026", True),
+        ("Jul '26", True),
+        ("Jun '26", True),  # overlaps
+        ("May '26", False),
+        ("Nov-2026", False),
+        ("May-2026", False),
+        ("Jul 26", False),  # no year: July 26th (TRAIN has 2025-07-26)
+    ],
+)
+def test_month_year_spellings(text: str, refused: bool) -> None:
+    assert _refused(text) is refused, text
+
+
+@pytest.mark.parametrize(
+    ("text", "refused"),
+    [
+        ("Q3 2026", True),
+        ("2026Q3", True),
+        ("2026-Q3", True),
+        ("Q3'26", True),
+        ("Q2 2026", True),  # Apr-Jun: holds 06-22..06-30
+        ("Q4 2026", True),  # Oct-Dec: holds 10-01..10-19
+        ("Q1 2026", False),
+        ("Q1 2027", False),
+        ("Q3 2025", False),
+        ("H2 2026", True),
+        ("H1 2026", True),  # Jan-Jun: holds 06-22..06-30
+        ("H1 2027", False),
+        ("H2 2025", False),
+        ("third quarter of 2026", True),
+        ("the second half of 2026", True),
+        ("first quarter 2026", False),
+        ("summer 2026", True),
+        ("Summer of 2026", True),
+        ("fall 2026", True),
+        ("autumn 2026", True),
+        ("2026 autumn", True),
+        ("spring 2026", False),  # Mar 1..Jun 21 at its widest: TRAIN
+        ("winter 2026", False),  # Dec 2025..Mar 2026 or Dec 2026..Mar 2027: neither overlaps
+        ("summer 2025", False),
+    ],
+)
+def test_quarters_halves_and_seasons_that_overlap_are_refused(text: str, refused: bool) -> None:
+    assert _refused(f"the {text} rows") is refused, text
+
+
+@pytest.mark.parametrize(
+    ("text", "refused"),
+    [
+        # straddling ranges: both endpoints outside, the span covers the window (tau m3)
+        ("2026-06-01..2026-11-01", True),
+        ("2026-06-01 -- 2026-11-01", True),
+        ("2026-06-01 - 2026-11-01", True),
+        ("2026-06-01 until 2026-11-01", True),
+        ("2026-06-01 to 2026-11-01", True),
+        ("from 2026-06-01 till 2026-11-01", True),
+        ("between 2026-06-01 and 2026-11-01", True),
+        ("2026-06-01 → 2026-11-01", True),
+        ("June 2026 through October 2026", True),
+        ("May 2026 through November 2026", True),
+        ("2026-05..2026-11", True),
+        ("20260601..20261101", True),
+        ("06/01/2026 - 11/01/2026", True),
+        ("Q2 2026 to Q4 2026", True),
+        ("1780000000..1795000000", True),
+        # must pass: TRAIN edge to edge, forward, and two dates that are not a range
+        ("2024-10-25..2026-06-21", False),
+        ("2026-10-20..2026-10-26", False),
+        ("20241025..20260621", False),
+        ("2026-10-20 until 2026-12-31", False),
+        ("May 2025 through May 2026", False),
+        ("2026-06-01 and 2026-11-01", False),  # no "between": two dates, not a range
+        ("TRAIN ends 2026-06-21; forward from 2026-10-20", False),
+    ],
+)
+def test_a_range_spanning_the_window_is_refused(text: str, refused: bool) -> None:
+    assert _refused(text) is refused, text
+
+
+@pytest.mark.parametrize(
+    ("text", "refused"),
+    [
+        ('{"start": "2026-06-01", "end": "2026-11-01"}', True),
+        ('{"end":"2026-11-01","start":"2026-06-01"}', True),  # canonical (sorted) key order
+        ('{"start": "2026-06-01", "what": "x", "end": "2026-11-01"}', True),
+        ('{"from": "2026-06-01", "to": "2026-11-01"}', True),
+        ('{\\"start\\": \\"2026-06-01\\", \\"end\\": \\"2026-11-01\\"}', True),
+        ('{"start": "2024-10-25", "end": "2026-06-21"}', False),
+        ('{"start": "2026-10-20", "end": "2026-10-26", "what": "P001"}', False),
+        ('{"start": "2026-06-01"} {"end": "2026-11-01"}', False),  # two objects
+    ],
+)
+def test_a_json_range_spanning_the_window_is_refused(text: str, refused: bool) -> None:
+    """The repo's own ``inspired_by_data_seen`` shape, in either key order (the receipt's
+    canonical JSON sorts ``end`` before ``start``) and escaped inside a JSON string."""
+    assert _refused(text) is refused, text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "2026-06-21",
+        "2026-10-20",
+        "2024-10-25..2026-06-21",
+        "2026-10-20..2026-10-26",
+        "Q1 2026",
+        "May 2026",
+        "1.26.4",
+        "n=1782100800123456",  # 16 digits: no epoch form
+        "Jul 26",
+        "26 rows",
+        "ratio 0.26 at 7/4",
+        "sha 1782100800abc",
+    ],
+)
+def test_no_fold2_false_positive(text: str) -> None:
+    assert not _refused(text), text
+
+
+# ── fold 2: the rendered prompt's own parts (e2 F3) and the state brief (tau m1) ─────────
+
+
+def test_a_holdout_date_only_in_the_rendered_prompt_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The date appears ONLY in a part of the rendered prompt that is neither the system
+    prompt, a card nor the digest (the rule catalog, then the decision-time block): only
+    the check of ``req.prompt`` can refuse it (e2 F3: deleting that check survived)."""
+    hc.generator_request("crypto", "m", _cards(), "{}", system=CLEAN)  # clean baseline
+    real_catalog = hc._rule_catalog
+    monkeypatch.setattr(hc, "_rule_catalog", lambda: real_catalog() + "\n  (seen 2026-07-04)")
+    with pytest.raises(hc.CycleError) as exc:
+        hc.generator_request("crypto", "m", _cards(), "{}", system=CLEAN)
+    assert exc.value.code == st.CRYPTO_HOLDOUT_STEERING
+    assert "prompt" in str(exc.value)
+    monkeypatch.setattr(hc, "_rule_catalog", real_catalog)
+    real_block = hs.decision_time_block
+    monkeypatch.setattr(hs, "decision_time_block", lambda: real_block() + " KXETH-26AUG0117")
+    with pytest.raises(hc.CycleError):
+        hc.generator_request("crypto", "m", _cards(), "{}", system=CLEAN)
+
+
+def test_a_rendered_prompt_date_outside_the_window_is_not_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Must-survive control: the same injection with a forward date passes."""
+    real_catalog = hc._rule_catalog
+    monkeypatch.setattr(hc, "_rule_catalog", lambda: real_catalog() + "\n  (seen 2026-10-20)")
+    hc.generator_request("crypto", "m", _cards(), "{}", system=CLEAN)
+
+
+class _Reached(Exception):
+    pass
+
+
+def _cycle_until_the_run_dir(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, domain: str, brief: str
+) -> Path:
+    """Drive ``run_cycle`` with a stub packet of ``domain`` up to the run-dir lock (the
+    first write), which raises :class:`_Reached`."""
+    monkeypatch.setattr(hc, "_open_packet", lambda p: (None, domain, tmp_path / "train.sqlite"))
+
+    def lock(_root: Path) -> Any:
+        raise _Reached
+
+    monkeypatch.setattr(hc, "run_dir_lock", lock)
+    run_dir = tmp_path / "run"
+    hc.run_cycle(tmp_path, run_dir, llm=None, redteam=None, generator_model="m",  # type: ignore[arg-type]
+                 adjudicator_model="a", state_brief=brief)  # fmt: skip
+    return run_dir
+
+
+def test_a_crypto_state_brief_naming_the_holdout_is_refused_before_the_run_dir(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """tau m1: the state brief reaches the red team (and from its objections the
+    graveyard): for crypto it passes the ban before the run dir exists."""
+    with pytest.raises(hc.CycleError) as exc:
+        _cycle_until_the_run_dir(monkeypatch, tmp_path, "crypto", "BTC ran on 2026-08-03")
+    assert exc.value.code == st.CRYPTO_HOLDOUT_STEERING
+    assert "state_brief" in str(exc.value)
+    assert not (tmp_path / "run").exists()
+
+
+@pytest.mark.parametrize(("domain", "brief"), [
+    ("crypto", "TRAIN ends 2026-06-21; forward from 2026-10-20"),
+    ("weather", "weather day 2026-08-03"),
+])  # fmt: skip
+def test_a_clean_crypto_brief_and_any_weather_brief_reach_the_run_dir(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, domain: str, brief: str
+) -> None:
+    """Must-survive controls: a clean crypto brief and a weather brief are not refused."""
+    with pytest.raises(_Reached):
+        _cycle_until_the_run_dir(monkeypatch, tmp_path, domain, brief)
+
+
+# ── fold 2 M1: the ban at FREEZE, over the spec and card the receipt serializes ─────────
+
+BANNED_AT_FREEZE = [
+    "2026-07-04", "July 4, 2026", "26JUL04", "KXBTC-26AUG0117-B80350", "1783137600",
+    "Q3 2026", "summer 2026", "2026-06-01..2026-11-01", "20260704T120000Z",
+]  # fmt: skip
+
+
+def _freeze_steering(spec: dict[str, Any], card: dict[str, Any]) -> list[str]:
+    return [p for p in hunt.freeze_problems(spec, card, _fw.buy_every_rung, None)
+            if p.startswith(st.CRYPTO_HOLDOUT_STEERING)]  # fmt: skip
+
+
+@pytest.mark.parametrize("text", BANNED_AT_FREEZE)
+def test_a_crypto_spec_naming_the_holdout_is_refused_at_freeze(text: str) -> None:
+    spec = {**_fw._crypto_spec(), "mechanism": f"BTC drifted after {text}"}
+    problems = hunt.freeze_problems(spec, _fw.CARD, _fw.buy_every_rung, None)
+    assert len(problems) == 1 and problems[0].startswith(st.CRYPTO_HOLDOUT_STEERING), problems
+    assert "spec" in problems[0]
+
+
+@pytest.mark.parametrize("text", BANNED_AT_FREEZE)
+def test_a_crypto_card_naming_the_holdout_is_refused_at_freeze(text: str) -> None:
+    card = {**_fw.CARD, "numbers": [{"value": 1, "cite": f"P001 ({text})"}]}
+    problems = _freeze_steering(_fw._crypto_spec(), card)
+    assert len(problems) == 1 and "card" in problems[0]
+
+
+def test_a_straddling_seen_range_is_refused_in_its_canonical_key_order() -> None:
+    """``inspired_by_data_seen`` 2026-06-01..2026-11-01 (both ends outside, the span covers
+    the holdout), as the receipt's canonical JSON serializes it ("end" before "start")."""
+    spec = _fw._crypto_spec()
+    spec["provenance"] = {**spec.get("provenance", {}), "inspired_by_data_seen": [
+        {"start": "2026-06-01", "end": "2026-11-01", "what": "x"}]}  # fmt: skip
+    assert '"end":"2026-11-01"' in hunt._canonical(spec)
+    assert _freeze_steering(spec, _fw.CARD)
+
+
+def test_a_clean_crypto_spec_and_the_operator_holdout_record_pass_the_freeze_ban() -> None:
+    """Must-survive control: the card's operator fields (window_id, holdout, season_id) ARE
+    the holdout by construction (checked against the operator's record), and are not read;
+    a clean spec with a TRAIN seen-range passes."""
+    spec = _fw._crypto_spec()
+    spec["provenance"] = {**spec.get("provenance", {}), "inspired_by_data_seen": [
+        {"start": "2025-05-09", "end": "2026-06-21", "what": "x"}]}  # fmt: skip
+    assert _fw.CARD["holdout"] == {"start": "2026-06-22", "end": "2026-10-19"}
+    assert _freeze_steering(spec, _fw.CARD) == []
+    assert st.FREEZE_OPERATOR_FIELDS == hc.FREEZE_OPERATOR_FIELDS
+
+
+def test_the_freeze_ban_reads_crypto_only() -> None:
+    """Must-survive control: a weather spec and card carrying every banned form are not
+    refused by it (the weather freeze is unchanged)."""
+    text = " ".join(BANNED_AT_FREEZE)
+    spec = {**_hunt_spec(domain="weather"), "mechanism": text}
+    card = {**_fw.CARD, "numbers": [{"value": 1, "cite": f"P001 {text}"}]}
+    assert _freeze_steering(spec, card) == []
+
+
+def test_freeze_refuses_before_any_ledger_read_or_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The refusal is the first freeze check: no ledger transaction, no row (no charge, no
+    graveyard row), whatever the spec's other problems."""
+    db = _fw._Db()
+    before = list(db.rows)
+    opened: list[int] = []
+    monkeypatch.setattr(db, "transaction", lambda: opened.append(1))
+    spec = {**_fw._crypto_spec(), "mechanism": "after 2026-07-04", "detectable_effect": []}
+    with pytest.raises(hunt.SpecRefused) as exc:
+        hunt.freeze(spec, _fw.CARD, _fw.buy_every_rung, train=hunt.Book([], {}),
+                    train_outcomes={}, db=db, cache=None)  # fmt: skip
+    assert exc.value.reason.startswith(st.CRYPTO_HOLDOUT_STEERING)
+    assert opened == [] and db.rows == before

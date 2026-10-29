@@ -221,6 +221,6 @@ your own rule and population, and copy the shape, never the values.
  "numbers": [{"value": 0.91, "cite": "P001"}, {"value": 45.0, "cite": "P002"}],
  "kill_query": "WITH p AS (SELECT q.cluster_key AS ev FROM wx_quotes q WHERE q.ticker GLOB '*-T[0-9]*' AND 100 - q.yes_bid BETWEEN 13 AND 13 AND q.yes_bid >= 1 AND q.yes_ask <= 99 AND q.yes_ask > q.yes_bid) SELECT CASE WHEN COUNT(*) = 0 THEN 1 ELSE 0 END AS killed, COUNT(DISTINCT ev) AS n_units, COUNT(*) AS n_rows FROM p",
  "provenance": {"generator": "example", "parents": [],
-  "inspired_by_data_seen": [{"start": "2026-10-20", "end": "2026-10-26", "what": "the threshold-strike NO cells (P001, P002)"}]}
+  "inspired_by_data_seen": [{"start": "2026-05-11", "end": "2026-06-14", "what": "the threshold-strike NO cells (P001, P002)"}]}
 }]}
 ```
