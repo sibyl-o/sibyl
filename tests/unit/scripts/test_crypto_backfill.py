@@ -21,7 +21,7 @@ import json
 import subprocess
 import sys
 from collections import Counter
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -82,10 +82,16 @@ def write_split(base: Path, *, train_root: str = "root", holdout_root: str | Non
     return path
 
 
+#: The script's per-event paths (no cutoff read, no live batch): the CLI tests below pin
+#: request sequences and budgets of those paths; the P2 tests pin the defaults themselves.
+PER_EVENT = ["--no-cutoff-routing", "--no-live-batch"]
+
+
 def _root_args(root: Path) -> list[str]:
-    """``--data-base``/``--split`` making ``root`` the TRAIN root (the old ``--root``)."""
+    """``--data-base``/``--split`` making ``root`` the TRAIN root (the old ``--root``), on the
+    per-event paths (:data:`PER_EVENT`)."""
     split = write_split(root.parent, train_root=root.name, name=f"{root.name}.split.toml")
-    return ["--data-base", str(root.parent), "--split", str(split)]
+    return ["--data-base", str(root.parent), "--split", str(split), *PER_EVENT]
 
 
 def _iso_z(t: datetime) -> str:
@@ -147,6 +153,11 @@ class Venue:
         self.script: list[_Resp | None] = []
         self.urls: list[str] = []
         self.closed = False
+        #: GET /historical/cutoff: the market_settled_ts answered (None: a 404)
+        self.cutoff: str | None = None
+        #: the live batch: tickers it leaves out, and a status answered instead of 200
+        self.batch_omit: set[str] = set()
+        self.batch_status: int | None = None
 
     def close(self) -> None:
         self.closed = True
@@ -163,6 +174,26 @@ class Venue:
         parts = urlsplit(url)
         q = dict(parse_qsl(parts.query))
         path = parts.path
+        if path.endswith("/historical/cutoff"):
+            if self.cutoff is None:
+                return _Resp(404, {"error": {"code": "not_found"}})
+            return _Resp(200, {"market_settled_ts": self.cutoff, "trades_created_ts": self.cutoff,
+                               "orders_updated_ts": self.cutoff,
+                               "market_positions_last_updated_ts": self.cutoff})  # fmt: skip
+        if path.endswith("/markets/candlesticks"):  # the live batch: what single GETs return
+            if self.batch_status is not None:
+                return _Resp(self.batch_status, {"error": {"code": "x"}})
+            entries = []
+            for t in q["market_tickers"].split(","):
+                if (
+                    t in self.batch_omit
+                    or t in self.live_404
+                    or t.rsplit("-", 1)[0] not in self.live
+                ):
+                    continue
+                entries.append({"market_ticker": t, "candlesticks":
+                                copy.deepcopy(self.live_candles["candlesticks"])})  # fmt: skip
+            return _Resp(200, {"markets": entries})
         if path.endswith("/candlesticks"):
             ticker = path.split("/")[-2]
             event = ticker.rsplit("-", 1)[0]
@@ -187,6 +218,9 @@ class Venue:
         out = []
         for u in self.urls:
             p = urlsplit(u).path
+            if p.endswith("/historical/cutoff") or p.endswith("/markets/candlesticks"):
+                out.append("cutoff" if p.endswith("/cutoff") else "live-batch")
+                continue
             hist = "/historical/" in p
             kind = "candles" if p.endswith("/candlesticks") else "listing"
             out.append(f"{'hist' if hist else 'live'}-{kind}")
@@ -279,8 +313,10 @@ CQ = "start_ts=1&end_ts=2&period_interval=1"
     f"{B}/historical/markets?event_ticker=KXBTC-26JUL1517&limit=200",
     f"{B}/series/KXBTC/markets/{T}/candlesticks?{CQ}",
     f"{B}/historical/markets/{T}/candlesticks?start_ts=1&end_ts=2&period_interval=60",
+    f"{B}/historical/cutoff",  # the live/archive boundary: timestamps only
+    f"{B}/markets/candlesticks?market_tickers={T},{T}X&start_ts=1&end_ts=2&period_interval=1",
 ])  # fmt: skip
-def test_the_four_allowed_gets_pass(url: str) -> None:
+def test_the_allowed_gets_pass(url: str) -> None:
     assert cb.guard_url(url) == url
 
 
@@ -302,8 +338,22 @@ def test_the_four_allowed_gets_pass(url: str) -> None:
     f"{B}/series/KXBTC/markets/{T}/candlesticks?start_ts=1&end_ts=2",  # missing period
     f"{B}/series/KXBTC/markets/{T}/candlesticks?start_ts=1&end_ts=2&period_interval=1440",
     f"{B}/historical/markets/{T}/candlesticks?start_ts=-1&end_ts=2&period_interval=1",
-    f"{B}/markets/candlesticks?market_tickers={T}",  # the batch path: not allowed
-    f"{B}/historical/cutoff",
+    f"{B}/markets/candlesticks?market_tickers={T}",  # a batch missing its window
+    f"{B}/historical/cutoff?limit=1",  # the cutoff takes no parameter
+    # a batch of TWO events: it could span two roots (TRAIN and holdout); one event only
+    f"{B}/markets/candlesticks?market_tickers={T},KXBTC-26OCT2418-B1&start_ts=1&end_ts=2"
+    "&period_interval=1",
+    f"{B}/markets/candlesticks?market_tickers={T},{T}&start_ts=1&end_ts=2&period_interval=1",
+    f"{B}/markets/candlesticks?market_tickers=KXHIGHNY-26OCT2417-B70&start_ts=1&end_ts=2"
+    "&period_interval=1",  # another series
+    f"{B}/markets/candlesticks?market_tickers={T}&start_ts=1&end_ts=2&period_interval=1440",
+    f"{B}/markets/candlesticks?market_tickers={T}&start_ts=1&end_ts=2&period_interval=1"
+    "&include_latest_before_start=true",  # extra param
+    # 101 tickers, and 3 tickers x 3,601 one-minute candles (> 10,000 in all)
+    f"{B}/markets/candlesticks?market_tickers="
+    + ",".join(f"{T}{i}" for i in range(101)) + "&start_ts=1&end_ts=2&period_interval=1",
+    f"{B}/markets/candlesticks?market_tickers={T},{T}A,{T}B&start_ts=0&end_ts=216000"
+    "&period_interval=1",
     f"{B}/markets?event_ticker={LIVE_EVENT}%0A&limit=200",  # `$` matches before a final \n
     f"{B}/historical/markets?event_ticker={LIVE_EVENT}%0A&limit=200",
     f"{B}/markets?event_ticker={LIVE_EVENT}&limit=999999",  # limit is pinned to the page
@@ -1713,7 +1763,7 @@ def _anchor_of(root: Path, event: str) -> set[tuple]:
 
 def _listed(v: Venue) -> list[str]:
     return [dict(parse_qsl(urlsplit(u).query))["event_ticker"] for u in v.urls
-            if not urlsplit(u).path.endswith("/candlesticks")]  # fmt: skip
+            if not urlsplit(u).path.endswith(("/candlesticks", "/historical/cutoff"))]  # fmt: skip
 
 
 def test_an_hourly_events_prior_is_1h_back_and_anchors(tmp_path: Path) -> None:
@@ -2286,7 +2336,7 @@ def split_cli(base: Path, venue: Venue | None, start: str, end: str, *extra: str
     clock = Clock()
     argv = ["--start", start, "--end", end, "--series", "KXBTC", "--data-base", str(base),
             "--split", str(split or small_split(base)), "--peer-trip-file",
-            str(base / "capture"), "--skip-recorder-check", *extra]  # fmt: skip
+            str(base / "capture"), "--skip-recorder-check", *PER_EVENT, *extra]  # fmt: skip
     return script.main(argv, now=now, client_factory=factory, clock=clock.now,
                        sleep=clock.sleep)  # fmt: skip
 
@@ -3258,3 +3308,320 @@ def test_an_unhashable_or_odd_strike_type_is_drift_not_a_crash(bad: object) -> N
     ladder[0]["strike_type"] = bad
     with pytest.raises(cb.SchemaDrift):
         cb.validate_market(ladder[0], HIST_EVENT)
+
+
+# ── P2: cutoff-routed listing and live batch candles (throughput, tau 2026-10-29) ──────────
+
+CUTOFF = "2026-08-30T00:00:00Z"  # the venue's market_settled_ts, read 2026-10-29
+
+
+def _no_fetched_at(rows: list[dict]) -> list[dict]:
+    return [{k: v for k, v in r.items() if k != "fetched_at"} for r in rows]
+
+
+def _same_store(a: Path, b: Path, event: str) -> None:
+    """Byte-for-byte the same selection and candles (fetched_at is the wall clock)."""
+    assert _no_fetched_at(_markets_file(a, event)) == _no_fetched_at(_markets_file(b, event))
+    assert _candles_file(a, event) == _candles_file(b, event)
+
+
+def _live_venue() -> Venue:
+    return Venue(live={LIVE_EVENT: live_ladder()})
+
+
+def test_a_live_batch_stores_exactly_what_the_per_market_path_stores(tmp_path: Path) -> None:
+    per, bat = Venue(live={LIVE_EVENT: live_ladder()}), _live_venue()
+    a = run(per, tmp_path / "per", [LIVE_EVENT], band=5)
+    b = run(bat, tmp_path / "batch", [LIVE_EVENT], band=5, live_batch=True)
+    assert a.completed == b.completed == 1
+    _same_store(tmp_path / "per", tmp_path / "batch", LIVE_EVENT)
+    held = sum(r["candles_pulled"] for r in _markets_file(tmp_path / "per", LIVE_EVENT))
+    assert held == 9  # the fixture ladder's edge cuts the +-5 band to 9 rungs
+    assert per.kinds().count("live-candles") == held and "live-batch" not in per.kinds()
+    # a 25 h event's 1,501 one-minute candles a rung: 6 rungs a batch under the 10,000 cap
+    per_batch = cb.BATCH_MAX_CANDLES // 1501
+    assert per_batch == 6
+    n_batches = -(-held // per_batch)
+    assert bat.kinds().count("live-batch") == n_batches and "live-candles" not in bat.kinds()
+    assert b.requests == a.requests - held + n_batches
+
+
+def test_a_ticker_the_batch_leaves_out_is_pulled_per_market(tmp_path: Path) -> None:
+    run(Venue(live={LIVE_EVENT: live_ladder()}), tmp_path / "per", [LIVE_EVENT], band=5)
+    v = _live_venue()
+    held = sorted(r["ticker"] for r in _markets_file(tmp_path / "per", LIVE_EVENT)
+                  if r["candles_pulled"])  # fmt: skip
+    v.batch_omit = {held[0], held[-1]}
+    assert run(v, tmp_path / "batch", [LIVE_EVENT], band=5, live_batch=True).completed == 1
+    _same_store(tmp_path / "per", tmp_path / "batch", LIVE_EVENT)
+    singles = [u for u in v.urls if urlsplit(u).path.endswith("/candlesticks")
+               and not urlsplit(u).path.endswith("/markets/candlesticks")]  # fmt: skip
+    assert sorted(urlsplit(u).path.split("/")[-2] for u in singles) == sorted(v.batch_omit)
+
+
+@pytest.mark.parametrize("status", [400, 404, 500])
+def test_a_batch_not_answered_200_falls_back_per_market(tmp_path: Path, status: int) -> None:
+    run(Venue(live={LIVE_EVENT: live_ladder()}), tmp_path / "per", [LIVE_EVENT], band=5)
+    v = _live_venue()
+    v.batch_status = status
+    assert run(v, tmp_path / "batch", [LIVE_EVENT], band=5, live_batch=True).completed == 1
+    _same_store(tmp_path / "per", tmp_path / "batch", LIVE_EVENT)
+    held = sum(r["candles_pulled"] for r in _markets_file(tmp_path / "per", LIVE_EVENT))
+    assert v.kinds().count("live-candles") == held
+
+
+@pytest.mark.parametrize("bad", [
+    {"markets": [], "cursor": ""},  # an unknown top-level key (the reviewer's probe)
+    {"markets": [{"market_ticker": "KXBTC-26OCT2417-B1", "candlesticks": []}]},  # not asked
+    {"markets": [{"ticker": "x", "candlesticks": []}]},  # the wrong entry key
+])  # fmt: skip
+def test_a_drifted_batch_pulls_the_event_per_market_and_counts_it(
+    tmp_path: Path, bad: dict
+) -> None:
+    """tau's #2747 review: a batch of another shape is never an event failure: the event is
+    pulled per market (stored exactly as the per-market path stores it) and counted."""
+    run(Venue(live={LIVE_EVENT: live_ladder()}), tmp_path / "per", [LIVE_EVENT], band=5)
+    v = _live_venue()
+    _seed_all(v, tmp_path / "batch", [LIVE_EVENT])
+    v.script = [None, _Resp(200, bad)]  # the listing, then the first batch
+    res = run(v, tmp_path / "batch", [LIVE_EVENT], band=5, live_batch=True, seed=False)
+    assert res.completed == 1 and res.live_batch_fallback == 1 and not res.outcomes
+    _same_store(tmp_path / "per", tmp_path / "batch", LIVE_EVENT)
+
+
+def test_the_batch_parser_reads_a_real_batch_response_as_the_single_live_path() -> None:
+    """ADR-031 reality contact: the venue's own batch bytes (probe fixture ``live_batch``,
+    2026-10-29, a forward event) parse to exactly the rows its single-market GET of the same
+    instant parses to, ticker by ticker."""
+    batch, single = _FIX["live_batch"], _FIX["live_batch_single"]
+    q = dict(parse_qsl(urlsplit(batch["url"]).query))
+    tickers = q["market_tickers"].split(",")
+    lo, hi = int(q["start_ts"]), int(q["end_ts"])
+
+    class _Once:
+        def get(self, url: str) -> tuple[int, Any]:
+            assert url == cb.batch_candles_url(tickers, start_ts=lo, end_ts=hi, period=1)
+            return 200, batch["body"]
+
+    event = tickers[0].rsplit("-", 1)[0]
+    got = cb.pull_live_batch(_Once(), tickers, event=event, start_ts=lo, end_ts=hi, period=1)  # type: ignore[arg-type]
+    assert set(got) == set(tickers) and all(got[t] for t in tickers)
+    t1 = urlsplit(single["url"]).path.split("/")[-2]
+    want = cb.normalize_candles(single["body"], ticker=t1, source=cb.LIVE, period=1, event=event)
+    assert got[t1] == want and len(want) == 9
+    assert set(batch["body"]) == {"markets"}  # the real top level: no cursor
+    assert all(set(e) == {"market_ticker", "candlesticks"} for e in batch["body"]["markets"])
+
+
+def test_an_empty_batch_entry_is_omitted_and_pulled_per_market(tmp_path: Path) -> None:
+    """A rung the batch returns with no candle follows the per-market path (live, then the
+    archive on its 404), never stored as complete with zero candles."""
+    run(Venue(live={LIVE_EVENT: live_ladder()}), tmp_path / "per", [LIVE_EVENT], band=5)
+    held = sorted(r["ticker"] for r in _markets_file(tmp_path / "per", LIVE_EVENT)
+                  if r["candles_pulled"])  # fmt: skip
+    v = _live_venue()
+    real = v.get
+
+    def get(url: str) -> _Resp:
+        resp = real(url)
+        if urlsplit(url).path.endswith("/markets/candlesticks"):
+            for e in resp._body["markets"]:
+                if e["market_ticker"] == held[0]:
+                    e["candlesticks"] = []
+        return resp
+
+    v.get = get  # type: ignore[method-assign]
+    assert run(v, tmp_path / "batch", [LIVE_EVENT], band=5, live_batch=True).completed == 1
+    _same_store(tmp_path / "per", tmp_path / "batch", LIVE_EVENT)
+    singles = [u for u in v.urls if urlsplit(u).path.endswith(f"/{held[0]}/candlesticks")]
+    assert len(singles) == 1
+
+
+@pytest.mark.parametrize("failure", ["network", "non_json"])
+def test_an_unreadable_cutoff_is_counted_and_lists_live_first(tmp_path: Path, failure: str) -> None:
+    """tau's #2747 MAJOR (1): never a crash; the chunk lists live first."""
+    ev, prior, v = _hourly_pair()
+    if failure == "network":
+        v.script = [_Resp(200, ConnectionError("boom"))]  # .json() raises
+    else:
+        v.script = [_Resp(200, ValueError("not json"))]
+    res = run(v, tmp_path, [ev], band=1, seed=False, route_by_cutoff=True)
+    assert res.completed == 1 and res.cutoffs == [None] and res.cutoff_unreadable == 1
+    assert _listed(v) == [ev, ev, prior, prior]
+
+
+def test_the_reserve_counts_the_batch_gets() -> None:
+    state = cb.EventState(markets=None, missing=frozenset(), other_period=frozenset(),
+                          covered=frozenset(), unverified=frozenset(), legacy=False,
+                          misstamped=False)  # fmt: skip
+    plain = cb.event_reserve("KXBTC", state, 5)
+    assert cb.event_reserve("KXBTC", state, 5, batch=True) == plain + 11
+    assert cb.batch_groups(9, 0, 90000, 1) == 2 and cb.batch_groups(11, 0, 3540, 1) == 1
+
+
+def test_an_archive_event_never_asks_the_live_batch(tmp_path: Path) -> None:
+    v = Venue(hist={HIST_EVENT: hist_ladder()})
+    assert run(v, tmp_path, [HIST_EVENT], band=2, live_batch=True).completed == 1
+    assert "live-batch" not in v.kinds() and v.kinds().count("hist-candles") == 5
+
+
+def test_a_batch_names_one_event_so_it_lands_in_one_root(tmp_path: Path) -> None:
+    """tau's pin: a batch is one event's band (the guard refuses two events), and the event
+    is written by the root its date routes to: a holdout event's batch only reaches the
+    holdout root."""
+    events = [TRAIN_EV, HOLD_EV]
+    v = Venue(live={e: live_ladder(e) for e in events})
+    router = small_router(tmp_path)
+    for e in events:
+        prior = cb.expected_prior(e)
+        store = router.store_for(prior)
+        assert store is not None
+        seed_prior(store.root, e, str(live_ladder(e)[0]["expiration_value"]))
+    res = cb.backfill(events, client=client(v), router=router, band=5, live_batch=True)
+    assert res.completed == 2
+    for u in v.urls:
+        if urlsplit(u).path.endswith("/markets/candlesticks"):
+            tickers = dict(parse_qsl(urlsplit(u).query))["market_tickers"].split(",")
+            assert len({t.rsplit("-", 1)[0] for t in tickers}) == 1
+    assert _files(tmp_path / "train") >= {f"candles/KXBTC/{TRAIN_EV}.parquet"}
+    assert f"candles/KXBTC/{HOLD_EV}.parquet" not in _files(tmp_path / "train")
+    assert f"candles/KXBTC/{HOLD_EV}.parquet" in _files(tmp_path / "hold")
+
+
+def _hourly_pair() -> tuple[str, str, Venue]:
+    ev, prior = "KXBTC-25JAN1510", "KXBTC-25JAN1509"
+    return ev, prior, Venue(hist={ev: hist_ladder(ev), prior: hist_ladder(prior)})
+
+
+def test_an_archived_event_is_listed_archive_first_by_the_cutoff(tmp_path: Path) -> None:
+    ev, prior, plain = _hourly_pair()
+    run(plain, tmp_path / "plain", [ev], band=1, seed=False)
+    assert _listed(plain) == [ev, ev, prior, prior]  # live (empty), then the archive, each
+    _, _, routed = _hourly_pair()
+    routed.cutoff = CUTOFF
+    res = run(routed, tmp_path / "routed", [ev], band=1, seed=False, route_by_cutoff=True)
+    assert res.completed == 1 and res.cutoffs == [datetime(2026, 8, 30, tzinfo=UTC)]
+    assert res.cutoff_unreadable == 0
+    assert _listed(routed) == [ev, prior]  # one listing each: the archive directly
+    assert routed.kinds()[0] == "cutoff" and "live-listing" not in routed.kinds()
+    _same_store(tmp_path / "plain", tmp_path / "routed", ev)
+
+
+@pytest.mark.parametrize("cutoff", [
+    "2027-06-01T00:00:00Z",  # LATER than the truth: a live event is asked archive-first
+    "2024-01-01T00:00:00Z",  # EARLIER: an archived one is asked live-first (as before)
+])  # fmt: skip
+def test_a_wrong_cutoff_costs_a_request_never_an_event(tmp_path: Path, cutoff: str) -> None:
+    """tau's pin: the cutoff only orders the two listings; an empty answer always asks the
+    other, so a cutoff wrong in either direction routes nothing AWAY from its data."""
+    run(_live_venue(), tmp_path / "plain-live", [LIVE_EVENT], band=5)
+    ev, _, plain = _hourly_pair()
+    run(plain, tmp_path / "plain-hist", [ev], band=1, seed=False)
+    v = _live_venue()
+    v.cutoff = cutoff
+    assert run(v, tmp_path / "live", [LIVE_EVENT], band=5, route_by_cutoff=True).completed == 1
+    _same_store(tmp_path / "plain-live", tmp_path / "live", LIVE_EVENT)
+    ev, _, h = _hourly_pair()
+    h.cutoff = cutoff
+    assert run(h, tmp_path / "hist", [ev], band=1, seed=False, route_by_cutoff=True).completed == 1
+    _same_store(tmp_path / "plain-hist", tmp_path / "hist", ev)
+
+
+@pytest.mark.parametrize("answer", [None, "yesterday", "2026-08-30T00:00:00"])
+def test_an_unreadable_cutoff_lists_live_first_as_before(tmp_path: Path, answer: Any) -> None:
+    ev, prior, v = _hourly_pair()
+    v.cutoff = answer
+    res = run(v, tmp_path, [ev], band=1, seed=False, route_by_cutoff=True)
+    assert res.completed == 1 and res.cutoffs == [None] and res.cutoff_unreadable == 1
+    assert _listed(v) == [ev, ev, prior, prior]
+
+
+def test_routing_is_off_unless_asked(tmp_path: Path) -> None:
+    ev, prior, v = _hourly_pair()
+    v.cutoff = CUTOFF
+    run(v, tmp_path, [ev], band=1, seed=False)
+    assert "cutoff" not in v.kinds() and _listed(v) == [ev, ev, prior, prior]
+
+
+def test_a_script_run_routes_by_the_cutoff_and_batches_by_default(tmp_path: Path,
+                                                                    capsys) -> None:  # fmt: skip
+    """No flags: the run reads the cutoff and batches a live event's band, says so on its
+    START line, and stores what the per-event paths store."""
+
+    def cli(base: Path, venue: Venue, *extra: str) -> int:
+        clock = Clock()
+        argv = ["--start", "2026-10-24", "--end", "2026-10-24", "--series", "KXBTC",
+                "--data-base", str(base), "--split", str(small_split(base)), "--peer-trip-file",
+                str(base / "capture"), "--skip-recorder-check", "--rungs-band", "5", *extra]  # fmt: skip
+        return script.main(argv, now=SPLIT_NOW, client_factory=lambda: venue, clock=clock.now,
+                           sleep=clock.sleep)  # fmt: skip
+
+    def venue() -> Venue:
+        v = Venue(live={HOLD_EV: live_ladder(HOLD_EV)})
+        v.cutoff = CUTOFF
+        return v
+
+    for base, extra in ((tmp_path / "per", PER_EVENT), (tmp_path / "fast", [])):
+        router = small_router(base)
+        store = router.store_for(cb.expected_prior(HOLD_EV))
+        assert store is not None
+        seed_prior(store.root, HOLD_EV, str(live_ladder(HOLD_EV)[0]["expiration_value"]))
+    per, fast = venue(), venue()
+    assert cli(tmp_path / "per", per, *PER_EVENT) == script.EXIT_OK
+    capsys.readouterr()
+    assert cli(tmp_path / "fast", fast) == script.EXIT_OK
+    out = capsys.readouterr().out
+    assert "route_by_cutoff=True live_batch=True" in out
+    assert fast.kinds()[0] == "cutoff" and "live-batch" in fast.kinds()
+    assert "cutoff" not in per.kinds() and "live-batch" not in per.kinds()
+    _same_store(tmp_path / "per" / "hold", tmp_path / "fast" / "hold", HOLD_EV)
+    assert len(fast.urls) < len(per.urls)
+
+
+@pytest.mark.parametrize(("seconds_short", "first"), [(0, cb.HISTORICAL), (1, cb.LIVE)])
+def test_the_cutoff_margin_is_one_day_on_both_sides(seconds_short: int, first: str) -> None:
+    """An event is asked archive-first only when it closed at least CUTOFF_MARGIN before the
+    cutoff: exactly a day is archive-first, a second less is live-first."""
+    close = cb.event_close_utc(LIVE_EVENT)
+    cutoff = close + cb.CUTOFF_MARGIN - timedelta(seconds=seconds_short)
+    assert cb.listing_order(LIVE_EVENT, cutoff)[0] == first
+    assert cb.CUTOFF_MARGIN == timedelta(days=1)
+    assert cb.listing_order(LIVE_EVENT, None) == (cb.LIVE, cb.HISTORICAL)
+
+
+def test_a_cutoff_answered_other_than_200_is_never_read(tmp_path: Path) -> None:
+    """Even a non-200 body carrying a well-formed market_settled_ts is ignored."""
+    ev, prior, v = _hourly_pair()
+    v.script = [_Resp(500, {"market_settled_ts": CUTOFF})]
+    res = run(v, tmp_path, [ev], band=1, seed=False, route_by_cutoff=True)
+    assert res.completed == 1 and res.cutoffs == [None] and res.cutoff_unreadable == 1
+    assert _listed(v) == [ev, ev, prior, prior]
+
+
+def test_the_event_check_counts_the_batch_gets_on_top_of_the_fallback(tmp_path: Path) -> None:
+    """After the listing, 9 live rungs need 18 per-market GETs (live, then the archive) and 2
+    batch GETs: 20. With 19 left, a batching event is over budget; a per-market one is not."""
+    for batch, want in ((True, cb.OUT_OVER_BUDGET), (False, "complete")):
+        root = tmp_path / str(batch)
+        v = _live_venue()
+        _seed_all(v, root, [LIVE_EVENT])
+        store = cb.BackfillStore(root)
+        state = store.state(LIVE_EVENT, band=5, period=1)
+        res = cb.process_event(client(v, max_requests=20), store, LIVE_EVENT, state, band=5,
+                               period=1, live_batch=batch)  # fmt: skip
+        assert res.outcome == want, (batch, res)
+
+
+def test_the_chunk_reserve_counts_the_batch_gets(tmp_path: Path) -> None:
+    """An unstored band-5 event reserves 28 GETs per market and 39 with the batch: a 30-GET
+    budget asks nothing for it when batching, and stores it when not."""
+    v = _live_venue()
+    res = run(v, tmp_path / "b", [LIVE_EVENT], band=5, live_batch=True, max_requests=30)
+    assert res.cap_reached and res.requests == 0 and v.urls == []
+    assert run(_live_venue(), tmp_path / "p", [LIVE_EVENT], band=5, max_requests=30).completed == 1
+
+
+def test_a_withheld_result_keeps_its_fallback_count() -> None:
+    r = cb.EventResult("KXBTC-26OCT2417", "complete", "x", 3, 4, "y", live_batch_fallback=1)
+    w = r.withheld()
+    assert w.live_batch_fallback == 1 and w.reason == cb.WITHHELD and w.no_anchor == cb.WITHHELD

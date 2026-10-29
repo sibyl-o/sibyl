@@ -364,6 +364,19 @@ def _parser() -> argparse.ArgumentParser:
         help="a recorder unit whose tripwire stop blocks this run (repeatable)",
     )
     p.add_argument(
+        "--no-cutoff-routing",
+        action="store_true",
+        help="list every event live first (as before); default: read GET /historical/cutoff "
+        "per chunk and list an archived event archive first (an empty answer still asks the "
+        "other; sibyl.research.crypto_backfill, ROUTING BY THE CUTOFF)",
+    )
+    p.add_argument(
+        "--no-live-batch",
+        action="store_true",
+        help="pull every candle per market; default: a live-listed event's band rungs in one "
+        "batch GET (byte-identical rows; whatever the batch omits is pulled per market)",
+    )
+    p.add_argument(
         "--skip-recorder-check",
         action="store_true",
         help="skip the recorder-unit check (off gmk); the trip files still block",
@@ -698,7 +711,8 @@ def _run(
         f"{_TAG} START events={len(events)} chunks={len(chunks)} {filt} "
         f"max_requests={args.max_requests} throttle_s={args.throttle_s} "
         f"train={router.train.root} holdout={router.holdout.root if router.holdout else '-'} "
-        f"split_sha256={router.split.sha256 if router.split else '-'}"
+        f"split_sha256={router.split.sha256 if router.split else '-'} "
+        f"route_by_cutoff={not args.no_cutoff_routing} live_batch={not args.no_live_batch}"
     )
     # Every line a run prints while it works goes through ONE gate: it names no rung while a
     # holdout event is in hand (sibyl.research.crypto_backfill, NO LEAK).
@@ -726,6 +740,8 @@ def _run(
                 replace_period=args.replace_period,
                 reselect=args.reselect,
                 say=gate,
+                route_by_cutoff=not args.no_cutoff_routing,
+                live_batch=not args.no_live_batch,
             )
         except OSError as exc:
             print(f"{_TAG} BROKEN: a store write failed: {exc}")
@@ -766,7 +782,8 @@ def _run(
         f"cap_reached={res.cap_reached} breaker={'TRIPPED' if res.breaker_tripped else 'ok'} "
         f"http_429={client.http_429} gap_s={client.gap_s:g} "
         f"requests_by_class={cb._counts(client.requests_by_class)} "
-        f"http_429_by_class={cb._counts(client.http_429_by_class)}"
+        f"http_429_by_class={cb._counts(client.http_429_by_class)} "
+        f"cutoff_unreadable={res.cutoff_unreadable} live_batch_fallback={res.live_batch_fallback}"
     )
     if res.log_failed:
         return EXIT_BROKEN
