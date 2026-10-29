@@ -4025,10 +4025,85 @@ def test_an_unreadable_cost_entry_under_our_paths_fails_closed(
     ("/markets", False),
     (5, False),
     (None, False),
+    # the real list's ":name" and "*name" templates (2026-10-29): a template segment only ever
+    # FOLLOWS a matched prefix; one in the prefix position matches nothing (fail closed)
+    ("/trade-api/v2/cfbenchmarks", True),
+    ("/trade-api/v2/cfbenchmarks/*endpoint", True),
+    ("/trade-api/v2/communications/rfqs/:rfq_id/quotes/:quote_id", True),
+    ("/trade-api/v2/margin/balance", True),
+    ("/*endpoint", False),  # a catch-all at the root would cover our paths
+    ("/trade-api/v2/*endpoint", False),
+    ("/*/markets", False),
+    ("/:prefix/markets", False),
+    ("*", False),
+    ("/cfbenchmarks*", False),  # no segment boundary after the prefix
+    ("/cfbenchmarks*endpoint", False),
+    ("/cfbenchmarksx", False),
+    ("/marginal/markets", False),
+    ("/communicationsx", False),
 ])  # fmt: skip
 def test_only_plainly_unrelated_cost_paths_are_exempt(path: Any, unrelated: bool) -> None:
     assert cb.unrelated_cost_path(path) is unrelated
-    assert cb.UNRELATED_COST_PREFIXES == ("/portfolio", "/exchange", "/account")
+    assert cb.UNRELATED_COST_PREFIXES == (
+        "/portfolio", "/exchange", "/account", "/cfbenchmarks", "/communications", "/margin")  # fmt: skip
+
+
+#: The REAL account bodies, from the first signed run on gmk (2026-10-29).
+ACCOUNT_CAPTURE = (
+    Path(__file__).parent / "fixtures" / "crypto_backfill_account_check_2026-10-29.json"
+)
+
+
+def _real_account() -> dict[str, Any]:
+    return json.loads(ACCOUNT_CAPTURE.read_text())["bodies"]
+
+
+def test_the_real_account_capture_passes_the_check(rsa_key: Any) -> None:
+    bodies = _real_account()
+    v = _account_venue(bodies["/account/limits"], bodies["/account/endpoint_costs"])
+    sess = cb.SignedGetSession(_Recorder(v), cb.GetSigner(KEY_ID, rsa_key))
+    assert cb.account_problem(sess) is None
+
+
+def test_the_real_account_capture_refused_under_the_old_prefixes(
+    rsa_key: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The symptom: the first signed run on gmk refused on the real list's /cfbenchmarks."""
+    monkeypatch.setattr(cb, "UNRELATED_COST_PREFIXES", ("/portfolio", "/exchange", "/account"))
+    bodies = _real_account()
+    v = _account_venue(bodies["/account/limits"], bodies["/account/endpoint_costs"])
+    problem = cb.account_problem(cb.SignedGetSession(_Recorder(v), cb.GetSigner(KEY_ID, rsa_key)))
+    assert problem is not None and "'/trade-api/v2/cfbenchmarks' at cost 50" in problem
+
+
+def test_the_real_account_capture_still_refuses_a_market_data_path_off_the_default(
+    rsa_key: Any,
+) -> None:
+    """A must-refuse control on the real bytes: the capture passing is not a vacuous pass."""
+    bodies = copy.deepcopy(_real_account())
+    costs = bodies["/account/endpoint_costs"]
+    costs["endpoint_costs"].append(
+        {
+            "method": "GET",
+            "path": "/trade-api/v2/historical/markets/:ticker/candlesticks",
+            "cost": 20,
+        }
+    )
+    v = _account_venue(bodies["/account/limits"], costs)
+    problem = cb.account_problem(cb.SignedGetSession(_Recorder(v), cb.GetSigner(KEY_ID, rsa_key)))
+    assert problem is not None and "fail closed" in problem
+
+
+def test_the_real_account_capture_lets_a_signed_run_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rsa_key: Any
+) -> None:
+    _seed_hold(tmp_path)
+    bodies = _real_account()
+    v = _account_venue(bodies["/account/limits"], bodies["/account/endpoint_costs"])
+    v.live = {HOLD_EV: live_ladder(HOLD_EV)}
+    assert _signed_cli(tmp_path, v, monkeypatch, rsa_key) == script.EXIT_OK
+    assert any("/account/endpoint_costs" in u for u in v.urls)
+    assert any("/account/" not in u for u in v.urls)  # market data was asked after the check
 
 
 def test_a_signed_run_captures_the_account_bodies_without_the_key(
