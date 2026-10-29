@@ -43,7 +43,7 @@ Packet layout: ``<out>/<week>/<domain>/``
     ran under; the card, and :func:`assert_cards_train_only`, refuse one after ``train_end``,
     one without a date, and, at the card, one with ``N == 0``). It is
     :data:`TERMS_UNVERIFIED` when any of R1-R3 is missing or fails, or while any
-    :data:`_CRYPTO_ALWAYS_DEPENDED` item (the fee multiplier) is still unverified
+    :data:`_CRYPTO_ALWAYS_DEPENDED` item is still unverified (none since 2026-10-29)
     (:func:`crypto_terms_problems`).
 ``anomalies.json`` (``hunt-anomalies-1``)
     ``{schema, domain, week, train_end, as_of, header, anomalies[]}``; each is
@@ -254,9 +254,38 @@ CRYPTO_FEE_TERMS: dict[str, tuple[str, float]] = {
     "KXBTC": ("quadratic", 1.0),
     "KXETH": ("quadratic", 1.0),
 }
-#: The base taker coefficient ``kalshi_fee_cents`` charges (7/100): per SECONDARY sources only
-#: until the venue's fee schedule PDF is read (:data:`_CRYPTO_FEE_COEFF_ITEM`).
+#: The base taker coefficient ``kalshi_fee_cents`` charges (7/100): the general formula of every
+#: readable capture of the venue's fee schedule PDF (:data:`CRYPTO_FEE_SCHEDULES`, from
+#: :data:`CRYPTO_FEE_VERIFIED_FROM`; :data:`_CRYPTO_FEE_COEFF_NOTE`).
 CRYPTO_FEE_BASE_COEFFICIENT = Fraction(7, 100)
+#: Every READABLE capture of https://kalshi.com/docs/kalshi-fee-schedule.pdf (tau, Wayback CDX,
+#: the raw ``id_`` form, re-read by 0c 2026-10-29; the last is the operator's download):
+#: ``(capture UTC, footer "Last updated and effective" date or None, sha256[:12])``. The record,
+#: with the 3 unreadable captures, full sha256s and the verbatim formula and rounding lines, is
+#: ``configs/hunt/kalshi_fee_schedule_history.json`` (pinned to this by a test); no PDF is
+#: committed. A version live only between two captures would not be seen.
+CRYPTO_FEE_SCHEDULES: tuple[tuple[str, str | None, str], ...] = (
+    ("2024-11-07T18:47:28Z", None, "aab1af2b14a9"),
+    ("2024-11-26T14:16:11Z", None, "8ca04b9836b1"),
+    ("2024-12-28T20:20:03Z", None, "8ca04b9836b1"),
+    ("2025-01-08T01:44:37Z", None, "8ca04b9836b1"),
+    ("2025-02-01T01:16:04Z", None, "a6a8915b233a"),
+    ("2025-05-14T23:18:57Z", None, "413a9e7e28ab"),
+    ("2025-06-06T09:43:29Z", "June 5, 2025", "938e1d252f7d"),
+    ("2025-06-20T20:33:10Z", "June 18, 2025", "362f6abdcd6f"),
+    ("2025-07-08T15:01:26Z", "July 8, 2025", "96e69427580a"),
+    ("2025-07-16T05:50:03Z", "July 8, 2025", "96e69427580a"),
+    ("2025-09-04T11:59:03Z", "Sept 2, 2025", "a6290fa68539"),
+    ("2025-09-17T16:47:53Z", "Sept 17, 2025", "419de709d2a4"),
+    ("2025-10-08T23:29:30Z", "Oct 1, 2025", "97f534a6a50a"),
+    ("2026-02-14T01:40:36Z", "Feb 5, 2026", "b1a37aa73477"),
+    ("2026-06-12T07:56:30Z", "Feb 5, 2026", "b1a37aa73477"),
+    ("2026-10-29T18:23:00Z", "July 7, 2026", "c326a69f596a"),
+)
+#: The earliest readable capture: the coefficient is verified from this date.
+CRYPTO_FEE_VERIFIED_FROM = date(2024, 11, 7)
+#: sha256 of the operator's download (281 KB, 2026-10-29 14:23 EDT; effective July 7, 2026).
+CRYPTO_FEE_SCHEDULE_SHA256 = "c326a69f596a11e8f8be2620402d39a8d4823920c21cc97c93a114d862699601"
 #: The day the fee terms were verified (the series objects' ``last_updated_ts``): a series fee
 #: change scheduled after it is a change the card has not seen (TERMS_FEE_DRIFT).
 CRYPTO_FEE_TERMS_SEEN_THROUGH = datetime(2026, 10, 22, tzinfo=UTC)
@@ -270,23 +299,45 @@ _CRYPTO_FEE_PROVENANCE = (
     "11:07:02-11:07:10Z: none on 1,206 of 1,206 events, 3 open + 600 settled per series, "
     "26OCT0316..26OCT3017); definitions https://docs.kalshi.com/api-reference/market/get-series"
 )
-#: The base coefficient: every crypto spec's net P&L depends on it, and its only sources are
-#: secondary (tau's ruling 2026-10-29); the authority is the venue's fee schedule PDF.
-_CRYPTO_FEE_COEFF_ITEM = (
-    "[UNVERIFIED: primary PDF pending] the base taker coefficient 0.07 (kalshi_fee_cents' 7/100; "
-    "maker 0.0175 not charged on a quadratic series): per secondary sources only; authority: "
-    "the General Trading Fees line of https://kalshi.com/docs/kalshi-fee-schedule.pdf"
+#: The base coefficient, from the primary sources (tau 2026-10-29): quoted verbatim.
+_CRYPTO_FEE_COEFF_NOTE = (
+    "Base taker coefficient 0.07: VERIFIED from 2024-11-07 by every readable capture of the "
+    "venue's fee schedule https://kalshi.com/docs/kalshi-fee-schedule.pdf (capture, effective, "
+    "sha256[:12]: "
+    + "; ".join(f"{c}, {e or 'undated'}, {s}" for c, e, s in CRYPTO_FEE_SCHEDULES)
+    + f"; the last is the operator's download, sha256 {CRYPTO_FEE_SCHEDULE_SHA256}). Each one "
+    'before it reads "fees = round up(0.07 x C x P x (1-P))"; it reads "fees = round up(M x '
+    '0.07 x C x P x (1-P))" with "M = the multiplier for each contract (default is 1 unless '
+    'otherwise indicated)", and its maker formula "fees = round up(M x 0.0175 x C x P x (1-P))" '
+    'has "M = the multiplier for each contract (default is 0 unless otherwise indicated)". '
+    'Rounding: "round up = rounds to the next cent" through the Feb 5, 2026 version, then '
+    '"round up = rounds up such that the fee + positionCost is rounded to a centicent"; '
+    "kalshi_fee_cents rounds up to a whole cent, exact for the former and conservative (under "
+    "1c per order) for the latter. No capture names the KXBTC or KXETH hourlies among its "
+    "exceptions or maker lists (only KXBTCMAX/MIN/MAX125/MAX150/MAXY/MINY and "
+    "KXETHMAX/MIN/MAXY/MINY in the 2025-09 versions; KXBTCY 0/0, KXETHY 0/0, KXBTCMAX150 "
+    "1/1 in July 7, 2026's); the "
+    'maker fee "fees = round up(0.0025 x C)" of the 2025-05-14 to 2025-06-20 captures applies '
+    "to a named econ and sports list (KXGDP, KXCPI, KXNBA, ...), and the hunt only takes."
+)
+#: TRAIN days no readable schedule covers (disclosed, not depended on: tau 2026-10-29).
+_CRYPTO_FEE_COEFF_GAP_NOTE = (
+    "Disclosed: TRAIN's first 13 days, 2024-10-25..2024-11-06, predate the earliest readable "
+    "fee schedule capture (2024-11-07; the 2023-12-02, 2024-11-05 and 2024-11-10 captures are "
+    "unreadable). Those are daily 17:00 ET events only, before the hourly series began."
 )
 _CRYPTO_TERMS_UNVERIFIED = [
-    _CRYPTO_FEE_COEFF_ITEM,
     "[UNVERIFIED] can_close_early=true on every market: when the venue closes one early",
     "[UNVERIFIED] which UTC close the repeated ET hour carries on a DST fall-back day",
     "[UNVERIFIED] CF Benchmarks' BRTI / ERTI publication and revision policy",
 ]
 #: Unverified items every crypto spec depends on: while any is listed, the card is
-#: TERMS_UNVERIFIED (hunt_spec then refuses every crypto spec).
-_CRYPTO_ALWAYS_DEPENDED = (_CRYPTO_FEE_COEFF_ITEM,)
+#: TERMS_UNVERIFIED (hunt_spec then refuses every crypto spec). None since the fee schedule
+#: history was read (2026-10-29).
+_CRYPTO_ALWAYS_DEPENDED: tuple[str, ...] = ()
 _CRYPTO_TERMS_NOTES = [
+    _CRYPTO_FEE_COEFF_NOTE,
+    _CRYPTO_FEE_COEFF_GAP_NOTE,
     "Venue terms: the stored venue market objects (raw_json) of the crypto backfill store, "
     "markets/<SERIES>/<EVENT>.parquet; no SQL (venue_determination stores rules_primary only, "
     "without rules_secondary or custom_strike).",

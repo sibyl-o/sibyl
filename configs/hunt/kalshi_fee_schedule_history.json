@@ -1,0 +1,176 @@
+{
+ "_about": "Kalshi's fee schedule PDF, every Wayback capture (CDX for kalshi.com/docs/kalshi-fee-schedule.pdf, raw id_ form) plus the operator's 2026-10-29 download; text by Ghostscript -dSAFER txtwrite; the PDFs are not committed. read 2026-10-29 (tau, re-verified by 0c).",
+ "schedules": [
+  {
+   "capture": "2023-12-02T20:24:27Z",
+   "source": "https://web.archive.org/web/20231202202427id_/https://kalshi.com/docs/kalshi-fee-schedule.pdf",
+   "sha256": "824f3f2ad2742a3781d0090fda3b29e7326c170604abacd04b17f1124b17e85b",
+   "effective": null,
+   "taker_formula": null,
+   "round_up": null,
+   "readable": false
+  },
+  {
+   "capture": "2024-11-05T13:45:20Z",
+   "source": "https://web.archive.org/web/20241105134520id_/https://kalshi.com/docs/kalshi-fee-schedule.pdf",
+   "sha256": "320702b5bab4af6e45fccb34d4c100294b6c8f41d29ef52bc357276e606f7de8",
+   "effective": null,
+   "taker_formula": null,
+   "round_up": null,
+   "readable": false
+  },
+  {
+   "capture": "2024-11-07T18:47:28Z",
+   "source": "https://web.archive.org/web/20241107184728id_/https://kalshi.com/docs/kalshi-fee-schedule.pdf",
+   "sha256": "aab1af2b14a9b0270b6c492c4ab9231b2db7cf9d350f9244f8b5a540227b5cc3",
+   "effective": null,
+   "taker_formula": "fees = round up(0.07 x C x P x (1-P))",
+   "round_up": "round up = rounds to the next cent",
+   "readable": true
+  },
+  {
+   "capture": "2024-11-10T23:11:41Z",
+   "source": "https://web.archive.org/web/20241110231141id_/https://kalshi.com/docs/kalshi-fee-schedule.pdf",
+   "sha256": "1e9fe4de8fada96d53cef2ab74cf1683fc36e881b853a0e57e8acae8d5d4139b",
+   "effective": null,
+   "taker_formula": null,
+   "round_up": null,
+   "readable": false
+  },
+  {
+   "capture": "2024-11-26T14:16:11Z",
+   "source": "https://web.archive.org/web/20241126141611id_/https://kalshi.com/docs/kalshi-fee-schedule.pdf",
+   "sha256": "8ca04b9836b1cd809f49c92e8582275ab50e4206eccfa3cdc97bf1d0a8c61a62",
+   "effective": null,
+   "taker_formula": "fees = round up(0.07 x C x P x (1-P))",
+   "round_up": "round up = rounds to the next cent",
+   "readable": true
+  },
+  {
+   "capture": "2024-12-28T20:20:03Z",
+   "source": "https://web.archive.org/web/20241228202003id_/https://kalshi.com/docs/kalshi-fee-schedule.pdf",
+   "sha256": "8ca04b9836b1cd809f49c92e8582275ab50e4206eccfa3cdc97bf1d0a8c61a62",
+   "effective": null,
+   "taker_formula": "fees = round up(0.07 x C x P x (1-P))",
+   "round_up": "round up = rounds to the next cent",
+   "readable": true
+  },
+  {
+   "capture": "2025-01-08T01:44:37Z",
+   "source": "https://web.archive.org/web/20250108014437id_/https://kalshi.com/docs/kalshi-fee-schedule.pdf",
+   "sha256": "8ca04b9836b1cd809f49c92e8582275ab50e4206eccfa3cdc97bf1d0a8c61a62",
+   "effective": null,
+   "taker_formula": "fees = round up(0.07 x C x P x (1-P))",
+   "round_up": "round up = rounds to the next cent",
+   "readable": true
+  },
+  {
+   "capture": "2025-02-01T01:16:04Z",
+   "source": "https://web.archive.org/web/20250201011604id_/https://kalshi.com/docs/kalshi-fee-schedule.pdf",
+   "sha256": "a6a8915b233a8d49bce10321d194d790756a3e0e45ab872da14565028b08dc00",
+   "effective": null,
+   "taker_formula": "fees = round up(0.07 x C x P x (1-P))",
+   "round_up": "round up = rounds to the next cent",
+   "readable": true
+  },
+  {
+   "capture": "2025-05-14T23:18:57Z",
+   "source": "https://web.archive.org/web/20250514231857id_/https://kalshi.com/docs/kalshi-fee-schedule.pdf",
+   "sha256": "413a9e7e28ab0b498ad076a9bcc0abb01ce0635d1c6adb18b32a5cc08fafe516",
+   "effective": null,
+   "taker_formula": "fees = round up(0.07 x C x P x (1-P))",
+   "round_up": "round up = rounds to the next cent",
+   "readable": true
+  },
+  {
+   "capture": "2025-06-06T09:43:29Z",
+   "source": "https://web.archive.org/web/20250606094329id_/https://kalshi.com/docs/kalshi-fee-schedule.pdf",
+   "sha256": "938e1d252f7d85adfd1c30f4be2b618760565edf47a9e64aba2cf0edfaab50de",
+   "effective": "June 5, 2025",
+   "taker_formula": "fees = round up(0.07 x C x P x (1-P))",
+   "round_up": "round up = rounds to the next cent",
+   "readable": true
+  },
+  {
+   "capture": "2025-06-20T20:33:10Z",
+   "source": "https://web.archive.org/web/20250620203310id_/https://kalshi.com/docs/kalshi-fee-schedule.pdf",
+   "sha256": "362f6abdcd6f7cb5463546a35b14c656c58a8eb7e9275308a73e35ced8749dad",
+   "effective": "June 18, 2025",
+   "taker_formula": "fees = round up(0.07 x C x P x (1-P))",
+   "round_up": "round up = rounds to the next cent",
+   "readable": true
+  },
+  {
+   "capture": "2025-07-08T15:01:26Z",
+   "source": "https://web.archive.org/web/20250708150126id_/https://kalshi.com/docs/kalshi-fee-schedule.pdf",
+   "sha256": "96e69427580a5868499fd6c80f5d1384deb4e94ba0df22b6b19031e25899b9ea",
+   "effective": "July 8, 2025",
+   "taker_formula": "fees = round up(0.07 x C x P x (1-P))",
+   "round_up": "round up = rounds to the next cent",
+   "readable": true
+  },
+  {
+   "capture": "2025-07-16T05:50:03Z",
+   "source": "https://web.archive.org/web/20250716055003id_/https://kalshi.com/docs/kalshi-fee-schedule.pdf",
+   "sha256": "96e69427580a5868499fd6c80f5d1384deb4e94ba0df22b6b19031e25899b9ea",
+   "effective": "July 8, 2025",
+   "taker_formula": "fees = round up(0.07 x C x P x (1-P))",
+   "round_up": "round up = rounds to the next cent",
+   "readable": true
+  },
+  {
+   "capture": "2025-09-04T11:59:03Z",
+   "source": "https://web.archive.org/web/20250904115903id_/https://kalshi.com/docs/kalshi-fee-schedule.pdf",
+   "sha256": "a6290fa685397c620b40254a78ecf5b820b2f35d11bdbf19722d70c3ba5e030f",
+   "effective": "Sept 2, 2025",
+   "taker_formula": "fees = round up(0.07 x C x P x (1-P))",
+   "round_up": "round up = rounds to the next cent",
+   "readable": true
+  },
+  {
+   "capture": "2025-09-17T16:47:53Z",
+   "source": "https://web.archive.org/web/20250917164753id_/https://kalshi.com/docs/kalshi-fee-schedule.pdf",
+   "sha256": "419de709d2a453d6c36586a54d3cb9264182ace597578688d69ea932d7496255",
+   "effective": "Sept 17, 2025",
+   "taker_formula": "fees = round up(0.07 x C x P x (1-P))",
+   "round_up": "round up = rounds to the next cent",
+   "readable": true
+  },
+  {
+   "capture": "2025-10-08T23:29:30Z",
+   "source": "https://web.archive.org/web/20251008232930id_/https://kalshi.com/docs/kalshi-fee-schedule.pdf",
+   "sha256": "97f534a6a50a4e4b3af41a11b9a79cc8330397055acc84879f31638146b0347b",
+   "effective": "Oct 1, 2025",
+   "taker_formula": "fees = round up(0.07 x C x P x (1-P))",
+   "round_up": "round up = rounds to the next cent",
+   "readable": true
+  },
+  {
+   "capture": "2026-02-14T01:40:36Z",
+   "source": "https://web.archive.org/web/20260214014036id_/https://kalshi.com/docs/kalshi-fee-schedule.pdf",
+   "sha256": "b1a37aa734771f42929ccd9ba90ab845e07303f03f549f1c2f493c08b13d2fc9",
+   "effective": "Feb 5, 2026",
+   "taker_formula": "fees = round up(0.07 x C x P x (1-P))",
+   "round_up": "round up = rounds to the next cent",
+   "readable": true
+  },
+  {
+   "capture": "2026-06-12T07:56:30Z",
+   "source": "https://web.archive.org/web/20260612075630id_/https://kalshi.com/docs/kalshi-fee-schedule.pdf",
+   "sha256": "b1a37aa734771f42929ccd9ba90ab845e07303f03f549f1c2f493c08b13d2fc9",
+   "effective": "Feb 5, 2026",
+   "taker_formula": "fees = round up(0.07 x C x P x (1-P))",
+   "round_up": "round up = rounds to the next cent",
+   "readable": true
+  },
+  {
+   "capture": "2026-10-29T18:23:00Z",
+   "source": "https://kalshi.com/docs/kalshi-fee-schedule.pdf (operator download)",
+   "sha256": "c326a69f596a11e8f8be2620402d39a8d4823920c21cc97c93a114d862699601",
+   "effective": "July 7, 2026",
+   "taker_formula": "fees = round up(M x 0.07 x C x P x (1-P))",
+   "round_up": "round up = rounds up such that the fee + positionCost is rounded to a centicent",
+   "readable": true
+  }
+ ]
+}
