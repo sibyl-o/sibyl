@@ -485,7 +485,8 @@ WX_DDL = (
     " target_date TEXT, predicted_at TEXT, quote_observed_at TEXT, yes_bid INTEGER,"
     " yes_ask INTEGER, quote_age_s INTEGER, ttc_h REAL, cluster_key TEXT) STRICT",
     "CREATE TABLE wx_verdicts (ticker TEXT, event_ticker TEXT, series TEXT, target_date TEXT,"
-    " venue_result TEXT, venue_expiration_value TEXT, geometry TEXT, rules_primary TEXT)"
+    " venue_result TEXT, venue_expiration_value REAL, venue_value_label TEXT, geometry TEXT,"
+    " rules_primary TEXT)"
     " STRICT",
 )  # fmt: skip
 #: The kill query's population (the generator's SQL shape): (rows, distinct clusters; the

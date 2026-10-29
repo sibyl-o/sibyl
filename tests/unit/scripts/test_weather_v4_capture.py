@@ -195,7 +195,7 @@ def test_a_normal_day_makes_22_paced_iem_requests_and_writes_the_join(tmp_path):
     assert summary == [
         "v4-forward SUMMARY day=2026-10-02 acquired=yes clean=yes missing=[] cli=20/20 "
         "metar=20/20 label_gaps=[] venue=OK(2: CHI,MIA) venue_ne_cli=['KXHIGHCHI'] "
-        "venue_value_unparsed=[] venue_label_mismatch=[] "
+        "venue_value_unparsed=[] venue_label_bounds_unknown=[] venue_label_mismatch=[] "
         "cli_morning_issuances_gt1=['KXHIGHMIA'] requests=22 tripwire=clean"
     ]
     assert len((tmp_path / "manifest.jsonl").read_text().splitlines()) == 22
@@ -381,7 +381,7 @@ def test_the_real_label_no_longer_crashes_and_is_read_as_its_interval(tmp_path, 
     assert done == [date(2026, 10, 2)]
     s = _summary(lines)
     assert "acquired=yes clean=yes " in s and f"venue_ne_cli={ne} " in s
-    assert "venue_value_unparsed=[] venue_label_mismatch=[] " in s
+    assert "venue_value_unparsed=[] venue_label_bounds_unknown=[] venue_label_mismatch=[] " in s
     lax = _station(tmp_path, "KXHIGHLAX")
     assert (lax["venue_values"], lax["venue_yes_bounds"]) == (["70° to 71°"], [[70, 71]])
 
@@ -394,7 +394,8 @@ def test_an_unparsed_value_is_recorded_the_run_continues_and_the_day_is_not_clea
     assert done == [date(2026, 10, 2)]
     s = _summary(lines)
     assert "acquired=yes clean=no " in s
-    assert "venue_value_unparsed=[('KXHIGHNY', '72° or above')] venue_label_mismatch=[] " in s
+    assert "venue_value_unparsed=[('KXHIGHNY', '72° or above')] " in s
+    assert "venue_label_bounds_unknown=[] venue_label_mismatch=[] " in s
     assert "venue_ne_cli=['KXHIGHCHI'] " in s  # the other series are still compared
     assert not (tmp_path / "STOPPED").exists()
 
@@ -411,6 +412,32 @@ def test_a_label_its_own_yes_rung_contradicts_refuses_after_every_days_summary(t
     assert "venue_label_mismatch=[('KXHIGHLAX', '70° to 71°', [[68, 69]])] " in s
     assert "2026-10-02 ('KXHIGHLAX', '70° to 71°', [[68, 69]])" in str(exc.value)
     assert not (tmp_path / "STOPPED").exists()
+
+
+def test_a_label_with_no_yes_rung_read_is_bounds_unknown_and_the_run_goes_on(tmp_path):
+    """tau's fold 1: the venue read that would carry the YES rung's rules failed (here the only
+    file is from before the rules column, 4 fields), so there is nothing to check the label
+    against. That is not a contradiction: exit 0, the day not clean, the label not compared."""
+    f = Fake(cli=_cli(high=80))
+    lines: list[str] = []
+    old = "".join("|".join(ln.split("|")[:4]) + "\n" for ln in _lax_venue().splitlines())
+    _, done, _ = _daily(tmp_path, f, lines.append, venue=lambda d: (0, old, ""))
+    assert done == [date(2026, 10, 2)]
+    s = _summary(lines)
+    assert "acquired=yes clean=no " in s and "venue_ne_cli=[] " in s  # 80 is not compared
+    assert "venue_label_bounds_unknown=[('KXHIGHLAX', '70° to 71°')] " in s
+    assert "venue_label_mismatch=[] " in s
+    assert _station(tmp_path, "KXHIGHLAX")["venue_yes_bounds"] == []
+    assert not (tmp_path / "STOPPED").exists()
+
+
+def test_a_failed_venue_read_keeps_the_label_unknown_never_refused(tmp_path):
+    """The run's venue query fails (rc 1) and no earlier file exists: no values, no bounds."""
+    f = Fake()
+    lines: list[str] = []
+    _daily(tmp_path, f, lines.append, venue=lambda d: (1, "", "psql: down"))
+    s = _summary(lines)
+    assert "venue=ERR(rc=1: psql: down)" in s and "venue_label_mismatch=[] " in s
 
 
 def test_main_says_refused_and_exits_8_on_a_label_mismatch(tmp_path, monkeypatch, capsys):

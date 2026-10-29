@@ -141,16 +141,19 @@ Exit codes:
   later check in the same run that latches leaves STOPPED behind, and the exit line then says
   STOPPED (7).
 - 8: refused, after every window day's SUMMARY line: a venue bracket LABEL ("70° to 71°")
-  that is not exactly the one 'between' YES rung the venue's own rules name for that day
-  (``venue_label_mismatch``). No STOPPED: the next run re-reads and re-checks.
+  that the 'between' YES rungs the venue's own rules name for that day CONTRADICT (several,
+  or other bounds: ``venue_label_mismatch``). No STOPPED: the next run re-reads and
+  re-checks.
 
 VENUE VALUES IN THE SUMMARY (``fw.venue_vs_cli``). A decided value is a number, or (once, on
 KXHIGHLAX-26OCT22) the YES rung's bracket label, read as the closed interval [a, b] and
 cross-checked against the YES rung's rules text (the venue read carries ``rules_primary``).
 ``venue_ne_cli`` names a series whose number does not round half-up to the CLI high, or whose
-interval does not contain it. Any other value is ``venue_value_unparsed`` (series, raw):
-never compared, the run goes on (exit 0), and the day's ``clean=no``. ``clean=yes`` needs
-every part acquired and no unparsed or mismatched venue value.
+interval does not contain it. Any other value is ``venue_value_unparsed`` (series, raw); a
+label with NO YES 'between' rung read (a failed or pre-rules venue read) is
+``venue_label_bounds_unknown`` (series, raw). Neither is compared; the run goes on (exit 0)
+and the day's ``clean=no``. ``clean=yes`` needs every part acquired and no unparsed,
+bounds-unknown or mismatched venue value.
 """
 
 from __future__ import annotations
@@ -872,9 +875,10 @@ def yes_bounds_union(raw: Raw, day: date) -> dict[str, list[tuple[int, int]]]:
 
 
 def venue_findings(j: dict) -> dict[str, list]:
-    """Per day: ``ne_cli`` (series), ``unparsed`` ((series, raw)) and ``mismatch`` ((series,
-    raw, the YES rungs' bounds)), from ``fw.venue_vs_cli`` on each station's venue values."""
-    out: dict[str, list] = {"ne_cli": [], "unparsed": [], "mismatch": []}
+    """Per day: ``ne_cli`` (series), ``unparsed`` and ``bounds_unknown`` ((series, raw)) and
+    ``mismatch`` ((series, raw, the YES rungs' bounds)), from ``fw.venue_vs_cli`` on each
+    station's venue values."""
+    out: dict[str, list] = {"ne_cli": [], "unparsed": [], "bounds_unknown": [], "mismatch": []}
     for s in j["stations"]:
         if not s["venue_values"]:
             continue
@@ -883,6 +887,7 @@ def venue_findings(j: dict) -> dict[str, list]:
         if got["ne_cli"]:
             out["ne_cli"].append(s["series"])
         out["unparsed"] += [(s["series"], v) for v in got["unparsed"]]
+        out["bounds_unknown"] += [(s["series"], v) for v in got["label_bounds_unknown"]]
         out["mismatch"] += [(s["series"], v, bounds) for v in got["label_mismatch"]]
     return out
 
@@ -899,14 +904,16 @@ def summary_line(j: dict, parts: dict[str, bool], venue_state: str, made: int, t
         if s["cli_morning_issuances"] and s["cli_morning_issuances"]["count"] > 1
     ]
     missing = [k for k in PARTS if not parts[k]]
-    clean = not missing and not found["unparsed"] and not found["mismatch"]
+    clean = not missing and not any(found[k] for k in ("unparsed", "bounds_unknown", "mismatch"))
     return (
         f"v4-forward SUMMARY day={j['day']} acquired={'yes' if not missing else 'no'} "
         f"clean={'yes' if clean else 'no'} "
         f"missing={missing} cli={sum(s['cli_high'] is not None for s in st)}/{len(st)} "
         f"metar={sum(s['metar_n'] > 0 for s in st)}/{len(st)} label_gaps={gaps} "
         f"venue={venue_state} venue_ne_cli={disagree} "
-        f"venue_value_unparsed={found['unparsed']} venue_label_mismatch={found['mismatch']} "
+        f"venue_value_unparsed={found['unparsed']} "
+        f"venue_label_bounds_unknown={found['bounds_unknown']} "
+        f"venue_label_mismatch={found['mismatch']} "
         f"cli_morning_issuances_gt1={multi} requests={made} tripwire={trip}"
     )
 

@@ -2331,7 +2331,8 @@ W43_DDL = (
     " target_date TEXT, predicted_at TEXT, quote_observed_at TEXT, yes_bid INTEGER,"
     " yes_ask INTEGER, quote_age_s INTEGER, ttc_h REAL, cluster_key TEXT) STRICT",
     "CREATE TABLE wx_verdicts (ticker TEXT, event_ticker TEXT, series TEXT, target_date TEXT,"
-    " venue_result TEXT, venue_expiration_value TEXT, geometry TEXT) STRICT",
+    " venue_result TEXT, venue_expiration_value REAL, venue_value_label TEXT, geometry TEXT)"
+    " STRICT",
 )  # fmt: skip
 G1_WHERE = (
     "yes_ask BETWEEN 41 AND 60 AND ttc_h >= 24 AND ttc_h < 48"

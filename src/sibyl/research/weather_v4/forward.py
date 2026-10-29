@@ -202,8 +202,9 @@ _SCALAR = re.compile(r"-?\d+(?:\.\d+)?")
 #: 71). A 'between' bracket settles YES on floor <= high <= cap in whole °F, so the label is
 #: the closed interval [a, b]: the settled high is somewhere inside it, never a number.
 _LABEL = re.compile(r"(-?\d+)° to (-?\d+)°")
-#: A 'between' rung's bounds in the venue's own rules text ("... is between 70-71° ...").
-_RULES_BETWEEN = re.compile(r"\bbetween (-?\d+)-(-?\d+)°")
+#: A 'between' rung's bounds in the venue's own rules text ("... is between 70-71° ..."); any
+#: case, as the verdict exports' geometry (``r ~* 'between'``).
+_RULES_BETWEEN = re.compile(r"\bbetween (-?\d+)-(-?\d+)°", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -268,17 +269,23 @@ def venue_vs_cli(
 ) -> dict[str, Any]:
     """The day's venue values for one series against its CLI high: ``ne_cli`` (a scalar whose
     half-up rounding is not the CLI high, or an interval not containing it), ``unparsed``
-    (the raw values that are neither) and ``label_mismatch`` (the interval values that are not
-    EXACTLY the one 'between' YES rung the venue's own rules name: none, several, or other
-    bounds). A mismatched or unparsed value is never compared with the CLI."""
+    (the raw values that are neither), ``label_bounds_unknown`` (interval values with NO YES
+    'between' rung read: nothing to check them against, e.g. a venue read that failed or came
+    before the rules column) and ``label_mismatch`` (interval values the rungs read
+    CONTRADICT: not exactly the one rung, i.e. several, or other bounds). Only a mismatch is a
+    contradiction; a value in any of the last three is never compared with the CLI."""
     bounds = [tuple(b) for b in yes_bounds]
-    out: dict[str, Any] = {"ne_cli": False, "unparsed": [], "label_mismatch": []}
+    out: dict[str, Any] = {
+        "ne_cli": False, "unparsed": [], "label_bounds_unknown": [], "label_mismatch": []
+    }  # fmt: skip
     for raw in values:
         v = read_venue_value(raw)
         if v.kind == "unparsed" or v.lo is None or v.hi is None:
             out["unparsed"].append(raw)
         elif v.kind == "interval":
-            if bounds != [(int(v.lo), int(v.hi))]:
+            if not bounds:
+                out["label_bounds_unknown"].append(raw)
+            elif bounds != [(int(v.lo), int(v.hi))]:
                 out["label_mismatch"].append(raw)
             elif cli_high is not None and not v.lo <= cli_high <= v.hi:
                 out["ne_cli"] = True

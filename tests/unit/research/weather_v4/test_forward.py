@@ -258,13 +258,23 @@ def test_the_real_label_is_the_yes_rungs_closed_interval_by_the_venues_own_objec
 @pytest.mark.parametrize(("cli", "ne"), [(69, True), (70, False), (71, False), (72, True)])
 def test_a_label_is_compared_as_the_closed_interval_from_both_sides(cli, ne):
     got = fw.venue_vs_cli(["70° to 71°"], [[70, 71]], cli)
-    assert got == {"ne_cli": ne, "unparsed": [], "label_mismatch": []}
+    assert got == {"ne_cli": ne, "unparsed": [], "label_bounds_unknown": [], "label_mismatch": []}
 
 
-@pytest.mark.parametrize("bounds", [[], [[68, 69]], [[70, 71], [72, 73]], [[70, 72]], [[69, 71]]])
-def test_a_label_that_is_not_exactly_the_one_yes_rung_is_a_mismatch_never_compared(bounds):
+@pytest.mark.parametrize("bounds", [[[68, 69]], [[70, 71], [72, 73]], [[70, 72]], [[69, 71]]])
+def test_a_label_its_yes_rungs_contradict_is_a_mismatch_never_compared(bounds):
     got = fw.venue_vs_cli(["70° to 71°"], bounds, 71)
-    assert got == {"ne_cli": False, "unparsed": [], "label_mismatch": ["70° to 71°"]}
+    assert got == {"ne_cli": False, "unparsed": [], "label_bounds_unknown": [],
+                   "label_mismatch": ["70° to 71°"]}  # fmt: skip
+
+
+@pytest.mark.parametrize("cli", [71, 80, None])
+def test_a_label_with_no_yes_rung_read_is_bounds_unknown_not_a_contradiction(cli):
+    """tau's fold 1: a failed or pre-rules venue read gives no bounds; that is not knowing,
+    never a refusal, and the value is not compared."""
+    got = fw.venue_vs_cli(["70° to 71°"], [], cli)
+    assert got == {"ne_cli": False, "unparsed": [], "label_bounds_unknown": ["70° to 71°"],
+                   "label_mismatch": []}  # fmt: skip
 
 
 @pytest.mark.parametrize(
@@ -274,7 +284,8 @@ def test_a_label_that_is_not_exactly_the_one_yes_rung_is_a_mismatch_never_compar
 def test_any_other_shape_is_unparsed_never_a_guessed_number(raw):
     assert fw.read_venue_value(raw).kind == "unparsed"
     got = fw.venue_vs_cli([raw], [[70, 71]], 71)
-    assert got == {"ne_cli": False, "unparsed": [raw], "label_mismatch": []}
+    assert got == {"ne_cli": False, "unparsed": [raw], "label_bounds_unknown": [],
+                   "label_mismatch": []}  # fmt: skip
 
 
 def test_a_number_still_rounds_half_up_against_the_cli():
@@ -282,6 +293,7 @@ def test_a_number_still_rounds_half_up_against_the_cli():
     assert fw.venue_vs_cli(["80.49"], [], 81)["ne_cli"] is True
     assert fw.venue_vs_cli(["-3"], [], -3)["ne_cli"] is False
     assert fw.venue_vs_cli(["80"], [], None) == {"ne_cli": False, "unparsed": [],
+                                                  "label_bounds_unknown": [],
                                                   "label_mismatch": []}  # fmt: skip
 
 
@@ -291,6 +303,11 @@ def test_yes_bounds_need_a_decided_yes_between_rung_and_old_four_field_files_giv
     assert fw.venue_yes_bounds(
         f"KXHIGHLAX-26OCT22-B70.5|finalized|yes|70° to 71°|{rules}\n", d
     ) == {"KXHIGHLAX": [(70, 71)]}
+    # any case, as the exports' ``r ~* 'between'`` (tau's fold 2)
+    for word in ("Between", "BETWEEN"):
+        assert fw.venue_yes_bounds(
+            f"KXHIGHLAX-26OCT22-B70.5|finalized|yes|70° to 71°|is {word} 70-71°\n", d
+        ) == {"KXHIGHLAX": [(70, 71)]}, word
     for line in (
         "KXHIGHLAX-26OCT22-B70.5|finalized|yes|70° to 71°\n",  # read before the rules column
         f"KXHIGHLAX-26OCT22-B70.5|finalized|no|70° to 71°|{rules}\n",  # a NO rung
