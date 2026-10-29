@@ -197,6 +197,7 @@ from types import ModuleType
 from typing import Any
 
 from sibyl.research import crypto_backfill as cb
+from sibyl.research import crypto_train_determinations as ctd
 from sibyl.research import hunt_crypto_split as hcs
 from sibyl.research.weather_v4 import book_registry as bk
 
@@ -221,6 +222,10 @@ cap = _load_capture()
 
 #: gmk's repo: the split's relative roots are joined to it (``--data-base``).
 DEFAULT_DATA_BASE = Path("/home/sibyl/sibyl")
+#: The BATCH lock under the TRAIN root: the backfill's single-flight lock, which the TRAIN
+#: determination capture (scripts/crypto_train_determinations.py) takes too, so only one bulk
+#: Kalshi job runs at a time (tau 2026-10-29).
+BATCH_LOCK_NAME = "backfill.lock"
 #: The TRAIN root under the default data base (a test pins it to the committed split's).
 DEFAULT_TRAIN_ROOT = DEFAULT_DATA_BASE / "data" / "crypto_backfill"
 #: The backfill's OWN trip file, under the TRAIN root (no recorder reads it).
@@ -476,15 +481,17 @@ def main(
     if args.own_trip_file is None:
         args.own_trip_file = router.train.root / TRIP_FILE_NAME
     # ADDITIVE, never a replacement: the backfill yields to the capture's trip file whatever
-    # else is named, so an extra --peer-trip-file cannot drop that one-way yield.
-    peers = [DEFAULT_PEER_TRIP_FILE, *(args.peer_trip_file or [])]
+    # else is named, so an extra --peer-trip-file cannot drop that one-way yield. The other
+    # bulk job's (the TRAIN determination capture's) 429 file stops it too: one IP.
+    train_trip = ctd.train_paths(router.train.root).trip
+    peers = [DEFAULT_PEER_TRIP_FILE, train_trip, *(args.peer_trip_file or [])]
     args.peer_trip_file = list(dict.fromkeys(peers))
     why = _refusal(args, split)
     if why is not None:
         print(f"{_TAG} REFUSED: {why}; nothing asked")
         return EXIT_REFUSED
     with ExitStack() as held:
-        lock = router.train.root / "backfill.lock"  # one lock for both roots
+        lock = router.train.root / BATCH_LOCK_NAME  # one lock for both roots
         try:
             held.enter_context(cap.single_flight(lock))
         except cap.LockHeld:
@@ -564,7 +571,7 @@ def _rebuild_manifest(args: argparse.Namespace, router: cb.Router) -> int:
               f"(nothing asked, nothing written)")  # fmt: skip
         return EXIT_OK
     with ExitStack() as held:
-        lock = router.train.root / "backfill.lock"
+        lock = router.train.root / BATCH_LOCK_NAME
         try:
             held.enter_context(cap.single_flight(lock))
         except cap.LockHeld:

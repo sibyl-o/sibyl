@@ -1,0 +1,257 @@
+"""The crypto determination capture's TRAIN mode: the venue's own verdict for TRAIN events.
+
+WHY. 0c's R2 reality check compares the backfill's outcomes with an INDEPENDENT capture of the
+venue's determinations. ``venue_determination`` holds crypto rows only from 2026-10-23 (the
+forward capture), so R2 had nothing to compare on TRAIN. This captures them (tau 2026-10-29).
+
+WHERE (tau's option 3). FILES under the split's TRAIN root, never Postgres:
+``<train root>/determinations/`` holds ``determinations.jsonl`` (the rows), the completion and
+anomaly logs, and the TRAIN capture's own 429 trip file. ``venue_determination`` has
+domain-blind readers (migration 076's docstring lists them), so 2025 TRAIN outcomes written
+there could reach running instruments; under the TRAIN root they sit inside the tree
+``hunt_crypto.assert_train_only`` and the split's root checks already govern. Each row is
+EXACTLY ``venue_determination``'s column set (:data:`VD_COLUMNS`, pinned against the migrations
+and the store's INSERT by a test) plus ``split_sha256`` and ``role = "train"``.
+
+WHAT IS ASKED. TRAIN events settled long before the venue's archive cutoff, so the live
+listing no longer serves them: the capture asks ``GET /trade-api/v2/historical/markets
+?event_ticker=...`` (:func:`train_list_url`), and :func:`guard_train_url` refuses every other
+URL. Transcription is the forward capture's own (``kalshi_determination
+.determination_from_listing`` via ``crypto_determinations.capture``), so the verdict is read
+by a different path from the backfill's: the independence R2 needs.
+
+THE RANGE (:func:`train_range_problem`). ``START..END`` ET dates with ``START >=
+max(train_start, RULE_REGIME_START)`` and ``END <= train_end``; any date inside the holdout or
+on an excluded day is refused (defensive: TRAIN ends before the holdout, but the check never
+assumes it). Read-only GETs; the script (``scripts/crypto_train_determinations.py``) adds the
+batch lock, the live-job watch, signing and the exit codes.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlsplit
+from zoneinfo import ZoneInfo
+
+from sibyl.reality.determination_store import CaptureSummary
+from sibyl.reality.kalshi_determination import VenueDetermination
+from sibyl.research import crypto_determinations as cd
+from sibyl.research.hunt_crypto_split import CryptoSplit
+
+#: The crypto contract rules' regime start (tau 2026-10-29): TRAIN determinations before it
+#: are not asked.
+RULE_REGIME_START = date(2025, 4, 28)
+ROLE = "train"
+#: Under the split's TRAIN root.
+TRAIN_DET_DIR = "determinations"
+ROWS_NAME = "determinations.jsonl"
+COMPLETE_NAME = "train_determination_complete.jsonl"
+ANOMALY_NAME = "train_determination_anomalies.jsonl"
+#: This capture's OWN trip file: no recorder reads it (a batch job's 429 trips only itself).
+TRIP_NAME = "train_determinations.429-TRIPPED"
+
+HIST_MARKETS_URL = "https://api.elections.kalshi.com/trade-api/v2/historical/markets"
+_HIST_PATH = "/trade-api/v2/historical/markets"
+_ALLOWED_PARAMS = frozenset({"event_ticker", "limit", "cursor"})
+_ET = ZoneInfo("America/New_York")
+
+#: ``venue_determination``'s columns, in the TABLE's order (069, then 070, 073 and 074 appended):
+#: pinned by a test against the migrations' DDL and ``DeterminationStore``'s INSERT (which names
+#: every column but ``created_at``, the table's ``DEFAULT now()``: here it is the write instant).
+VD_COLUMNS: tuple[str, ...] = (
+    "determination_id", "venue_ticker", "venue_result", "venue_status", "fetched_at",
+    "http_status", "fetch_error", "source_url", "venue", "requested_ticker", "domain",
+    "attachment", "created_at", "venue_expiration_value", "venue_settlement_value",
+    "venue_rules_primary",
+)  # fmt: skip
+TRAIN_COLUMNS: tuple[str, ...] = (*VD_COLUMNS, "split_sha256", "role")
+
+
+def guard_train_url(url: str) -> str:
+    """``url`` iff it is the HISTORICAL listing endpoint with an ``event_ticker`` and only
+    allowlisted parameters; else ``cd.ForbiddenRequest`` (before any I/O)."""
+    parts = urlsplit(url)
+    keys = {k for k, _ in parse_qsl(parts.query, keep_blank_values=True)}
+    if (
+        parts.scheme != "https"
+        or parts.netloc != "api.elections.kalshi.com"
+        or parts.path != _HIST_PATH
+        or parts.fragment
+        or "event_ticker" not in keys
+        or not keys <= _ALLOWED_PARAMS
+    ):
+        raise cd.ForbiddenRequest(url)
+    return url
+
+
+def train_list_url(event: str, cursor: str | None = None) -> str:
+    params: dict[str, str] = {"event_ticker": event, "limit": str(cd.PAGE_LIMIT)}
+    if cursor:
+        params["cursor"] = cursor
+    return f"{HIST_MARKETS_URL}?{urlencode(params)}"
+
+
+def train_range_problem(start: date, end: date, split: CryptoSplit) -> str | None:
+    """Why ``START..END`` may not be asked, or None (module docstring, THE RANGE)."""
+    floor = max(split.train_start, RULE_REGIME_START)
+    if start > end:
+        return f"start {start} is after end {end}"
+    if start < floor:
+        return f"start {start} precedes {floor} (max of train_start and the rule regime start)"
+    if end > split.train_end:
+        return f"end {end} is after train_end {split.train_end}"
+    d = start
+    while d <= end:
+        if split.in_holdout(d):
+            return f"{d} is inside the holdout"
+        if d in split.excluded_holdout_days:
+            return f"{d} is an excluded day"
+        d += timedelta(days=1)
+    return None
+
+
+def range_events(series: Iterable[str], start: date, end: date) -> list[str]:
+    """Every hourly event of ``series`` whose close falls on an ET day in ``START..END``."""
+    since = datetime(start.year, start.month, start.day, tzinfo=_ET)
+    nxt = end + timedelta(days=1)
+    until = datetime(nxt.year, nxt.month, nxt.day, tzinfo=_ET) - timedelta(seconds=1)
+    return cd.planned_events(series, since=since, now=until, margin=timedelta(0))
+
+
+def _row(
+    d: VenueDetermination, *, domain: str, split_sha256: str, created_at: datetime
+) -> dict[str, Any]:
+    return {
+        "determination_id": str(uuid.uuid4()),
+        "venue_ticker": d.venue_ticker,
+        "venue_result": d.venue_result,
+        "venue_status": d.venue_status,
+        "venue_expiration_value": d.venue_expiration_value,
+        "fetched_at": d.fetched_at.isoformat(),
+        "http_status": d.http_status,
+        "fetch_error": d.fetch_error,
+        "source_url": d.source_url,
+        "venue": d.venue,
+        "requested_ticker": d.requested_ticker,
+        "domain": domain,
+        "attachment": d.attachment,
+        "created_at": created_at.isoformat(),
+        "venue_settlement_value": d.venue_settlement_value,
+        "venue_rules_primary": d.venue_rules_primary,
+        "split_sha256": split_sha256,
+        "role": ROLE,
+    }
+
+
+class TrainDeterminationStore(cd._JsonlLog):
+    """The TRAIN capture's FILE store: an append-only JSONL of :data:`TRAIN_COLUMNS` rows
+    (every row kept, keyed by its ``determination_id``, as ``venue_determination`` keeps every
+    capture), read by the capture logs' torn-tail rule. ``table`` is
+    ``cd.TRAIN_FILE_STORE``: the only non-PG store ``cd.capture`` writes."""
+
+    table = cd.TRAIN_FILE_STORE
+
+    def __init__(self, path: Path, *, split_sha256: str) -> None:
+        super().__init__(path)
+        self.split_sha256 = split_sha256
+
+    @staticmethod
+    def _valid(rec: dict[str, Any]) -> bool:
+        return (
+            set(rec) == set(TRAIN_COLUMNS)
+            and isinstance(rec.get("requested_ticker"), str)
+            and rec.get("role") == ROLE
+        )
+
+    def rows(self) -> list[dict[str, Any]]:
+        return self._records()
+
+    def record_many(
+        self, determinations: Iterable[VenueDetermination], *, domain: str
+    ) -> CaptureSummary:
+        """Append every determination in ONE fsync'd write, counting as
+        ``DeterminationStore.record_many`` does. Never raises: a failed append counts every
+        row as failed (none is then terminal, so the event is asked again)."""
+        dets = list(determinations)
+        summary = CaptureSummary(domain=domain)
+        at = datetime.now(UTC)
+        recs = [_row(d, domain=domain, split_sha256=self.split_sha256, created_at=at)
+                for d in dets]  # fmt: skip
+        try:
+            self._append_new(recs, key=lambda r: r["determination_id"])
+            ok = True
+        except (OSError, cd.CorruptLog):
+            ok = False
+        for d in dets:
+            summary.n_attempted += 1
+            if d.fetch_error is not None:
+                summary.n_fetch_error += 1
+            if d.attachment != "confirmed":
+                summary.n_unverifiable += 1
+            if d.is_usable:
+                summary.n_usable += 1
+            if not ok:
+                summary.n_failed += 1
+                continue
+            summary.n_recorded += 1
+            if d.is_usable and (d.venue_status or "").lower() == "finalized":
+                summary.terminal_tickers.add(d.requested_ticker)
+        return summary
+
+    def final_tickers(self) -> set[str]:
+        """Tickers with a stored usable FINALIZED row (as ``_FINALIZED_SQL`` reads the PG
+        table): fetch clean, attachment confirmed, a non-empty result, status finalized."""
+        out: set[str] = set()
+        for r in self._records():
+            if (
+                r.get("fetch_error") is None
+                and r.get("attachment") == "confirmed"
+                and r.get("venue_result") not in (None, "")
+                and str(r.get("venue_status") or "").lower() == "finalized"
+            ):
+                out.add(str(r["requested_ticker"]))
+        return out
+
+
+@dataclass(frozen=True)
+class TrainPaths:
+    root: Path
+
+    @property
+    def rows(self) -> Path:
+        return self.root / ROWS_NAME
+
+    @property
+    def complete(self) -> Path:
+        return self.root / COMPLETE_NAME
+
+    @property
+    def anomalies(self) -> Path:
+        return self.root / ANOMALY_NAME
+
+    @property
+    def trip(self) -> Path:
+        return self.root / TRIP_NAME
+
+
+def train_paths(train_root: Path) -> TrainPaths:
+    return TrainPaths(Path(train_root) / TRAIN_DET_DIR)
+
+
+def train_store_state(
+    events: Iterable[str], *, completions: cd.CompletionLog, store: TrainDeterminationStore
+) -> cd.StoreState | None:
+    """Which events are finished (the TRAIN completion log) and which markets are final (the
+    TRAIN rows). None when either read fails: unknown, never "nothing done"."""
+    events = list(events)
+    try:
+        marked = completions.read()
+        final = store.final_tickers()
+    except (OSError, cd.CorruptLog):
+        return None
+    return cd.StoreState(done={e for e in events if e in marked}, final=final)

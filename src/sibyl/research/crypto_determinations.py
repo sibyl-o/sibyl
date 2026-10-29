@@ -171,6 +171,10 @@ NO_MARKETS = "the event listed no markets"
 #: passes no override). A reader of the completion log (the forward extract, #2740) imports
 #: these rather than spelling the path.
 FORWARD_DATA_DIR = "data/crypto_forward"
+#: The ``table`` name of the TRAIN capture's FILE store (``crypto_train_determinations``): the
+#: only store besides ``venue_determination`` :func:`capture` writes (tau 2026-10-29, option 3:
+#: 2025 TRAIN outcomes stay out of every domain-blind PG reader).
+TRAIN_FILE_STORE = "crypto_train_determination_files"
 COMPLETION_LOG_NAME = "crypto_determination_complete.jsonl"
 ANOMALY_LOG_NAME = "crypto_determination_anomalies.jsonl"
 
@@ -249,12 +253,15 @@ def guard_url(url: str) -> str:
 
 class GetOnlyClient:
     """Wraps an HTTP client so the ONLY thing reachable is ``get`` on an allowlisted URL.
-    No attribute delegation: a write verb on the inner client is not reachable through it."""
+    No attribute delegation: a write verb on the inner client is not reachable through it.
+    ``guard`` is the allowlist (default :func:`guard_url`; the TRAIN capture passes its
+    historical one)."""
 
-    __slots__ = ("__inner",)
+    __slots__ = ("__inner", "__guard")
 
-    def __init__(self, inner: Any) -> None:
+    def __init__(self, inner: Any, guard: Callable[[str], str] | None = None) -> None:
         self.__inner = inner
+        self.__guard = guard or guard_url
 
     def __enter__(self) -> GetOnlyClient:
         self.__inner = self.__inner.__enter__()
@@ -264,7 +271,7 @@ class GetOnlyClient:
         self.__inner.__exit__(*exc)
 
     def get(self, url: str) -> Any:
-        return self.__inner.get(guard_url(url))
+        return self.__inner.get(self.__guard(url))
 
 
 def list_url(event: str, cursor: str | None = None) -> str:
@@ -300,17 +307,23 @@ def fetch_event(
     throttle_s: float = MIN_THROTTLE_S,
     sleep: Callable[[float], None] = time.sleep,
     stop_on_auth: bool = False,
+    url_for: Callable[[str, str | None], str] = list_url,
+    health: Callable[[], None] | None = None,
 ) -> EventFetch:
     """Every market the venue lists for ``event``, following ``cursor`` until it is empty or
     a page is empty, at most ``max_pages`` GETs. Never raises (but a ForbiddenRequest).
     ``stop_on_auth`` (a signed run): a 401/403 is ``auth_refused``, never a recorded HTTP
-    error the run moves past."""
+    error the run moves past. ``url_for`` builds each page's URL (default :func:`list_url`).
+    ``health`` runs before EVERY GET, OUTSIDE the network-error catch: it may wait, or raise
+    to stop the run (the TRAIN capture's live-job watch), and its raise is never recorded."""
     f = EventFetch(event=event)
     cursor: str | None = None
     while True:
         if f.pages:
             sleep(throttle_s)
-        f.source_url = list_url(event, cursor)
+        f.source_url = url_for(event, cursor)
+        if health is not None:
+            health()
         f.pages += 1
         try:
             resp = client.get(f.source_url)
@@ -746,10 +759,17 @@ def capture(
     timeout_s: float = 10.0,
     sleep: Callable[[float], None] = time.sleep,
     stop_on_auth: bool = False,
+    url_for: Callable[[str, str | None], str] = list_url,
+    guard: Callable[[str], str] | None = None,
+    health: Callable[[], None] | None = None,
 ) -> RunResult:
-    """Ask the venue about each event and record every answer. See the module docstring."""
-    if store.table != VENUE_TABLE:
-        raise ValueError(f"the crypto capture writes only {VENUE_TABLE}, not {store.table!r}")
+    """Ask the venue about each event and record every answer. See the module docstring.
+    ``url_for``/``guard``/``health``: :func:`fetch_event`'s and :class:`GetOnlyClient`'s (the
+    TRAIN capture's historical listing, its allowlist, the live-job watch); the defaults are
+    the forward capture's, unchanged."""
+    if store.table not in (VENUE_TABLE, TRAIN_FILE_STORE):
+        raise ValueError(f"the crypto capture writes only {VENUE_TABLE} or the TRAIN files "
+                         f"({TRAIN_FILE_STORE}), not {store.table!r}")  # fmt: skip
     if throttle_s < MIN_THROTTLE_S:
         raise ValueError(f"throttle_s {throttle_s} is below the {MIN_THROTTLE_S} s floor")
     if max_consecutive_failures < 1:
@@ -767,7 +787,7 @@ def capture(
 
         inner = httpx.Client(timeout=timeout_s)
     consecutive = 0
-    with GetOnlyClient(inner) as client:
+    with GetOnlyClient(inner, guard) as client:
         for i, event in enumerate(events):
             if result.requests + max_pages > cap:
                 result.cap_reached = True
@@ -775,7 +795,8 @@ def capture(
             if i:
                 sleep(throttle_s)
             f = fetch_event(client, event, max_pages=max_pages, throttle_s=throttle_s,
-                            sleep=sleep, stop_on_auth=stop_on_auth)  # fmt: skip
+                            sleep=sleep, stop_on_auth=stop_on_auth, url_for=url_for,
+                            health=health)  # fmt: skip
             result.requests += f.pages
             result.events_asked += 1
             if f.error is not None or not f.markets:
