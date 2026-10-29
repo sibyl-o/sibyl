@@ -164,9 +164,9 @@ KIND_EVENT = "event"
 KIND_ATTACHMENT = "attachment"
 NO_MARKETS = "the event listed no markets"
 
-#: Where the capture's two logs live, relative to the repo checkout (gmk:
-#: ``/home/sibyl/sibyl``; the unit's ExecStart passes no override). A reader of the completion
-#: log (the forward extract, #2740) imports these rather than spelling the path.
+#: Where the capture's two logs live, relative to the repo root on gmk (the unit's ExecStart
+#: passes no override). A reader of the completion log (the forward extract, #2740) imports
+#: these rather than spelling the path.
 FORWARD_DATA_DIR = "data/crypto_forward"
 COMPLETION_LOG_NAME = "crypto_determination_complete.jsonl"
 ANOMALY_LOG_NAME = "crypto_determination_anomalies.jsonl"
