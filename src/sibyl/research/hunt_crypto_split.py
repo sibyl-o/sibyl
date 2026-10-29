@@ -17,9 +17,11 @@ root.
 
 THE ROOTS. ``train_root``, the holdout's root and ``forward_backfill_root`` are paths
 RELATIVE to the repo (gmk's checkout) and stay relative here; the caller joins
-them to its data base. The holdout root is named only by the toml, by this module and by the
-writer (:mod:`sibyl.research.crypto_backfill`); a static test pins that allowlist (e2's
-``hunt_crypto.load_holdout`` joins it when it lands).
+them to its data base. The holdout root is named only by the toml, by this module, by the
+writer (:mod:`sibyl.research.crypto_backfill`) and by ``hunt_crypto.load_holdout``'s body:
+:data:`HOLDOUT_READERS`, which a static test pins against the toml's own comment and
+enforces over ``src/`` and ``scripts/``. Every other crypto reader refuses a path under the
+holdout root through :func:`holdout_path_problem` (``hunt_crypto.assert_train_only``).
 
 THE MANIFEST (``holdout_manifest`` under the holdout root). JSON Lines, one line per stored
 parquet file: ``{"close_ts", "event_ticker", "path", "sha256"}`` as canonical JSON
@@ -31,6 +33,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import tomllib
 from dataclasses import dataclass
@@ -38,8 +41,11 @@ from datetime import date, timedelta
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+#: The checkout this module lives in: the data base the split's relative roots join to when
+#: a caller names none (on gmk it IS the writer's default ``--data-base``: gmk's checkout).
+REPO_ROOT = Path(__file__).resolve().parents[3]
 #: The committed split (``configs/hunt/crypto_split.toml``), resolved from this file.
-DEFAULT_SPLIT_PATH = Path(__file__).resolve().parents[3] / "configs" / "hunt" / "crypto_split.toml"
+DEFAULT_SPLIT_PATH = REPO_ROOT / "configs" / "hunt" / "crypto_split.toml"
 
 ROUTE_TRAIN = "train"
 ROUTE_HOLDOUT = "holdout"
@@ -47,6 +53,18 @@ ROUTE_FORWARD = "forward"
 
 _SHA_RE = re.compile(r"[0-9a-f]{64}")
 _MANIFEST_KEYS = frozenset({"path", "sha256", "event_ticker", "close_ts"})
+
+#: The ONLY code under ``src/`` and ``scripts/`` that may name the holdout root (tau's
+#: ruling on step 1b: the allowlist lives HERE, never in the byte-frozen toml). A whole file,
+#: or ``<file>::<function>`` for one function's body. The toml's comment names its readers
+#: as "the backfill writer and hunt_crypto.load_holdout"; this parser is the third entry
+#: (it reads the key). A static test pins this constant against that comment and scans the
+#: tree (``tests/unit/research/test_hunt_crypto_holdout_firewall.py``).
+HOLDOUT_READERS = (
+    "src/sibyl/research/hunt_crypto_split.py",
+    "src/sibyl/research/crypto_backfill.py",
+    "src/sibyl/research/hunt_crypto.py::load_holdout",
+)
 
 
 class CryptoSplitError(Exception):
@@ -175,6 +193,45 @@ def load_crypto_split(path: Path | None = None) -> CryptoSplit:
         series=tuple(series),
         sha256=hashlib.sha256(raw).hexdigest(),
     )
+
+
+def _identity(path: Path) -> tuple[int, int] | None:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_dev, st.st_ino
+
+
+def holdout_path_problem(
+    path: Path | str, split: CryptoSplit, *, data_base: Path = REPO_ROOT
+) -> str | None:
+    """Why a TRAIN or FORWARD reader may not open ``path`` (None: it may). The path is
+    resolved first (``os.path.realpath``: every symlink, at any depth; ``..``; a relative
+    path against the cwd), then refused when:
+
+    * IDENTITY: the resolved path, or any of its resolved ancestors, IS the holdout root
+      ``data_base / holdout_root`` (the same ``(st_dev, st_ino)``, when that root exists):
+      a symlinked root whose target has another name, or a case variant on a
+      case-insensitive filesystem, is the same directory;
+    * NAME (the fallback, and kept when the root exists): its components contain the
+      holdout root's, compared case-folded (``data/crypto_holdout`` anywhere in it).
+
+    ``data_base`` defaults to this checkout (:data:`REPO_ROOT`), never None. Names, stats
+    and resolution only: nothing is opened."""
+    real = Path(os.path.realpath(path))
+    root = Path(os.path.realpath(Path(data_base) / split.holdout_root))
+    want = _identity(root)
+    if want is not None:
+        for anc in (real, *real.parents):
+            if _identity(anc) == want:
+                return f"{path} resolves under the holdout root {root} (as {real})"
+    name = tuple(p.casefold() for p in split.holdout_root.parts)
+    parts = tuple(p.casefold() for p in real.parts)
+    for i in range(len(parts) - len(name) + 1):
+        if parts[i : i + len(name)] == name:
+            return f"{path} resolves into the holdout root ({real})"
+    return None
 
 
 # ── the manifest ───────────────────────────────────────────────────────────────────────────

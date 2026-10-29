@@ -649,6 +649,55 @@ def test_the_driver_reads_the_completion_log_tail_only_and_never_its_verdict(tmp
     assert stats["determinations_unreadable"] == 1  # a damaged line that is not the last
 
 
+def test_the_driver_emits_d_lines_only_for_forward_events_in_its_range(tmp_path) -> None:
+    """tau 10-29 (minor): a D line (with its yes_ticker) only for an event whose ET date is
+    in the extract's range (the UTC folders [start, end] reach back to start's previous ET
+    day) and on or after the split's forward_start; every other is dropped and counted."""
+    from sibyl.research import hunt_crypto_forward as hcf
+
+    def rec(ev: str) -> dict[str, Any]:
+        return {"event": ev, "verdict": "one_yes", "settlement_ts": {f"{ev}-B1": PRIOR_SETTLED},
+                "yes_ticker": f"{ev}-B1"}  # fmt: skip
+
+    keep_edge = "KXBTC-26NOV0123"  # 11-01 ET: start's previous day, inside the 11-02 folder
+    drop = ["KXBTC-26OCT1912",  # holdout-dated (the split's holdout_end)
+            "KXBTC-26OCT3110",  # forward, before the range
+            "KXBTC-26NOV1012",  # forward, after the range
+            "KXBTC-NODATE"]  # an unparseable ticker date  # fmt: skip
+    path = _completion(tmp_path)
+    head = path.read_text().split("\n")[0]
+    extra = "".join(json.dumps(rec(ev)) + "\n" for ev in [keep_edge, *drop])
+    path.write_text(head + "\n" + extra)
+    ex = hcf.read_extract(_extract(tmp_path, path))
+    lines = gzip.open(tmp_path / "crypto.csv.gz", "rt").read().splitlines()
+    events = sorted(json.loads(ln[2:])["event"] for ln in lines if ln.startswith("D,"))
+    assert events == sorted([EVP, keep_edge])
+    assert ex.stats["determinations_out_of_range"] == len(drop)
+    assert ex.stats["determinations_with_settlement"] == 2
+    assert ex.stats["determinations_read"] == 2 + len(drop)
+
+
+def test_the_driver_itself_drops_a_holdout_dated_event_on_a_range_main_refuses(tmp_path) -> None:
+    """The program run directly (main's forward_range_problem bypassed) on [10-20, 10-21]:
+    its range reaches back to 10-19 ET, but the baked-in forward_start still drops a
+    holdout-dated event; the forward one is kept."""
+    root = tmp_path / "root"
+    root.mkdir()
+    ev_hold, ev_fwd = "KXBTC-26OCT1923", "KXBTC-26OCT2010"
+    path = tmp_path / "complete.jsonl"
+    path.write_text("".join(
+        json.dumps({"event": ev, "settlement_ts": {f"{ev}-B1": PRIOR_SETTLED},
+                    "yes_ticker": f"{ev}-B1"}) + "\n" for ev in (ev_hold, ev_fwd)))  # fmt: skip
+    proc = subprocess.run(
+        [sys.executable, "-c", cx.remote_program(), str(root), "2026-10-20", "2026-10-21", "300",
+         "KXBTC,KXETH", str(path)], capture_output=True, text=True, check=True, cwd=tmp_path,
+    )  # fmt: skip
+    lines = proc.stdout.splitlines()
+    assert [json.loads(ln[2:])["event"] for ln in lines if ln.startswith("D,")] == [ev_fwd]
+    (stats,) = [json.loads(ln[2:]) for ln in lines if ln.startswith("S,")]
+    assert stats["determinations_out_of_range"] == 1
+
+
 def test_the_driver_reads_no_log_when_there_is_none(tmp_path: Path) -> None:
     from sibyl.research import hunt_crypto_forward as hcf
 

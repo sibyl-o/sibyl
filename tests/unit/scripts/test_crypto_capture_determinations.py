@@ -133,15 +133,79 @@ def _args(tmp_path: Path, *extra: str) -> list[str]:
     ]  # fmt: skip
 
 
-def _main(tmp_path, *extra, venue=None, db=None, show=None):
+#: The venue fixture's event (08-29) predates the committed split's forward_start; these
+#: fakes-only tests move the FORWARD ONLY floor below it. The floor's own tests below run
+#: on the default (the committed split).
+_FIXTURE_FLOOR = datetime(2026, 8, 1, tzinfo=UTC)
+
+
+def _main(tmp_path, *extra, venue=None, db=None, show=None, floor=_FIXTURE_FLOOR, args=None):
     return cap_mod.main(
-        _args(tmp_path, *extra),
+        args if args is not None else _args(tmp_path, *extra),
         now=NOW,
         db=db if db is not None else _Db(),
         client_factory=venue if venue is not None else _Venue(),
         systemctl_show=show if show is not None else _show({}),
         sleep=lambda s: None,
+        floor=floor,
     )
+
+
+# ─────────────────────────────────────────────────────────────── FORWARD ONLY (tau 10-29)
+
+
+def _since_args(tmp_path: Path, since: str) -> list[str]:
+    return ["--since", since, *_args(tmp_path)[2:], "--dry-run"]
+
+
+def test_the_default_floor_is_forward_start_midnight_et():
+    from sibyl.research.hunt_crypto_split import load_crypto_split
+
+    d = load_crypto_split().forward_start
+    got = cap_mod.forward_floor()
+    assert got.date() == d and (got.hour, got.minute, got.second) == (0, 0, 0)
+    assert got.utcoffset() is not None and got.tzname() in ("EDT", "EST")
+
+
+@pytest.mark.parametrize(
+    "since",
+    [
+        "2026-10-20T00:00:00+00:00",  # the old docstring example: 20:00 ET on 10-19 (holdout)
+        "2026-10-20T03:59:59+00:00",  # one second before 00:00 EDT on 10-20
+    ],
+)
+def test_a_since_before_forward_start_midnight_et_refuses_and_asks_nothing(tmp_path, capsys, since):
+    venue = _Venue()
+    rc = _main(tmp_path, venue=venue, floor=None, args=_since_args(tmp_path, since))
+    assert rc == cap_mod.EXIT_REFUSED
+    assert "precedes forward_start" in capsys.readouterr().out
+    assert venue.urls == [] and venue.built == 0
+
+
+@pytest.mark.parametrize("since", ["2026-10-20T00:00:00-04:00", "2026-10-20T04:00:00+00:00"])
+def test_a_since_at_forward_start_midnight_et_plans(tmp_path, capsys, since):
+    """Must-survive control: exactly 00:00 ET on forward_start (the docstring example)."""
+    now = datetime(2026, 10, 20, 8, 0, tzinfo=UTC)
+    rc = cap_mod.main(_since_args(tmp_path, since), now=now, db=_Db(),
+                      client_factory=_Venue(), systemctl_show=_show({}),
+                      sleep=lambda s: None)  # fmt: skip
+    out = capsys.readouterr().out
+    assert rc == cap_mod.EXIT_OK and "PLAN since=" in out, out
+
+
+def test_a_lookback_reaching_before_forward_start_refuses(tmp_path, capsys):
+    now = datetime(2026, 10, 21, 12, 0, tzinfo=UTC)  # 48 h back is 10-19 (holdout)
+    argv = ["--lookback-hours", "48", *_args(tmp_path)[2:], "--dry-run"]
+    rc = cap_mod.main(argv, now=now, db=_Db(), client_factory=_Venue(),
+                      systemctl_show=_show({}), sleep=lambda s: None)  # fmt: skip
+    assert rc == cap_mod.EXIT_REFUSED
+    assert "precedes forward_start" in capsys.readouterr().out
+
+
+def test_the_docstring_example_is_on_the_floor():
+    text = _PATH.read_text()
+    (since,) = re.findall(r"--since (\S+) --dry-run", text)
+    assert datetime.fromisoformat(since) == cap_mod.forward_floor()
 
 
 # ───────────────────────────────────────────────────────────────────────── exit codes
@@ -525,6 +589,7 @@ _ALLOWED_SIBYL = {
     "sibyl.reality.kalshi_determination",
     "sibyl.research",
     "sibyl.research.crypto_determinations",
+    "sibyl.research.hunt_crypto_split",  # FORWARD ONLY: the committed split's forward_start
 }
 
 

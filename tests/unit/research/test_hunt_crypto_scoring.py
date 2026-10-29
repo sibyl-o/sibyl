@@ -29,6 +29,7 @@ from typing import Any
 import pytest
 
 from sibyl.research import hunt, hunt_crypto
+from unit.research import _source_scan as ss
 from unit.research.test_hunt import _Db
 from unit.research.test_hunt import _spec as _hunt_spec
 from unit.research.test_hunt_crypto import DT, EV1, POP, _view
@@ -83,6 +84,11 @@ def _names_run_rule(node: ast.AST) -> bool:
 
 
 def run_rule_references(source: str) -> list[tuple[int, str, tuple[str, ...]]]:
+    """:func:`run_rule_index_references` of a source string."""
+    return run_rule_index_references(ss.index(source))
+
+
+def run_rule_index_references(ix: ss.SourceIndex) -> list[tuple[int, str, tuple[str, ...]]]:
     """Every reference to the NAME ``run_rule`` in ``source`` as (line, form, enclosing def
     chain). Forms: ``call`` (``run_rule(...)`` / ``x.run_rule(...)``), ``partial``
     (``partial`` / ``functools.partial`` whose first argument is it), ``name`` (any other
@@ -92,56 +98,69 @@ def run_rule_references(source: str) -> list[tuple[int, str, tuple[str, ...]]]:
     A ``def run_rule`` is not a reference (``hunt_crypto.run_rule`` is a view runner)."""
     out: list[tuple[int, str, tuple[str, ...]]] = []
     seen: set[int] = set()
-
-    def walk(node: ast.AST, chain: tuple[str, ...]) -> None:
-        for child in ast.iter_child_nodes(node):
-            here = chain
-            if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef):
-                here = (*chain, child.name)
-            if isinstance(child, ast.Call):
-                f = child.func
-                if _names_run_rule(f):
-                    out.append((child.lineno, "call", here))
-                    seen.add(id(f))
-                partial = (isinstance(f, ast.Name) and f.id == "partial") or (
-                    isinstance(f, ast.Attribute) and f.attr == "partial")  # fmt: skip
-                if partial and child.args and _names_run_rule(child.args[0]):
-                    out.append((child.lineno, "partial", here))
-                    seen.add(id(child.args[0]))
-            if isinstance(child, ast.Name) and child.id == "run_rule" and id(child) not in seen:
-                out.append((child.lineno, "name", here))
-            if (isinstance(child, ast.Attribute) and child.attr == "run_rule"
-                    and id(child) not in seen):  # fmt: skip
-                out.append((child.lineno, "attribute", here))
-            if isinstance(child, ast.alias) and (
-                child.name.rsplit(".", 1)[-1] == "run_rule" or child.asname == "run_rule"
-            ):
-                out.append((child.lineno, "import", here))
-            if isinstance(child, ast.Constant) and child.value == "run_rule":
-                out.append((child.lineno, "string", here))
-            walk(child, here)
-
-    walk(ast.parse(source), ())
+    # ix.nodes is the pre-order of a recursive ast.iter_child_nodes walk (a Call before its
+    # func and arguments, so ``seen`` is filled before they are judged); the root is a Module
+    for child, here in zip(ix.nodes, ix.chains, strict=True):
+        if isinstance(child, ast.Call):
+            f = child.func
+            if _names_run_rule(f):
+                out.append((child.lineno, "call", here))
+                seen.add(id(f))
+            partial = (isinstance(f, ast.Name) and f.id == "partial") or (
+                isinstance(f, ast.Attribute) and f.attr == "partial")  # fmt: skip
+            if partial and child.args and _names_run_rule(child.args[0]):
+                out.append((child.lineno, "partial", here))
+                seen.add(id(child.args[0]))
+        if isinstance(child, ast.Name) and child.id == "run_rule" and id(child) not in seen:
+            out.append((child.lineno, "name", here))
+        if (isinstance(child, ast.Attribute) and child.attr == "run_rule"
+                and id(child) not in seen):  # fmt: skip
+            out.append((child.lineno, "attribute", here))
+        if isinstance(child, ast.alias) and (
+            child.name.rsplit(".", 1)[-1] == "run_rule" or child.asname == "run_rule"
+        ):
+            out.append((child.lineno, "import", here))
+        if isinstance(child, ast.Constant) and child.value == "run_rule":
+            out.append((child.lineno, "string", here))
     return out
 
 
-def _py_files(*roots: str) -> list[Path]:
-    return sorted(p for r in roots for p in (REPO / r).rglob("*.py"))
+_CODE = ("src", "scripts")
+_TESTS = ("tests",)
+ss.register("run_rule", run_rule_index_references, _CODE + _TESTS)
 
 
-def test_the_only_run_rule_reference_in_src_and_scripts_is_rule_fills_call() -> None:
+@pytest.mark.parametrize("k", range(ss.SHARDS))
+def test_the_only_run_rule_reference_in_src_and_scripts_is_rule_fills_call(k: int) -> None:
     """Widened (#2742 follow-up): not only calls, but ANY reference to the name
-    (an alias, an import ``as``, ``getattr`` by a literal, ``functools.partial``)."""
-    sites = [(str(p.relative_to(REPO)), form, chain)
-             for p in _py_files("src", "scripts")
-             for _, form, chain in run_rule_references(p.read_text(encoding="utf-8"))]  # fmt: skip
-    assert sites == ALLOWED_RUN_RULE, sites
+    (an alias, an import ``as``, ``getattr`` by a literal, ``functools.partial``). Sharded:
+    each shard's sites are the allowlist's entries in that shard."""
+    rels = ss.shard(_CODE, k)
+    sites = [(rel, form, chain)
+             for rel in rels
+             for _, form, chain in ss.findings(rel, "run_rule")]  # fmt: skip
+    assert sites == [a for a in ALLOWED_RUN_RULE if a[0] in rels], sites
 
 
-def test_only_the_listed_test_files_reference_run_rule() -> None:
-    files = {str(p.relative_to(REPO)) for p in _py_files("tests")
-             if run_rule_references(p.read_text(encoding="utf-8"))}  # fmt: skip
-    assert files == RUN_RULE_TEST_FILES
+def test_the_allowlisted_run_rule_site_is_found_by_the_scan() -> None:
+    """Must-survive control: the scan's own path finds rule_fills' call, and the allowlist
+    names a real file (the sharded equality above then covers every file)."""
+    assert ALLOWED_RUN_RULE == [
+        ("src/sibyl/research/hunt.py", form, chain)
+        for _, form, chain in ss.findings("src/sibyl/research/hunt.py", "run_rule")
+    ]
+
+
+@pytest.mark.parametrize("k", range(ss.SHARDS))
+def test_only_the_listed_test_files_reference_run_rule(k: int) -> None:
+    rels = ss.shard(_TESTS, k)
+    files = {rel for rel in rels if ss.findings(rel, "run_rule")}
+    assert files == RUN_RULE_TEST_FILES & set(rels)
+
+
+def test_every_listed_run_rule_test_file_exists() -> None:
+    """With the sharded equality above, the listed files are exactly the referencing ones."""
+    assert RUN_RULE_TEST_FILES <= set(ss.files(*_TESTS))
 
 
 EVASIONS = {
@@ -344,8 +363,9 @@ def test_validate_scores_one_exposure_unit(fills_seen) -> None:
     r = _receipt(spec, CARD, rule, "validate")
     db = _crypto_db(hunt.STAGE_CHARGE, r.fingerprint, {"window": "c-1"},
                     {"window": {"start": DAY, "end": DAY}})  # fmt: skip
+    # crypto requires a read_source (HOLDOUT_SOURCE_REQUIRED); a stub names this test's read
     hunt.validate(spec, CARD, rule, r, holdout=_book(), read_holdout_outcomes=lambda: TRUTH,
-                  db=db)  # fmt: skip
+                  db=db, read_source=dict)  # fmt: skip
     (fills,) = fills_seen
     _one_event(fills)
     (row,) = [x for x in db.rows if x["stage"] == hunt.STAGE_VALIDATE]

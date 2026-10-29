@@ -50,6 +50,7 @@ from pathlib import Path
 from typing import Any
 
 from sibyl.research import hunt, hunt_crypto
+from sibyl.research.hunt_crypto_split import ROUTE_FORWARD, CryptoSplit, load_crypto_split
 
 NS = 1_000_000_000
 MICRO_PER_DOLLAR = 1_000_000
@@ -236,9 +237,12 @@ def _settlement(
 
 def forward_rows(
     ex: Extract, verdicts: Iterable[Mapping[str, Any]], *, cadence_s: int, lo: str, hi: str,
-    after: datetime | None,
+    after: datetime | None, split: CryptoSplit | None = None,
 ) -> ForwardRows:  # fmt: skip
-    """``build_view``'s market and candle rows from the extract, inside the look."""
+    """``build_view``'s market and candle rows from the extract, inside the look. Every
+    market row must be FORWARD-dated (``hunt_crypto.assert_train_only(family="forward")``
+    under ``split``, default the committed one): a row the split routes TRAIN or HOLDOUT
+    refuses the rows (``TrainOnlyRefused``, a ``SpecRefused``)."""
     census: dict[str, int] = {}
     answers = _verdicts(verdicts)
     settled = _settlement(ex, answers, census)
@@ -269,6 +273,8 @@ def forward_rows(
             markets.append(row)
             event_of[ticker] = event
     census["forward_events"] = len({m["event_ticker"] for m in markets})
+    hunt_crypto.assert_train_only((), markets, split if split is not None else load_crypto_split(),
+                                  family=ROUTE_FORWARD)  # fmt: skip
 
     candles: list[dict[str, Any]] = []
     for q in ex.grid:

@@ -1,6 +1,6 @@
 # ADR-032: The hunt's error budget: one α per domain-window, charged before the read
 
-**Status:** Accepted (operator, 2026-10-19). Panel repairs from review rounds 1–3 are marked as such (Notes on provenance). Amended 2026-10-24 (operator): forward P&L is stored, hidden from the generator (see the Amendment section).
+**Status:** Accepted (operator, 2026-10-19). Panel repairs from review rounds 1–3 are marked as such (Notes on provenance). Amended 2026-10-24 (operator): forward P&L is stored, hidden from the generator (see the Amendment section). Amended 2026-10-29 (tau, #2748): a crypto validate row's `holdout_read`, and a charge committed before a window's first PASS keeps its look (see Amendment 2026-10-29).
 **Date:** 2026-10-19
 **Supersedes:** nothing. **Related:** ADR-021 (measurement-first), ADR-023 (falsification bar), ADR-026 (v1.1 readiness; the v1.2 amendment in #2600 defines the promotion bar this budget feeds), ADR-031 (assert against reality)
 
@@ -236,6 +236,20 @@ Since the snapshot was taken, H1 has been killed on its own evidence: 0 of 50 la
 **What it keeps (§4's intent, A13).** The generator gets no adaptive peek: before the clock, every non-PASS is still one bit **to the generator**, `outcome = 'FAIL'` with `reason_code = 'HUNT_NON_PASS'`. No generator-facing reader, log line or stdout line (`run_spec.py --forward-look` prints `Verdict.public()`) tells a crash from a FAIL or shows a number. A forward look's season is over once its clock has passed. By then, no forward look of that season can still be chosen with the P&L in view, and §4 already reveals the cause to hunt-facing readers at that point (line 103). Validate rows are unchanged: they store no P&L, and their blackout runs until the window retires.
 
 **Scope.** This amendment changes the content of a ledger row only (`reason_detail` is JSON). No column, constraint or migration changes.
+
+## Amendment 2026-10-29: a crypto validate row's read record; charges committed before the first PASS
+
+> tau rulings on #2748 (crypto plan step 1b), 2026-10-29.
+
+**1. `holdout_read`.** On a crypto validate row, `reason_detail.holdout_read` is `null` when the holdout read crashed, and holds the read record `{manifest_sha256, n_files, window_id, charge_verdict_id}` when the look completed its read (`hunt_crypto.load_holdout`, stored by `hunt.validate(..., read_source=)`). A crash is therefore distinguishable from a looked-and-failed FAIL **in the operator archive**, as `pnl_computed` is for a forward look (Amendment 2026-10-24). The field is **not** in `verdicts.GENERATOR_REASON_DETAIL_FIELDS`, so no generator-facing reader sees it: to the generator every non-PASS validate is still the one value `FAIL` / `HUNT_NON_PASS`, and A13's intent is unchanged. The record holds counts and shas only, never an outcome, bound or n. Because `holdout_read` is outside `verdicts.GENERATOR_REASON_DETAIL_FIELDS` (the generator's allowlist, pinned exactly by `test_the_generator_allowlist_is_exact_and_holds_no_pnl`), §4's one-bit archive to the generator is unchanged. A crypto validate reads its holdout only through that reader: without it (`run_spec --validate` on the `--holdout-*` files, or `hunt.validate` with no `read_source`) it refuses `HOLDOUT_SOURCE_REQUIRED` before the look, and in `run_spec` before freeze.
+
+**2. The first PASS closes a window to NEW charges only.** §3 says "A window closes after its 10th validate or its first PASS." (line 97). §4 says "A window retires at its first PASS, so the only history in which the proposer chooses the *i*-th spec is the one in which all *i* − 1 earlier outcomes were the single non-PASS value." (line 110). Neither says that a charge **already committed** before the PASS loses its look. Its spec was frozen before the PASS bit existed, and its α is already in the union bound, so its look is honest. The rule:
+- After a window's first PASS, **no new validate charge** may be committed in that window: freeze refuses `WINDOW_CLOSED_BY_PASS` (`hunt._next_slot`), before any charge and before any holdout read.
+- A charge committed **before** that PASS still gets its single read. "Before" is ordered by the ledger: the charge row's `verdict_id` is below the first PASS validate row's `verdict_id` (`research_verdicts`' BIGSERIAL; every charge and every verdict is inserted under the domain's advisory lock, so id order is commit order). A charge at or after it, or a PASS or charge whose id is not an integer, reads nothing (`hunt_crypto.load_holdout`: `HOLDOUT_CHARGED_AFTER_PASS`).
+- A `HOLDOUT_EXPOSED` row, or any other `window_retired` row, still blocks **every** read of the window, a pre-PASS charge's included (`HOLDOUT_WINDOW_RETIRED`).
+- One look per charge (§8) is unchanged: a charge with a validate result bound to it reads nothing.
+
+**Scope.** Ledger row content and the order of checks only. No column, constraint or migration changes.
 
 ## Notes on provenance
 

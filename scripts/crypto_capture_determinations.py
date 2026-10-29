@@ -29,10 +29,15 @@ CATCH-UP. Each run asks every event in the last ``--lookback-hours`` (default 48
 ``--complete-log`` does not mark complete, so a run after downtime fills the gap by itself;
 a longer gap takes ``--since``. No scheduler is installed by this change.
 
+FORWARD ONLY. The first event close (``--since``, or now minus ``--lookback-hours``) may not
+precede the committed split's ``forward_start`` at 00:00 America/New_York
+(``configs/hunt/crypto_split.toml``): an earlier instant would plan holdout-dated events
+(their outcomes are the holdout's), so the run refuses (exit 2) and asks nothing.
+
 Usage::
 
     crypto_capture_determinations.py --lookback-hours 48            # the hourly timer
-    crypto_capture_determinations.py --since 2026-10-20T00:00:00+00:00 --dry-run
+    crypto_capture_determinations.py --since 2026-10-20T00:00:00-04:00 --dry-run  # 00:00 ET
 
 Exit codes::
 
@@ -40,7 +45,8 @@ Exit codes::
     1  BROKEN: the store lookup, a log read, a market-row write, a completion-log append
        or an anomaly-log append failed (the event is then asked again on the next run), or
        a line of either log other than its last is damaged (only a torn tail is ignored)
-    2  REFUSED: more planned events than --cap, or a throttle below the floor; nothing asked
+    2  REFUSED: more planned events than --cap, a throttle below the floor, or a first
+       event close before forward_start 00:00 ET (FORWARD ONLY); nothing asked
     3  the breaker stopped the run (consecutive transient event failures)
     4  the GET cap was reached before every planned event was asked
     5  LOCKED: another run holds --lock-path; nothing asked
@@ -74,9 +80,11 @@ from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from sibyl.reality.determination_store import DeterminationStore
 from sibyl.research import crypto_determinations as cd
+from sibyl.research.hunt_crypto_split import load_crypto_split
 
 _DATA = Path("/home/sibyl/sibyl") / cd.FORWARD_DATA_DIR
 DEFAULT_LOCK_PATH = _DATA / "crypto_determinations.lock"
@@ -112,6 +120,14 @@ EXIT_RATE_LIMITED = 7
 EXIT_TRIPWIRE = 8
 
 _TAG = "crypto-determinations"
+_ET = ZoneInfo("America/New_York")
+
+
+def forward_floor() -> datetime:
+    """The first instant this capture may plan from: the committed split's
+    ``forward_start`` at 00:00 America/New_York (module docstring FORWARD ONLY)."""
+    d = load_crypto_split().forward_start
+    return datetime(d.year, d.month, d.day, tzinfo=_ET)
 
 
 class LockHeld(Exception):
@@ -209,7 +225,9 @@ def main(
     client_factory: Callable[[float], Any] | None = None,
     systemctl_show: Callable[[str], dict[str, str] | None] = systemctl_show,
     sleep: Callable[[float], None] = time.sleep,
+    floor: datetime | None = None,
 ) -> int:
+    """``floor`` (tests only): the FORWARD ONLY floor; default :func:`forward_floor`."""
     args = _parser().parse_args(argv)
     with ExitStack() as held:
         try:
@@ -221,7 +239,7 @@ def main(
             print(f"{_TAG} BROKEN: cannot take the lock {args.lock_path}: {exc}")
             return EXIT_BROKEN
         return _run(args, now=now, db=db, client_factory=client_factory,
-                    show=systemctl_show, sleep=sleep)  # fmt: skip
+                    show=systemctl_show, sleep=sleep, floor=floor)  # fmt: skip
 
 
 def _tripwire(args: argparse.Namespace, show: Callable[[str], dict[str, str] | None]) -> str | None:
@@ -245,16 +263,26 @@ def _run(
     client_factory: Callable[[float], Any] | None,
     show: Callable[[str], dict[str, str] | None],
     sleep: Callable[[float], None],
+    floor: datetime | None = None,
 ) -> int:
     now = now or datetime.now(UTC)
     if args.throttle_s < cd.MIN_THROTTLE_S:
         print(f"{_TAG} REFUSED: --throttle-s {args.throttle_s} < {cd.MIN_THROTTLE_S}")
         return EXIT_REFUSED
+    since = args.since or (now - timedelta(hours=args.lookback_hours))
+    try:
+        first = floor if floor is not None else forward_floor()
+    except Exception as exc:  # noqa: BLE001 — no readable split: fail closed, ask nothing
+        print(f"{_TAG} REFUSED: cannot read the committed split's forward_start: {exc}")
+        return EXIT_REFUSED
+    if since < first:
+        print(f"{_TAG} REFUSED: since={since.isoformat()} precedes forward_start 00:00 ET"
+              f" ({first.isoformat()}): holdout-dated events; nothing asked")  # fmt: skip
+        return EXIT_REFUSED
     why = _tripwire(args, show)
     if why is not None:
         print(f"{_TAG} TRIPWIRE: {why}; nothing asked")
         return EXIT_TRIPWIRE
-    since = args.since or (now - timedelta(hours=args.lookback_hours))
     series = cd.series_for(include_sol=args.include_sol)
     events = cd.planned_events(
         series, since=since, now=now, margin=timedelta(minutes=args.margin_min)
