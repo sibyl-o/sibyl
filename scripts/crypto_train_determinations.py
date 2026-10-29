@@ -56,6 +56,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+from sibyl.civil import Basis, civil_day
 from sibyl.research import crypto_backfill as cb
 from sibyl.research import crypto_determinations as cd
 from sibyl.research import crypto_train_determinations as ctd
@@ -91,7 +92,7 @@ EXIT_AUTH, EXIT_ACCOUNT_CHECK = 10, 11
 MIN_GAP_S = 1.0
 DEFAULT_CAP = 2000
 #: The ET date of the crypto rule regime's start (#2756): no TRAIN date before it is asked.
-RULE_REGIME_START = CRYPTO_RULE_REGIME_START.date()
+RULE_REGIME_START = civil_day(CRYPTO_RULE_REGIME_START, Basis.KALSHI_ET)
 AUTH_TRIP_LINE = "AUTH REFUSED (HTTP 401/403) on a signed TRAIN determinations run"
 TRIP_429_LINE = "HTTP 429 from the venue (TRAIN determinations)"
 

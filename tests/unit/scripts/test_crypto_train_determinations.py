@@ -176,9 +176,11 @@ def test_the_range_rule(start: str, end: str, needle: str) -> None:
 def test_the_range_bounds_are_inclusive() -> None:
     split = hcs.load_crypto_split()
     # the bound IS hunt_crypto's (#2756), never a second literal
+    from sibyl.civil import Basis, civil_day
     from sibyl.research.hunt_crypto import CRYPTO_RULE_REGIME_START
 
-    assert script.RULE_REGIME_START == CRYPTO_RULE_REGIME_START.date() == date(2025, 5, 9)
+    day = civil_day(CRYPTO_RULE_REGIME_START, Basis.KALSHI_ET)
+    assert script.RULE_REGIME_START == day == date(2025, 5, 9)
     assert (
         "date(20" not in (_REPO / "src/sibyl/research/crypto_train_determinations.py").read_text()
     )
