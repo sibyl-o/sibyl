@@ -92,7 +92,7 @@ file-backed RAG index over Sibyl's decision history.
   until then it is asked again. Driven by
   `scripts/crypto_capture_determinations.py` (unit `sibyl-crypto-determinations`, not enabled).
 
-- `crypto_backfill.py` (#2724, #2731) backfills settled KXBTC/KXETH hourly events for the
+- `crypto_backfill.py` (#2724, #2731; throughput: archive-first listing by the venue cutoff and live batch candles, both byte-identical to the per-event paths) backfills settled KXBTC/KXETH hourly events for the
   hunt's TRAIN data: each event's FULL ladder (venue strike fields, result, settlement) from
   `GET /markets?event_ticker=…`, or `/historical/markets` once archived, plus 1-minute candles
   (`period_interval=1`, yes bid/ask OHLC) for a band of rungs chosen OUTCOME-BLIND, from the
