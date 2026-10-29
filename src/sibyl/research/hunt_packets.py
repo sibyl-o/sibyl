@@ -98,6 +98,7 @@ import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -241,24 +242,49 @@ _WEATHER_TERMS_UNVERIFIED = [
     "[UNVERIFIED: rules_secondary not stored] revision and late-report policy",
     "[UNVERIFIED] whether The Weather Company republishes the NWS CLI value for the station",
 ]
-#: The fee multiplier: every crypto spec's net P&L depends on it. Authority (tau's ruling):
-#: the venue's published fee schedule cross-checked with the series object; neither is
-#: readable from the hunt's data (the stored market object has no ``fee*`` key).
-_CRYPTO_FEE_ITEM = (
-    "[UNVERIFIED: no fee field in the venue market object] the fee multiplier for KXBTC / "
-    "KXETH (kalshi_fee_cents assumes 0.07); authority: the venue's published fee schedule "
-    "cross-checked with the series object"
+#: The crypto series' fee terms as the VENUE declares them (tau's ruling 2026-10-29: the
+#: machine-declared parts are verified from the venue's own objects): ``(fee_type,
+#: fee_multiplier)`` per series. ``quadratic`` is the General Trading Fees table with NO maker
+#: fee (that is ``quadratic_with_maker_fees``); the taker fee is ``fee_multiplier`` x the base
+#: coefficient (:data:`CRYPTO_FEE_BASE_COEFFICIENT`) x C x P x (1 - P). A card is refused
+#: unless each series' object, read at card build, still says this (:func:`crypto_fee_problems`).
+CRYPTO_FEE_TERMS: dict[str, tuple[str, float]] = {
+    "KXBTC": ("quadratic", 1.0),
+    "KXETH": ("quadratic", 1.0),
+}
+#: The base taker coefficient ``kalshi_fee_cents`` charges (7/100): per SECONDARY sources only
+#: until the venue's fee schedule PDF is read (:data:`_CRYPTO_FEE_COEFF_ITEM`).
+CRYPTO_FEE_BASE_COEFFICIENT = Fraction(7, 100)
+#: What the venue's objects verified (a card note, not an unverified item).
+_CRYPTO_FEE_VERIFIED = (
+    "Fee type and multiplier: VERIFIED (venue objects, read-only, retrieved 2026-10-29). "
+    "GET https://api.elections.kalshi.com/trade-api/v2/series/KXBTC (11:04:56Z) and "
+    "/series/KXETH (11:04:58Z): fee_type quadratic, fee_multiplier 1 (no maker fee: not "
+    "quadratic_with_maker_fees); /series/fee_changes?series_ticker=<S>&show_historical=true "
+    "(11:05:18Z, 11:05:21Z): no change recorded or scheduled; event fee overrides "
+    "(fee_type_override / fee_multiplier_override, /events?series_ticker=<S>&status=open|settled, "
+    "11:07:02-11:07:10Z): none on 1,206 of 1,206 events (3 open + 600 settled per series, "
+    "26OCT0316..26OCT3017). Definitions: https://docs.kalshi.com/api-reference/market/get-series. "
+    "Each card build re-reads the series objects (TERMS_FEE_DRIFT / TERMS_FEE_UNREAD)."
+)
+#: The base coefficient: every crypto spec's net P&L depends on it, and its only sources are
+#: secondary (tau's ruling 2026-10-29); the authority is the venue's fee schedule PDF.
+_CRYPTO_FEE_COEFF_ITEM = (
+    "[UNVERIFIED: primary PDF pending] the base taker coefficient 0.07 (kalshi_fee_cents' 7/100; "
+    "maker 0.0175 not charged on a quadratic series): per secondary sources only; authority: "
+    "the General Trading Fees line of https://kalshi.com/docs/kalshi-fee-schedule.pdf"
 )
 _CRYPTO_TERMS_UNVERIFIED = [
-    _CRYPTO_FEE_ITEM,
+    _CRYPTO_FEE_COEFF_ITEM,
     "[UNVERIFIED] can_close_early=true on every market: when the venue closes one early",
     "[UNVERIFIED] which UTC close the repeated ET hour carries on a DST fall-back day",
     "[UNVERIFIED] CF Benchmarks' BRTI / ERTI publication and revision policy",
 ]
 #: Unverified items every crypto spec depends on: while any is listed, the card is
 #: TERMS_UNVERIFIED (hunt_spec then refuses every crypto spec).
-_CRYPTO_ALWAYS_DEPENDED = (_CRYPTO_FEE_ITEM,)
+_CRYPTO_ALWAYS_DEPENDED = (_CRYPTO_FEE_COEFF_ITEM,)
 _CRYPTO_TERMS_NOTES = [
+    _CRYPTO_FEE_VERIFIED,
     "Venue terms: the stored venue market objects (raw_json) of the crypto backfill store, "
     "markets/<SERIES>/<EVENT>.parquet; no SQL (venue_determination stores rules_primary only, "
     "without rules_secondary or custom_strike).",
@@ -866,18 +892,22 @@ def terms_card(
     terms: Sequence[Fact],
     *,
     reality: Sequence[hct.CheckResult] | None = None,
+    fee_series: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """A card with no venue-rules rows is :data:`TERMS_UNVERIFIED` (fail closed). An NFL
     card is also UNVERIFIED when any template lacks a :data:`NFL_REQUIRED_CLAUSES` clause,
     its threshold check fails on any ticker, or its text mentions a settlement source or
     correction word (:func:`nfl_terms_problems`). A crypto card is also UNVERIFIED on any
-    :func:`crypto_terms_problems` (``reality`` is crypto's R1-R3 and only crypto's)."""
+    :func:`crypto_terms_problems` (``reality`` is crypto's R1-R3 and only crypto's;
+    ``fee_series`` the venue's series objects read at card build, crypto's only)."""
     if domain not in TERMS_DOMAINS:
         raise PacketRefused("BAD_DOMAIN", f"{domain!r} not in {TERMS_DOMAINS}")
     if domain == "crypto":
-        return _crypto_terms_card(week, train_end, as_of, terms, reality)
+        return _crypto_terms_card(week, train_end, as_of, terms, reality, fee_series)
     if reality is not None:
         raise PacketRefused("BAD_REALITY", f"{domain} has no reality-contact input")
+    if fee_series is not None:
+        raise PacketRefused("BAD_FEE_SERIES", f"{domain} has no venue fee-series input")
     status = "rules_primary" if terms else TERMS_UNVERIFIED
     unverified = list(_WEATHER_TERMS_UNVERIFIED) if domain == "weather" else []
     notes: list[str] = []
@@ -932,11 +962,38 @@ def build_crypto_terms(
     return out
 
 
+def crypto_fee_problems(series: Mapping[str, Mapping[str, Any]] | None) -> list[str]:
+    """Why the venue's series objects, read at card build, do not carry the card's fee terms
+    (:data:`CRYPTO_FEE_TERMS`; empty: they do). A series not read is ``TERMS_FEE_UNREAD``
+    (fail closed: no objects, no fee terms), and one whose ``fee_type`` or ``fee_multiplier``
+    differs is ``TERMS_FEE_DRIFT``: a venue change after the card's verification refuses."""
+    if series is None:
+        return ["[TERMS_FEE_UNREAD] no venue series objects were read at card build"]
+    out: list[str] = []
+    for name, (fee_type, mult) in sorted(CRYPTO_FEE_TERMS.items()):
+        obj = series.get(name)
+        if not isinstance(obj, Mapping):
+            out.append(f"[TERMS_FEE_UNREAD] {name}: no venue series object")
+            continue
+        got_type, got_mult = obj.get("fee_type"), obj.get("fee_multiplier")
+        same_mult = (isinstance(got_mult, int | float) and not isinstance(got_mult, bool)
+                     and float(got_mult) == mult)  # fmt: skip
+        if got_type != fee_type or not same_mult:
+            out.append(
+                f"[TERMS_FEE_DRIFT] {name}: the venue says fee_type {got_type!r}, "
+                f"fee_multiplier {got_mult!r}; the card says {fee_type!r}, {mult:g}"
+            )
+    return out
+
+
 def crypto_terms_problems(
-    terms: Sequence[Fact], reality: Sequence[hct.CheckResult] | None
-) -> list[str]:
+    terms: Sequence[Fact], reality: Sequence[hct.CheckResult] | None,
+    fee_series: Mapping[str, Mapping[str, Any]] | None = None,
+) -> list[str]:  # fmt: skip
     """Why a crypto terms card cannot lift the gate (empty: it can): no terms; any of
-    R1-R3 missing or failing; any :data:`_CRYPTO_ALWAYS_DEPENDED` item still unverified."""
+    R1-R3 missing or failing; the venue's series objects not read or not the card's fee
+    terms (:func:`crypto_fee_problems`); any :data:`_CRYPTO_ALWAYS_DEPENDED` item still
+    unverified."""
     problems: list[str] = []
     if not terms:
         problems.append("[UNVERIFIED] no crypto venue terms were read")
@@ -949,6 +1006,7 @@ def crypto_terms_problems(
             head = "; ".join(r.failures[:3])
             problems.append(f"[UNVERIFIED] reality contact {check} failed: {r.x_of_n} "
                             f"{r.unit} ({len(r.failures)} failures: {head})")  # fmt: skip
+    problems += crypto_fee_problems(fee_series)
     problems += [f"[UNVERIFIED] always depended on: {i}" for i in _CRYPTO_ALWAYS_DEPENDED
                  if i in _CRYPTO_TERMS_UNVERIFIED]  # fmt: skip
     return problems
@@ -984,9 +1042,10 @@ def _crypto_terms_card(
     as_of: str,
     terms: Sequence[Fact],
     reality: Sequence[hct.CheckResult] | None,
+    fee_series: Mapping[str, Mapping[str, Any]] | None,
 ) -> dict[str, Any]:
     assert_reality_train_only(reality or (), train_end)
-    problems = crypto_terms_problems(terms, reality)
+    problems = crypto_terms_problems(terms, reality, fee_series)
     return {
         "schema": TERMS_CARD_SCHEMA,
         "domain": "crypto",
