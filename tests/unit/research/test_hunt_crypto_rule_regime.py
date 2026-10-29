@@ -222,6 +222,7 @@ def _secondary(text: str) -> dict[str, Any]:
     "The average of the 1300 seconds of RTI prices.",
     "The average of the 300 secondsx of RTI prices.",
     "The average of the 300 seconds_ of RTI prices.",
+    "The average of the 300 seconds5 of RTI prices.",
     "The average of the x300 seconds of RTI prices.",
 ])  # fmt: skip
 def test_a_marker_inside_a_longer_token_does_not_match(text: str) -> None:
