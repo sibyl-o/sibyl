@@ -453,9 +453,14 @@ def build_view(
     *,
     k_bands: int,
     cadence_s: int = CADENCE_S_DEFAULT,
+    require_settlement_ts: bool,
 ) -> CryptoView:
     """The book (and, given ``verdicts``, the outcomes) from backfill-store-shaped rows.
-    ``k_bands`` and ``cadence_s`` are recorded in the census. Pure and deterministic."""
+    ``k_bands`` and ``cadence_s`` are recorded in the census. ``require_settlement_ts``
+    (required, no default: TRAIN passes False, FORWARD True; tau 2026-10-28): a prior whose
+    YES rung carries no settlement
+    instant drops the event (``dropped_event:anchor_settlement_unknown``), so a late
+    settlement can never pass unseen. Pure and deterministic."""
     check_spec(spec)
     k = _int(k_bands, "k_bands", 0)
     cadence = _int(cadence_s, "cadence_s", CANDLE_PERIOD_S)
@@ -496,6 +501,9 @@ def build_view(
         problem = _writer_anchor_problem(stamp, priors[0].event, anchor, k) if banded else None
         if problem is not None:
             _count(census, f"dropped_event:{problem}")
+            continue
+        if require_settlement_ts and anchor.settled_at is None:
+            _count(census, "dropped_event:anchor_settlement_unknown")
             continue
         if anchor_settled_late(anchor, priors[0].close_ts):
             _count(census, "dropped_event:anchor_settled_late")
@@ -685,8 +693,10 @@ def book_event_of(book: hunt.Book) -> dict[str, str]:
     """ticker -> event for every ticker a decision lists, read off the decision itself: the
     view's ``decision_id`` is ``<event_ticker>@<instant>`` (:func:`build_view`), and it
     survives ``write_view`` / ``run_spec.load_book``, so a loaded book carries its own
-    exposure units. Refuses ``PARTITION_EXPOSURE`` on an id without ``@`` or a ticker listed
-    under two events (never guessed from the ticker's text)."""
+    exposure units. Refuses ``PARTITION_EXPOSURE`` on an id without ``@``, a ticker listed
+    under two events, or a ticker that is not a rung of its decision's event (``<event>-<rung>``:
+    an id named after a TICKER would make every rung its own event, scored per rung; the
+    ticker's text is checked against the id, never used to guess the event)."""
     out: dict[str, str] = {}
     for d in book.decisions:
         event, at, _ = d.decision_id.rpartition("@")
@@ -695,6 +705,11 @@ def book_event_of(book: hunt.Book) -> dict[str, str]:
                 f"{PARTITION_EXPOSURE}: decision {d.decision_id!r} does not name its event"
             )
         for ticker in d.tickers:
+            if ticker.rsplit("-", 1)[0] != event:
+                raise hunt.SpecRefused(
+                    f"{PARTITION_EXPOSURE}: {ticker} is not a rung of decision"
+                    f" {d.decision_id!r}'s event {event}"
+                )
             if out.setdefault(ticker, event) != event:
                 raise hunt.SpecRefused(
                     f"{PARTITION_EXPOSURE}: {ticker} is listed under {out[ticker]} and {event}"

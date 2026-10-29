@@ -579,9 +579,14 @@ def test_runner_nonzero_exit_is_a_build_error() -> None:
 SQL_FILES = sorted(p.name for p in (REPO / "scripts" / "hunt" / "sql").glob("*.sql"))
 
 
+#: committed queries no packet runs: the look reader's (tests/unit/scripts/test_hunt_look_reader*)
+LOOK_ONLY_SQL = {"crypto_export_verdicts.sql"}
+
+
 def test_every_query_the_builder_runs_is_committed() -> None:
     used = set(_canned("weather")) | set(_canned("nfl"))
-    assert used == set(SQL_FILES)
+    assert used == set(SQL_FILES) - LOOK_ONLY_SQL
+    assert LOOK_ONLY_SQL <= set(SQL_FILES) and not used & LOOK_ONLY_SQL
 
 
 @pytest.mark.parametrize("name", SQL_FILES)
