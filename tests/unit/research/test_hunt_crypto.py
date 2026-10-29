@@ -337,18 +337,89 @@ def test_a_subpenny_quote_is_dropped_and_counted_not_refused(side: str) -> None:
     assert v.census["missing_grid_quote"] == clean.census.get("missing_grid_quote", 0) + 1
 
 
-def test_dropping_subpenny_quotes_twice_is_idempotent() -> None:
-    candles = _at(CANDLES, f"{EV1}-B80450", PUBLIC1, yes_ask_close_dollars="0.4501")
-    first: dict[str, int] = {}
-    once = hunt_crypto.drop_subpenny(candles, first)
-    second: dict[str, int] = {}
-    assert hunt_crypto.drop_subpenny(once, second) == once
-    assert first == {"subpenny_quote": 1} and second == {}
-    assert len(once) == len(candles) - 1
-    # a FORWARD source that already dropped builds the same book as the view dropping it
-    pre, post = _view(candles=once), _view(candles=candles)
-    assert pre.book == post.book
-    assert post.census["subpenny_quote"] == 1 and "subpenny_quote" not in pre.census
+@pytest.mark.parametrize(
+    ("fields", "refused"),
+    [
+        ({"yes_bid_close_dollars": "abc", "yes_ask_close_dollars": "0.4550"}, True),
+        ({"yes_bid_close_dollars": "0.4100", "yes_ask_close_dollars": "0.4550"}, False),
+        ({"has_bid": "true", "yes_ask_close_dollars": "0.4550"}, True),
+    ],
+)
+def test_a_malformed_side_next_to_a_subcent_side_refuses(fields, refused) -> None:
+    """Review of #2743 (tau): both sides are validated before the sub-cent drop, so a
+    malformed side (or flag) is refused, never hidden as a ``subpenny_quote``; a
+    well-formed pair with a sub-cent ask is the plain drop (the other side of the bound)."""
+    candles = _at(CANDLES, f"{EV1}-B80450", PUBLIC1, **fields)
+    if refused:
+        with pytest.raises(SpecRefused):
+            _view(candles=candles)
+    else:
+        assert _view(candles=candles).census["subpenny_quote"] == 1
+
+
+@pytest.mark.parametrize(
+    ("fields", "refused"),
+    [
+        ({"period_interval": 5}, True),
+        ({"period_interval": 1}, False),
+        ({"event_ticker": f"{EV0}"}, True),
+        ({"event_ticker": f"{EV1}"}, False),
+    ],
+)
+def test_a_subcent_candle_with_a_bad_shape_refuses(fields, refused) -> None:
+    """Stricter than main (review of #2743, accepted): an in-population sub-cent candle is
+    shape-checked (period_interval 1, keyed under its own event) BEFORE the sub-cent drop,
+    so a malformed one refuses instead of being dropped silently. Both sides pinned."""
+    candles = _at(CANDLES, f"{EV1}-B80450", PUBLIC1, yes_ask_close_dollars="0.4550", **fields)
+    if refused:
+        with pytest.raises(SpecRefused):
+            _view(candles=candles)
+    else:
+        assert _view(candles=candles).census["subpenny_quote"] == 1
+
+
+def test_an_out_of_population_subpenny_candle_is_not_counted() -> None:
+    """``subpenny_quote`` counts in-population, distinct candles only (#2742 follow-up,
+    tau): a sub-cent candle of a rung outside the population is an out-of-population
+    candle like any other, never a sub-cent drop."""
+    t, out = PUBLIC1, f"{EV1}-B80650"
+    assert out.rsplit("-", 1)[1] not in POP
+    v, clean = _view(candles=_at(CANDLES, out, t, yes_ask_close_dollars="0.4550")), _view()
+    assert "subpenny_quote" not in v.census
+    assert v.census["candles_out_of_population"] == clean.census["candles_out_of_population"]
+    assert v.book == clean.book
+
+
+def test_an_off_grid_subpenny_candle_is_counted_off_grid_not_subpenny() -> None:
+    """Review of #2743: ``subpenny_quote`` counts only the grid rows a sub-cent quote costs.
+    A sub-cent candle at an off-grid minute (cadence 300) was never going to be a row, so it
+    stays ``candles_off_grid``; the same quote ON the grid is one ``subpenny_quote`` and one
+    missing grid row."""
+    rung, clean = f"{EV1}-B80450", _view()
+    off = _view(candles=_at(CANDLES, rung, PUBLIC1 + timedelta(seconds=60),
+                            yes_ask_close_dollars="0.4550"))  # fmt: skip
+    assert "subpenny_quote" not in off.census
+    assert off.census["candles_off_grid"] == clean.census["candles_off_grid"]
+    assert off.book == clean.book
+    on = _view(candles=_at(CANDLES, rung, PUBLIC1, yes_ask_close_dollars="0.4550"))
+    assert on.census["subpenny_quote"] == 1
+    assert on.census["candles_off_grid"] == clean.census["candles_off_grid"]
+    assert on.book != clean.book
+
+
+def test_an_identical_duplicate_subpenny_candle_counts_once() -> None:
+    """The order, per candle: population filter, then the duplicate / conflict check, then
+    the sub-cent drop. So the first copy of a sub-cent candle counts ``subpenny_quote`` once
+    and an identical second copy counts ``duplicate_candle`` (never a second
+    ``subpenny_quote``)."""
+    t, tk = PUBLIC1, f"{EV1}-B80450"
+    candles = _at(CANDLES, tk, t, yes_bid_close_dollars="0.4150")
+    (sub,) = [c for c in candles
+              if (c["ticker"], c["end_period_ts"]) == (tk, int(t.timestamp()))]  # fmt: skip
+    once, twice = _view(candles=candles), _view(candles=[*candles, dict(sub)])
+    assert once.census["subpenny_quote"] == 1 and "duplicate_candle" not in once.census
+    assert twice.census["subpenny_quote"] == 1 and twice.census["duplicate_candle"] == 1
+    assert twice.book == once.book
 
 
 def test_a_placeholder_side_or_a_malformed_value_is_not_subpenny() -> None:
@@ -571,6 +642,8 @@ def test_a_subpenny_drop_never_hides_two_different_candles() -> None:
     sub = dict(c, yes_bid_close_dollars="0.4150")
     with pytest.raises(hunt.SpecRefused, match="two different candles"):
         _view(candles=[*CANDLES, sub])
+    with pytest.raises(hunt.SpecRefused, match="two different candles"):
+        _view(candles=[sub, *CANDLES])  # the sub-cent copy first: it is still seen
     # an identical duplicate is still just counted
     assert _view(candles=[*CANDLES, dict(c)]).census["duplicate_candle"] == 1
 
