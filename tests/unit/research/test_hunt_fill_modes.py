@@ -303,7 +303,12 @@ def test_the_modes_are_in_the_fingerprint() -> None:
 
 def test_the_controls_run_in_the_specs_fill() -> None:
     book, truth = _sizeless_train()
-    kw = {"quote_max_age_s": 120, "test": "bootstrap_t", "b": hunt.live_b(0.05)}
+    kw = {
+        "quote_max_age_s": 120,
+        "test": "bootstrap_t",
+        "b": hunt.live_b(0.05),
+        "domain": "weather",
+    }
     without = {c.name: c.ok for c in hunt.controls_ab(book, truth, **kw)}
     assert without == {"a_venue_identity": True, "b_oracle": False}  # no size: no fill
     with_mode = {c.name: c.ok for c in hunt.controls_ab(
@@ -466,7 +471,12 @@ def test_control_a_runs_in_the_trigger_fill_too() -> None:
     """A crossed trigger quote AT decision_ts: the venue-identity control sees and fills it
     only in the trigger fill (so (a) fails loudly there, with its one trade)."""
     book = Book.build([_d(1, ("A",))], [_s0("A", 0, 60, 50)])
-    kw = {"quote_max_age_s": 120, "test": "bootstrap_t", "b": hunt.live_b(0.05)}
+    kw = {
+        "quote_max_age_s": 120,
+        "test": "bootstrap_t",
+        "b": hunt.live_b(0.05),
+        "domain": "weather",
+    }
     a = hunt.controls_ab(book, {"A": "YES"}, **kw, size_unverified=True, fill_at_trigger=True)[0]
     assert (a.name, a.ok, a.detail.split(",")[0]) == ("a_venue_identity", False, "1 trades")
     a = hunt.controls_ab(book, {"A": "YES"}, **kw, size_unverified=True)[0]
