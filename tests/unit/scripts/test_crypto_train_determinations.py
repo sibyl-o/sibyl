@@ -535,3 +535,17 @@ def test_the_train_allowlist_has_the_backfills_checks(url: str) -> None:
 
     with pytest.raises(cd.ForbiddenRequest):
         ctd.guard_train_url(url)
+
+
+@pytest.mark.parametrize("close_time", [
+    "9999-12-31T23:59:00-12:00",  # parses, then overflows converting to ET (tau, #2757)
+    "0001-01-01T00:00:00+14:00",
+])  # fmt: skip
+def test_an_absurd_close_time_refuses_the_event_and_the_run_goes_on(
+    tmp_path: Path, capsys, close_time: str
+) -> None:
+    rc, v = _main(tmp_path, venue=_Venue(extra=[_in_range(close_time=close_time)]))
+    out = capsys.readouterr().out
+    assert rc == script.EXIT_OK, out  # no crash: refused, and every later event still asked
+    assert len(v.sent) == 48 and _rows(tmp_path) == []
+    assert f"EVENT-FAILURE event={EVENT} reason={ctd.SCREEN_REFUSAL}" in out

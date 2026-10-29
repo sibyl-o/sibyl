@@ -108,7 +108,10 @@ def screen_listing(f: cd.EventFetch, start: date, end: date) -> str | None:
         if not isinstance(m.get("close_time"), str):
             return SCREEN_REFUSAL
         # its ticker names THIS event (checked above), whose day is in range by construction
-        d = close_et_date(m)
+        try:
+            d = close_et_date(m)
+        except (ValueError, OverflowError, TypeError):  # e.g. year 9999 at -12:00 (tau, #2757)
+            return SCREEN_REFUSAL
         if d is None or not start <= d <= end:
             return SCREEN_REFUSAL
     return None
