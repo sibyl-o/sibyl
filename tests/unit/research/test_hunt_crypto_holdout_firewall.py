@@ -34,6 +34,7 @@ import pytest
 from sibyl.research import crypto_backfill as cb
 from sibyl.research import hunt, hunt_crypto
 from sibyl.research import hunt_crypto_split as hcs
+from unit.research import _source_scan as ss
 from unit.research import test_hunt as th
 from unit.research.test_hunt import _Db
 from unit.research.test_hunt import _spec as _hunt_spec
@@ -1553,17 +1554,6 @@ _NEEDLE_IDS = frozenset({_ROOT_NAME, "holdout" + "_manifest"})
 _NEEDLE_TEXT = re.compile(r"crypto" + "_holdout|\\bholdout_(?:root|manifest)\\b")
 
 
-def _docstring_ids(tree: ast.AST) -> set[int]:
-    out: set[int] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
-            body = node.body
-            if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant):
-                if isinstance(body[0].value.value, str):
-                    out.add(id(body[0].value))
-    return out
-
-
 def _fold_args(nodes: list[ast.expr]) -> list[str]:
     """Each node's folded text, ``""`` where it does not fold (a runtime value)."""
     return [_fold(n) or "" for n in nodes]
@@ -1654,12 +1644,12 @@ def _is_split_load(node: ast.AST) -> bool:
     )
 
 
-def _split_names(tree: ast.AST) -> set[str]:
+def _split_names(ix: ss.SourceIndex) -> set[str]:
     """The names a module types as a CryptoSplit (flow-insensitive, module-wide): a
     parameter or an annotated target whose annotation names ``CryptoSplit``, and a name
     assigned ``load_crypto_split(...)``."""
     out: set[str] = set()
-    for n in ast.walk(tree):
+    for n in ix.nodes:
         if isinstance(n, ast.arg) and _names_split_type(n.annotation):
             out.add(n.arg)
         elif isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name):
@@ -1689,6 +1679,11 @@ def _whole_split_access(node: ast.AST, splits: set[str]) -> str | None:
 
 
 def holdout_references(source: str) -> list[tuple[int, str]]:
+    """:func:`holdout_index_references` of a source string."""
+    return holdout_index_references(ss.index(source))
+
+
+def holdout_index_references(ix: ss.SourceIndex) -> list[tuple[int, str]]:
     """Every reference to the holdout root in ``source``: an identifier (a name, an
     attribute, an import alias, a keyword or parameter, a def) that IS ``holdout_root`` /
     ``holdout_manifest``, every string expression (folded, :func:`_fold`; docstrings
@@ -1696,11 +1691,10 @@ def holdout_references(source: str) -> list[tuple[int, str]]:
     whole-object read of a CryptoSplit (:func:`_whole_split_access`). Comments are not
     code. What a static scan cannot see is the PR's stated limit; the runtime guard
     (``hunt_crypto_split.holdout_path_problem``) is the backstop."""
-    tree = ast.parse(source)
-    docs = _docstring_ids(tree)
-    splits = _split_names(tree)
+    docs = ix.docstrings
+    splits = _split_names(ix)
     out: list[tuple[int, str]] = []
-    for node in ast.walk(tree):
+    for node in ix.nodes:
         names: list[str] = []
         if isinstance(node, ast.Name):
             names = [node.id]
@@ -1743,25 +1737,35 @@ def _allowed(rel: str, line: int, tree_cache: dict[str, ast.Module]) -> bool:
     return False
 
 
-def _py(*tops: str) -> list[Path]:
-    return sorted(p for t in tops for p in (REPO / t).rglob("*.py") if "__pycache__" not in p.parts)
+_CODE = ("src", "scripts")
+_TESTS = ("tests",)
+ss.register("holdout", holdout_index_references, _CODE + _TESTS)
 
 
-def test_no_code_outside_the_allowlist_names_the_holdout_root() -> None:
+@pytest.mark.parametrize("k", range(ss.SHARDS))
+def test_no_code_outside_the_allowlist_names_the_holdout_root(k: int) -> None:
     cache: dict[str, ast.Module] = {}
     bad = []
-    for p in _py("src", "scripts"):
-        rel = p.relative_to(REPO).as_posix()
-        for line, what in holdout_references(p.read_text(encoding="utf-8")):
+    for rel in ss.shard(_CODE, k):
+        for line, what in ss.findings(rel, "holdout"):
             if not _allowed(rel, line, cache):
                 bad.append(f"{rel}:{line} {what}")
     assert bad == []
 
 
+def test_the_shards_partition_the_files() -> None:
+    """The sharded scans cover every file once: the shards' union is the file list."""
+    for roots in (_CODE, _TESTS):
+        parts = [ss.shard(roots, k) for k in range(ss.SHARDS)]
+        assert sorted(f for part in parts for f in part) == ss.files(*roots)
+        assert all(parts)
+
+
 def test_load_holdout_is_the_only_place_in_hunt_crypto_that_names_it() -> None:
-    """Must-survive control: the reference IS there, inside load_holdout's body."""
+    """Must-survive control: the reference IS there, inside load_holdout's body (read
+    through the sharded scans' own path)."""
     rel = "src/sibyl/research/hunt_crypto.py"
-    refs = holdout_references((REPO / rel).read_text())
+    refs = ss.findings(rel, "holdout")
     assert refs and all(_allowed(rel, line, {}) for line, _ in refs)
 
 
@@ -1774,10 +1778,15 @@ TESTS_NAMING_IT = frozenset({
 })  # fmt: skip
 
 
-def test_only_the_listed_tests_name_the_holdout_root() -> None:
-    namers = {p.relative_to(REPO).as_posix() for p in _py("tests")
-              if holdout_references(p.read_text(encoding="utf-8"))}  # fmt: skip
+@pytest.mark.parametrize("k", range(ss.SHARDS))
+def test_only_the_listed_tests_name_the_holdout_root(k: int) -> None:
+    namers = {rel for rel in ss.shard(_TESTS, k) if ss.findings(rel, "holdout")}
     assert namers <= TESTS_NAMING_IT, sorted(namers - TESTS_NAMING_IT)
+
+
+def test_a_listed_test_naming_the_root_is_found_by_the_scan() -> None:
+    """Must-survive control: the tests scan sees this file's own references."""
+    assert ss.findings("tests/unit/research/test_hunt_crypto_holdout_firewall.py", "holdout")
 
 
 EVASIONS = {
@@ -1883,6 +1892,11 @@ def _is_current_look_call(e: ast.AST) -> bool:
 
 
 def look_references(source: str) -> list[tuple[int, str]]:
+    """:func:`look_index_references` of a source string."""
+    return look_index_references(ss.index(source))
+
+
+def look_index_references(ix: ss.SourceIndex) -> list[tuple[int, str]]:
     """Every reference to the look's internals in ``source``: an identifier (a name, an
     attribute, an import alias, a keyword or parameter, a def) that IS ``_LOOKS`` /
     ``_look_scope`` / ``Look``; a string expression (folded, docstrings excepted) whose
@@ -1890,9 +1904,8 @@ def look_references(source: str) -> list[tuple[int, str]]:
     ``current_look`` (an assignment target or ``setattr``); and a write of a look field
     (``stage`` / ``rows`` / ``charge_verdict_id`` / ``cursor``) on ``current_look(...)``'s
     result or a name assigned from it."""
-    tree = ast.parse(source)
-    docs = _docstring_ids(tree)
-    looks = {t.id for n in ast.walk(tree) if isinstance(n, ast.Assign | ast.AnnAssign)
+    docs = ix.docstrings
+    looks = {t.id for n in ix.nodes if isinstance(n, ast.Assign | ast.AnnAssign)
              and n.value is not None and _is_current_look_call(n.value)
              for t in (n.targets if isinstance(n, ast.Assign) else [n.target])
              if isinstance(t, ast.Name)}  # fmt: skip
@@ -1900,13 +1913,13 @@ def look_references(source: str) -> list[tuple[int, str]]:
     # ``import sibyl.research.hunt as h``): introspecting it (vars / __dict__ / getattr /
     # setattr) reaches the look without naming it (fold-2 review: ``vars(hunt)``)
     mods = {"hunt"}
-    for n in ast.walk(tree):
+    for n in ix.nodes:
         if isinstance(n, ast.ImportFrom) and n.module == "sibyl.research":
             mods |= {a.asname or a.name for a in n.names if a.name == "hunt"}
         elif isinstance(n, ast.Import):
             mods |= {a.asname for a in n.names if a.name == "sibyl.research.hunt" and a.asname}
     out: list[tuple[int, str]] = []
-    for node in ast.walk(tree):
+    for node in ix.nodes:
         # vars(hunt) always; getattr / setattr / delattr on hunt only with a NON-literal
         # name (a literal one is judged by its folded text below, so
         # ``getattr(hunt, "EXPOSURE_SCORING_DOMAINS", ...)`` in look_reader stays clean)
@@ -1976,20 +1989,24 @@ def look_references(source: str) -> list[tuple[int, str]]:
     return out
 
 
-def test_no_code_outside_hunt_names_the_looks_internals() -> None:
+ss.register("look", look_index_references, _CODE)
+
+
+@pytest.mark.parametrize("k", range(ss.SHARDS))
+def test_no_code_outside_hunt_names_the_looks_internals(k: int) -> None:
     bad = []
-    for p in _py("src", "scripts"):
-        rel = p.relative_to(REPO).as_posix()
+    for rel in ss.shard(_CODE, k):
         if rel == _LOOK_OWNER:
             continue
-        for line, what in look_references(p.read_text(encoding="utf-8")):
+        for line, what in ss.findings(rel, "look"):
             bad.append(f"{rel}:{line} {what}")
     assert bad == []
 
 
 def test_hunt_py_is_where_the_look_lives() -> None:
-    """Must-survive control: the scan finds the look's own definition in hunt.py."""
-    assert look_references((REPO / _LOOK_OWNER).read_text(encoding="utf-8"))
+    """Must-survive control: the scan finds the look's own definition in hunt.py (read
+    through the sharded scans' own path)."""
+    assert ss.findings(_LOOK_OWNER, "look")
 
 
 LOOK_EVASIONS = {
