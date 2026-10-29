@@ -15,7 +15,7 @@ The holdout is **kept**. Its exposure is **disclosed** here. For crypto, the hol
 
 - **gmk's `alpha_event_ledger`** holds crypto predictions and settlements through 2026-08-29: the live crypto paper loop ran then. The per-day counts are the DB queries below, pending the operator's run.
 - **The repo** carries holdout-dated KXBTC/KXETH tickers in 67 tracked files, among them 3 fixtures. Two of those fixtures carry outcome-bearing keys: `tests/unit/reality/fixtures/kxbtc_26aug2909.json` and `tests/unit/scripts/fixtures/crypto_backfill_probe_2026-10-27.json`, the latter on the excluded day only. The tables are below.
-- **The generator's own prompt.** The worked FORMAT example in `src/sibyl/research/hunt_prompts/generator.md` (a weather spec) declared `inspired_by_data_seen` 2026-09-07..2026-10-11, inside the crypto holdout. The generator saw those dates as illustrative format text, never as data. Per tau's ruling of 2026-10-29, this PR moves them to 2026-10-20..2026-10-26 (forward), and `test_the_committed_generator_prompt_passes_the_checker` pins that the committed prompt passes the steering ban.
+- **The generator's own prompt.** The worked FORMAT example in `src/sibyl/research/hunt_prompts/generator.md` (a weather spec) declared `inspired_by_data_seen` 2026-09-07..2026-10-11, inside the crypto holdout. The generator saw those dates as illustrative format text, never as data. Per tau's ruling of 2026-10-29, this PR first moved them to 2026-10-20..2026-10-26 (forward). That postdated the example's own `train_end` (2026-10-11), and the spec validator refused the example (`SEEN_NOT_A_RANGE`, 9 tests in `test_hunt_prompt_class.py`), so fold 2 moves them to 2026-05-11..2026-06-14, before both. `test_the_committed_generator_prompt_passes_the_checker` pins that the committed prompt passes the steering ban.
 
 ## How this audit was made (outcome-blind)
 
@@ -196,10 +196,11 @@ python scripts/hunt/crypto_holdout_exposure_scan.py --json    # the source of th
 
 1. **Generator non-adaptivity is enforced.** `sibyl.research.hunt_crypto_steering.check_generator_text` refuses with `CRYPTO_HOLDOUT_STEERING` when crypto generator-facing text contains any of these:
    - a holdout-dated KXBTC/KXETH ticker or `YYMONDD` event token;
-   - a calendar date in the holdout, in ISO, compact, US, D/M or month-name form, or as an epoch second;
-   - an ISO range overlapping the holdout;
-   - a month wholly inside it.
+   - a calendar date in the holdout: ISO (any of `-` `/` `_` `.`), compact, US, D/M or month-name form (two-digit years included), or as an epoch second or millisecond. A timestamp with an offset or `Z` is read on its ET day;
+   - a month, quarter, half or season that overlaps the holdout (fold 2: an overlapping month such as June 2026 refuses);
+   - a range of any two date expressions, or a JSON `{start, end}` object, whose span overlaps the holdout.
 
-   It is wired at the two chokepoints, `hunt_cycle.generator_request` and `hunt_packets.write_packet`. A static test pins that set.
-2. **A crypto validate PASS is not a claim.** Under ADR-032 §5, a validate PASS's only consumer in the code is the forward charge (`hunt._promoted`, read at freeze). No registry, shadow or promotion path reads a hunt verdict. Forward confirmation is therefore already the only road from a crypto PASS, so no new guard was added. Any future consumer of a crypto validate PASS must require that spec's forward PASS.
-3. **The fixtures stay.** They are disclosed, not deleted. No test may build a crypto holdout outcome into a generator-facing text; the steering ban refuses one.
+   It is wired at `hunt_cycle.generator_request`, at `hunt_cycle.run_cycle` (the red team's state brief), at `hunt_packets.write_packet` (wired for later: crypto is not yet a packet domain) and at freeze (`hunt.freeze_problems`, over the canonical crypto spec and card). A static test pins the cycle and packet set.
+2. **A crypto validate's spec must come from a recorded cycle** (fold 2). `run_spec --validate --from-cycle RUN_DIR` is required for crypto. Freeze checks, before any ledger read, that the run dir's manifested generator request passes the ban, and that its raw reply and `survivors.jsonl` hold this spec's canonical bytes. Otherwise it refuses `CRYPTO_SPEC_NOT_FROM_CYCLE`. The charge records `reason_detail.provenance`, which is not generator-visible. The non-adaptivity claim is scoped to these cycle specs (ADR-032 (c), "Which specs the non-adaptivity claim covers").
+3. **A crypto validate PASS is not a claim.** Under ADR-032 §5, a validate PASS's only consumer in the code is the forward charge (`hunt._promoted`, read at freeze). No registry, shadow or promotion path reads a hunt verdict. Forward confirmation is therefore already the only road from a crypto PASS, so no new guard was added. Any future consumer of a crypto validate PASS must require that spec's forward PASS.
+4. **The fixtures stay.** They are disclosed, not deleted. No test may build a crypto holdout outcome into a generator-facing text; the steering ban refuses one.
