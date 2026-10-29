@@ -288,8 +288,8 @@ def test_a_subpenny_price_is_passed_exactly_and_dropped_by_build_view(
     side: int, micro: int
 ) -> None:
     """0.425001 and 0.420001 dollars: the row carries the exact six-decimal string (never
-    rounded here: 0.420001 truncated would read as an exact 42c), and build_view's own
-    drop_subpenny drops that quote, counted subpenny_quote; the view is still built."""
+    rounded here: 0.420001 truncated would read as an exact 42c), and build_view's own candle
+    loop drops that quote (is_subpenny), counted subpenny_quote; the view is still built."""
     markets, _ = _recorded()
     ex, q = _priced(micro, side)
     rows = _rows(ex, _verdicts(markets, EV0))

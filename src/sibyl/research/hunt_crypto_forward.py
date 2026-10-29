@@ -30,8 +30,8 @@ close-overlap exclusion. Pure: no I/O but :func:`read_extract`, no clock, no dat
 * **Candle rows.** A grid quote at ``T`` (a multiple of ``cadence_s`` on the UTC epoch)
   becomes the row ``build_view`` reads as "the candle ending at ``T``": ``end_period_ts =
   T``, ``period_interval`` 1, ``has_bid`` / ``has_ask`` and the EXACT dollar strings (six
-  decimals, the replay's micro-dollars: never rounded here, so ``build_view``'s own
-  ``drop_subpenny`` sees a sub-cent price and drops it, ``subpenny_quote``, as for TRAIN). An
+  decimals, the replay's micro-dollars: never rounded here, so ``build_view``'s own candle
+  loop sees a sub-cent price (``is_subpenny``) and drops it, ``subpenny_quote``, as for TRAIN). An
   empty side is a placeholder (``has_*`` false), which the view turns into ``None``. A
   missing quote (the replay had no provably current book) is NO row, counted by the view as
   ``missing_grid_quote``, never filled. Only quotes inside the look are rows: ``T``
