@@ -21,7 +21,11 @@ in :func:`build_view`, no clock, no database, no venue.
   be the view's: ``anchor_source == "prior_expiration_value"`` (a YES-rung midpoint is not
   the settlement print), ``anchor_event`` the prior the view found, ``anchor_value`` the
   view's anchor (as a Decimal), ``anchor_public_ts`` the prior YES rung's ``settlement_ts``
-  (as an instant) and ``rungs_band == k_bands``; each mismatch drops and counts. Every
+  (as an instant) and ``rungs_band == k_bands``; each mismatch drops and counts.
+  ``anchor_public_ts`` keeps the writer's name but is the prior YES rung's venue
+  ``settlement_ts`` string, verbatim: an AUDIT field only, cross-checked here and never used
+  as a public time. The hunt's anchor public time is the prior's ``close_time`` +
+  :data:`ANCHOR_PUBLIC_LAG_S` (900 s; see Decisions). Every
   in-population rung must have ``candles_pulled`` True (``candles_not_pulled``), and for
   ``prior_anchor_band`` the pulled set must BE the population (``pulled_set_mismatch``).
   For ``all_rungs`` the writer's anchor fields are not read (no anchor steered its pull).
@@ -57,9 +61,12 @@ in :func:`build_view`, no clock, no database, no venue.
 * **Candles.** A candle with ``end_period_ts = T`` covers ``(T - 60, T]``; the grid row at
   ``T`` is the candle ending at ``T``, its ``yes_bid_close_dollars`` / ``yes_ask_close_dollars``
   in exact cents (``crypto_backfill.dollars_to_cents_exact``). A quote whose read
-  ``*_dollars`` value is not a whole cent is dropped (that quote is no row) and counted
-  ``subpenny_quote`` (:func:`drop_subpenny`, tau ruling 2026-10-28, B3; idempotent, so a
-  FORWARD source may drop first); a malformed value still refuses. The candle ending at or after
+  ``*_dollars`` value is not a whole cent (:func:`is_subpenny`) is dropped (that quote is
+  no row) and counted ``subpenny_quote`` (tau ruling 2026-10-28, B3), inside
+  :func:`build_view`'s candle loop after the population filter and after the duplicate /
+  conflict check: the count is exactly the in-population, distinct candles dropped as
+  sub-cent (an identical duplicate counts ``duplicate_candle``; an out-of-population one
+  ``candles_out_of_population``); a malformed value still refuses. The candle ending at or after
   ``close_time`` is EXCLUDED (it overlaps the venue's 60 s settlement average) and counted.
   A missing minute is no row (counted ``missing_grid_quote``), never forward-filled; the
   book holds only the snapshots its decisions list. A placeholder side (``has_bid`` /
@@ -113,6 +120,8 @@ DAILY_CLOSE_ET_HOUR = 17
 _ET = ZoneInfo("America/New_York")
 #: The outcome-blind writer's selection stamp (``crypto_backfill`` STORED SELECTION
 #: METADATA, one value per event on every ``markets/`` row): the contract with that writer.
+#: ``anchor_public_ts`` is the prior YES rung's venue ``settlement_ts`` string, verbatim (an
+#: audit field only); the hunt's anchor public time is close + :data:`ANCHOR_PUBLIC_LAG_S`.
 STAMP_KEYS = ("selection_rule", "selection_version", "rungs_band", "anchor_event",
               "anchor_value", "anchor_source", "anchor_public_ts")  # fmt: skip
 SELECTION_VERSION = 2
@@ -413,36 +422,21 @@ _QUOTE_VALUES = (("yes_bid_close_dollars", "has_bid"), ("yes_ask_close_dollars",
 
 def is_subpenny(c: Mapping[str, Any]) -> bool:
     """The quote carries a real side (its ``has_*`` flag exactly True) whose ``*_dollars``
-    value is a well-formed dollar decimal that is not a whole cent (``'0.4550'``). A
-    malformed value is NOT subpenny (the view still refuses it); a placeholder side's value
-    is never read."""
-    for key, flag in _QUOTE_VALUES:
-        raw = c.get(key)
-        if c.get(flag) is not True or not isinstance(raw, str):
-            continue
-        if _DOLLARS_RE.fullmatch(raw) is None:
-            continue  # malformed: not a sub-cent value (``_snapshot`` refuses it)
+    value is a well-formed dollar decimal that is not a whole cent (``'0.4550'``). BOTH
+    sides are validated first: a malformed flag or real-side value anywhere in the candle
+    means NOT subpenny, so the view refuses it rather than dropping it as sub-cent (review
+    of #2743); a placeholder side's value is never read."""
+    if any(type(c.get(flag)) is not bool for _, flag in _QUOTE_VALUES):
+        return False  # a malformed flag: not a sub-cent drop (``_snapshot`` refuses it)
+    raws = [c.get(key) for key, flag in _QUOTE_VALUES if c.get(flag) is True]
+    good = [r for r in raws if isinstance(r, str) and _DOLLARS_RE.fullmatch(r) is not None]
+    if len(good) != len(raws):
+        return False  # a malformed real side: not a sub-cent drop (``_snapshot`` refuses it)
+    for raw in good:
         cents = Decimal(raw) * 100
         if cents != cents.to_integral_value():
             return True
     return False
-
-
-def drop_subpenny(
-    candles: Iterable[Mapping[str, Any]], census: dict[str, int]
-) -> list[Mapping[str, Any]]:
-    """``candles`` without the sub-cent quotes (:func:`is_subpenny`), each counted
-    :data:`SUBPENNY_QUOTE` (tau ruling 2026-10-28, B3): that quote is no row (a missing
-    minute, never rounded); the view is still built. The ONE rule: :func:`build_view` runs it
-    on TRAIN's candles and a FORWARD source may run it first; a second pass drops and counts
-    nothing (idempotent)."""
-    out: list[Mapping[str, Any]] = []
-    for c in candles:
-        if is_subpenny(c):
-            _count(census, SUBPENNY_QUOTE)
-            continue
-        out.append(c)
-    return out
 
 
 def _int(raw: Any, what: str, lo: int) -> int:
@@ -459,9 +453,14 @@ def build_view(
     *,
     k_bands: int,
     cadence_s: int = CADENCE_S_DEFAULT,
+    require_settlement_ts: bool,
 ) -> CryptoView:
     """The book (and, given ``verdicts``, the outcomes) from backfill-store-shaped rows.
-    ``k_bands`` and ``cadence_s`` are recorded in the census. Pure and deterministic."""
+    ``k_bands`` and ``cadence_s`` are recorded in the census. ``require_settlement_ts``
+    (required, no default: TRAIN passes False, FORWARD True; tau 2026-10-28): a prior whose
+    YES rung carries no settlement
+    instant drops the event (``dropped_event:anchor_settlement_unknown``), so a late
+    settlement can never pass unseen. Pure and deterministic."""
     check_spec(spec)
     k = _int(k_bands, "k_bands", 0)
     cadence = _int(cadence_s, "cadence_s", CANDLE_PERIOD_S)
@@ -503,6 +502,9 @@ def build_view(
         if problem is not None:
             _count(census, f"dropped_event:{problem}")
             continue
+        if require_settlement_ts and anchor.settled_at is None:
+            _count(census, "dropped_event:anchor_settlement_unknown")
+            continue
         if anchor_settled_late(anchor, priors[0].close_ts):
             _count(census, "dropped_event:anchor_settled_late")
             continue
@@ -522,20 +524,7 @@ def build_view(
 
     grid: dict[tuple[str, datetime], hunt.Snapshot] = {}
     seen: dict[tuple[str, int], Mapping[str, Any]] = {}
-    candles = list(candles)
-    # A venue conflict is checked BEFORE the sub-cent drop, so dropping one of two
-    # different candles of an in-population minute can never hide the conflict.
-    first: dict[tuple[str, int], Mapping[str, Any]] = {}
-    for c in candles:
-        ticker, owner = str(c.get("ticker")), event_of.get(str(c.get("ticker")))
-        if owner is None or owner not in kept or ticker not in kept[owner][1]:
-            continue
-        key = (ticker, int(c["end_period_ts"]))
-        if key in first and dict(first[key]) != dict(c):
-            raise hunt.SpecRefused(f"two different candles of {ticker} ending at {key[1]}")
-        first.setdefault(key, c)
-    kept_candles = drop_subpenny(candles, census)
-    for c in sorted(kept_candles, key=lambda r: (str(r["ticker"]), int(r["end_period_ts"]))):
+    for c in sorted(candles, key=lambda r: (str(r["ticker"]), int(r["end_period_ts"]))):
         ticker, end = str(c["ticker"]), int(c["end_period_ts"])
         owner = event_of.get(ticker)
         if owner is None or owner not in kept or ticker not in kept[owner][1]:
@@ -564,6 +553,14 @@ def build_view(
             continue
         if end % cadence:
             _count(census, "candles_off_grid")
+            continue
+        # The sub-cent drop runs LAST: after the population filter, the duplicate / conflict
+        # check (a sub-cent candle is still seen, so it cannot hide two different candles,
+        # and an identical copy counts duplicate_candle) and the close / open / grid filters.
+        # subpenny_quote is thus exactly the grid rows lost to a sub-cent quote: each is a
+        # missing minute, never rounded.
+        if is_subpenny(c):
+            _count(census, SUBPENNY_QUOTE)
             continue
         grid[(ticker, at)] = _snapshot(c, ticker, at)
 
@@ -696,8 +693,10 @@ def book_event_of(book: hunt.Book) -> dict[str, str]:
     """ticker -> event for every ticker a decision lists, read off the decision itself: the
     view's ``decision_id`` is ``<event_ticker>@<instant>`` (:func:`build_view`), and it
     survives ``write_view`` / ``run_spec.load_book``, so a loaded book carries its own
-    exposure units. Refuses ``PARTITION_EXPOSURE`` on an id without ``@`` or a ticker listed
-    under two events (never guessed from the ticker's text)."""
+    exposure units. Refuses ``PARTITION_EXPOSURE`` on an id without ``@``, a ticker listed
+    under two events, or a ticker that is not a rung of its decision's event (``<event>-<rung>``:
+    an id named after a TICKER would make every rung its own event, scored per rung; the
+    ticker's text is checked against the id, never used to guess the event)."""
     out: dict[str, str] = {}
     for d in book.decisions:
         event, at, _ = d.decision_id.rpartition("@")
@@ -706,6 +705,11 @@ def book_event_of(book: hunt.Book) -> dict[str, str]:
                 f"{PARTITION_EXPOSURE}: decision {d.decision_id!r} does not name its event"
             )
         for ticker in d.tickers:
+            if ticker.rsplit("-", 1)[0] != event:
+                raise hunt.SpecRefused(
+                    f"{PARTITION_EXPOSURE}: {ticker} is not a rung of decision"
+                    f" {d.decision_id!r}'s event {event}"
+                )
             if out.setdefault(ticker, event) != event:
                 raise hunt.SpecRefused(
                     f"{PARTITION_EXPOSURE}: {ticker} is listed under {out[ticker]} and {event}"

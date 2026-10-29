@@ -38,12 +38,14 @@ card's season (``hunt.freeze(kind="forward")``, every freeze guard applied; the 
 name no window) and reads nothing.
 
 ``--forward-look FP --spec S --card C --rule R --ledger {gmk,dev} [--wx-quotes-v4 X]
-[--data-ssh-host H]`` is the
+[--crypto-quotes Y] [--data-ssh-host H]`` is the
 fingerprint's ONE forward look (PR B2): the committed charge (``hunt.receipt_for``; FP must be
 the spec/card/rule's), the look reader's bounds, partition and source checks (a refusal
 writes nothing), then ``hunt.forward_look`` reads the rows (``look_reader.read_look_rows``:
-the read-only psql path; a v4 charge's quotes from the extract ``X``) INSIDE the look,
-builds the book through TRAIN's view builder and writes the one verdict row to the ledger.
+the read-only psql path; a v4 charge's quotes from the extract ``X``, a crypto charge's from
+the crypto recorder extract ``Y``) INSIDE the look,
+builds the book through TRAIN's view builder (the spec's domain's) and writes the one
+verdict row to the ledger.
 It prints the identity and the result only (and what was read: the source kind and a v4
 extract's file and sha256). ``--dry-run`` is OUTCOME-BLIND: the same reads, the book
 built with no verdicts, the rule run, and a readiness census (decisions the look would
@@ -80,7 +82,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from sibyl.research import hunt, hunt_ledger, hunt_rules, hunt_weather
+from sibyl.research import hunt, hunt_ledger, hunt_rules
 from sibyl.research import hunt_forward as hf
 
 #: The only databases ``--validate`` may write to: the Mac dev copies (gmk's is ``sibyl``).
@@ -364,6 +366,12 @@ def forward_look_main(
         default=None,
         help="a v4 charge's quotes: a wx20_book_extract.py output over the span",
     )
+    p.add_argument(
+        "--crypto-quotes",
+        type=Path,
+        default=None,
+        help="a crypto charge's quotes: a crypto_book_extract.py output over the span",
+    )
     p.add_argument("--dry-run", action="store_true",
                    help="outcome-blind readiness only: no result, nothing written")  # fmt: skip
     p.add_argument("--dev-database", default="sibyl_gmk", help="--ledger dev: the copy read")
@@ -378,6 +386,10 @@ def forward_look_main(
     spec: Mapping[str, Any] = json.loads(args.spec.read_text())
     card: Mapping[str, Any] = json.loads(args.card.read_text())
     lr = _look_reader()
+    domain = str(spec.get("domain") or "")
+    # ONE look instant for the pre-look checks and the read inside the look: a second clock
+    # read could cross 00:00Z and refuse inside the look, where it is the spent bit
+    at = hunt._utcnow()
     db = _ledger(args, db_factory)
     try:
         try:
@@ -409,9 +421,10 @@ def forward_look_main(
                 )
             runner = runner_factory(args)
             # every refusal the reader can make from the ledger alone, before the look
-            bounds = lr.look_bounds(lr.read_ledger(runner), args.fingerprint, "forward")
+            bounds = lr.look_bounds(lr.read_ledger(runner, domain), args.fingerprint, "forward",
+                                    domain=domain)  # fmt: skip
             lr.look_partition(bounds)
-            source = lr.look_source(bounds, args.wx_quotes_v4)
+            source = lr.look_source(bounds, args.wx_quotes_v4, args.crypto_quotes, at=at)
             # the data reads run INSIDE hunt.forward_look, where any exception is the one
             # non-PASS bit: every body the look will send is checked here, where it is free
             for name, sql in lr.look_query_bodies(bounds, source):
@@ -427,7 +440,8 @@ def forward_look_main(
 
         def rows() -> Any:
             got = lr.read_look_rows(args.fingerprint, "forward", runner=runner,
-                                    wx_quotes_v4=args.wx_quotes_v4)  # fmt: skip
+                                    wx_quotes_v4=args.wx_quotes_v4, domain=domain,
+                                    crypto_quotes=args.crypto_quotes, now=lambda: at)  # fmt: skip
             read.update({k: got.source[k] for k in
                          ("kind", "verdicts_sql", "extract_file", "extract_sha256")
                          if k in got.source})  # fmt: skip
@@ -436,7 +450,7 @@ def forward_look_main(
         if args.dry_run:
             try:
                 got = rows()
-                view = hunt_weather.build_view(spec, got.quotes, None)  # outcome-blind
+                view = lr.look_view(spec, got, outcomes=False)  # outcome-blind
                 readiness = hunt.forward_readiness(
                     spec, card, rule, receipt, book=view.book,
                     settled=lr.settled_tickers(got.verdicts), db=db,

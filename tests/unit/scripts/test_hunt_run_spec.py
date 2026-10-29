@@ -1506,11 +1506,11 @@ def test_a_data_query_on_neither_list_refuses_before_the_look_never_spends_it(
 
 def test_the_look_routes_every_name_its_reader_can_send() -> None:
     """The pre-look check covers what read_look_rows sends: the ledger read, every weather
-    export, the wx20 verdict export and its table probe."""
+    export, the wx20 verdict export and its table probe, and the crypto verdict export."""
     lr = cli._look_reader()
     assert set(lr.look_query_names()) == {
         lr.LEDGER_QUERY, *(s.sql for s in lr.WEATHER_EXPORTS), hunt.VERDICT_SQL_WX20,
-        lr.bp.WX20_VERDICT_TABLE_SQL,
+        lr.bp.WX20_VERDICT_TABLE_SQL, hunt.VERDICT_SQL_CRYPTO,
     }  # fmt: skip
     assert {lr.bp.route_class(n) for n in lr.look_query_names()} == {"ledger", "data"}
 

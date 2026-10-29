@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""The daily forward look (tau 2026-10-23, audit gap 10): every open weather forward charge
-gets an outcome-blind dry run, and its ONE real look only when the dry run says it is ready.
+"""The daily forward look (tau 2026-10-23, audit gap 10): every open weather or crypto
+forward charge gets an outcome-blind dry run, and its ONE real look only when the dry run
+says it is ready.
 
 Run on gmk by ``sibyl-hunt-forward-look.service`` (a oneshot after the 18:30 ET
 determinations capture; NOT enabled by the change that adds it), or by hand.
@@ -13,8 +14,9 @@ from H's ``sibyl-db-1`` (and a v4 extract reads H's book); without it the data c
 the ledger's target, as before. This script's own read is the ledger, routed by name
 (``build_packets.LEDGER_SQL_NAMES``), so it stays on the ``--ledger`` target.
 
-For each weather ``forward_charge`` in the ledger with no ``forward`` verdict yet (read
-through the look reader's read-only path, run_spec's own for the same flags):
+For each weather or crypto (:data:`DOMAINS`) ``forward_charge`` in the ledger with no
+``forward`` verdict yet (read through the look reader's read-only path, run_spec's own for
+the same flags, one ledger read per domain):
 
 1. its REGISTRATION BUNDLE (:mod:`sibyl.research.hunt_forward`,
    ``data/hunt/forward/<fingerprint>.json``, committed by the operator) must exist, hash to
@@ -24,7 +26,9 @@ through the look reader's read-only path, run_spec's own for the same flags):
 2. the bundle's spec and card are written to a private temp dir (0700), deleted afterwards;
 3. a v4 charge (``wx_quotes_source.kind == v4_book_replay``) gets a fresh extract of the v4
    recorder's book over [span start, today UTC] (``wx20_book_extract.py --local``, at the
-   charge's cadence) into that dir; its sha256 is in the log line;
+   charge's cadence) into that dir; its sha256 is in the log line. A crypto charge
+   (``crypto_quotes_source.kind == crypto_book_replay``) gets the same from the crypto
+   recorder (``crypto_book_extract.py``), handed to run_spec as ``--crypto-quotes``;
 4. ``run_spec.py --forward-look FP ... --dry-run`` (outcome-blind readiness);
 5. the real ``--forward-look`` runs ONLY when :func:`hunt_forward.ready_to_look` holds for
    the dry run (exit 0, a readiness census for this charge, settled clusters >= the charged
@@ -60,6 +64,9 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 RUN_SPEC = HERE / "run_spec.py"
 EXTRACT = HERE / "wx20_book_extract.py"
+CRYPTO_EXTRACT = HERE / "crypto_book_extract.py"
+#: the domains whose forward charges this runs (each read from its own ledger rows)
+DOMAINS = ("weather", "crypto")
 LOCK = REPO / "data" / "hunt" / "forward_look_daily.lock"
 STEP_TIMEOUT_S = 3600
 #: ``--ledger dev``: the copy read by default (run_spec's own; the container is
@@ -127,10 +134,12 @@ def check_bundle(charge: Mapping[str, Any], root: Path) -> tuple[dict[str, Any],
     problem = hf.rule_ref_problem(bundle["rule_ref"])
     if problem:
         raise hf.BundleError(problem)
-    if bundle["spec"].get("domain") != "weather":
-        raise hf.BundleError(
-            f"domain {bundle['spec'].get('domain')!r}: the daily look is weather only"
-        )
+    domain = bundle["spec"].get("domain")
+    if domain not in DOMAINS:
+        raise hf.BundleError(f"domain {domain!r}: the daily look runs {list(DOMAINS)} only")
+    if charge.get("domain", domain) != domain:
+        raise hf.BundleError(f"the bundle's domain {domain!r} is not the charge's"
+                             f" {charge.get('domain')!r}")  # fmt: skip
     return bundle, sha
 
 
@@ -166,6 +175,7 @@ def look_one(
     detail, bar = _detail(charge), _bar(charge)
     n = detail.get("n")
     source = detail.get("wx_quotes_source") or {}
+    crypto = detail.get("crypto_quotes_source") or {}
     with _private_dir() as d:
         (d / "spec.json").write_text(json.dumps(bundle["spec"]))
         (d / "card.json").write_text(json.dumps(bundle["card"]))
@@ -193,6 +203,35 @@ def look_one(
                         f" {proc.stderr[-300:]}"}  # fmt: skip
             rec["extract_sha256"] = hashlib.sha256(out.read_bytes()).hexdigest()
             base += ["--wx-quotes-v4", str(out)]
+        if bundle["spec"].get("domain") == "crypto":
+            # before any extract: a crypto look the harness cannot score yet is not ready
+            # (tau B1), and the extract would be wasted work on gmk
+            problem = _look_reader().exposure_scoring_problem("crypto")
+            if problem:
+                return {**rec, "status": "NOT_READY", "why": f"EXPOSURE_SCORING_ABSENT: {problem}"}
+            if not (isinstance(crypto, Mapping)
+                    and crypto.get("kind") == hunt.QUOTE_SOURCE_CRYPTO_REPLAY):  # fmt: skip
+                return {**rec, "status": "ERROR", "why": f"crypto charge: source {crypto!r}"}
+            cadence = crypto.get("cadence_s")
+            start = (bar.get("span") or {}).get("start")
+            series = hunt.crypto_series(crypto.get("series"))
+            if not (type(cadence) is int and 60 <= cadence <= 3600) or not start:
+                return {**rec, "status": "ERROR", "why": f"crypto charge: cadence {cadence!r},"
+                        f" span start {start!r}"}  # fmt: skip
+            if isinstance(series, str):
+                return {**rec, "status": "ERROR", "why": f"crypto charge: {series}"}
+            out = d / "crypto_extract.csv.gz"
+            ex = [python, str(CRYPTO_EXTRACT), "--start", str(start), "--end", today_utc,
+                  "--grid-s", str(cadence), "--series", ",".join(series),
+                  "--out", str(out)]  # fmt: skip
+            host = ssh_host if data_ssh_host is None else data_ssh_host  # the book is DATA
+            ex += ["--local"] if host == "local" else ["--ssh-host", host]
+            proc = run(ex)
+            if proc.returncode != 0 or not out.exists():
+                return {**rec, "status": "ERROR", "why": f"crypto extract exited"
+                        f" {proc.returncode}: {proc.stderr[-300:]}"}  # fmt: skip
+            rec["extract_sha256"] = hashlib.sha256(out.read_bytes()).hexdigest()
+            base += ["--crypto-quotes", str(out)]
         dry = run([*base, "--dry-run"])
         census = _json(dry)
         rec["readiness"] = (census or {}).get("readiness") if isinstance(census, dict) else None
@@ -244,15 +283,21 @@ def main(argv: list[str] | None = None, *, run: Run = _run, runner: Any = None) 
             ))  # fmt: skip
         else:
             runner = lr.bp.RoutedRunner(runner, runner)
-        try:
-            charges = open_charges(lr.read_ledger(runner))
-        except Exception as exc:  # noqa: BLE001 — an unreadable ledger is a failed run
-            print(json.dumps({"status": "ERROR", "why": f"ledger read: {exc}"}))
-            return 1
+        # each domain's ledger is read on its own: one unreadable domain is a failed run,
+        # never a reason to skip the other domain's looks
+        charges: list[dict[str, Any]] = []
+        bad = 0
+        for domain in DOMAINS:
+            try:
+                charges += [{**c, "domain": domain}
+                            for c in open_charges(lr.read_ledger(runner, domain))]  # fmt: skip
+            except Exception as exc:  # noqa: BLE001 — an unreadable ledger is a failed run
+                print(json.dumps({"status": "ERROR", "domain": domain,
+                                  "why": f"ledger read: {exc}"}), flush=True)  # fmt: skip
+                bad += 1
         # the v4 recorder's parquet folders are UTC dates (its storage choice): the extract's
         # last folder is today's, on that basis
         today = civil_day(hunt._utcnow(), Basis.INTERNAL_UTC).isoformat()
-        bad = 0
         for charge in charges:
             rec = look_one(charge, bundles=args.bundle_dir, ledger=args.ledger,
                            ssh_host=args.ssh_host, today_utc=today,

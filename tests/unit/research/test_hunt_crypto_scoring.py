@@ -4,10 +4,16 @@
 checks, controls (a)/(b), VALIDATE, FORWARD and the forward readiness census, never as one
 fill per matching rung.
 
-* A static (AST) pin: the ONLY call of ``run_rule`` in ``src/`` and ``scripts/`` is inside
-  ``hunt.rule_fills``, and each scoring site calls ``rule_fills``. So
-  ``hunt.EXPOSURE_SCORING_DOMAINS`` (which ``look_reader`` reads before it will run a crypto
-  look) can only be true while the wiring is real.
+* A static (AST) pin: the ONLY reference to the name ``run_rule`` in ``src/`` and
+  ``scripts/`` (a call, a bare name, an attribute, an import alias, a ``getattr`` literal, a
+  ``functools.partial``) is the call inside ``hunt.rule_fills``; under ``tests/`` only the
+  listed files exercise the bare harness; and each scoring site calls ``rule_fills``. So
+  ``hunt.EXPOSURE_SCORING_DOMAINS`` can only be true while the wiring is real. It is the
+  capability flag the crypto FORWARD source (#2740, open) will read; on main
+  ``scripts/hunt/look_reader.py`` reads weather only and reads neither the flag nor
+  ``hunt_crypto``.
+* ``domain`` is a REQUIRED keyword of ``judge``, ``controls_ab`` and ``rule_fills`` (no
+  default: an omitted domain was silently scored per rung).
 * A behavioural pin per site: one crypto event, three in-population rungs quoted at every
   decision, a rule that buys every rung it is shown: exactly ONE fill at each site.
 """
@@ -15,6 +21,7 @@ fill per matching rung.
 from __future__ import annotations
 
 import ast
+import inspect
 import json
 from pathlib import Path
 from typing import Any
@@ -55,17 +62,117 @@ def _calls(tree: ast.AST, name: str) -> list[tuple[ast.Call, list[str]]]:
     return out
 
 
-def _py_files() -> list[Path]:
-    return sorted([*(REPO / "src").rglob("*.py"), *(REPO / "scripts").rglob("*.py")])
+#: The one reference to ``run_rule`` the scoring code may hold: the call in ``rule_fills``.
+ALLOWED_RUN_RULE = [("src/sibyl/research/hunt.py", "call", ("rule_fills",))]
+#: Test files that exercise the bare harness (``hunt.run_rule``) directly, by name. Any
+#: other file under ``tests/`` that references ``run_rule`` fails the pin.
+RUN_RULE_TEST_FILES = frozenset({
+    "tests/unit/research/test_hunt.py",
+    "tests/unit/research/test_hunt_crypto.py",
+    "tests/unit/research/test_hunt_crypto_scoring.py",
+    "tests/unit/research/test_hunt_fill_modes.py",
+    "tests/unit/research/test_hunt_weather.py",
+    "tests/unit/scripts/test_hunt_run_spec.py",
+})  # fmt: skip
 
 
-def test_the_only_run_rule_call_in_src_and_scripts_is_inside_rule_fills() -> None:
-    sites = []
-    for path in _py_files():
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for call, chain in _calls(tree, "run_rule"):
-            sites.append((str(path.relative_to(REPO)), call.lineno, tuple(chain)))
-    assert [(p, c) for p, _, c in sites] == [("src/sibyl/research/hunt.py", ("rule_fills",))], sites
+def _names_run_rule(node: ast.AST) -> bool:
+    return (isinstance(node, ast.Name) and node.id == "run_rule") or (
+        isinstance(node, ast.Attribute) and node.attr == "run_rule"
+    )
+
+
+def run_rule_references(source: str) -> list[tuple[int, str, tuple[str, ...]]]:
+    """Every reference to the NAME ``run_rule`` in ``source`` as (line, form, enclosing def
+    chain). Forms: ``call`` (``run_rule(...)`` / ``x.run_rule(...)``), ``partial``
+    (``partial`` / ``functools.partial`` whose first argument is it), ``name`` (any other
+    bare name: an alias, a store, an argument), ``attribute`` (any other ``x.run_rule``),
+    ``import`` (an import alias naming it, as the name or the ``as`` name) and ``string``
+    (the literal ``"run_rule"``: ``getattr(hunt, "run_rule")``, ``vars(hunt)["run_rule"]``).
+    A ``def run_rule`` is not a reference (``hunt_crypto.run_rule`` is a view runner)."""
+    out: list[tuple[int, str, tuple[str, ...]]] = []
+    seen: set[int] = set()
+
+    def walk(node: ast.AST, chain: tuple[str, ...]) -> None:
+        for child in ast.iter_child_nodes(node):
+            here = chain
+            if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef):
+                here = (*chain, child.name)
+            if isinstance(child, ast.Call):
+                f = child.func
+                if _names_run_rule(f):
+                    out.append((child.lineno, "call", here))
+                    seen.add(id(f))
+                partial = (isinstance(f, ast.Name) and f.id == "partial") or (
+                    isinstance(f, ast.Attribute) and f.attr == "partial")  # fmt: skip
+                if partial and child.args and _names_run_rule(child.args[0]):
+                    out.append((child.lineno, "partial", here))
+                    seen.add(id(child.args[0]))
+            if isinstance(child, ast.Name) and child.id == "run_rule" and id(child) not in seen:
+                out.append((child.lineno, "name", here))
+            if (isinstance(child, ast.Attribute) and child.attr == "run_rule"
+                    and id(child) not in seen):  # fmt: skip
+                out.append((child.lineno, "attribute", here))
+            if isinstance(child, ast.alias) and (
+                child.name.rsplit(".", 1)[-1] == "run_rule" or child.asname == "run_rule"
+            ):
+                out.append((child.lineno, "import", here))
+            if isinstance(child, ast.Constant) and child.value == "run_rule":
+                out.append((child.lineno, "string", here))
+            walk(child, here)
+
+    walk(ast.parse(source), ())
+    return out
+
+
+def _py_files(*roots: str) -> list[Path]:
+    return sorted(p for r in roots for p in (REPO / r).rglob("*.py"))
+
+
+def test_the_only_run_rule_reference_in_src_and_scripts_is_rule_fills_call() -> None:
+    """Widened (#2742 follow-up): not only calls, but ANY reference to the name
+    (an alias, an import ``as``, ``getattr`` by a literal, ``functools.partial``)."""
+    sites = [(str(p.relative_to(REPO)), form, chain)
+             for p in _py_files("src", "scripts")
+             for _, form, chain in run_rule_references(p.read_text(encoding="utf-8"))]  # fmt: skip
+    assert sites == ALLOWED_RUN_RULE, sites
+
+
+def test_only_the_listed_test_files_reference_run_rule() -> None:
+    files = {str(p.relative_to(REPO)) for p in _py_files("tests")
+             if run_rule_references(p.read_text(encoding="utf-8"))}  # fmt: skip
+    assert files == RUN_RULE_TEST_FILES
+
+
+EVASIONS = {
+    "call": "from sibyl.research import hunt\nhunt.run_rule(r, b)\n",
+    "partial": "import functools\nfrom sibyl.research import hunt\n"
+               "f = functools.partial(hunt.run_rule, quote_max_age_s=1)\n",
+    "name": "from sibyl.research import hunt\nscore = [run_rule][0]\n",
+    "attribute": "from sibyl.research import hunt\nscore = hunt.run_rule\nscore(r, b)\n",
+    "import": "from sibyl.research.hunt import run_rule as score\nscore(r, b)\n",
+    "string": "from sibyl.research import hunt\nscore = getattr(hunt, 'run_rule')\n",
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("form", sorted(EVASIONS))
+def test_the_pin_flags_each_evasion_form(form: str) -> None:
+    forms = [f for _, f, _ in run_rule_references(EVASIONS[form])]
+    assert form in forms, forms
+
+
+def test_the_pin_flags_a_bare_partial_and_a_dict_lookup() -> None:
+    src = ("from functools import partial\nfrom sibyl.research.hunt import run_rule\n"
+           "f = partial(run_rule)\ng = vars(hunt)['run_rule']\n")  # fmt: skip
+    assert [f for _, f, _ in run_rule_references(src)] == ["import", "partial", "string"]
+
+
+def test_the_pin_allows_the_def_and_scopes_the_rule_fills_call() -> None:
+    """Must-survive controls: a ``def run_rule`` and prose naming it are not references,
+    and the call is reported with its enclosing def (the allowlist keys on it)."""
+    src = ('def run_rule(x):\n    """Calls run_rule() in prose only."""\n\n'
+           "def rule_fills():\n    return run_rule(1)\n")  # fmt: skip
+    assert run_rule_references(src) == [(5, "call", ("rule_fills",))]
 
 
 @pytest.mark.parametrize("site", SCORING_SITES)
@@ -73,6 +180,49 @@ def test_every_scoring_site_calls_rule_fills(site: str) -> None:
     tree = ast.parse(HUNT.read_text(encoding="utf-8"))
     chains = [chain for _, chain in _calls(tree, "rule_fills")]
     assert any(chain and chain[0] == site for chain in chains), (site, chains)
+
+
+@pytest.mark.parametrize("fn", ["judge", "controls_ab", "rule_fills"])
+def test_domain_is_a_required_keyword(fn: str) -> None:
+    """#2742 follow-up (tau): no default, so an omitted domain is a TypeError, never a
+    silent per-rung score."""
+    p = inspect.signature(getattr(hunt, fn)).parameters["domain"]
+    assert (p.kind, p.default) == (inspect.Parameter.KEYWORD_ONLY, inspect.Parameter.empty)
+    book, kw = _book(), {"quote_max_age_s": 120, "pick_one": "nearest_mid"}
+    calls = {
+        "judge": lambda: hunt.judge(buy_every_rung, book, TRUTH, test="bootstrap_t",
+                                    alpha=0.05, b=200, lb_gt_c=0.0, **kw),
+        "controls_ab": lambda: hunt.controls_ab(book, TRUTH, test="bootstrap_t", b=200, **kw),
+        "rule_fills": lambda: hunt.rule_fills(buy_every_rung, book, census={}, **kw),
+    }  # fmt: skip
+    with pytest.raises(TypeError, match="domain"):
+        calls[fn]()
+
+
+@pytest.mark.parametrize("fn", ["judge", "controls_ab", "rule_fills"])
+@pytest.mark.parametrize("domain", [None, "", "Crypto", "polymarket"])
+def test_a_domain_outside_hunt_domains_refuses(fn: str, domain) -> None:
+    """Review of #2743 (tau): an EXPLICIT domain=None (or any non-hunt domain) refuses,
+    never a silent per-rung score."""
+    book, kw = _book(), {"quote_max_age_s": 120, "pick_one": "nearest_mid", "domain": domain}
+    calls = {
+        "judge": lambda: hunt.judge(buy_every_rung, book, TRUTH, test="bootstrap_t",
+                                    alpha=0.05, b=200, lb_gt_c=0.0, **kw),
+        "controls_ab": lambda: hunt.controls_ab(book, TRUTH, test="bootstrap_t", b=200, **kw),
+        "rule_fills": lambda: hunt.rule_fills(buy_every_rung, book, census={}, **kw),
+    }  # fmt: skip
+    with pytest.raises(hunt.SpecRefused, match="not a hunt domain"):
+        calls[fn]()
+
+
+def test_every_hunt_domain_passes_the_domain_gate() -> None:
+    """The other side of the bound: no listed domain is refused by the gate itself."""
+    for d in sorted(hunt.HUNT_DOMAINS):
+        try:
+            hunt.rule_fills(buy_every_rung, _book(), census={}, quote_max_age_s=120, domain=d,
+                            pick_one="nearest_mid")  # fmt: skip
+        except hunt.SpecRefused as exc:
+            assert "not a hunt domain" not in str(exc), d
 
 
 def test_the_exposure_flag_is_every_pick_one_domain() -> None:
@@ -169,11 +319,19 @@ def _receipt(spec: dict[str, Any], card: dict[str, Any], rule: Any, kind: str):
                               [])  # fmt: skip
 
 
+#: What a real crypto charge records of its cluster map (``hunt._cluster_detail``: only a
+#: certified map is charged, and it records the inflation the look judges at). 1.0 keeps
+#: these tests on exactly the uninflated bound.
+CHARGED_PARTITION = {"name": "crypto_block", "file": "crypto_blocks.json", "sha256": "0" * 64,
+                     "kappa": 1.0, "de_ub": 1.0, "variance_inflation": 1.0}  # fmt: skip
+
+
 def _crypto_db(stage: str, fp: str, detail: dict[str, Any], bar: dict[str, Any]) -> _Db:
     db = _Db(season=None, window=None)
+    detail = {"alpha": 0.05, "n": 1, "cluster_partition": CHARGED_PARTITION, **detail}
     db.add(domain="crypto", stage=stage, outcome="INSUFFICIENT",
            reason_code="BUDGET_CHARGED_PRE_READ", subject_fingerprint=fp,
-           reason_detail=json.dumps({"alpha": 0.05, "n": 1, **detail}), bar=json.dumps(bar))  # fmt: skip
+           reason_detail=json.dumps(detail), bar=json.dumps(bar))  # fmt: skip
     return db
 
 

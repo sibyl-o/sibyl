@@ -227,10 +227,12 @@ PICK_ONE_MODES = ("nearest_mid", "cheapest_ask", "highest_ask")
 #: The domains :func:`rule_fills` scores as ONE exposure unit per event (tau ruling
 #: 2026-10-28, B1): ``hunt_crypto.exposure_rule`` (``pick_one`` per decision, at most one
 #: trade per event) at EVERY site that scores a rule (freeze's TRAIN checks, controls (a)
-#: and (b), VALIDATE, FORWARD, the forward readiness census). ``look_reader`` refuses a look
-#: in a domain needing it unless the domain is listed here; the static pin
-#: (``test_hunt_crypto_scoring.py``) holds that :func:`rule_fills` is the only caller of
-#: :func:`run_rule`, so the flag cannot be true while a site scores per rung.
+#: and (b), VALIDATE, FORWARD, the forward readiness census). ``look_reader`` (#2740) reads
+#: it before a crypto look and refuses a domain needing it unless listed here. The static pin
+#: (``test_hunt_crypto_scoring.py``) holds that the call in :func:`rule_fills` is the only
+#: reference to :func:`run_rule` in ``src/`` and ``scripts/``, so the flag cannot be true while
+#: a site scores per rung. A listed domain names decisions ``<event_ticker>@<instant>`` and
+#: tickers ``<event>-<rung>`` (``hunt_crypto.book_event_of``; weather's ``<ticker>@T`` refuses).
 EXPOSURE_SCORING_DOMAINS = frozenset({"crypto"})
 
 
@@ -527,7 +529,7 @@ def run_rule(
 def rule_fills(
     rule: Rule, book: Book, *, quote_max_age_s: float, census: dict[str, int],
     buffer: int = SLIPPAGE_BUFFER_CENTS, declared_size: int | None = None,
-    size_unverified: bool = False, fill_at_trigger: bool = False, domain: str | None = None,
+    size_unverified: bool = False, fill_at_trigger: bool = False, domain: str,
     pick_one: str | None = None,
 ) -> list[Fill]:  # fmt: skip
     """THE scoring path: every site that scores a rule calls this, never :func:`run_rule`
@@ -537,7 +539,10 @@ def rule_fills(
     most one per event; each decision's event read off the decision,
     ``hunt_crypto.book_event_of``) and the fills refuse ``PARTITION_EXPOSURE`` if an event
     still fills twice. A domain that needs ``pick_one`` but is not listed refuses (fail
-    closed: never scored per rung)."""
+    closed: never scored per rung). ``domain`` is REQUIRED (no default, here and in
+    :func:`judge` / :func:`controls_ab`): an omitted domain was silently scored per rung."""
+    if domain not in HUNT_DOMAINS:  # an explicit None too: never scored per rung by default
+        raise SpecRefused(f"domain {domain!r} is not a hunt domain: unscored")
     scored, event_of = rule, None
     if domain in EXPOSURE_SCORING_DOMAINS:
         from sibyl.research import hunt_crypto  # lazy: hunt_crypto imports hunt
@@ -721,7 +726,7 @@ def judge(
     buffer: int = SLIPPAGE_BUFFER_CENTS,
     size_unverified: bool = False,
     fill_at_trigger: bool = False,
-    domain: str | None = None,
+    domain: str,
     pick_one: str | None = None,
 ) -> Judgement:
     """Run ``rule`` over ``book`` and judge it at ``alpha``. PASS iff the bound exists and
@@ -1548,14 +1553,28 @@ def freeze_problems(
         decidable = isinstance(e, Mapping) and e.get("decidable") is True
         if decidable and type(e.get("n_clusters")) is not int:
             problems.append(f"detectable_effect n_clusters {e.get('n_clusters')!r} is not an int")
+    inflation = 1.0
+    domain = str(spec.get("domain") or "")
+    if domain in KAPPA_DOMAINS:
+        # A card with no certified map has no inflation to count n at: freeze refuses that
+        # card before any charge (_cluster_detail), preflight before any calibration.
+        with contextlib.suppress(SpecRefused):
+            inflation = floor_inflation(domain, card)
+        if bar.get("test") == EXACT_TEST:
+            problems.append(
+                f"bar.test {EXACT_TEST!r}: a {domain} charge is inflated by its cluster map's"
+                f" variance inflation, and the exact failure bound has no SE to inflate"
+            )
     if not any(
         isinstance(e, Mapping) and e.get("decidable") is True
-        and int(e.get("n_clusters") or 0) >= CLUSTER_FLOOR
+        and hunt_clusters.effective_clusters(int(e.get("n_clusters") or 0), inflation)
+        >= CLUSTER_FLOOR
         for e in effects
     ):  # fmt: skip
         problems.append(
             f"{UNDECIDABLE_AT_FREEZE}: detectable_effect has no decidable n at the"
             f" {CLUSTER_FLOOR}-cluster floor"
+            + ("" if inflation == 1.0 else f" (n / {inflation:.4g}, the variance inflation)")
         )
     trade = spec.get("trade_rule") or {}
     slip = trade.get("slippage_c", SLIPPAGE_BUFFER_CENTS)
@@ -1730,46 +1749,155 @@ def _unverified_detail(spec: Mapping[str, Any]) -> dict[str, Any]:
     return {"size_unverified": True} if size_unverified(spec) else {}
 
 
+#: Whether a crypto charge's cluster floor and SE consume the map's ``κ · DE_ub``
+#: (:func:`hunt_clusters.effective_clusters` in :func:`declared_ns` / :func:`freeze_problems`,
+#: :func:`hunt_clusters.inflated_se` in :func:`inflated_live_bound`). While False, a charge
+#: under a certified crypto map refused ``KAPPA_UNCONSUMED`` rather than count days as
+#: independent; an AST test holds the flag to both calls.
+CRYPTO_KAPPA_CONSUMED = True
+
+
 def _cluster_detail(domain: str, card: Mapping[str, Any]) -> dict[str, Any]:
-    """What a weather charge row adds for the card's cluster partition (the packet data
-    card's ``cluster_partition`` block): ``{"cluster_partition": {name, file, sha256}}``,
-    re-read from the committed map. A charge is irrevocable, so a weather card naming no
-    partition, a map changed since the packet, or any partition but
-    :data:`hunt_clusters.FREEZE_PARTITION` refuses (a look under it could only refuse, or
-    would count a unit nobody pre-committed). Other domains: nothing, as before."""
-    if domain != "weather":
+    """What a weather or crypto charge row adds for the card's cluster partition (the
+    packet data card's ``cluster_partition`` block): ``{"cluster_partition": {name, file,
+    sha256}}``, re-read from the committed map (crypto's sha256 also pins the block length;
+    a crypto map whose ``certified`` is false refuses, its 24 being a placeholder; a
+    certified one adds its ``kappa``, ``de_ub`` and their product, and refuses
+    ``KAPPA_UNCONSUMED`` until :data:`CRYPTO_KAPPA_CONSUMED`).
+    A charge is irrevocable, so such a card naming no partition, a map changed since the
+    packet, or any partition but the domain's :data:`hunt_clusters.FREEZE_PARTITIONS` entry
+    refuses (a look under it could only refuse, or would count a unit nobody pre-committed).
+    Other domains: nothing, as before."""
+    freeze = hunt_clusters.FREEZE_PARTITIONS.get(domain)
+    if freeze is None:
         return {}
     block = card.get("cluster_partition")
     if block is None:
-        raise SpecRefused("the weather card names no cluster_partition (the packet's)")
+        raise SpecRefused(f"the {domain} card names no cluster_partition (the packet's)")
     try:
         partition = hunt_clusters.from_record(block)
     except (hunt_clusters.ClusterKeyError, OSError, ValueError) as exc:
         raise SpecRefused(f"the card's cluster_partition: {exc}") from None
-    if partition.name != hunt_clusters.FREEZE_PARTITION:
+    if partition.name != freeze:
         raise SpecRefused(
             f"the card's cluster_partition {partition.name!r} is not the freeze partition"
-            f" {hunt_clusters.FREEZE_PARTITION!r} (others are respec sensitivity only)"
+            f" {freeze!r} (others are respec sensitivity only)"
         )
-    return {"cluster_partition": hunt_clusters.record(partition)}
+    if partition.certified is False:
+        raise SpecRefused(
+            f"the card's cluster_partition {partition.name!r} block_h {partition.block_h} is not"
+            " certified (scripts/hunt/crypto_block_rho.py): no fallback block length"
+        )
+    inflation = partition.variance_inflation
+    if inflation is None:
+        return {"cluster_partition": hunt_clusters.record(partition)}
+    if not CRYPTO_KAPPA_CONSUMED:
+        raise SpecRefused(
+            f"KAPPA_UNCONSUMED: the card's cluster_partition {partition.name!r} pins a variance"
+            f" inflation kappa * de_ub = {partition.kappa} * {partition.de_ub} = {inflation},"
+            " and the cluster floor and SE do not consume it yet"
+        )
+    return {
+        "cluster_partition": {
+            **hunt_clusters.record(partition),
+            "kappa": partition.kappa,
+            "de_ub": partition.de_ub,
+            "variance_inflation": inflation,
+        }
+    }
 
 
 #: The weather quote source kinds a packet declares (``data_card.wx_quotes_source.kind``;
 #: a card declaring none was built from the ledger export).
 QUOTE_SOURCE_LEDGER, QUOTE_SOURCE_V4 = "ledger_export", "v4_book_replay"
+#: The crypto FORWARD quote source (crypto plan step 6): the crypto recorder's book replayed
+#: (``scripts/hunt/crypto_book_extract.py``, ``hunt_crypto_forward``), declared on a crypto
+#: packet's ``data_card.crypto_quotes_source``.
+QUOTE_SOURCE_CRYPTO_REPLAY = "crypto_book_replay"
+#: The crypto look's verdict export (``venue_determination``, ``domain='crypto'``).
+VERDICT_SQL_CRYPTO = "crypto_export_verdicts.sql"
 #: The weather verdict exports a packet may run (``build_packets``' committed SQL names).
 VERDICT_SQL_LEDGER, VERDICT_SQL_WX20 = "wx_export_verdicts.sql", "wx20_export_verdicts.sql"
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
 
-def _source_detail(domain: str, card: Mapping[str, Any]) -> dict[str, Any]:
+def crypto_series(raw: Any) -> list[str] | str:
+    """A crypto source's series as a sorted list, or why it is not one: required (no
+    default, so a block of the old shape refuses), a non-empty list of distinct venue
+    series tickers (upper-case alphanumeric). Compared as a set: order never matters, a
+    duplicate refuses."""
+    if not (isinstance(raw, list) and raw):
+        return f"series {raw!r} is not a non-empty list (required, no default)"
+    if not all(isinstance(s, str) and s.isalnum() and s.isupper() for s in raw):
+        return f"series {raw!r} are not venue series tickers"
+    if len(set(raw)) != len(raw):
+        return f"series {raw!r} lists a series twice"
+    return sorted(raw)
+
+
+def _crypto_source_detail(card: Mapping[str, Any], kind: str) -> dict[str, Any]:
+    """What a crypto charge records of the packet's ``crypto_quotes_source`` (crypto plan
+    step 6): ``kind`` ``crypto_book_replay``, the view's build parameters (``cadence_s``,
+    ``k_bands``, ``anchor_public_lag_s``: the look rebuilds with them and refuses on a
+    change) and the extract's file and sha256 (provenance only: a look reads new data). A
+    FORWARD charge must declare it (its look reads the recorder); a validate charge reads
+    the backfill holdout and records it only when declared."""
+    from sibyl.research import hunt_crypto  # noqa: PLC0415 — hunt_crypto imports hunt
+
+    quotes = card.get("crypto_quotes_source")
+    if quotes is None:
+        if kind == "forward":
+            raise SpecRefused("a crypto forward card declares no crypto_quotes_source")
+        return {}
+    if not isinstance(quotes, Mapping):
+        raise SpecRefused(f"the card's crypto_quotes_source {quotes!r} is not a mapping")
+    if quotes.get("kind") != QUOTE_SOURCE_CRYPTO_REPLAY:
+        raise SpecRefused(f"the card's crypto_quotes_source kind {quotes.get('kind')!r} is not"
+                          f" {QUOTE_SOURCE_CRYPTO_REPLAY!r}")  # fmt: skip
+    cadence, k, lag = (
+        quotes.get("cadence_s"),
+        quotes.get("k_bands"),
+        quotes.get("anchor_public_lag_s"),
+    )
+    if not (type(cadence) is int and 60 <= cadence <= 3600 and cadence % 60 == 0):
+        raise SpecRefused(f"the card's crypto_quotes_source cadence_s {cadence!r} is not whole"
+                          " minutes in [60, 3600]")  # fmt: skip
+    if not (type(k) is int and k >= 0):
+        raise SpecRefused(f"the card's crypto_quotes_source k_bands {k!r} is not an int >= 0")
+    if not (type(lag) is int and lag == hunt_crypto.ANCHOR_PUBLIC_LAG_S):
+        raise SpecRefused(f"the card's crypto_quotes_source anchor_public_lag_s {lag!r} is not"
+                          f" {hunt_crypto.ANCHOR_PUBLIC_LAG_S}")  # fmt: skip
+    if not (
+        isinstance(quotes.get("extract_sha256"), str) and _SHA256.match(quotes["extract_sha256"])
+    ):
+        raise SpecRefused(f"the card's crypto_quotes_source extract_sha256"
+                          f" {quotes.get('extract_sha256')!r} is not a sha256")  # fmt: skip
+    if not (isinstance(quotes.get("extract_file"), str) and quotes["extract_file"]):
+        raise SpecRefused("the card's crypto_quotes_source names no extract_file")
+    series = crypto_series(quotes.get("series"))
+    if isinstance(series, str):
+        raise SpecRefused(f"the card's crypto_quotes_source {series}")
+    return {
+        "crypto_quotes_source": {
+            "kind": QUOTE_SOURCE_CRYPTO_REPLAY, "extract_file": quotes["extract_file"],
+            "extract_sha256": quotes["extract_sha256"], "cadence_s": cadence, "k_bands": k,
+            "anchor_public_lag_s": lag, "series": series,
+        },
+        "crypto_verdicts_source": {"sql": VERDICT_SQL_CRYPTO},
+    }  # fmt: skip
+
+
+def _source_detail(domain: str, card: Mapping[str, Any], kind: str = "validate") -> dict[str, Any]:
     """What a weather charge records of the packet's quote and verdict sources (tau
     2026-10-23, B2): the look reads its rows from the same KIND of source, built with the
     same parameters. A ledger-export packet declares neither block: ``{"kind":
     "ledger_export"}`` and the ledger verdict export. A v4 packet declares both: its build
     parameters (``cadence_s``, ``max_ttc_h``, the venue clock snapshot's sha256) and its
     extract file and sha256 (provenance only: a look reads new data), and the verdict
-    export it ran. Anything else refuses. Other domains: nothing."""
+    export it ran. Anything else refuses. Crypto: :func:`_crypto_source_detail`. Other
+    domains: nothing."""
+    if domain == "crypto":
+        return _crypto_source_detail(card, kind)
     if domain != "weather":
         return {}
     quotes, verdicts = card.get("wx_quotes_source"), card.get("wx_verdicts_source")
@@ -1871,7 +1999,7 @@ class ControlResult:
 def controls_ab(
     book: Book, outcomes: Mapping[str, str], *, quote_max_age_s: float, test: str, b: int,
     buffer: int = SLIPPAGE_BUFFER_CENTS, size_unverified: bool = False,
-    fill_at_trigger: bool = False, domain: str | None = None, pick_one: str | None = None,
+    fill_at_trigger: bool = False, domain: str, pick_one: str | None = None,
 ) -> list[ControlResult]:  # fmt: skip
     """(a) the venue-identity spec makes 0 trades and FAILs; (b) the oracle PASSes. Both at
     alpha 0.05 on the TRAIN slice, with the spec's own test, scored as the spec's own rule
@@ -1919,6 +2047,7 @@ def statistic_code_digest() -> str:
         _code_text(clopper_pearson_upper),
         _code_text(exact_failure_bound),
         _code_text(live_bound),
+        _code_text(inflated_live_bound),
         _code_text(simulate_cluster_gains),
         _code_text(breakeven_p),
         _code_text(size_check),
@@ -1945,6 +2074,60 @@ def live_bound(
     if test == EXACT_TEST:
         return exact_failure_bound(gains, costs, alpha)
     return ratio_bootstrap_t_lb(gains, contracts, alpha, b=live_b(alpha), seed=LIVE_SEED)
+
+
+#: The domains whose charge is inflated by its cluster map's measured ``κ · DE_ub``
+#: (:mod:`hunt_clusters`, the crypto rho script). Every other domain's inflation is exactly
+#: 1.0, and every path below reduces to the code it ran before.
+KAPPA_DOMAINS = frozenset({"crypto"})
+
+
+def floor_inflation(domain: str, card: Mapping[str, Any]) -> float:
+    """The variance inflation ``κ · DE_ub`` a charge in ``domain`` is cut at, read from the
+    card's ``cluster_partition`` (the committed, certified map): 1.0 outside
+    :data:`KAPPA_DOMAINS`. A crypto card naming no certified map refuses."""
+    if domain not in KAPPA_DOMAINS:
+        return 1.0
+    try:
+        inflation = hunt_clusters.from_record(card.get("cluster_partition")).variance_inflation
+    except (hunt_clusters.ClusterKeyError, OSError, ValueError) as exc:
+        raise SpecRefused(f"the card's cluster_partition: {exc}") from None
+    if inflation is None:
+        raise SpecRefused(f"the {domain} card's cluster map is not certified: no inflation")
+    return inflation
+
+
+def charge_inflation(domain: str, charge: Mapping[str, Any]) -> float:
+    """The inflation a look judges at: the one the CHARGE recorded
+    (``cluster_partition.variance_inflation``, :func:`_cluster_detail`), never re-read from a
+    map that may have moved since. 1.0 outside :data:`KAPPA_DOMAINS`; a crypto charge
+    recording none refuses."""
+    if domain not in KAPPA_DOMAINS:
+        return 1.0
+    rec = charge.get("cluster_partition")
+    v = rec.get("variance_inflation") if isinstance(rec, Mapping) else None
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not v >= 1.0:
+        raise SpecRefused(f"the {domain} charge records no variance_inflation: {v!r}")
+    return float(v)
+
+
+def inflated_live_bound(
+    test: str, gains: np.ndarray, costs: np.ndarray, contracts: np.ndarray, alpha: float,
+    inflation: float,
+) -> float | None:  # fmt: skip
+    """:func:`live_bound` with its SE inflated by ``√inflation``. The bootstrap-t bound is
+    ``R − c · SE`` with ``R = sum T_g / sum m_g`` (both of :func:`ratio_bootstrap_t_lb`'s
+    branches; ``c >= 0``), so the inflated bound is ``R − √I · (R − lb)``
+    (:func:`hunt_clusters.inflated_se`). At ``inflation == 1.0`` it IS :func:`live_bound`
+    (weather, every non-crypto domain). The exact failure bound has no SE to inflate: an
+    inflated exact test refuses (freeze refuses it first)."""
+    lb = live_bound(test, gains, costs, contracts, alpha)
+    if inflation == 1.0 or lb is None:
+        return lb
+    if test != BOOTSTRAP_TEST:
+        raise SpecRefused(f"the {test} bound has no SE to inflate by {inflation}")
+    r = float(gains.sum() / contracts.sum())
+    return r - hunt_clusters.inflated_se(r - lb, inflation)
 
 
 def breakeven_p(price: int, size: int, buffer: int = SLIPPAGE_BUFFER_CENTS) -> float:
@@ -2118,6 +2301,7 @@ def size_limit(alpha: float) -> float:
 def _simulated_rate(
     *, test: str, n: int, price: int, size: int, rho: float, trades_per_cluster: int,
     alpha: float, p_win: float, reps: int, seed: int, buffer: int = SLIPPAGE_BUFFER_CENTS,
+    inflation: float = 1.0,
 ) -> tuple[float, int]:  # fmt: skip
     """The live test's pass rate over ``reps`` simulated datasets. The test is a function
     of the sorted cluster gains, so it runs ONCE per distinct multiset (memoized): the
@@ -2134,7 +2318,7 @@ def _simulated_rate(
         key = g[order].tobytes() + m[order].tobytes()
         hit = memo.get(key)
         if hit is None:
-            lb = live_bound(test, g, c, m, alpha)
+            lb = inflated_live_bound(test, g, c, m, alpha, inflation)
             hit = memo[key] = lb is not None and lb > 0.0
         passes += int(hit)
     return passes / reps, len(memo)
@@ -2143,7 +2327,7 @@ def _simulated_rate(
 def size_check(
     *, test: str, n: int, price: int, size: int, rho: float, trades_per_cluster: int,
     alpha: float, reps: int | None = None, smoke: bool = False, seed: int = 0,
-    buffer: int = SLIPPAGE_BUFFER_CENTS,
+    buffer: int = SLIPPAGE_BUFFER_CENTS, inflation: float = 1.0,
 ) -> SimCheck:  # fmt: skip
     """(c) the LIVE test's size at ``alpha`` on boundary nulls (net EV exactly 0, Bernoulli
     with a shared latent), at the spec's declared n: observed size <= alpha*(1 + 2/sqrt(2000))
@@ -2153,6 +2337,7 @@ def size_check(
     rate, distinct = _simulated_rate(
         test=test, n=n, price=price, size=size, rho=rho, trades_per_cluster=trades_per_cluster,
         alpha=alpha, p_win=breakeven_p(price, size, buffer), reps=reps, seed=seed, buffer=buffer,
+        inflation=inflation,
     )  # fmt: skip
     limit = size_limit(alpha)
     return SimCheck("size_smoke" if smoke else "size", alpha, live_b(alpha), reps, rate, limit,
@@ -2162,7 +2347,7 @@ def size_check(
 def power_check(
     *, test: str, n: int, price: int, size: int, rho: float, trades_per_cluster: int,
     alpha: float, target_c: float, reps: int = POWER_REPS, seed: int = 1,
-    buffer: int = SLIPPAGE_BUFFER_CENTS,
+    buffer: int = SLIPPAGE_BUFFER_CENTS, inflation: float = 1.0,
 ) -> SimCheck:  # fmt: skip
     """(d) the spec's OWN capped target effect (``target_c`` cents per contract, <= 5¢,
     ADR-032 §6) planted at its declared n is recovered in at least 80% of ``reps`` at the
@@ -2176,6 +2361,7 @@ def power_check(
     rate, distinct = _simulated_rate(
         test=test, n=n, price=price, size=size, rho=rho, trades_per_cluster=trades_per_cluster,
         alpha=alpha, p_win=p1, reps=reps, seed=seed, buffer=buffer,
+        inflation=inflation,
     )  # fmt: skip
     return SimCheck("power", alpha, live_b(alpha), reps, rate, POWER_FLOOR, distinct,
                     rate >= POWER_FLOOR, price)  # fmt: skip
@@ -2184,6 +2370,7 @@ def power_check(
 def _sized_rate(
     *, test: str, n: int, price: int, size: int, rho: float, cluster_sizes: ClusterSizes,
     alpha: float, p_win: float, reps: int, seed: int, buffer: int = SLIPPAGE_BUFFER_CENTS,
+    inflation: float = 1.0,
 ) -> tuple[float, int]:  # fmt: skip
     """:func:`_simulated_rate` under the TRAIN-sizes design: the live test (memoized per
     sorted (gain, contracts) multiset, exactly as there) over ``reps`` datasets of
@@ -2200,7 +2387,7 @@ def _sized_rate(
         key = g[order].tobytes() + m[order].tobytes()
         hit = memo.get(key)
         if hit is None:
-            lb = live_bound(test, g, c, m, alpha)
+            lb = inflated_live_bound(test, g, c, m, alpha, inflation)
             hit = memo[key] = lb is not None and lb > 0.0
         passes += int(hit)
     return passes / reps, len(memo)
@@ -2209,7 +2396,7 @@ def _sized_rate(
 def sized_size_check(
     *, test: str, n: int, price: int, size: int, rho: float, cluster_sizes: ClusterSizes,
     alpha: float, reps: int | None = None, smoke: bool = False, seed: int = 0,
-    buffer: int = SLIPPAGE_BUFFER_CENTS,
+    buffer: int = SLIPPAGE_BUFFER_CENTS, inflation: float = 1.0,
 ) -> SimCheck:  # fmt: skip
     """:func:`size_check` (the same nulls, reps, limit and pass rule) under the TRAIN-sizes
     design, by index resampling."""
@@ -2217,6 +2404,7 @@ def sized_size_check(
     rate, distinct = _sized_rate(
         test=test, n=n, price=price, size=size, rho=rho, cluster_sizes=cluster_sizes,
         alpha=alpha, p_win=breakeven_p(price, size, buffer), reps=reps, seed=seed, buffer=buffer,
+        inflation=inflation,
     )  # fmt: skip
     limit = size_limit(alpha)
     return SimCheck("size_smoke" if smoke else "size", alpha, live_b(alpha), reps, rate, limit,
@@ -2227,7 +2415,7 @@ def sized_size_check(
 def sized_power_check(
     *, test: str, n: int, price: int, size: int, rho: float, cluster_sizes: ClusterSizes,
     alpha: float, target_c: float, reps: int = POWER_REPS, seed: int = 1,
-    buffer: int = SLIPPAGE_BUFFER_CENTS,
+    buffer: int = SLIPPAGE_BUFFER_CENTS, inflation: float = 1.0,
 ) -> SimCheck:  # fmt: skip
     """:func:`power_check` (the same planted target, reps and floor) under the TRAIN-sizes
     design."""
@@ -2238,6 +2426,7 @@ def sized_power_check(
     rate, distinct = _sized_rate(
         test=test, n=n, price=price, size=size, rho=rho, cluster_sizes=cluster_sizes,
         alpha=alpha, p_win=p1, reps=reps, seed=seed, buffer=buffer,
+        inflation=inflation,
     )  # fmt: skip
     return SimCheck("power", alpha, live_b(alpha), reps, rate, POWER_FLOOR, distinct,
                     rate >= POWER_FLOOR, price, SIZE_METHOD_INDEX, 0, DESIGN_TRAIN_SIZES,
@@ -2729,10 +2918,16 @@ class CalibrationKey:
     #: the fixed design. Never in :meth:`text`: :func:`calibrate` keys a TRAIN-sizes check
     #: by its design, its :func:`cluster_sizes_digest` and :func:`design_code_digest`.
     cluster_sizes: ClusterSizes = ()
+    #: The live test's variance inflation (κ · DE_ub, :func:`inflated_live_bound`): every
+    #: check simulates the inflated test the look will run. Not in :meth:`text` at 1.0, so a
+    #: weather key reads as it did; any other I is its own key (never I = 1's entry).
+    inflation: float = 1.0
 
     def text(self) -> str:
-        """The fixed design's key text, byte for byte the one written before #2670."""
-        return _canonical({k: v for k, v in self.__dict__.items() if k != "cluster_sizes"})
+        """The fixed design's key text, byte for byte the one written before #2670 (and
+        before the inflation, at I = 1)."""
+        skip = {"cluster_sizes"} | ({"inflation"} if self.inflation == 1.0 else set())
+        return _canonical({k: v for k, v in self.__dict__.items() if k not in skip})
 
     @property
     def design(self) -> str:
@@ -2747,7 +2942,11 @@ class CalibrationKey:
         """The (c) size checks' method (:func:`size_method`): derived from the key's own
         test and trades per cluster, so it is not a field and the key text is unchanged
         (an index-method entry's cache key is the one written before the count path).
-        Under the TRAIN-sizes design, :func:`sized_size_method` at the key's n."""
+        Under the TRAIN-sizes design, :func:`sized_size_method` at the key's n. An inflated
+        key always runs the index path: it runs the live test itself, inflated (the count
+        path computes the uninflated bound from class counts)."""
+        if self.inflation != 1.0:
+            return SIZE_METHOD_INDEX
         if self.cluster_sizes:
             return sized_size_method(self.test, self.cluster_sizes, self.n)
         return size_method(self.test, self.trades_per_cluster)
@@ -2797,24 +2996,31 @@ def payoff_digest(
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
-def declared_ns(spec: Mapping[str, Any]) -> list[int]:
+def declared_ns(spec: Mapping[str, Any], inflation: float = 1.0) -> list[int]:
     """Every decidable ``detectable_effect`` n, ascending: the candidates freeze sizes n
-    from at the committed alpha (the smallest that passes (c) and (d))."""
+    from at the committed alpha (the smallest that passes (c) and (d)). An n counts against
+    the cluster floor as ``n / inflation`` (:func:`hunt_clusters.effective_clusters`; 1.0
+    outside :data:`KAPPA_DOMAINS`, where it is n)."""
     ns = sorted(
         int(e["n_clusters"])
         for e in spec.get("detectable_effect") or []
         if isinstance(e, Mapping) and e.get("decidable") is True
-        and int(e["n_clusters"]) >= CLUSTER_FLOOR
+        and hunt_clusters.effective_clusters(int(e["n_clusters"]), inflation) >= CLUSTER_FLOOR
     )  # fmt: skip
     if not ns:
         raise SpecRefused(
             f"detectable_effect has no decidable n at the {CLUSTER_FLOOR}-cluster floor"
+            + ("" if inflation == 1.0 else f" (n / {inflation:.4g}, the variance inflation)")
         )
     return ns
 
 
 def calibration_key(
-    spec: Mapping[str, Any], n: int | None = None, *, cluster_sizes: ClusterSizes | None = None
+    spec: Mapping[str, Any],
+    n: int | None = None,
+    *,
+    cluster_sizes: ClusterSizes | None = None,
+    inflation: float = 1.0,
 ) -> CalibrationKey:
     """The cache key of a spec's (c)/(d) checks, from its ``calibration`` block
     (``price_band`` [lo, hi] in cents, latent ``rho``, ``trades_per_cluster``), its trade
@@ -2843,6 +3049,7 @@ def calibration_key(
         payoff_digest=payoff_digest(pb, size, tpc, buffer),
         buffer=buffer,
         cluster_sizes=() if cluster_sizes is None else as_cluster_sizes(cluster_sizes),
+        inflation=inflation,
     )
 
 
@@ -2941,6 +3148,8 @@ def calibrate(
     common: dict[str, Any] = {
         "test": key.test, "n": key.n, "size": key.size, "rho": key.rho, **design_kw,
         "buffer": key.buffer,
+        # an inflated key runs only the index path, whose checks take it (size_method)
+        **({} if key.inflation == 1.0 else {"inflation": key.inflation}),
     }  # fmt: skip
     dtag = (
         f"|design={DESIGN_TRAIN_SIZES}|sizes={key.sizes_digest}|sim={design_code_digest()}"
@@ -3377,6 +3586,7 @@ def _schedule(slot: int) -> float:
 def _size_n(
     spec: Mapping[str, Any], *, alpha: float, cache: CalibrationCache | None,
     cluster_sizes: ClusterSizes, fits: Callable[[int], str | None] | None = None,
+    inflation: float = 1.0,
 ) -> tuple[int | None, list[SimCheck], list[dict[str, Any]], list[str]]:  # fmt: skip
     """n at ``alpha``: the smallest declared decidable n that fits the unseen units
     (``fits`` returns why it does not, §6) and whose size certificate and target power both
@@ -3384,18 +3594,19 @@ def _size_n(
     does not fit is skipped, never calibrated, so a larger reachable n is still tried.
     Returns n (None if none passes), its checks, every calibrated n's checks (A26), and
     why each skipped n did not fit. Every check simulates the spec's TRAIN
-    ``cluster_sizes`` (#2670; required, never the fixed design)."""
+    ``cluster_sizes`` (#2670; required, never the fixed design), through the live test at
+    ``inflation`` (:func:`inflated_live_bound`): the test the look will run, at the real n."""
     sizes = as_cluster_sizes(cluster_sizes)
     target = float(spec["target_effect_c"])
     last: list[SimCheck] = []
     tried: list[dict[str, Any]] = []
     short: list[str] = []
-    for n in declared_ns(spec):
+    for n in declared_ns(spec, inflation):
         why = fits(n) if fits is not None else None
         if why:
             short.append(why)
             continue
-        key = calibration_key(spec, n, cluster_sizes=sizes)
+        key = calibration_key(spec, n, cluster_sizes=sizes, inflation=inflation)
         last = calibrate(key, alpha=alpha, target_c=target, cache=cache)
         tried.append({"n": n, "checks": [c.__dict__ for c in last]})
         if all(c.ok for c in last):
@@ -4028,7 +4239,7 @@ def freeze(
     if not season:
         raise SpecRefused("the card names no season_id (an operator-recorded season)")
     clusters = _cluster_detail(domain, card)  # before the ledger read: nothing charged
-    clusters.update(_source_detail(domain, card))  # and the sources the look reads from
+    clusters.update(_source_detail(domain, card, kind))  # and the sources the look reads from
     with db.transaction() as conn, conn.cursor() as cur:
         recorded = _read_ledger(cur, domain)
     if hold is None:
@@ -4122,6 +4333,7 @@ def freeze(
         n, checks, tried, short = _size_n(
             spec, alpha=a, cache=cache, cluster_sizes=sizes,
             fits=lambda m: _availability_problem(spec, kind=kind, n=m, record=record, clock=clock),
+            inflation=floor_inflation(domain, card),
         )  # fmt: skip
         if n is None:
             if not tried and short:  # no declared n fits the unseen units: none calibrated
@@ -4436,6 +4648,7 @@ def _judge_once(
             raise SpecRefused(f"this fingerprint already has a {stage} verdict: one look")
         a = float(charge["alpha"])
         n = int(charge["n"])
+        inflation = charge_inflation(domain, charge)  # what the charge cut, before any read
         # The units that count (ADR-032 B9), from the CHARGE: a validate reads only decisions
         # inside its charged window; a forward look only those after its registration.
         if receipt.kind == "validate":
@@ -4476,7 +4689,7 @@ def _judge_once(
                 cost, m = cluster_costs(fills, outcomes), cluster_contracts(fills, outcomes)
                 costs = np.asarray([cost[c] for c in clusters], dtype=np.float64)
                 contracts = np.asarray([m[c] for c in clusters], dtype=np.float64)
-                lb = live_bound(str(bar["test"]), gains, costs, contracts, a)
+                lb = inflated_live_bound(str(bar["test"]), gains, costs, contracts, a, inflation)
                 ok = lb is not None and lb > float(bar["lb_gt_c"])
                 verdict = Verdict(ok, lb if ok else None, n if ok else None)
             if stage == STAGE_FORWARD:
@@ -4699,6 +4912,11 @@ def preflight(
     (c)/(d) at ``alpha_i(slot)``. Read-only (nothing is written)."""
     digest = spec_digest(spec, card, rule)
     problems = freeze_problems(spec, card, rule, rule_ref, today=today or hunt_today())
+    if not problems:  # the inflation freeze cuts n at (a crypto card's certified map)
+        try:
+            inflation = floor_inflation(str(spec["domain"]), card)
+        except SpecRefused as exc:
+            problems = [exc.reason]
     fp = spec_fingerprint(spec, card, rule) if not problems else ""
     a = alpha_i(slot)
     if problems:
@@ -4725,7 +4943,9 @@ def preflight(
             prior = [c.name for c in controls if not c.ok] + trained
             return Preflight(digest, fp, slot, a, controls, [], "; ".join([unmodelled, *prior]),
                              None, sizes, guard)  # fmt: skip
-        n, checks, _, _ = _size_n(spec, alpha=a, cache=cache, cluster_sizes=sizes)
+        n, checks, _, _ = _size_n(
+            spec, alpha=a, cache=cache, cluster_sizes=sizes, inflation=inflation
+        )
     bad = (
         [c.name for c in controls if not c.ok]
         + trained

@@ -35,6 +35,7 @@ import shlex
 import subprocess
 import sys
 import zlib
+from collections.abc import Sequence
 from datetime import date
 from pathlib import Path
 
@@ -94,28 +95,54 @@ for _kind, _x in run(iter_parquet(_paths), grid_s=_grid, start_ns=_s, end_ns=_e,
 """
 
 
-def remote_program() -> str:
-    """The exact program text gmk executes: book_replay.py's source, then the driver."""
+def remote_program(driver: str = DRIVER) -> str:
+    """The exact program text gmk executes: book_replay.py's source, then the driver
+    (``crypto_book_extract.py`` passes its own)."""
     src = REPLAY_SRC.read_text(encoding="utf-8")
     if "from sibyl" in src or "import sibyl" in src:
         raise RuntimeError("book_replay.py must not import sibyl: it runs on gmk standalone")
-    return src + "\n" + DRIVER
+    return src + "\n" + driver
 
 
 def remote_argv(
-    start: str, end: str, grid_s: int, host: str | None, root: str = REMOTE_ROOT
-) -> list[str]:
+    start: str, end: str, grid_s: int, host: str | None, root: str = REMOTE_ROOT, *,
+    driver: str = DRIVER, extra: Sequence[str] = (),
+) -> list[str]:  # fmt: skip
     """The ssh command that runs the program on ``host``; with ``host`` None (``--local``:
-    already ON gmk, the daily forward look's timer) the same command with no ssh."""
-    blob = base64.b64encode(zlib.compress(remote_program().encode("utf-8"), 9)).decode("ascii")
+    already ON gmk, the daily forward look's timer) the same command with no ssh. ``extra``
+    is appended to the program's argv (after ``grid_s``)."""
+    program = remote_program(driver).encode("utf-8")
+    blob = base64.b64encode(zlib.compress(program, 9)).decode("ascii")
     boot = (
         "import base64,zlib,sys;sys.argv[0]='book_replay';"
         f"exec(compile(zlib.decompress(base64.b64decode('{blob}')),'book_replay','exec'))"
     )
-    cmd = ["nice", "-n", "19", REMOTE_PYTHON, "-c", boot, root, start, end, str(grid_s)]
+    cmd = ["nice", "-n", "19", REMOTE_PYTHON, "-c", boot, root, start, end, str(grid_s), *extra]
     if host is None:
         return cmd
     return ["ssh", "-o", "BatchMode=yes", host, shlex.join(cmd)]
+
+
+def write_extract(argv_: Sequence[str], out: Path, stdin: bytes = b"") -> int:
+    """Run ``argv_``, gzip its stdout into ``out`` (via ``out.partial``, renamed only on exit
+    0): 0, or 1 with nothing at ``out``."""
+    tmp = out.with_name(out.name + ".partial")
+    with (
+        gzip.open(tmp, "wb") as fh,
+        subprocess.Popen(list(argv_), stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc,
+    ):
+        assert proc.stdin is not None and proc.stdout is not None
+        proc.stdin.write(stdin)
+        proc.stdin.close()
+        for chunk in iter(lambda: proc.stdout.read(1 << 20), b""):  # type: ignore[union-attr]
+            fh.write(chunk)
+        rc = proc.wait()
+    if rc != 0:
+        tmp.unlink(missing_ok=True)
+        print(f"ERROR remote exited {rc}", file=sys.stderr)
+        return 1
+    tmp.rename(out)
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -138,23 +165,7 @@ def main(argv: list[str] | None = None) -> int:
     probes = args.probes.read_bytes() if args.probes else b""
     host = None if args.local else args.ssh_host
     argv_ = remote_argv(args.start.isoformat(), args.end.isoformat(), args.grid_s, host)
-    tmp = args.out.with_name(args.out.name + ".partial")
-    with (
-        gzip.open(tmp, "wb") as fh,
-        subprocess.Popen(argv_, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc,
-    ):
-        assert proc.stdin is not None and proc.stdout is not None
-        proc.stdin.write(probes)
-        proc.stdin.close()
-        for chunk in iter(lambda: proc.stdout.read(1 << 20), b""):  # type: ignore[union-attr]
-            fh.write(chunk)
-        rc = proc.wait()
-    if rc != 0:
-        tmp.unlink(missing_ok=True)
-        print(f"ERROR remote exited {rc}", file=sys.stderr)
-        return 1
-    tmp.rename(args.out)
-    return 0
+    return write_extract(argv_, args.out, probes)
 
 
 if __name__ == "__main__":
