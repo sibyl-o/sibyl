@@ -28,6 +28,10 @@ from pathlib import Path
 
 import pytest
 
+#: Deliberate reality contact: these EnvironmentFile= paths are gmk's live deploy, some under
+#: /home/sibyl/sibyl/data, so the root conftest's gmk_data_guard must not block them.
+pytestmark = pytest.mark.live_gmk_data
+
 _REPO = Path(__file__).resolve().parents[3]
 _DEPLOY_DIRS = [_REPO / "deploy" / "systemd", _REPO / "deploy" / "systemd-user"]
 

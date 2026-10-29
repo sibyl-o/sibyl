@@ -12,8 +12,6 @@ Override SIBYL_TEST_MODE with: SIBYL_TEST_MODE=0 uv run pytest ... -n0
 """
 
 import atexit
-import builtins
-import io
 import logging
 import os
 import pathlib
@@ -793,21 +791,67 @@ def _gmk_path(arg: object) -> str | None:
     return s if s == GMK_DATA or s.startswith(GMK_DATA + "/") else None
 
 
-#: Every filesystem entry point a path reaches: ``Path.exists``/``is_file``/``stat`` go through
-#: ``os.stat`` (which has no audit event, hence patching rather than an audit hook),
-#: ``Path.open``/``read_text``/``write_text`` through ``io.open``, ``touch`` through ``os.open``.
-_GUARDED: tuple[tuple[Any, str], ...] = (
-    (os, "stat"), (os, "lstat"), (os, "open"), (os, "access"), (os, "scandir"),
-    (os, "listdir"), (os, "mkdir"), (os, "unlink"), (os, "rename"), (os, "replace"),
-    (os, "rmdir"), (io, "open"), (builtins, "open"),
+#: The calls the AUDIT hook below cannot see (``os.stat`` and friends raise no audit event), so
+#: they are patched: ``Path.exists``/``is_file``/``stat`` go through ``os.stat``. Patching only
+#: reaches callers that look the name up on ``os`` at call time, which pathlib and os.path do.
+_PATCHED: tuple[tuple[Any, str], ...] = (
+    (os, "stat"), (os, "lstat"), (os, "access"), (os, "readlink"), (os, "statvfs"),
 )  # fmt: skip
+#: The FILESYSTEM audit events whose path arguments the hook checks: every open (``open``:
+#: ``io.open``, ``os.open``, ``Path.open/read_text/write_text``) and the os/shutil/glob calls
+#: that touch a path. An explicit set, never an ``os.*`` prefix: ``os.putenv`` with a gmk path
+#: as its VALUE touches nothing. An audit hook sees the C call itself, so an aliased import
+#: (``from os import utime``) cannot slip past it. ``Path.touch`` on an EXISTING file is
+#: ``os.utime`` and never ``os.open``: on gmk, where the trip file exists, the first,
+#: patch-only guard missed it (#2751's first CI run, 2026-10-29).
+_AUDITED_EVENTS = frozenset({
+    "open", "os.chdir", "os.chflags", "os.chmod", "os.chown", "os.getxattr", "os.lchflags",
+    "os.link", "os.listdir", "os.listxattr", "os.mkdir", "os.remove", "os.removexattr",
+    "os.rename", "os.rmdir", "os.scandir", "os.setxattr", "os.symlink", "os.truncate",
+    "os.utime", "shutil.chown", "shutil.copyfile", "shutil.copymode", "shutil.copystat",
+    "shutil.copytree", "shutil.make_archive", "shutil.move", "shutil.rmtree",
+    "shutil.unpack_archive", "glob.glob", "glob.glob/2",
+})  # fmt: skip
+#: The running guarded test's touch list (empty between tests: the hook is idle).
+_GMK_TOUCHES: list[list[str]] = []
+
+
+#: The ONLY place a test may opt out (``@pytest.mark.live_gmk_data``): the ops tests whose
+#: whole point is reality contact with gmk's live deploy. A static test pins it, too.
+LIVE_GMK_DATA_DIR = "tests/integration/ops/"
+
+
+def _audit(event: str, args: tuple[Any, ...]) -> None:
+    if not _GMK_TOUCHES or event not in _AUDITED_EVENTS:
+        return
+    for arg in args:
+        hit = _gmk_path(arg)
+        if hit is not None:
+            _GMK_TOUCHES[-1].append(f"{event}({hit})")
+            raise GmkDataTouched(f"a test touched {hit} via {event}: use tmp_path")
+
+
+sys.addaudithook(_audit)  # once per process; idle unless a guarded test is running
 
 
 @pytest.fixture(autouse=True)
-def gmk_data_guard(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
+def gmk_data_guard(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[list[str]]:
     """Fail any test that touches :data:`GMK_DATA`: the call raises :class:`GmkDataTouched`,
     and, in case the code under test swallowed it, teardown fails on the recorded touch.
-    Yields the touch list (a test of the guard itself clears it)."""
+    Yields the touch list (a test of the guard itself clears it). A test marked
+    ``live_gmk_data`` is not guarded, and may carry the mark only under
+    :data:`LIVE_GMK_DATA_DIR`."""
+    if request.node.get_closest_marker("live_gmk_data") is not None:
+        where = (
+            pathlib.Path(str(request.node.path)).resolve().relative_to(_CHECKOUT_ROOT).as_posix()
+        )
+        if not where.startswith(LIVE_GMK_DATA_DIR):
+            pytest.fail(f"live_gmk_data is allowed only under {LIVE_GMK_DATA_DIR}, not {where}",
+                        pytrace=False)  # fmt: skip
+        yield []
+        return
     touches: list[str] = []
 
     def wrap(fn: Callable[..., Any], name: str) -> Callable[..., Any]:
@@ -821,8 +865,13 @@ def gmk_data_guard(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
 
         return guarded
 
-    for mod, attr in _GUARDED:
-        monkeypatch.setattr(mod, attr, wrap(getattr(mod, attr), f"{mod.__name__}.{attr}"))
-    yield touches
+    for mod, attr in _PATCHED:
+        if hasattr(mod, attr):
+            monkeypatch.setattr(mod, attr, wrap(getattr(mod, attr), f"{mod.__name__}.{attr}"))
+    _GMK_TOUCHES.append(touches)
+    try:
+        yield touches
+    finally:
+        _GMK_TOUCHES.remove(touches)
     if touches:
         pytest.fail(f"touched {GMK_DATA}: {sorted(set(touches))}", pytrace=False)
