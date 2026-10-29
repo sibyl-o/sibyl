@@ -14,11 +14,14 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import contextvars
+import dataclasses
 import hashlib
 import io
 import json
 import os
 import re
+import threading
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -31,6 +34,7 @@ import pytest
 from sibyl.research import crypto_backfill as cb
 from sibyl.research import hunt, hunt_crypto
 from sibyl.research import hunt_crypto_split as hcs
+from unit.research import test_hunt as th
 from unit.research.test_hunt import _Db
 from unit.research.test_hunt import _spec as _hunt_spec
 from unit.research.test_hunt_crypto import DT, _ladder, _minutes
@@ -111,10 +115,12 @@ def _db(root: Path, *, sha: str | None = None, window: str = WINDOW,
 @contextlib.contextmanager
 def _in_look(db: Any, charge: Any = CHARGE_ID, stage: str = hunt.STAGE_VALIDATE) -> Iterator[Any]:
     """A synthetic look on ``db`` (what ``hunt._judge_once`` opens): its stage, the rows its
-    locked re-read returned (the ledger as it stands) and the charge it reads for."""
-    with hunt._look_scope(db, stage) as look:
-        look.rows = [dict(r) for r in db.rows]
+    locked re-read returned (the ledger as it stands), the charge it reads for, and (Fold 2)
+    the look's own cursor in its transaction, which the loader re-reads the ledger on."""
+    with db.transaction() as conn, conn.cursor() as cur, hunt._look_scope(db, stage) as look:
+        look.rows = hunt._read_ledger(cur, "crypto")
         look.charge_verdict_id = charge
+        look.cursor = cur
         yield look
 
 
@@ -436,15 +442,18 @@ def _retire_other_code(db: _Db, window: str = WINDOW) -> None:
            reason_code="window_closed", reason_detail=json.dumps({"window": window}))  # fmt: skip
 
 
-def _retire_by_pass(db: _Db, window: str = WINDOW) -> None:
-    """Another spec's PASS in the window (the window's first PASS retires it)."""
+def _retire_by_pass(db: _Db, window: str = WINDOW, verdict_id: Any = 50) -> None:
+    """Another spec's PASS in the window (the window's first PASS closes it). Its row's
+    ``verdict_id`` (the ledger's BIGSERIAL, written under the domain lock) orders it against
+    this charge's (``CHARGE_ID`` = 101): the default 50 is a PASS BEFORE this charge."""
     db.add(domain="crypto", stage=hunt.STAGE_VALIDATE, outcome="PASS",
-           reason_code="lb_above_bar", subject_fingerprint="e" * 64,
-           reason_detail=json.dumps({"charge_verdict_id": 555, "window": window}))  # fmt: skip
+           reason_code="lb_above_bar", subject_fingerprint="e" * 64, verdict_id=verdict_id,
+           reason_detail=json.dumps({"charge_verdict_id": 55, "window": window}))  # fmt: skip
 
 
-RETIREMENTS = {"exposed": _retire_exposed, "other_code": _retire_other_code,
-               "pass": _retire_by_pass}  # fmt: skip
+#: The retirements that block EVERY read of the window (a non-PASS retirement). A PASS
+#: blocks only a charge committed after it (Fold 2, tau's ruling): see the PASS tests below.
+RETIREMENTS = {"exposed": _retire_exposed, "other_code": _retire_other_code}
 
 
 @pytest.mark.parametrize("how", sorted(RETIREMENTS))
@@ -482,6 +491,245 @@ def test_another_windows_retirement_does_not_refuse(tmp_path: Path, how: str) ->
     db = _db(_store(tmp_path))
     RETIREMENTS[how](db, "crypto-h0")
     assert _load(db, tmp_path).read["window_id"] == WINDOW
+
+
+# ── Fold 2 (tau's ruling): a charge committed BEFORE the window's first PASS reads ──
+
+
+def test_a_charge_committed_before_the_pass_reads_once_and_writes_its_verdict(
+    tmp_path: Path, opens: list[str]
+) -> None:
+    """ADR-032 §3/§4 close the window to NEW charges at its first PASS; a charge already
+    committed (its spec frozen before the PASS bit existed, its alpha in the union bound)
+    keeps its one look. Ordered by the ledger's verdict_id: the charge (101) precedes the
+    PASS row (150)."""
+    root = _store(tmp_path)
+    spec = _crypto_spec()
+    r = _receipt(spec)
+    db = _db(root, fp=r.fingerprint)
+    _retire_by_pass(db, verdict_id=150)
+    opens.clear()
+    _run_spec()._validate_crypto(spec, CARD, buy_every_rung, r, db=db, window=WINDOW,
+                                 data_base=tmp_path, k_bands=1, cadence_s=300)  # fmt: skip
+    assert opens.count(f"open:{root / SPLIT.holdout_manifest}") == 1
+    (row,) = [x for x in db.rows if x["stage"] == hunt.STAGE_VALIDATE
+              and x["subject_fingerprint"] == r.fingerprint]  # fmt: skip
+    detail = json.loads(row["reason_detail"])
+    assert detail[hunt.HOLDOUT_READ]["charge_verdict_id"] == CHARGE_ID
+    opens.clear()  # and its look is still one look
+    with pytest.raises(hunt.SpecRefused, match="one look"):
+        _run_spec()._validate_crypto(spec, CARD, buy_every_rung, r, db=db, window=WINDOW,
+                                     data_base=tmp_path, k_bands=1, cadence_s=300)  # fmt: skip
+    assert opens == []
+
+
+def test_a_charge_committed_after_the_pass_refuses_with_no_byte(
+    tmp_path: Path, opens: list[str]
+) -> None:
+    """The other direction: a charge row LATER than the window's first PASS (freeze refuses
+    one, WINDOW_CLOSED_BY_PASS; a ledger holding one anyway) reads nothing."""
+    db = _db(_store(tmp_path))
+    _retire_by_pass(db, verdict_id=50)
+    opens.clear()
+    _refused(lambda: _load(db, tmp_path), "HOLDOUT_CHARGED_AFTER_PASS")
+    assert opens == []
+
+
+def test_the_first_pass_orders_the_charge_not_a_later_one(tmp_path: Path, opens: list[str]) -> None:
+    """Two PASS rows (150, then 90 in list order): the FIRST PASS by verdict_id (90) is the
+    one the charge (101) is ordered against, so the charge reads nothing."""
+    db = _db(_store(tmp_path))
+    _retire_by_pass(db, verdict_id=150)
+    _retire_by_pass(db, verdict_id=90)
+    opens.clear()
+    _refused(lambda: _load(db, tmp_path), "HOLDOUT_CHARGED_AFTER_PASS")
+    assert opens == []
+
+
+@pytest.mark.parametrize("vid", [None, "x", True])
+def test_a_pass_with_no_orderable_id_refuses(tmp_path: Path, opens: list[str], vid: Any) -> None:
+    """Fail closed: a PASS row the ledger cannot order is never read past."""
+    db = _db(_store(tmp_path))
+    _retire_by_pass(db, verdict_id=vid)
+    opens.clear()
+    _refused(lambda: _load(db, tmp_path), "HOLDOUT_CHARGED_AFTER_PASS")
+    assert opens == []
+
+
+def test_a_pass_in_another_window_does_not_refuse(tmp_path: Path) -> None:
+    """Must-survive control: only this window's PASS orders this charge."""
+    db = _db(_store(tmp_path))
+    _retire_by_pass(db, "crypto-h0", verdict_id=50)
+    assert _load(db, tmp_path).read["window_id"] == WINDOW
+
+
+@pytest.mark.parametrize("how", sorted(RETIREMENTS))
+def test_a_non_pass_retirement_blocks_a_charge_committed_before_the_pass(
+    tmp_path: Path, opens: list[str], how: str
+) -> None:
+    """HOLDOUT_EXPOSED (or any retire row) still blocks every read, a pre-PASS charge's
+    included."""
+    db = _db(_store(tmp_path))
+    _retire_by_pass(db, verdict_id=150)
+    RETIREMENTS[how](db)
+    opens.clear()
+    _refused(lambda: _load(db, tmp_path), "HOLDOUT_WINDOW_RETIRED")
+    assert opens == []
+
+
+def test_holdout_exposed_blocks_a_pre_existing_charges_look(
+    tmp_path: Path, opens: list[str]
+) -> None:
+    """Through the harness: the charge committed, then the window was exposed; its look
+    opens no byte and records no read (the one non-PASS bit)."""
+    root = _store(tmp_path)
+    spec = _crypto_spec()
+    r = _receipt(spec)
+    db = _db(root, fp=r.fingerprint)
+    _retire_by_pass(db, verdict_id=150)
+    _retire_exposed(db)
+    opens.clear()
+    verdict = _run_spec()._validate_crypto(spec, CARD, buy_every_rung, r, db=db, window=WINDOW,
+                                           data_base=tmp_path, k_bands=1, cadence_s=300)  # fmt: skip
+    assert verdict.public() == {"pass": False} and opens == []
+    (row,) = [x for x in db.rows if x["stage"] == hunt.STAGE_VALIDATE
+              and x["subject_fingerprint"] == r.fingerprint]  # fmt: skip
+    assert json.loads(row["reason_detail"])[hunt.HOLDOUT_READ] is None
+
+
+def _freeze_ready(monkeypatch: pytest.MonkeyPatch) -> None:
+    """test_hunt's freeze setting (its autouse clock and sd-guard, its ``calibrated``)."""
+    th._set_clock(monkeypatch, th.REG)
+    th.no_sd_guard(monkeypatch)
+    ok = [hunt.SimCheck("power", 0.03, 1, 1, 1.0, 0.8, 1, True)]
+    monkeypatch.setattr(hunt, "calibrate", lambda *a, **k: ok)
+
+
+def test_freeze_refuses_a_new_charge_after_the_windows_first_pass(
+    tmp_path: Path, opens: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No NEW validate charge after a window's first PASS (ADR-032 §3): freeze refuses
+    WINDOW_CLOSED_BY_PASS before any charge, and no holdout byte is opened (a store sits
+    under ``tmp_path``, watched)."""
+    _freeze_ready(monkeypatch)
+    _store(tmp_path)
+    db = _Db()
+    db.add(stage=hunt.STAGE_VALIDATE, outcome="PASS", reason_code="lb_above_bar",
+           subject_fingerprint="e" * 64, verdict_id=3,
+           reason_detail=json.dumps({"window": "wx-2026-10", "charge_verdict_id": 2}))  # fmt: skip
+    before = len(db.rows)
+    opens.clear()
+    with pytest.raises(hunt.SpecRefused, match="WINDOW_CLOSED_BY_PASS"):
+        th._freeze(db)
+    assert len(db.rows) == before and opens == []
+
+
+def test_freeze_still_charges_a_window_with_no_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Must-survive control: a non-PASS result in the window does not close it."""
+    _freeze_ready(monkeypatch)
+    db = _Db()
+    db.add(stage=hunt.STAGE_VALIDATE, outcome="FAIL", reason_code=hunt.NOT_PASSED,
+           subject_fingerprint="e" * 64, verdict_id=3,
+           reason_detail=json.dumps({"window": "wx-2026-10", "charge_verdict_id": 2}))  # fmt: skip
+    assert th._freeze(db).slot == 1
+
+
+# ── Fold 2: the look is this thread's and carries its own ledger handle ─────────────
+
+
+def test_another_thread_holding_the_looks_db_is_refused_mid_look(
+    tmp_path: Path, opens: list[str]
+) -> None:
+    """A second thread that holds the look's ``db`` and calls ``load_holdout`` while the
+    look runs is not inside it."""
+    db = _db(_store(tmp_path))
+    got: list[BaseException | None] = []
+
+    def other() -> None:
+        try:
+            _load_direct(db, tmp_path)
+            got.append(None)
+        except BaseException as exc:  # noqa: BLE001 — reported to the main thread
+            got.append(exc)
+
+    with _in_look(db):
+        opens.clear()
+        t = threading.Thread(target=other)
+        t.start()
+        t.join()
+    assert len(got) == 1 and isinstance(got[0], hunt.SpecRefused), got
+    assert got[0].reason.startswith("HOLDOUT_NOT_IN_LOOK") and opens == []
+
+
+def test_a_thread_running_a_copy_of_the_looks_context_is_refused(
+    tmp_path: Path, opens: list[str]
+) -> None:
+    """The look is the thread's, not only the context's: a copied context run on another
+    thread (``contextvars.copy_context().run``) is refused too."""
+    db = _db(_store(tmp_path))
+    got: list[BaseException | None] = []
+    with _in_look(db):
+        ctx = contextvars.copy_context()
+
+        def other() -> None:
+            try:
+                ctx.run(_load_direct, db, tmp_path)
+                got.append(None)
+            except BaseException as exc:  # noqa: BLE001 — reported to the main thread
+                got.append(exc)
+
+        opens.clear()
+        t = threading.Thread(target=other)
+        t.start()
+        t.join()
+    assert len(got) == 1 and isinstance(got[0], hunt.SpecRefused), got
+    assert got[0].reason.startswith("HOLDOUT_NOT_IN_LOOK") and opens == []
+
+
+def test_the_look_thread_itself_still_reads(tmp_path: Path) -> None:
+    """Must-survive control for the two above: the look's own thread reads."""
+    db = _db(_store(tmp_path))
+    assert _load(db, tmp_path).read["charge_verdict_id"] == CHARGE_ID
+
+
+def _forge(db: Any, rows: list[dict[str, Any]], cursor: Any) -> contextlib.AbstractContextManager:
+    """What the re-reviewer's forger does: install a validate look of CHARGE_ID on ``db``
+    by hand (never through ``hunt._judge_once``), with ``rows`` and ``cursor`` of its
+    choosing."""
+
+    @contextlib.contextmanager
+    def scope() -> Iterator[None]:
+        with hunt._look_scope(db, hunt.STAGE_VALIDATE) as look:
+            look.rows, look.charge_verdict_id, look.cursor = rows, CHARGE_ID, cursor
+            yield
+
+    return scope()
+
+
+def test_a_forged_look_without_the_looks_cursor_reads_nothing(
+    tmp_path: Path, opens: list[str]
+) -> None:
+    """Forged rows hiding the verdict, no ledger handle: refused before any byte."""
+    db, _, _ = _looked(tmp_path)
+    fake = [r for r in db.rows if r["stage"] != hunt.STAGE_VALIDATE]
+    opens.clear()
+    with _forge(db, fake, None):
+        _refused(lambda: _load_direct(db, tmp_path), "HOLDOUT_NOT_IN_LOOK")
+    assert opens == []
+
+
+def test_a_forged_look_whose_rows_hide_the_verdict_is_refused_by_the_re_read(
+    tmp_path: Path, opens: list[str]
+) -> None:
+    """Forged rows hiding the verdict, a real cursor on the ledger: gate (a) re-reads the
+    validate rows on the look's own handle, sees the verdict and refuses. ``Look.rows``
+    alone is never trusted."""
+    db, _, _ = _looked(tmp_path)
+    fake = [r for r in db.rows if r["stage"] != hunt.STAGE_VALIDATE]
+    opens.clear()
+    with db.transaction() as conn, conn.cursor() as cur, _forge(db, fake, cur):
+        _refused(lambda: _load_direct(db, tmp_path), "HOLDOUT_ALREADY_READ")
+    assert opens == []
 
 
 def test_a_crash_between_charge_and_verdict_reruns_its_one_look(
@@ -829,7 +1077,7 @@ def _open(db: _Db, **kw: Any) -> hunt.Window:
     args: dict[str, Any] = {"domain": "crypto", "window": WINDOW, "start": HOLD["start"],
                             "end": HOLD["end"], "season": "c", "units": 120,
                             "opened_by": "dro", "today": date(2026, 10, 29),
-                            "holdout_manifest_sha": "c" * 64}  # fmt: skip
+                            "holdout_manifest_sha": "c" * 64, "holdout_vd_count": 0}  # fmt: skip
     args.update(kw)
     return hunt.open_window(db, **args)
 
@@ -841,6 +1089,49 @@ def test_a_crypto_window_records_the_manifest_sha_and_the_split_range() -> None:
     (row,) = [r for r in db.rows if r["stage"] == hunt.STAGE_WINDOW]
     assert json.loads(row["reason_detail"])[hunt.HOLDOUT_MANIFEST_SHA] == "c" * 64
     assert hunt.windows_of(db.rows)[WINDOW] == w
+
+
+#: The crypto window record's operator attestation of the holdout venue_determination count
+#: (Fold 2, tau's ruling): who attested it, the count, and the sha256 of the exact SQL text.
+VD_SQL_SHA256 = hashlib.sha256(hunt_crypto.holdout_vd_count_sql(SPLIT).encode()).hexdigest()
+
+
+def test_a_crypto_window_records_the_operators_vd_count_attestation() -> None:
+    db = _season_db()
+    _open(db)
+    (row,) = [r for r in db.rows if r["stage"] == hunt.STAGE_WINDOW]
+    detail = json.loads(row["reason_detail"])
+    assert detail["holdout_vd_count_attested_by"] == "operator"
+    assert detail["holdout_vd_count"] == 0 and type(detail["holdout_vd_count"]) is int
+    assert detail["holdout_vd_count_sql_sha256"] == VD_SQL_SHA256
+    assert set(detail) == {"window", "holdout", "season", "units", "status", "opened",
+                           hunt.HOLDOUT_MANIFEST_SHA, "holdout_vd_count_attested_by",
+                           "holdout_vd_count", "holdout_vd_count_sql_sha256"}  # fmt: skip
+
+
+def test_the_attested_sql_sha_is_the_sql_texts() -> None:
+    """The sha is of ``holdout_vd_count_sql(split)``'s exact text: another split's SQL (the
+    text the operator would have run) does not hash to it."""
+    other = dataclasses.replace(SPLIT, holdout_start=date(2026, 6, 23))
+    assert hashlib.sha256(hunt_crypto.holdout_vd_count_sql(other).encode()).hexdigest() != (
+        VD_SQL_SHA256
+    )
+    assert hunt_crypto.holdout_vd_record(SPLIT)["holdout_vd_count_sql_sha256"] == VD_SQL_SHA256
+
+
+@pytest.mark.parametrize("count", [None, 1, -1, "0", True, False, 0.0])
+def test_a_crypto_window_refuses_without_an_attested_zero_vd_count(count: Any) -> None:
+    db = _season_db()
+    with pytest.raises(hunt.SpecRefused, match="HOLDOUT_VD_"):
+        _open(db, holdout_vd_count=count)
+    assert not [r for r in db.rows if r["stage"] == hunt.STAGE_WINDOW]
+
+
+def test_a_weather_window_takes_no_vd_count() -> None:
+    with pytest.raises(hunt.SpecRefused, match="crypto window's"):
+        hunt.open_window(_Db(window=None), domain="weather", window="wx-2026-12",
+                         start="2026-12-01", end="2026-12-10", season="wx-2026", units=5,
+                         opened_by="o", today=date(2026, 10, 29), holdout_vd_count=0)  # fmt: skip
 
 
 @pytest.mark.parametrize(
@@ -915,6 +1206,31 @@ def test_the_cli_opens_a_crypto_window_with_the_sha_and_a_zero_vd_count(capsys: 
                  db_factory=lambda: db)  # fmt: skip
     out = json.loads(capsys.readouterr().out)
     assert rc == 0 and out["holdout_manifest_sha"] == "d" * 64, out
+    (row,) = [r for r in db.rows if r["stage"] == hunt.STAGE_WINDOW]
+    detail = json.loads(row["reason_detail"])
+    assert (detail["holdout_vd_count_attested_by"], detail["holdout_vd_count"],
+            detail["holdout_vd_count_sql_sha256"]) == ("operator", 0, VD_SQL_SHA256)  # fmt: skip
+
+
+@pytest.mark.parametrize("text", ["00", "0.0", " 0", "0 ", "-0", "+0", "0x0", "0_0", "0e0",
+                                  "\u0660", "\uff10", "", "zero", "0\n"])  # fmt: skip
+def test_the_cli_takes_the_literal_string_0_only(capsys: Any, text: str) -> None:
+    """``--holdout-vd-count`` is the literal "0": nothing ``int()`` would also read as 0
+    (a leading zero, a sign, whitespace, an underscore, a non-ASCII digit) is accepted."""
+    rs = _run_spec()
+    db = _season_db()
+    rc = rs.main(_window_argv("--holdout-manifest-sha", "d" * 64, "--holdout-vd-count", text),
+                 db_factory=lambda: db)  # fmt: skip
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 2 and out["refused"].startswith("HOLDOUT_VD_COUNT"), out
+    assert not [r for r in db.rows if r["stage"] == hunt.STAGE_WINDOW]
+
+
+def test_the_literal_check_on_its_own() -> None:
+    assert hunt_crypto.holdout_vd_count_arg_problem("0") is None
+    for bad in ("00", "-0", "+0", " 0", "\u0660", 0, None):
+        assert hunt_crypto.holdout_vd_count_arg_problem(bad) is not None, bad
+    assert "HOLDOUT_VD_ROWS" in str(hunt_crypto.holdout_vd_count_arg_problem("3"))
 
 
 @pytest.mark.parametrize(
@@ -1466,3 +1782,201 @@ def test_the_extract_refuses_a_range_reaching_before_the_forward_family() -> Non
     assert mod.forward_range_problem(date(2026, 8, 1), date(2026, 8, 2)) is not None
     assert mod.main(["--start", SPLIT.forward_start.isoformat(), "--end", first.isoformat(),
                      "--out", "/nonexistent/x.csv.gz"]) == 2  # fmt: skip
+
+
+# ── Fold 2: the look's internals are hunt.py's alone (a static scan) ───────────────
+
+#: hunt.py's look machinery: a reference anywhere else in src/ or scripts/ could install or
+#: rewrite a look by hand (the re-reviewer's forger: ``hunt._LOOKS[...] = hunt.Look(...)``).
+_LOOK_IDS = frozenset({"_LOOKS", "_look_scope", "Look"})
+#: A look's fields: written only by hunt._judge_once.
+_LOOK_FIELDS = frozenset({"stage", "rows", "charge_verdict_id", "cursor"})
+_LOOK_OWNER = "src/sibyl/research/hunt.py"
+
+
+def _is_current_look_call(e: ast.AST) -> bool:
+    if not isinstance(e, ast.Call):
+        return False
+    f = e.func
+    return (isinstance(f, ast.Name) and f.id == "current_look") or (
+        isinstance(f, ast.Attribute) and f.attr == "current_look"
+    )
+
+
+def look_references(source: str) -> list[tuple[int, str]]:
+    """Every reference to the look's internals in ``source``: an identifier (a name, an
+    attribute, an import alias, a keyword or parameter, a def) that IS ``_LOOKS`` /
+    ``_look_scope`` / ``Look``; a string expression (folded, docstrings excepted) whose
+    text IS one of them or ``current_look`` (``getattr(hunt, "_LOO" + "KS")``); a write to
+    ``current_look`` (an assignment target or ``setattr``); and a write of a look field
+    (``stage`` / ``rows`` / ``charge_verdict_id`` / ``cursor``) on ``current_look(...)``'s
+    result or a name assigned from it."""
+    tree = ast.parse(source)
+    docs = _docstring_ids(tree)
+    looks = {t.id for n in ast.walk(tree) if isinstance(n, ast.Assign | ast.AnnAssign)
+             and n.value is not None and _is_current_look_call(n.value)
+             for t in (n.targets if isinstance(n, ast.Assign) else [n.target])
+             if isinstance(t, ast.Name)}  # fmt: skip
+    out: list[tuple[int, str]] = []
+    for node in ast.walk(tree):
+        names: list[str] = []
+        if isinstance(node, ast.Name):
+            names = [node.id]
+        elif isinstance(node, ast.Attribute):
+            names = [node.attr]
+        elif isinstance(node, ast.alias):
+            names = [node.name.rsplit(".", 1)[-1], node.asname or ""]
+        elif isinstance(node, ast.keyword):
+            names = [node.arg or ""]
+        elif isinstance(node, ast.arg):
+            names = [node.arg]
+        elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            names = [node.name]
+        for n in names:
+            if n in _LOOK_IDS:
+                out.append((getattr(node, "lineno", 0), f"name {n}"))
+        if isinstance(node, ast.expr) and id(node) not in docs:
+            text = _fold(node)
+            if text is not None and text in _LOOK_IDS | {"current_look"}:
+                out.append((node.lineno, f"text {text!r}"))
+        targets: list[ast.expr] = []
+        if isinstance(node, ast.Assign):
+            targets = list(node.targets)
+        elif isinstance(node, ast.AugAssign | ast.AnnAssign):
+            targets = [node.target]
+        flat: list[ast.expr] = []
+        for t in targets:
+            flat.extend(t.elts if isinstance(t, ast.Tuple | ast.List) else [t])
+        for t in flat:
+            if (isinstance(t, ast.Name) and t.id == "current_look") or (
+                isinstance(t, ast.Attribute) and t.attr == "current_look"
+            ):
+                out.append((t.lineno, "write current_look"))
+            if (
+                isinstance(t, ast.Attribute)
+                and t.attr in _LOOK_FIELDS
+                and (
+                    _is_current_look_call(t.value)
+                    or (isinstance(t.value, ast.Name) and t.value.id in looks)
+                )
+            ):
+                out.append((t.lineno, f"write look.{t.attr}"))
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name | ast.Attribute)
+                and (node.func.id if isinstance(node.func, ast.Name) else node.func.attr)
+                in ("setattr", "delattr") and len(node.args) >= 2):  # fmt: skip
+            field = _fold(node.args[1])
+            if field == "current_look" or (field in _LOOK_FIELDS and (
+                _is_current_look_call(node.args[0])
+                or (isinstance(node.args[0], ast.Name) and node.args[0].id in looks)
+            )):  # fmt: skip
+                out.append((node.lineno, f"setattr {field}"))
+    return out
+
+
+def test_no_code_outside_hunt_names_the_looks_internals() -> None:
+    bad = []
+    for p in _py("src", "scripts"):
+        rel = p.relative_to(REPO).as_posix()
+        if rel == _LOOK_OWNER:
+            continue
+        for line, what in look_references(p.read_text(encoding="utf-8")):
+            bad.append(f"{rel}:{line} {what}")
+    assert bad == []
+
+
+def test_hunt_py_is_where_the_look_lives() -> None:
+    """Must-survive control: the scan finds the look's own definition in hunt.py."""
+    assert look_references((REPO / _LOOK_OWNER).read_text(encoding="utf-8"))
+
+
+LOOK_EVASIONS = {
+    "the forger": "hunt._LOOKS[id(db)] = hunt.Look('validate', rows, 101)\n",
+    "contextvar set": "hunt._LOOKS.set((id(db), 1, look))\n",
+    "import the var": "from sibyl.research.hunt import _LOOKS\n",
+    "import alias": "from sibyl.research.hunt import Look as L\n",
+    "construct": "lk = hunt.Look(stage='validate')\n",
+    "scope": "with hunt._look_scope(db, 'validate') as lk:\n    pass\n",
+    "getattr scope": "s = getattr(hunt, '_look' + '_scope')\n",
+    "getattr var": "v = getattr(hunt, '_LOO' + 'KS')\n",
+    "getattr class": "c = getattr(hunt, 'Lo' + 'ok')\n",
+    "patch current_look": "hunt.current_look = lambda db: fake\n",
+    "setattr current_look": "setattr(hunt, 'current_look', fake)\n",
+    "setattr joined": "setattr(hunt, '_'.join(['current', 'look']), fake)\n",
+    "rows on the call": "hunt.current_look(db).rows = []\n",
+    "charge via a name": "lk = hunt.current_look(db)\nlk.charge_verdict_id = 5\n",
+    "cursor via a name": "lk = current_look(db)\nlk.cursor = c\n",
+    "stage via setattr": "lk = hunt.current_look(db)\nsetattr(lk, 'stage', 'validate')\n",
+    "tuple target": "lk = hunt.current_look(db)\nlk.rows, x = [], 1\n",
+}
+
+
+@pytest.mark.parametrize("form", sorted(LOOK_EVASIONS))
+def test_the_look_scan_flags_each_form(form: str) -> None:
+    assert look_references(LOOK_EVASIONS[form]), form
+
+
+def test_the_look_scan_ignores_reads_and_other_names() -> None:
+    """Must-survive controls: reading the running look (hunt_crypto.load_holdout does),
+    reading its fields, another object's ``rows``, ``forward_look``, prose."""
+    src = ('"""A Look at _LOOKS and _look_scope."""\n'
+           "# hunt._LOOKS in a comment\n"
+           "look = hunt.current_look(db)\n"
+           "rows = look.rows if look is not None else None\n"
+           "other.rows = []\n"
+           "self.cursor = cur\n"
+           "v = hunt.forward_look(spec)\n"
+           "Lookup = 1\n"
+           "s = 'Look up the window'\n")  # fmt: skip
+    assert look_references(src) == []
+
+
+# ── Fold 2 (tau's ruling, item 4): the pre-registered no_prior drops, by the calendar ──
+
+
+def _store_calendar() -> dict[str, list[str]]:
+    """The holdout store's events by the CALENDAR (``crypto_backfill.events_in_range``: one
+    event per ET hour, the 17:00 slot being the 25 h daily), minus the excluded days the
+    writer never stores. No data: tickers only."""
+    far = datetime(2027, 1, 1, tzinfo=UTC)
+    out: dict[str, list[str]] = {}
+    for s in SPLIT.series:
+        evs = cb.events_in_range([s], start=SPLIT.holdout_start, end=SPLIT.holdout_end, now=far)
+        out[s] = [e for e in evs if cb.event_et_date(e) not in SPLIT.excluded_holdout_days]
+    return out
+
+
+def _calendar_no_prior(events: list[str]) -> list[str]:
+    """The hourlies (``hour != 17``) of ``events`` whose prior (the event closing at this
+    open: ``crypto_backfill.expected_prior``, an hourly 1 h back) is not in ``events``."""
+    have = set(events)
+    return sorted(e for e in events if cb.event_sort_key(e)[3] != cb.DAILY_HOUR
+                  and cb.expected_prior(e) not in have)  # fmt: skip
+
+
+def test_the_pre_registered_no_prior_drops_are_two_per_series() -> None:
+    """(i) the first holdout day's 00:00 ET hourly (its prior closes 23:00 ET on train_end,
+    which load_holdout never reads) and (ii) 2026-07-16's 00:00 ET hourly (its prior closes
+    on the excluded day 2026-07-15): 1 + 1 per series, 4 in all, of the store's hourlies."""
+    cal = _store_calendar()
+    for s, evs in cal.items():
+        assert _calendar_no_prior(evs) == [f"{s}-26JUL1600", f"{s}-26JUN2200"], s
+        hourlies = [e for e in evs if cb.event_sort_key(e)[3] != cb.DAILY_HOUR]
+        assert len(evs) == 119 * 24 and len(hourlies) == 119 * 23  # 120 days, 1 excluded
+    assert sum(len(_calendar_no_prior(v)) for v in cal.values()) == 4
+
+
+def test_the_view_drops_exactly_the_calendars_no_prior_events() -> None:
+    """``build_view`` (the code's own anchor rule: prior close == this open) on synthetic
+    ladders for EVERY event of the store's calendar (2026-06-22..10-19, 07-15 absent as in
+    the store): ``dropped_event:no_prior`` is 1 per series per boundary, 4 in all.
+    Invented prices; no data."""
+    markets: list[dict[str, Any]] = []
+    for s, evs in _store_calendar().items():
+        for e in evs:
+            close = cb.event_close_utc(e)
+            life = timedelta(hours=25 if cb.event_sort_key(e)[3] == cb.DAILY_HOUR else 1)
+            markets += _ladder(e, close - life, close_ts=close, yes="B80350",
+                               expval="80377.10", series=s)  # fmt: skip
+    view = hunt_crypto.build_view(_crypto_spec(), markets, [], None, k_bands=1, cadence_s=300,
+                                  require_settlement_ts=False)  # fmt: skip
+    assert view.census.get("dropped_event:no_prior") == 2 * len(SPLIT.series), view.census

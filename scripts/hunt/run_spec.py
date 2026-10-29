@@ -45,8 +45,11 @@ window also takes ``--holdout-manifest-sha SHA`` (required; the holdout store's
 ``MANIFEST.jsonl`` sha256, printed by ``scripts/crypto_backfill.py``) and refuses unless
 ``--start``/``--end`` are the committed split's holdout range; before it, the operator runs
 ``hunt_crypto.holdout_vd_count_sql`` read-only on gmk and passes its count as
-``--holdout-vd-count`` (anything but 0 refuses: a crypto ``venue_determination`` row dated in
-the holdout). The ledger session cannot run that query (``hunt_ledger.ALLOWED``).
+``--holdout-vd-count`` (anything but the literal string ``0`` refuses: a crypto
+``venue_determination`` row dated in the holdout, or a spelling such as ``00`` / ``-0``). The
+window record stores the attestation: ``holdout_vd_count_attested_by = "operator"``,
+``holdout_vd_count = 0`` and the sha256 of that SQL's exact text. The ledger session cannot
+run that query (``hunt_ledger.ALLOWED``).
 ``--forward-register`` freezes the spec for a FORWARD look and charges its beta_j slot in the
 card's season (``hunt.freeze(kind="forward")``, every freeze guard applied; the card may
 name no window) and reads nothing.
@@ -300,16 +303,15 @@ def open_window_main(argv: list[str], *, db_factory: Callable[[], Any] | None) -
     )
     p.add_argument(
         "--holdout-vd-count",
-        type=int,
         default=None,
-        help="crypto (required): hunt_crypto.holdout_vd_count_sql's count on gmk",
+        help='crypto (required): hunt_crypto.holdout_vd_count_sql\'s count on gmk, the literal "0"',
     )
     _ledger_args(p)
     args = p.parse_args(argv)
     if args.domain == "crypto":
         from sibyl.research import hunt_crypto
 
-        problem = hunt_crypto.holdout_vd_problem(args.holdout_vd_count)
+        problem = hunt_crypto.holdout_vd_count_arg_problem(args.holdout_vd_count)
         if problem:
             print(json.dumps({"mode": "open_window", "refused": problem}))
             return 2
@@ -323,6 +325,7 @@ def open_window_main(argv: list[str], *, db_factory: Callable[[], Any] | None) -
             db, domain=args.domain, window=args.window, start=args.start,
             end=args.end, season=args.season, units=args.units, opened_by=args.opened_by,
             today=hunt.hunt_today(), holdout_manifest_sha=args.holdout_manifest_sha,
+            holdout_vd_count=0 if args.domain == "crypto" else None,
         )  # fmt: skip
     except hunt.SpecRefused as exc:
         print(json.dumps({"mode": "open_window", "refused": exc.reason}))

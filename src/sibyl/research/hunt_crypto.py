@@ -902,6 +902,41 @@ def holdout_vd_problem(count: Any) -> str | None:
     return None
 
 
+def holdout_vd_count_arg_problem(text: Any) -> str | None:
+    """Why ``run_spec --open-window --domain crypto --holdout-vd-count <text>`` may not open
+    the window (None: it may): ``text`` must be the literal string ``"0"``, exactly. Nothing
+    else ``int()`` would also read as 0 is accepted (``"00"``, ``"-0"``, ``"+0"``, ``" 0"``,
+    ``"0_0"``, a non-ASCII digit), nor any non-string; a plain ASCII positive count names
+    its rows (:func:`holdout_vd_problem`)."""
+    if type(text) is str and text == "0":
+        return None
+    if type(text) is str and re.fullmatch(r"[1-9][0-9]*", text):
+        return holdout_vd_problem(int(text))
+    return (
+        f"HOLDOUT_VD_COUNT: {text!r} is not the literal 0 (holdout_vd_count_sql's count on"
+        " gmk, as psql -At prints it)"
+    )
+
+
+#: Who attests the crypto window's holdout venue_determination count: the operator runs
+#: :func:`holdout_vd_count_sql` read-only on gmk (the hunt's ledger session cannot query
+#: ``venue_determination``) and passes its count.
+HOLDOUT_VD_ATTESTED_BY = "operator"
+
+
+def holdout_vd_record(split: CryptoSplit) -> dict[str, Any]:
+    """The crypto ``window_open`` record's attestation of that count (``reason_detail``):
+    who attested it, the count (0: a window opens at no other), and the sha256 of
+    :func:`holdout_vd_count_sql`'s exact text at ``split``, so the archive names the query
+    the zero is the answer to."""
+    sql = holdout_vd_count_sql(split)
+    return {
+        "holdout_vd_count_attested_by": HOLDOUT_VD_ATTESTED_BY,
+        "holdout_vd_count": 0,
+        "holdout_vd_count_sql_sha256": hashlib.sha256(sql.encode("utf-8")).hexdigest(),
+    }
+
+
 @dataclass(frozen=True)
 class HoldoutLoad:
     """What :func:`load_holdout` returns: the holdout view (book and outcomes, built in
@@ -913,14 +948,18 @@ class HoldoutLoad:
 
 
 def _look_rows(db: Any, charge_verdict_id: Any) -> list[dict[str, Any]]:
-    """The crypto ledger rows the running validate look on ``db`` read under the domain
-    lock (``hunt.current_look``), refused unless that look IS the validate look of the
-    charge ``charge_verdict_id`` (ADR-032 A7: validate is the only reader of holdout
-    outcomes). Outside a look nothing is read, not even the ledger."""
+    """The crypto ledger rows, RE-READ on the running validate look's own ledger handle
+    (``hunt.current_look``: its cursor, in its transaction under the domain lock), refused
+    unless that look IS the validate look of the charge ``charge_verdict_id`` on ``db`` and
+    this thread (ADR-032 A7: validate is the only reader of holdout outcomes). The look's
+    ``rows`` are never trusted alone: a look installed by hand with rows that hide a verdict
+    is answered by the ledger, and one with no handle reads nothing. Outside a look nothing
+    is read, not even the ledger."""
     look = hunt.current_look(db)
     if (
         look is None
         or look.rows is None
+        or look.cursor is None
         or look.stage != hunt.STAGE_VALIDATE
         or look.charge_verdict_id is None
         or str(look.charge_verdict_id) != str(charge_verdict_id)
@@ -929,7 +968,32 @@ def _look_rows(db: Any, charge_verdict_id: Any) -> list[dict[str, Any]]:
         raise _refuse("HOLDOUT_NOT_IN_LOOK", f"the holdout is read only inside the validate look"
                       f" of its charge {charge_verdict_id!r} (hunt.validate); the running look"
                       f" on this ledger session is {got}")  # fmt: skip
-    return look.rows
+    return hunt._read_ledger(look.cursor, DOMAIN)
+
+
+def _first_pass_problem(rows: Sequence[Mapping[str, Any]], window_id: str,
+                        charge_verdict_id: Any) -> str | None:  # fmt: skip
+    """ADR-032 §3 (Amendment 2026-10-29): after a window's first PASS no NEW charge reads;
+    a charge committed BEFORE it keeps its one look. Ordered by the ledger's ``verdict_id``
+    (``research_verdicts``' BIGSERIAL; every charge and every verdict is inserted under the
+    domain lock, so id order is commit order): the charge's id must be below the FIRST
+    PASS's. A PASS row or a charge whose id is not an int fails closed. None: no PASS in the
+    window, or the charge precedes it."""
+    passes = [r for r in rows if r.get("stage") == hunt.STAGE_VALIDATE
+              and r.get("outcome") == "PASS"
+              and hunt._json_field(r.get("reason_detail")).get("window") == window_id]  # fmt: skip
+    if not passes:
+        return None
+    raw_ids = [r.get("verdict_id") for r in passes]
+    ids = [v for v in raw_ids if type(v) is int]
+    if len(ids) != len(raw_ids) or type(charge_verdict_id) is not int:
+        return (f"window {window_id!r} has a PASS, and the ledger cannot order it against"
+                f" charge {charge_verdict_id!r} (verdict ids {raw_ids!r})")  # fmt: skip
+    first = min(ids)
+    if charge_verdict_id < first:
+        return None
+    return (f"charge {charge_verdict_id} was committed after window {window_id!r}'s first"
+            f" PASS (row {first}): no new charge reads a window closed by its PASS")  # fmt: skip
 
 
 def _refuse(code: str, detail: str) -> hunt.SpecRefused:
@@ -1004,14 +1068,17 @@ def load_holdout(
     if bound:
         raise _refuse("HOLDOUT_ALREADY_READ", f"charge {charge_verdict_id} already has its"
                       f" validate result (row {bound[0].get('verdict_id')}): one look")  # fmt: skip
-    # a retired window is never read again: a HOLDOUT_EXPOSED (or any) retire row, or its
-    # first PASS (hunt.window_state)
+    # a window retired by a HOLDOUT_EXPOSED (or any) retire row is never read again
     state = hunt.window_state(rows, window_id)
     retired = [r for r in rows if r.get("stage") == hunt.STAGE_RETIRE
                and hunt._json_field(r.get("reason_detail")).get("window") == window_id]  # fmt: skip
-    if state.exposed or state.passed or retired:
-        why = "a PASS" if state.passed and not (state.exposed or retired) else "a retire row"
-        raise _refuse("HOLDOUT_WINDOW_RETIRED", f"window {window_id!r} is retired ({why})")
+    if state.exposed or retired:
+        raise _refuse("HOLDOUT_WINDOW_RETIRED", f"window {window_id!r} is retired (a retire"
+                      " row)")  # fmt: skip
+    # its first PASS closes it to charges committed after that PASS only (tau 2026-10-29)
+    after_pass = _first_pass_problem(rows, window_id, charge.get("verdict_id"))
+    if after_pass:
+        raise _refuse("HOLDOUT_CHARGED_AFTER_PASS", after_pass)
     holdout = {"start": split.holdout_start.isoformat(), "end": split.holdout_end.isoformat()}
     if bar.get("window") != holdout:
         raise _refuse("HOLDOUT_RANGE_MISMATCH", f"the charge's bar.window {bar.get('window')!r}"

@@ -3530,6 +3530,7 @@ def open_season(
 def open_window(
     db: Any, *, domain: str, window: str, start: str, end: str, season: str, units: int,
     opened_by: str, today: date, holdout_manifest_sha: str | None = None, split: Any = None,
+    holdout_vd_count: Any = None,
 ) -> Window:  # fmt: skip
     """Record a validate window (an OPERATOR action, ADR-032 §3): its holdout range, its
     season and the unseen units (clusters) the holdout holds, which bound a validate's n
@@ -3538,7 +3539,10 @@ def open_window(
     ``season`` is the domain's open season; the id is new and is never a season id. Only a
     recorded window is ever charged, and only with this range. A CRYPTO window also needs
     :func:`crypto_window_problems` empty (the split's holdout range, the manifest's sha256,
-    which it records); every other domain takes no manifest sha and records none."""
+    which it records) and ``holdout_vd_count`` the int 0 (the operator's attested result of
+    ``hunt_crypto.holdout_vd_count_sql``, recorded with who attested it and the sha256 of
+    that SQL's exact text: ``hunt_crypto.holdout_vd_record``); every other domain takes no
+    manifest sha and no count, and records neither."""
     if domain not in HUNT_DOMAINS:
         raise SpecRefused(f"domain {domain!r} is not in the closed domain set")
     if not window or not isinstance(window, str):
@@ -3548,12 +3552,22 @@ def open_window(
         raise SpecRefused(f"units {units!r} is not an int >= 1 (the holdout's unseen clusters)")
     crypto: dict[str, Any] = {}
     if domain == "crypto":
+        # local: hunt_crypto imports hunt
+        from sibyl.research import hunt_crypto, hunt_crypto_split  # noqa: PLC0415
+
+        split = split if split is not None else hunt_crypto_split.load_crypto_split()
         problems = crypto_window_problems(lo, hi, holdout_manifest_sha, split)
+        vd = hunt_crypto.holdout_vd_problem(holdout_vd_count)
+        if vd:
+            problems.append(vd)
         if problems:
             raise SpecRefused("; ".join(problems))
-        crypto = {HOLDOUT_MANIFEST_SHA: holdout_manifest_sha}
+        crypto = {HOLDOUT_MANIFEST_SHA: holdout_manifest_sha,
+                  **hunt_crypto.holdout_vd_record(split)}  # fmt: skip
     elif holdout_manifest_sha is not None:
         raise SpecRefused(f"{HOLDOUT_MANIFEST_SHA} is a crypto window's record only")
+    elif holdout_vd_count is not None:
+        raise SpecRefused("holdout_vd_count is a crypto window's record only")
     with db.transaction() as conn, conn.cursor() as cur:
         cur.execute(_LOCK, (domain_lock(domain),))
         rows = _read_ledger(cur, domain)
@@ -4509,6 +4523,13 @@ def _open_span(raw: Any) -> bool:
     return isinstance(raw, Mapping) and "end" in raw and raw["end"] is None
 
 
+#: Freeze's refusal of a NEW validate charge in a window that has its first PASS (ADR-032
+#: §3). A charge committed before that PASS keeps its one look (its spec was frozen before
+#: the PASS bit existed; its alpha is in the union bound): ``hunt_crypto.load_holdout``
+#: orders the two by the ledger's ``verdict_id`` (ADR-032 Amendment 2026-10-29).
+WINDOW_CLOSED_BY_PASS = "WINDOW_CLOSED_BY_PASS"
+
+
 def _next_slot(
     rows: list[dict[str, Any]], *, kind: str, window: str, season: str, fp: str,
     hold: Mapping[str, Any] | None, today: date,
@@ -4537,6 +4558,11 @@ def _next_slot(
         if fp in state.charged_fingerprints:
             raise AlreadyCharged(
                 "this fingerprint was already charged: one validate per fingerprint"
+            )
+        if state.passed:  # ADR-032 §3: no NEW charge after the window's first PASS
+            raise SpecRefused(
+                f"{WINDOW_CLOSED_BY_PASS}: window {window} is retired by its first PASS"
+                f" ({state.charges} charges, exposed={state.exposed}): no new validate charge"
             )
         if state.retired:
             raise SpecRefused(
@@ -4662,37 +4688,55 @@ def forward_pnl(
 class Look:
     """One running look on a ledger session (:func:`_judge_once`, under the domain lock, in
     its own transaction): its ``stage``, and once its locked re-read is done, the ``rows``
-    it read and the ``charge_verdict_id`` of the committed charge it reads for. Only
-    :func:`_look_scope` makes one, and only :func:`_judge_once` opens that scope: a loader
-    (``hunt_crypto.load_holdout``) asks :func:`current_look` whether it runs inside the
-    look of ITS charge before it reads anything."""
+    it read, the ``charge_verdict_id`` of the committed charge it reads for, and the
+    ``cursor`` of its own transaction (a loader re-reads the ledger on it, in that
+    transaction, rather than trusting ``rows``). Only :func:`_look_scope` makes one, and
+    only :func:`_judge_once` opens that scope: a loader (``hunt_crypto.load_holdout``) asks
+    :func:`current_look` whether it runs inside the look of ITS charge before it reads
+    anything. Code outside this module never names :data:`_LOOKS`, :func:`_look_scope` or
+    this class, nor writes a look's field (a static scan, the holdout firewall's tests)."""
 
     stage: str
     rows: list[dict[str, Any]] | None = None
     charge_verdict_id: Any = None
+    cursor: Any = None
 
 
-#: The running look on each ledger session, by ``id(db)`` (:func:`current_look`).
-_LOOKS: dict[int, Look] = {}
+import contextvars  # noqa: E402 — here: hunt.py's import block is line-cited by tests
+import threading  # noqa: E402
+
+#: The running look (:func:`current_look`): this context's, and only on the thread that
+#: opened it and only for its own ledger session (``(id(db), thread id, look)``). A
+#: second thread holding the same ``db`` is not inside the look, nor is a copy of the
+#: context run on another thread.
+_LOOKS: contextvars.ContextVar[tuple[int, int, Look] | None] = contextvars.ContextVar(
+    "hunt_look", default=None
+)
 
 
 @contextlib.contextmanager
 def _look_scope(db: Any, stage: str) -> Iterator[Look]:
     """The scope of one ``stage`` look on ``db``: :func:`current_look` serves it (once the
-    look has filled in its locked read) until the look's transaction ends, however it
-    ends."""
+    look has filled in its locked read), on this thread, until the look's transaction ends,
+    however it ends."""
     look = Look(stage)
-    _LOOKS[id(db)] = look
+    token = _LOOKS.set((id(db), threading.get_ident(), look))
     try:
         yield look
     finally:
-        _LOOKS.pop(id(db), None)
+        _LOOKS.reset(token)
 
 
 def current_look(db: Any) -> Look | None:
-    """The look running on ``db`` whose locked re-read is done; None outside one."""
-    look = _LOOKS.get(id(db))
-    return look if look is not None and look.rows is not None else None
+    """The look running on ``db`` in this context AND on this thread whose locked re-read
+    is done; None outside one."""
+    entry = _LOOKS.get()
+    if entry is None:
+        return None
+    db_id, thread_id, look = entry
+    if db_id != id(db) or thread_id != threading.get_ident():
+        return None
+    return look if look.rows is not None else None
 
 
 def locked_ledger_rows(db: Any) -> list[dict[str, Any]] | None:
@@ -4750,6 +4794,7 @@ def _judge_once(
             raise SpecRefused(f"this fingerprint already has a {stage} verdict: one look")
         # what a loader inside this look re-reads (current_look), and for which charge
         look.rows, look.charge_verdict_id = rows, charge.get("charge_verdict_id")
+        look.cursor = cur  # the look's own ledger handle: a loader re-reads on it
         a = float(charge["alpha"])
         n = int(charge["n"])
         inflation = charge_inflation(domain, charge)  # what the charge cut, before any read
