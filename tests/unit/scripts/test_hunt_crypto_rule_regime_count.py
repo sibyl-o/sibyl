@@ -72,10 +72,10 @@ def _store(base: Path) -> Path:
     _write(root, "KXBTC-25MAR0112", _rung_rows("KXBTC-25MAR0112",
                                                 datetime(2025, 3, 1, 17, 0, tzinfo=UTC),
                                                 window=TRIM))  # pre-start, old text  # fmt: skip
-    _write(root, "KXBTC-25APR2723", _rung_rows("KXBTC-25APR2723",
-                                                datetime(2025, 4, 28, 3, 59, 59, tzinfo=UTC)))  # fmt: skip
-    _write(root, "KXBTC-25APR2800", _rung_rows("KXBTC-25APR2800",
-                                                datetime(2025, 4, 28, 4, 0, tzinfo=UTC)))  # fmt: skip
+    _write(root, "KXBTC-25MAY0823", _rung_rows("KXBTC-25MAY0823",
+                                                datetime(2025, 5, 9, 3, 59, 59, tzinfo=UTC)))  # fmt: skip
+    _write(root, "KXBTC-25MAY0900", _rung_rows("KXBTC-25MAY0900",
+                                                datetime(2025, 5, 9, 4, 0, tzinfo=UTC)))  # fmt: skip
     _write(root, "KXBTC-25JUN0112", _rung_rows("KXBTC-25JUN0112",
                                                 datetime(2025, 6, 1, 16, 0, tzinfo=UTC),
                                                 window=TRIM))  # fmt: skip
@@ -105,11 +105,11 @@ def test_the_counts_per_series(tmp_path: Path) -> None:
         "KXETH": {"pre_start": 0, "plain": 1, "old_regime": 0, "unrecognised": 0, "total": 1},
     }
     lines = rc.report_lines(counts)
-    assert "KXBTC: old_regime 1 of 3 events closing >= 2025-04-28T00:00:00-04:00" in lines
-    assert "KXBTC: unrecognised 1 of 3 events closing >= 2025-04-28T00:00:00-04:00" in lines
-    assert "KXBTC: plain 1 of 3 events closing >= 2025-04-28T00:00:00-04:00" in lines
+    assert "KXBTC: old_regime 1 of 3 events closing >= 2025-05-09T00:00:00-04:00" in lines
+    assert "KXBTC: unrecognised 1 of 3 events closing >= 2025-05-09T00:00:00-04:00" in lines
+    assert "KXBTC: plain 1 of 3 events closing >= 2025-05-09T00:00:00-04:00" in lines
     assert "KXBTC: pre_start 2 of 5 events" in lines
-    assert "KXETH: old_regime 0 of 1 events closing >= 2025-04-28T00:00:00-04:00" in lines
+    assert "KXETH: old_regime 0 of 1 events closing >= 2025-05-09T00:00:00-04:00" in lines
 
 
 def test_the_counter_classifies_exactly_as_build_view(tmp_path: Path) -> None:

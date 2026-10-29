@@ -8,10 +8,11 @@ the three JSONL files ``scripts/hunt/run_spec.py`` loads (:func:`write_view`). P
 in :func:`build_view`, no clock, no database, no venue.
 
 * **The rule regime (FIRST, tau rulings 2026-10-29, pre-registered before any TRAIN look).**
-  An event closing before :data:`CRYPTO_RULE_REGIME_START` (2025-04-28 00:00 ET, the day
-  the venue's Amendment 2 notice was posted: a plain 60 s average from then on; before it,
-  a 300 s window and/or a trimmed mean, the CFTC filings quoted on that constant) is
-  dropped, counted ``dropped_event:rule_regime_pre_2025_04_28``. Then, with
+  An event closing before :data:`CRYPTO_RULE_REGIME_START` (2025-05-09 00:00 ET, the
+  first full day after Amendment 2's effective date, 2025-05-08, derived from Amendment 1's
+  stated convention: a plain 60 s average from then on; before it, a 300 s window and/or a
+  trimmed mean, the CFTC filings quoted on that constant) is dropped, counted
+  ``dropped_event:rule_regime_pre_2025_05_09``. Then, with
   ``build_view(check_rules_text=True)`` (TRAIN and the holdout; FORWARD passes False: its
   rows carry no rules text, #2755), every market of the event is classified by ITS OWN
   rules text (:func:`rules_text_class`: PLAIN = a pinned
@@ -185,7 +186,7 @@ ANCHOR_PUBLIC_LAG_S = 900
 SUBPENNY_QUOTE = "subpenny_quote"
 #: The crypto rule regime's start (tau ruling 2026-10-29, pre-registered before any TRAIN
 #: look): an event whose venue ``close_time`` is before this instant was listed under an
-#: older settlement rule and is dropped (``dropped_event:rule_regime_pre_2025_04_28``). The
+#: older settlement rule and is dropped (``dropped_event:rule_regime_pre_2025_05_09``). The
 #: venue's CFTC filings (local copies read 2026-10-29; quotes verbatim, whitespace
 #: collapsed):
 #:
@@ -213,10 +214,20 @@ SUBPENNY_QUOTE = "subpenny_quote"
 #:   "... for the minute (60 seconds) prior to <time>." and "If no data is available on the
 #:   Expiration Date at the Expiration Time, then the market resolves to No."
 #:
-#: The date is the pre-registered SCOPE (Amendment 2's posting day, 00:00 ET); the per-event
+#: The boundary (tau ruling 2026-10-29, fold 2): Amendment 2's letter (2025-04-23) states no
+#: effective date. Amendment 1, the same CFTC 40.6 filing type, states its convention
+#: (notice_BTC_Amend1_2024-11-12.txt lines 17-18): "These changes will take effect 10
+#: business days after certification, November 27th." Counting weekdays after the
+#: 2024-11-12 letter (no federal holiday in range): 11-13, 11-14, 11-15, 11-18, 11-19, 11-20,
+#: 11-21, 11-22, 11-25, 11-26 is the 10th and 11-27 the 11th, so the venue's convention lands
+#: on the 11th weekday. Applied to Amendment 2's 2025-04-23 letter: 04-24, 04-25, 04-28,
+#: 04-29, 04-30, 05-01, 05-02, 05-05, 05-06, 05-07 (10th), 05-08 (11th), so effective
+#: 2025-05-08 at an unknown time of day; the boundary is the first full day after it,
+#: 2025-05-09 00:00 ET (04:00Z, EDT). Amendment 2's posting day (2025-04-28, the fold-1
+#: boundary) is history, not the bound. The date is the pre-registered SCOPE; the per-event
 #: rules-text check (:func:`event_rules_class`) is the reality contact.
-CRYPTO_RULE_REGIME_START = datetime(2025, 4, 28, 0, 0, tzinfo=_ET)
-RULE_REGIME_PRE = "rule_regime_pre_2025_04_28"
+CRYPTO_RULE_REGIME_START = datetime(2025, 5, 9, 0, 0, tzinfo=_ET)
+RULE_REGIME_PRE = "rule_regime_pre_2025_05_09"
 RULE_TEXT_OLD = "rule_text_old_regime"
 #: The rules-text classes of one market (:func:`rules_text_class`).
 RULES_PLAIN = "plain"
@@ -237,7 +248,8 @@ RULES_UNRECOGNISED = "unrecognised"
 #: * "300 seconds": Amendment 1's letter, page 1 of 8 ("... rather than 300 seconds.").
 #:
 #: None matches the current plain text (``test_hunt_crypto_rule_regime`` checks every
-#: pinned plain shape).
+#: pinned plain shape). Each is matched WORD-ANCHORED (tau ruling 2026-10-29, fold 2): no
+#: word character directly before or after it, so "1300 seconds" is not "300 seconds".
 OLD_REGIME_MARKERS: tuple[str, ...] = (
     "excluding the highest and lowest 20%",
     "excluding the top and bottom 20%",
@@ -552,11 +564,18 @@ def _fold(text: Any) -> str:
     return " ".join(str(text or "").split()).casefold()
 
 
+#: One compiled, word-anchored pattern per :data:`OLD_REGIME_MARKERS` entry (folded).
+_OLD_REGIME_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (m, re.compile(r"(?<!\w)" + re.escape(_fold(m)) + r"(?!\w)")) for m in OLD_REGIME_MARKERS
+)
+
+
 def old_regime_markers(market: Mapping[str, Any]) -> tuple[str, ...]:
     """The :data:`OLD_REGIME_MARKERS` found in the market object's ``rules_primary`` +
-    ``rules_secondary`` (each folded, :func:`_fold`), in the constant's order."""
+    ``rules_secondary`` (each folded, :func:`_fold`), word-anchored (no word character
+    directly before or after the marker), in the constant's order."""
     text = _fold(f"{market.get('rules_primary') or ''} {market.get('rules_secondary') or ''}")
-    return tuple(m for m in OLD_REGIME_MARKERS if _fold(m) in text)
+    return tuple(m for m, pat in _OLD_REGIME_PATTERNS if pat.search(text))
 
 
 def rules_text_class(market: Mapping[str, Any], series: str, strike_type: str) -> str:
@@ -635,7 +654,7 @@ def build_view(
 
     The crypto rule regime (tau rulings 2026-10-29), the FIRST per-event checks, before
     the selection stamp, each counted once per event: an event whose ``close_time`` is
-    before :data:`CRYPTO_RULE_REGIME_START` drops (``dropped_event:rule_regime_pre_2025_04_28``);
+    before :data:`CRYPTO_RULE_REGIME_START` drops (``dropped_event:rule_regime_pre_2025_05_09``);
     then, when ``check_rules_text`` (required, no default: TRAIN and the holdout pass True,
     FORWARD False: its rows carry no rules text, #2755), every market is classified by its
     own rules text (:func:`event_rules_class`): all PLAIN keeps the event, any UNRECOGNISED

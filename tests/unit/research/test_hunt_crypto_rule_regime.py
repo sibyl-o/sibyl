@@ -39,7 +39,7 @@ from unit.research.test_hunt_crypto import (
 
 REPO = Path(__file__).resolve().parents[3]
 START = hunt_crypto.CRYPTO_RULE_REGIME_START
-PRE = "dropped_event:rule_regime_pre_2025_04_28"
+PRE = "dropped_event:rule_regime_pre_2025_05_09"
 OLD = "dropped_event:rule_text_old_regime"
 
 # the filings' clauses, added to the current plain wording (tau's ruling: real-shaped old text)
@@ -85,17 +85,18 @@ def _build(markets: list[dict[str, Any]], candles: list[dict[str, Any]] | None =
 # ── (1) the date boundary ───────────────────────────────────────────────────────
 
 
-def test_the_regime_start_is_midnight_et_on_2025_04_28() -> None:
-    assert START == datetime(2025, 4, 28, 4, 0, tzinfo=UTC)  # EDT: UTC-4
+def test_the_regime_start_is_midnight_et_on_2025_05_09() -> None:
+    assert START == datetime(2025, 5, 9, 4, 0, tzinfo=UTC)  # EDT: UTC-4
     assert START.tzinfo == ZoneInfo("America/New_York")
     assert START.utcoffset() == timedelta(hours=-4)
-    assert (START.year, START.month, START.day, START.hour, START.minute) == (2025, 4, 28, 0, 0)
+    assert (START.year, START.month, START.day, START.hour, START.minute) == (2025, 5, 9, 0, 0)
+    assert hunt_crypto.RULE_REGIME_PRE == "rule_regime_pre_2025_05_09"
 
 
-#: a prior closing 03:00Z (23:00 EDT 2025-04-27: PRE-regime), the event at the boundary
-#: (03:00Z..04:00Z = 00:00 EDT 2025-04-28, KEPT), and one closing a second earlier (DROPPED)
-B_OPEN = datetime(2025, 4, 28, 3, 0, tzinfo=UTC)
-BP, BK, BD = "KXBTC-25APR2723", "KXBTC-25APR2800", "KXBTC-25APR27D"
+#: a prior closing 03:00Z (23:00 EDT 2025-05-08: PRE-regime), the event at the boundary
+#: (03:00Z..04:00Z = 00:00 EDT 2025-05-09, KEPT), and one closing a second earlier (DROPPED)
+B_OPEN = datetime(2025, 5, 9, 3, 0, tzinfo=UTC)
+BP, BK, BD = "KXBTC-25MAY0823", "KXBTC-25MAY0900", "KXBTC-25MAY08D"
 
 
 def _boundary(*, check: bool = True, keep_close: datetime = START,
@@ -212,6 +213,42 @@ def test_the_old_wordings_are_old_case_and_whitespace_folded(window: str) -> Non
     assert hunt_crypto.rules_text_class(m, "KXETH", "less") == hunt_crypto.RULES_OLD
 
 
+def _secondary(text: str) -> dict[str, Any]:
+    return plain_market("KXBTC-26OCT2512-B80150", "KXBTC", "between", "80100", "80199.99",
+                        rules_secondary=text)  # fmt: skip
+
+
+@pytest.mark.parametrize("text", [
+    "The average of the 1300 seconds of RTI prices.",
+    "The average of the 300 secondsx of RTI prices.",
+    "The average of the 300 seconds_ of RTI prices.",
+    "The average of the x300 seconds of RTI prices.",
+])  # fmt: skip
+def test_a_marker_inside_a_longer_token_does_not_match(text: str) -> None:
+    """Word-anchored (tau ruling 2026-10-29, fold 2): a marker is not matched inside a
+    longer token on either side."""
+    assert hunt_crypto.old_regime_markers(_secondary(text)) == ()
+    assert hunt_crypto.rules_text_class(_secondary(text), "KXBTC", "between") == (
+        hunt_crypto.RULES_UNRECOGNISED
+    )
+
+
+@pytest.mark.parametrize("text", [
+    "The average of the five minutes (300 seconds) of RTI prices.",
+    "The average of the sixty seconds, rather than 300 seconds.",
+    "300 seconds",
+])  # fmt: skip
+def test_a_marker_bounded_by_punctuation_or_the_text_edge_matches(text: str) -> None:
+    assert "300 seconds" in hunt_crypto.old_regime_markers(_secondary(text))
+
+
+def test_a_trim_marker_is_anchored_before_its_first_word() -> None:
+    hit = _secondary("Excluding the highest and lowest 20% of values.")
+    assert hunt_crypto.old_regime_markers(hit) == ("excluding the highest and lowest 20%",)
+    glued = _secondary("Notexcluding the highest and lowest 20% of values.")
+    assert hunt_crypto.old_regime_markers(glued) == ()
+
+
 def test_a_marker_in_rules_secondary_counts() -> None:
     m = plain_market("KXBTC-26OCT2512-B80150", "KXBTC", "between", "80100", "80199.99",
                      rules_secondary="The average of the 300 seconds of RTI prices.")  # fmt: skip
@@ -247,7 +284,7 @@ def test_an_all_plain_event_is_kept() -> None:
 
 @pytest.mark.parametrize("window", [TRIM, TRIM_AMEND2, FIVE_MIN])
 def test_an_old_text_event_after_the_start_drops_once_per_event(window: str) -> None:
-    """A real-shaped old-text event dated AFTER 2025-04-28 (2026-10-25): the current plain
+    """A real-shaped old-text event dated AFTER 2025-05-09 (2026-10-25): the current plain
     wording with the filing's clause added, on every rung. Counted once for the event."""
     view = _build(_with_window(MARKETS, EV1, window))
     assert view.census[OLD] == 1, view.census
