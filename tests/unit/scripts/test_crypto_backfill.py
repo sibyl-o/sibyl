@@ -15,6 +15,7 @@ ladders rather than stored."""
 
 from __future__ import annotations
 
+import ast
 import copy
 import importlib.util
 import json
@@ -377,17 +378,24 @@ def test_the_client_exposes_get_and_nothing_else() -> None:
         assert call not in text, call
 
 
-def test_no_order_client_signer_or_key_is_reachable() -> None:
+def test_no_order_client_is_reachable_and_signing_lives_only_in_the_get_signer() -> None:
+    """No trading code is imported or reachable. Since P1 (dro 2026-10-29: "Yes, read-only at
+    4 req/s") a key IS read, by GetSigner ONLY: every `.sign(` and every private-key use sits
+    inside that class, which signs GET only."""
     for path in (_SCRIPT, _MODULE):
         text = path.read_text()
-        for needle in (
-            "sibyl.exchanges",
-            "KALSHI_API_KEY",
-            "private_key",
-            "sign(",
-            "Authorization",
-        ):
+        for needle in ("sibyl.exchanges", "KALSHI_API_KEY", "Authorization"):
             assert needle not in text, (path.name, needle)
+    assert ".sign(" not in _SCRIPT.read_text() and "private_key" not in _SCRIPT.read_text()
+    tree = ast.parse(_MODULE.read_text())
+    (signer,) = [n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "GetSigner"]
+    inside = {id(n) for n in ast.walk(signer)}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if node.func.attr in ("sign", "load_pem_private_key"):
+                assert id(node) in inside, (node.func.attr, node.lineno)
+    headers = next(n for n in signer.body if isinstance(n, ast.FunctionDef) and n.name == "headers")
+    assert [a.arg for a in headers.args.args] == ["self", "path", "timestamp_ms"]  # no method
 
 
 def test_a_fresh_interpreter_loads_no_exchange_module_with_the_script() -> None:
@@ -1316,7 +1324,9 @@ def test_the_default_trip_files_are_decoupled() -> None:
     assert script.DEFAULT_OWN_TRIP_FILE != capture
     assert script.cap.RECORDER_TRIPPED_STATUS == "3"
     args = script._parser().parse_args(["--start", "2026-10-25", "--end", "2026-10-25"])
-    assert args.throttle_s == cb.DEFAULT_THROTTLE_S == 3.0
+    assert args.throttle_s is None  # resolved in main(): 3 s public, 0.25 s signed
+    assert script._default_throttle(signed=False) == cb.DEFAULT_THROTTLE_S == 3.0
+    assert script._default_throttle(signed=True) == cb.SIGNED_THROTTLE_S == 0.25
     assert args.max_429_retries == cb.DEFAULT_MAX_429_RETRIES == 4
     assert args.own_trip_file is None and args.peer_trip_file is None  # resolved in main()
 
@@ -3625,3 +3635,266 @@ def test_a_withheld_result_keeps_its_fallback_count() -> None:
     r = cb.EventResult("KXBTC-26OCT2417", "complete", "x", 3, 4, "y", live_batch_fallback=1)
     w = r.withheld()
     assert w.live_batch_fallback == 1 and w.reason == cb.WITHHELD and w.no_anchor == cb.WITHHELD
+
+
+# ── P1: signed read-only GETs (dro 2026-10-29, "Yes, read-only at 4 req/s") ───────────────
+
+KEY_ID = "kid-0f9e8d7c6b5a49382716"  # a test key ID; it must never reach any output
+
+
+@pytest.fixture(scope="module")
+def rsa_key() -> Any:
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    return rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+
+def _pem(key: Any) -> str:
+    from cryptography.hazmat.primitives import serialization
+
+    return key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                             serialization.NoEncryption()).decode()  # fmt: skip
+
+
+def _verify(key: Any, headers: dict[str, str], method: str, path: str) -> bool:
+    import base64
+
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import padding
+
+    msg = f"{headers['KALSHI-ACCESS-TIMESTAMP']}{method}{path}".encode()
+    try:
+        key.public_key().verify(
+            base64.b64decode(headers["KALSHI-ACCESS-SIGNATURE"]), msg,
+            padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=padding.PSS.DIGEST_LENGTH),
+            hashes.SHA256(),
+        )  # fmt: skip
+    except InvalidSignature:
+        return False
+    return True
+
+
+def test_the_signer_signs_get_and_only_get(rsa_key: Any) -> None:
+    s = cb.GetSigner(KEY_ID, rsa_key)
+    path = "/trade-api/v2/historical/markets/KXBTC-25JAN1510-B1/candlesticks"
+    h = s.headers(path + "?start_ts=1&end_ts=2&period_interval=1", timestamp_ms=1700000000000)
+    assert h["KALSHI-ACCESS-KEY"] == KEY_ID and h["KALSHI-ACCESS-TIMESTAMP"] == "1700000000000"
+    assert _verify(rsa_key, h, "GET", path)  # the venue's message: ts + GET + path, no query
+    for verb in ("POST", "PUT", "DELETE", "PATCH"):
+        assert not _verify(rsa_key, h, verb, path)
+    assert repr(s) == "GetSigner(<redacted>)" and KEY_ID not in repr(s)
+    for verb in ("post", "put", "delete", "patch", "request", "send", "sign"):
+        assert not hasattr(s, verb), verb
+
+
+@pytest.mark.parametrize(("env", "needle"), [
+    ({}, "KALSHI_KEY_ID is not set"),
+    ({"KALSHI_KEY_ID": KEY_ID}, "KALSHI_PRIVATE_KEY is not set"),
+    ({"KALSHI_KEY_ID": KEY_ID, "KALSHI_PRIVATE_KEY": "-----BEGIN NOT A KEY-----"},
+     "not a readable PEM"),
+])  # fmt: skip
+def test_a_missing_or_bad_key_names_the_variable_never_its_value(env: dict, needle: str) -> None:
+    with pytest.raises(ValueError, match=needle) as err:
+        cb.GetSigner.from_env(env)
+    assert KEY_ID not in str(err.value) and "BEGIN" not in str(err.value)
+
+
+def test_the_signer_reads_the_key_inline_or_from_a_file(rsa_key: Any, tmp_path: Path) -> None:
+    f = tmp_path / "k.pem"
+    f.write_text(_pem(rsa_key))
+    for value in (_pem(rsa_key), str(f)):
+        s = cb.GetSigner.from_env({"KALSHI_KEY_ID": KEY_ID, "KALSHI_PRIVATE_KEY": value})
+        assert _verify(
+            rsa_key, s.headers("/trade-api/v2/markets", 1), "GET", "/trade-api/v2/markets"
+        )
+
+
+class _Recorder:
+    """An inner client recording what reaches it (URL and headers)."""
+
+    def __init__(self, venue: Venue) -> None:
+        self.venue = venue
+        self.sent: list[tuple[str, dict]] = []
+
+    def get(self, url: str, headers: dict | None = None) -> _Resp:
+        self.sent.append((url, dict(headers or {})))
+        return self.venue.get(url)
+
+
+@pytest.mark.parametrize("url", [
+    f"{B}/portfolio/orders",
+    f"{B}/portfolio/balance",
+    f"{B}/account/limits?x=1",
+    f"{B}/account/api_keys",
+    f"{B}/markets/{T}/orderbook",
+    "https://evil.example/trade-api/v2/account/limits",
+])  # fmt: skip
+def test_the_signed_session_refuses_any_url_outside_the_allowlist(rsa_key: Any, url: str) -> None:
+    rec = _Recorder(Venue())
+    sess = cb.SignedGetSession(rec, cb.GetSigner(KEY_ID, rsa_key))
+    with pytest.raises(cb.ForbiddenRequest):
+        sess.get(url)
+    assert rec.sent == []  # refused BEFORE anything was signed or sent
+    for verb in ("post", "put", "delete", "patch", "request", "send"):
+        assert not hasattr(sess, verb), verb
+
+
+def test_the_signed_session_signs_each_allowed_get(rsa_key: Any) -> None:
+    rec = _Recorder(Venue(hist={HIST_EVENT: hist_ladder()}))
+    sess = cb.SignedGetSession(rec, cb.GetSigner(KEY_ID, rsa_key))
+    url = cb.listing_url(cb.HISTORICAL, HIST_EVENT)
+    assert sess.get(url).status_code == 200
+    ((sent, headers),) = rec.sent
+    assert sent == url and _verify(rsa_key, headers, "GET", urlsplit(url).path)
+
+
+def _account_venue(limits: Any = None, costs: Any = None) -> Venue:
+    v = Venue(hist={HIST_EVENT: hist_ladder()})
+    lim = limits if limits is not None else {"usage_tier": "basic",
+        "read": {"refill_rate": 200, "bucket_capacity": 600},
+        "write": {"refill_rate": 100, "bucket_capacity": 100}, "grants": []}  # fmt: skip
+    cst = costs if costs is not None else {"default_cost": 10, "endpoint_costs": [
+        {"method": "GET", "path": "/portfolio/balance", "cost": 5}]}  # fmt: skip
+    real = v.get
+
+    def get(url: str) -> _Resp:
+        path = urlsplit(url).path
+        if path.endswith("/account/limits"):
+            v.urls.append(url)
+            return lim if isinstance(lim, _Resp) else _Resp(200, lim)
+        if path.endswith("/account/endpoint_costs"):
+            v.urls.append(url)
+            return cst if isinstance(cst, _Resp) else _Resp(200, cst)
+        return real(url)
+
+    v.get = get  # type: ignore[method-assign]
+    return v
+
+
+def test_the_account_check_passes_a_basic_tier_at_default_costs(rsa_key: Any) -> None:
+    sess = cb.SignedGetSession(_Recorder(_account_venue()), cb.GetSigner(KEY_ID, rsa_key))
+    assert cb.account_problem(sess) is None
+
+
+@pytest.mark.parametrize(("limits", "costs", "needle"), [
+    ({"read": {"refill_rate": 199}}, None, "refill_rate 199 < 200"),
+    ({"read": {}}, None, "refill_rate None"),
+    ({"read": {"refill_rate": "200"}}, None, "refill_rate '200'"),
+    (_Resp(500, None), None, "/account/limits answered 500"),
+    (None, {"default_cost": 20, "endpoint_costs": []}, "default_cost 20"),
+    (None, {"default_cost": 10}, "no endpoint_costs list"),
+    (None, {"default_cost": 10, "endpoint_costs": [
+        {"method": "GET", "path": "/historical/markets/{ticker}/candlesticks", "cost": 20}]},
+     "historical/markets/{ticker}/candlesticks costs 20"),
+    (None, {"default_cost": 10, "endpoint_costs": [
+        {"method": "GET", "path": "/trade-api/v2/markets", "cost": 15}]}, "GET /markets costs 15"),
+    (None, _Resp(404, None), "/account/endpoint_costs answered 404"),
+])  # fmt: skip
+def test_the_account_check_refuses(rsa_key: Any, limits: Any, costs: Any, needle: str) -> None:
+    sess = cb.SignedGetSession(_Recorder(_account_venue(limits, costs)),
+                               cb.GetSigner(KEY_ID, rsa_key))  # fmt: skip
+    problem = cb.account_problem(sess)
+    assert problem is not None and needle in problem
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_refused_key_at_startup_is_auth(rsa_key: Any, status: int) -> None:
+    sess = cb.SignedGetSession(_Recorder(_account_venue(limits=_Resp(status, None))),
+                               cb.GetSigner(KEY_ID, rsa_key))  # fmt: skip
+    with pytest.raises(cb.AuthRefused):
+        cb.account_problem(sess)
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_refused_key_mid_run_stops_a_signed_client_only(status: int) -> None:
+    v = Venue(status={"historical/markets": status})
+    with pytest.raises(cb.AuthRefused):
+        cb.BackfillClient(v, stop_on_auth=True).get(cb.listing_url(cb.HISTORICAL, HIST_EVENT))
+    # an unsigned client answers the status as before (an event outcome, not a stop)
+    assert cb.BackfillClient(v).get(cb.listing_url(cb.HISTORICAL, HIST_EVENT))[0] == status
+
+
+def _signed_cli(base: Path, venue: Venue, monkeypatch: pytest.MonkeyPatch, rsa_key: Any,
+                *extra: str) -> int:  # fmt: skip
+    monkeypatch.setenv("KALSHI_KEY_ID", KEY_ID)
+    monkeypatch.setenv("KALSHI_PRIVATE_KEY", _pem(rsa_key))
+    clock = Clock()
+    argv = ["--start", "2026-10-24", "--end", "2026-10-24", "--series", "KXBTC",
+            "--data-base", str(base), "--split", str(small_split(base)), "--peer-trip-file",
+            str(base / "capture"), "--skip-recorder-check", "--signed", *extra]  # fmt: skip
+    rec = _Recorder(venue)
+    return script.main(argv, now=SPLIT_NOW, client_factory=lambda: rec, clock=clock.now,
+                       sleep=clock.sleep)  # fmt: skip
+
+
+def _seed_hold(base: Path) -> None:
+    store = small_router(base).store_for(cb.expected_prior(HOLD_EV))
+    assert store is not None
+    seed_prior(store.root, HOLD_EV, str(live_ladder(HOLD_EV)[0]["expiration_value"]))
+
+
+def test_a_signed_run_stores_what_a_public_run_stores_and_never_prints_the_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rsa_key: Any, capsys
+) -> None:
+    for base in (tmp_path / "pub", tmp_path / "signed"):
+        _seed_hold(base)
+    pub = Venue(live={HOLD_EV: live_ladder(HOLD_EV)})
+    assert split_cli(tmp_path / "pub", pub, "2026-10-24", "2026-10-24", "--rungs-band", "5") == 0
+    capsys.readouterr()
+    sv = _account_venue()
+    sv.live = {HOLD_EV: live_ladder(HOLD_EV)}
+    rc = _signed_cli(tmp_path / "signed", sv, monkeypatch, rsa_key, "--rungs-band", "5")
+    out = capsys.readouterr()
+    text = out.out + out.err
+    assert rc == script.EXIT_OK, text
+    assert "signed=True" in text and "throttle_s=0.25" in text
+    _same_store(tmp_path / "pub" / "hold", tmp_path / "signed" / "hold", HOLD_EV)
+    for needle in (KEY_ID, KEY_ID[:8], "BEGIN", "PRIVATE KEY"):  # tau: grep the output
+        assert needle not in text, needle
+
+
+def test_a_signed_run_refuses_a_gap_under_quarter_second(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rsa_key: Any, capsys
+) -> None:
+    rc = _signed_cli(tmp_path, _account_venue(), monkeypatch, rsa_key, "--throttle-s", "0.2")
+    assert rc == script.EXIT_REFUSED and "at most 4 GETs a second" in capsys.readouterr().out
+
+
+def test_a_signed_run_refuses_a_failed_account_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rsa_key: Any, capsys
+) -> None:
+    v = _account_venue(limits={"read": {"refill_rate": 100}})
+    rc = _signed_cli(tmp_path, v, monkeypatch, rsa_key)
+    out = capsys.readouterr().out
+    assert rc == script.EXIT_REFUSED and "refill_rate 100 < 200" in out
+    assert all("/account/" in u for u in v.urls)  # no market data was asked
+
+
+@pytest.mark.parametrize("when", ["startup", "mid-run"])
+def test_a_refused_key_stops_the_run_and_writes_the_own_trip_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rsa_key: Any, capsys, when: str
+) -> None:
+    _seed_hold(tmp_path)
+    if when == "startup":
+        v = _account_venue(limits=_Resp(401, None))
+    else:
+        v = _account_venue()
+        v.live = {HOLD_EV: live_ladder(HOLD_EV)}
+        v.status = {"markets?event_ticker": 403}
+    rc = _signed_cli(tmp_path, v, monkeypatch, rsa_key)
+    text = capsys.readouterr().out
+    assert rc == script.EXIT_AUTH == 10, text
+    assert (tmp_path / "train" / "backfill.429-TRIPPED").exists()
+    assert KEY_ID not in text and KEY_ID[:8] not in text
+
+
+def test_a_signed_run_with_no_key_refuses_before_any_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    monkeypatch.delenv("KALSHI_KEY_ID", raising=False)
+    monkeypatch.delenv("KALSHI_PRIVATE_KEY", raising=False)
+    built: list = []
+    rc = split_cli(tmp_path, Venue(), "2026-10-24", "2026-10-24", "--signed", built=built)
+    assert rc == script.EXIT_REFUSED and built == []
+    assert "KALSHI_KEY_ID is not set" in capsys.readouterr().out
