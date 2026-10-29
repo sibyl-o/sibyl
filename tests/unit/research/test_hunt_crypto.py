@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import copy
 import importlib.util
+import json
 import random
 import sys
 from collections.abc import Sequence
@@ -53,18 +54,58 @@ def _us(t: datetime) -> str:
     return t.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
+#: The venue's CURRENT rules text (the pinned plain template: ``hunt_crypto_terms``'s module
+#: docstring, the wording ``test_hunt_crypto_terms`` pins R3 on): ``rules_secondary`` verbatim.
+PLAIN_RS = (
+    "Not all cryptocurrency price data is the same. While checking a source like Google or "
+    "Coinbase may help guide your decision, the price used to determine this market is based on "
+    "CF Benchmarks' corresponding Real Time Index (RTI). At the last minute before expiration, "
+    "60 RTI prices are collected. The official and final value is the average of these prices."
+)
+_INDEX = {"KXBTC": "Bitcoin Real-Time Index (BRTI)", "KXETH": "Ethereum Real-Time Index (ERTI)"}
+
+
+def plain_rp(series: str, st: str, floor: str | None, cap: str | None, *,
+             window: str = "the sixty seconds") -> str:  # fmt: skip
+    """The current ``rules_primary`` of one rung (``window`` swaps the averaging clause)."""
+    where = {"between": f"between {floor}-{cap}", "less": f"below {cap}",
+             "greater": f"above {floor}"}[st]  # fmt: skip
+    return (
+        f"If the simple average of {window} of CF Benchmarks' {_INDEX[series]} before "
+        f"12 PM EDT is {where} at 12 PM EDT on Oct 25, 2026, then the market resolves to Yes."
+    )
+
+
+def plain_market(ticker: str, series: str, st: str, floor: str | None, cap: str | None,
+                 *, custom: bool = True, **over: Any) -> dict[str, Any]:  # fmt: skip
+    """One venue market object (``raw_json`` decoded) in the current plain wording; ``over``
+    replaces fields (``rules_primary``, ``custom_strike``, ...)."""
+    m: dict[str, Any] = {
+        "ticker": ticker, "strike_type": st, "rules_primary": plain_rp(series, st, floor, cap),
+        "rules_secondary": PLAIN_RS,
+        "custom_strike": {"round_digits": "2"} if custom else None,
+        "settlement_timer_seconds": 60, "price_level_structure": "linear_cent",
+    }  # fmt: skip
+    m.update(over)
+    return m
+
+
 def _ladder(event: str, open_ts: datetime, *, close_ts: datetime | None = None,
             yes: str | None = None, expval: str = "", archive: bool = False,
             settle: datetime | None = None, series: str = S, rule: str = "all_rungs",
             band: int | None = None, anchor: tuple[str, str, str] | None = None,
-            pulled: Sequence[str] | None = None) -> list[dict[str, Any]]:  # fmt: skip
+            pulled: Sequence[str] | None = None,
+            texts: Any = None) -> list[dict[str, Any]]:  # fmt: skip
     """One event's ladder in MARKET_SCHEMA's columns. ``yes``: the YES rung's suffix;
     ``archive``: expiration_value only on the YES rung ('' elsewhere), as old archive rows.
     The outcome-blind writer's selection stamp (crypto_backfill's STORED SELECTION METADATA,
     ``selection_version`` 2): ``rule`` (``all_rungs`` by default: every rung pulled),
     ``band`` (``rungs_band``), ``anchor`` = (``anchor_event``, ``anchor_value``,
     ``anchor_public_ts``) with ``anchor_source`` ``prior_expiration_value``, and ``pulled``
-    the suffixes with ``candles_pulled`` true (None: every rung)."""
+    the suffixes with ``candles_pulled`` true (None: every rung). Every row carries the
+    writer's ``raw_json`` (the venue market object, :func:`plain_market`: the current plain
+    rules text); ``texts`` maps a suffix (or ``"*"``) to that object's field overrides, or
+    to None for a row with no ``raw_json`` at all."""
     close_ts = close_ts or open_ts + timedelta(hours=1)
     settle = settle or close_ts + timedelta(seconds=152, microseconds=413922)
     rungs = [("T80100", "less", None, "80100")]
@@ -90,6 +131,10 @@ def _ladder(event: str, open_ts: datetime, *, close_ts: datetime | None = None,
             "candles_pulled": pulled is None or suffix in pulled,
             "candle_skip_reason": None if pulled is None or suffix in pulled else "outside_band",
         })  # fmt: skip
+        over = (texts or {}).get(suffix, (texts or {}).get("*", {}))
+        if over is not None:
+            obj = plain_market(f"{event}-{suffix}", series, st, floor, cap, **over)
+            out[-1]["raw_json"] = json.dumps(obj, sort_keys=True, separators=(",", ":"))
     return out
 
 
@@ -161,6 +206,7 @@ def _view(markets=None, candles=None, verdicts=None, *, k: int = 1, cadence: int
         k_bands=k,
         cadence_s=cadence,
         require_settlement_ts=False,
+        check_rules_text=True,  # a TRAIN view: every market's own rules text is checked
     )
 
 

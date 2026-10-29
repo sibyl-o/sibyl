@@ -1,6 +1,6 @@
 # ADR-032: The hunt's error budget: one α per domain-window, charged before the read
 
-**Status:** Accepted (operator, 2026-10-19). Panel repairs from review rounds 1–3 are marked as such (Notes on provenance). Amended 2026-10-24 (operator): forward P&L is stored, hidden from the generator (see the Amendment section). Amended 2026-10-29 (tau, #2748): a crypto validate row's `holdout_read`, and a charge committed before a window's first PASS keeps its look (see Amendment 2026-10-29).
+**Status:** Accepted (operator, 2026-10-19). Panel repairs from review rounds 1–3 are marked as such (Notes on provenance). Amended 2026-10-24 (operator): forward P&L is stored, hidden from the generator (see the Amendment section). Amended 2026-10-29 (tau, #2748): a crypto validate row's `holdout_read`, and a charge committed before a window's first PASS keeps its look (see Amendment 2026-10-29). Amended 2026-10-29 (tau): the crypto rule regime, a date boundary plus a per-market rules-text check (see Amendment 2026-10-29 (b)).
 **Date:** 2026-10-19
 **Supersedes:** nothing. **Related:** ADR-021 (measurement-first), ADR-023 (falsification bar), ADR-026 (v1.1 readiness; the v1.2 amendment in #2600 defines the promotion bar this budget feeds), ADR-031 (assert against reality)
 
@@ -250,6 +250,37 @@ Since the snapshot was taken, H1 has been killed on its own evidence: 0 of 50 la
 - One look per charge (§8) is unchanged: a charge with a validate result bound to it reads nothing.
 
 **Scope.** Ledger row content and the order of checks only. No column, constraint or migration changes.
+
+## Amendment 2026-10-29 (b): the crypto rule regime
+
+> tau rulings, 2026-10-29, pre-registered before any crypto TRAIN look.
+
+**The filings.** Kalshi's KXBTC / KXETH contracts settled under three rules, each in a CFTC filing (local copies read 2026-10-29; the verbatim quotes, URLs and pages are on `hunt_crypto.CRYPTO_RULE_REGIME_START`):
+- **Certification, 2024-03-14** (BTC and ETH), Appendix A, page 7: the average of the index "for the five minutes (300 seconds) prior to <time>, excluding the highest and lowest 20% of values."
+- **Amendment 1, 2024-11-12** (BTC; effective November 27th per its letter), Appendix A, page 7: "for the minute (60 seconds) prior to <time>, excluding the highest and lowest 20% of values."
+- **Amendment 2, letter 2025-04-23, posted 2025-04-28** (BTC; ETH identical), page 1: "the 60 seconds of prices prior to <time>, rather than the 60 seconds excluding the top and bottom 20% of values." This is the plain 60-second simple average of the current contract terms, which also say "If no data is available on the Expiration Date at the Expiration Time, then the market resolves to No."
+
+**1. The date boundary is the pre-registered scope.** `hunt_crypto.CRYPTO_RULE_REGIME_START` is 2025-04-28 00:00 America/New_York (04:00Z, EDT). `hunt_crypto.build_view` drops an event whose venue `close_time` is before it, counted `dropped_event:rule_regime_pre_2025_04_28`, as its first per-event check, before the selection stamp. The bound is pinned at the instant: a close at 2025-04-28T03:59:59Z is dropped and one at 04:00:00Z is kept. A prior used only as an anchor is not filtered, because only its settled YES rung's value is read. `configs/hunt/crypto_split.toml` is unchanged (byte-frozen). The effective TRAIN of a crypto spec therefore starts at this instant, not at `train_start` (2024-10-25). By the calendar alone, the boundary removes 185 of TRAIN's 605 ET days (2024-10-25..2025-04-27) and keeps 420 (2025-04-28..2026-06-21).
+
+**2. The rules-text check is the reality contact.** The date is our reading of the filings. Each market's own `rules_primary` / `rules_secondary` is the venue's record of the rule it settles under. With `build_view(check_rules_text=True)`, every market of an event that survives (1) is classified:
+- **PLAIN**: its `hunt_crypto_terms.template_sha256` is pinned in `RULES_TEMPLATE_SHA256` for its (series, strike type). These are the existing pins, unchanged.
+- **OLD**: not PLAIN, and its whitespace-normalized, case-folded text contains one of the frozen filing phrases in `hunt_crypto.OLD_REGIME_MARKERS`: "excluding the highest and lowest 20%", "excluding the top and bottom 20%", "five minutes (300 seconds)" or "300 seconds". No marker matches the current plain text (pinned by a test over every plain shape).
+- **UNRECOGNISED**: anything else.
+
+**3. The three outcomes, per event.**
+- If every market is PLAIN, the event is kept.
+- If any market is UNRECOGNISED, the build refuses (`hunt.SpecRefused`, `RULE_TEXT_UNRECOGNISED`, naming the ticker and the template sha prefix). This fails closed, because it is a true data finding.
+- Otherwise (PLAIN or OLD, at least one OLD), the event is dropped, counted `dropped_event:rule_text_old_regime`.
+
+**Callers (tau ruling (B)).** `check_rules_text` is a required keyword with no default, as `require_settlement_ts` is:
+- TRAIN and the holdout path (`hunt_crypto.load_holdout`) pass True.
+- The forward look (`scripts/hunt/look_reader.py` `look_view`) passes False, because forward rows carry no rules text. Forward rules-text drift is follow-up #2755.
+
+The date check runs either way.
+
+**The count.** `scripts/hunt/crypto_rule_regime_count.py` is an outcome-blind counter that reads only the market files. Its columns and `raw_json` keys come from allowlists, and it refuses holdout and post-`train_end` paths and rows. It reports, per series, how many events on or after the start still carry old-regime text, as X of N. tau runs it on the TRAIN root and posts the result.
+
+**Scope.** View construction only: no ledger, column, constraint or migration change, and no change to the statistic, the weather path or the split.
 
 ## Notes on provenance
 

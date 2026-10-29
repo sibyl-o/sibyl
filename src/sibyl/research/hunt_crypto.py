@@ -7,6 +7,19 @@ outcomes, the analogue of :func:`sibyl.research.hunt_weather.build_view`, and wr
 the three JSONL files ``scripts/hunt/run_spec.py`` loads (:func:`write_view`). Pure: no I/O
 in :func:`build_view`, no clock, no database, no venue.
 
+* **The rule regime (FIRST, tau rulings 2026-10-29, pre-registered before any TRAIN look).**
+  An event closing before :data:`CRYPTO_RULE_REGIME_START` (2025-04-28 00:00 ET, the day
+  the venue's Amendment 2 notice was posted: a plain 60 s average from then on; before it,
+  a 300 s window and/or a trimmed mean, the CFTC filings quoted on that constant) is
+  dropped, counted ``dropped_event:rule_regime_pre_2025_04_28``. Then, with
+  ``build_view(check_rules_text=True)`` (TRAIN and the holdout; FORWARD passes False: its
+  rows carry no rules text, #2755), every market of the event is classified by ITS OWN
+  rules text (:func:`rules_text_class`: PLAIN = a pinned
+  ``hunt_crypto_terms.RULES_TEMPLATE_SHA256`` template, OLD = an
+  :data:`OLD_REGIME_MARKERS` phrase, else UNRECOGNISED): all PLAIN keeps it, any
+  UNRECOGNISED refuses (``RULE_TEXT_UNRECOGNISED``), else it is dropped, counted
+  ``dropped_event:rule_text_old_regime``. Both run before the selection stamp, once per
+  event. A prior's ANCHOR role is filtered by neither (only its YES rung's value is read).
 * **Selection provenance (the store must be outcome-blind).** The store's writer
   (``crypto_backfill``) decides which rungs get candles; its old rule picked them from THIS
   event's own settlement (an un-pulled rung near the money then reads as a quiet minute and
@@ -16,7 +29,8 @@ in :func:`build_view`, no clock, no database, no venue.
   (``prior_anchor_band``: ±``rungs_band`` ladder positions around the rung containing the
   writer's anchor; ``all_rungs``: the full ladder). Anything else (no stamp column at all,
   null, 1, ``outcome_selected_v1``) drops the event, counted
-  ``dropped_event:selection_not_outcome_blind``, before any other check; rows of one event
+  ``dropped_event:selection_not_outcome_blind``, before any other check but the rule
+  regime's; rows of one event
   that disagree are ``selection_mixed``. For ``prior_anchor_band`` the writer's anchor must
   be the view's: ``anchor_source == "prior_expiration_value"`` (a YES-rung midpoint is not
   the settlement print), ``anchor_event`` the prior the view found, ``anchor_value`` the
@@ -169,6 +183,65 @@ ANCHOR_PUBLIC_LAG_S = 900
 #: The census key of a quote dropped for a sub-cent ``*_dollars`` value (tau ruling
 #: 2026-10-28, B3): that quote is no row; the view is still built.
 SUBPENNY_QUOTE = "subpenny_quote"
+#: The crypto rule regime's start (tau ruling 2026-10-29, pre-registered before any TRAIN
+#: look): an event whose venue ``close_time`` is before this instant was listed under an
+#: older settlement rule and is dropped (``dropped_event:rule_regime_pre_2025_04_28``). The
+#: venue's CFTC filings (local copies read 2026-10-29; quotes verbatim, whitespace
+#: collapsed):
+#:
+#: * certification, 2024-03-14 (BTC and ETH), Appendix A "Underlying", page 7 of 8: "...
+#:   according to a simple average of the CF Bitcoin Real-Time Index ("BRTI") for the five
+#:   minutes (300 seconds) prior to <time>, excluding the highest and lowest 20% of values."
+#:   https://kalshi-public-docs.s3.amazonaws.com/regulatory/product-certifications/BTC.pdf
+#:   (and .../ETH.pdf) [UNVERIFIED URL: inferred from the local copy's name
+#:   ``regulatory_product-certifications_BTC.pdf``, sha256 f49ea9f1...; ETH f71c22bd...].
+#: * Amendment 1, letter 2024-11-12 (BTC), page 1 of 8: "The Underlying has been modified to
+#:   include only the 60 seconds of prices prior to <time>, rather than 300 seconds." and
+#:   "These changes will take effect 10 business days after certification, November 27th.";
+#:   Appendix A page 7 of 8: "... for the minute (60 seconds) prior to <time>, excluding the
+#:   highest and lowest 20% of values."
+#:   https://kalshi-public-docs.s3.amazonaws.com/regulatory/notices/BTC%20Amendment%20for%20posting.pdf
+#: * Amendment 2, letter 2025-04-23, posted 2025-04-28 (BTC; ETH identical), page 1 of 8:
+#:   "Clarifying the Underlying has been modified to include only the 60 seconds of prices
+#:   prior to <time>, rather than the 60 seconds excluding the top and bottom 20% of
+#:   values."; Appendix A page 7 of 8: "... for the minute (60 seconds) prior to <time>."
+#:   https://kalshi-public-docs.s3.amazonaws.com/regulatory/notices/BTC%20Amendment%202%20for%20posting.pdf
+#:   (ETH: the same path with ``ETH`` [UNVERIFIED URL: inferred]).
+#: * The current contract terms (``contract_terms_BTC.pdf`` / ``_ETH.pdf``, page 1 of 2):
+#:   "... for the minute (60 seconds) prior to <time>." and "If no data is available on the
+#:   Expiration Date at the Expiration Time, then the market resolves to No."
+#:
+#: The date is the pre-registered SCOPE (Amendment 2's posting day, 00:00 ET); the per-event
+#: rules-text check (:func:`event_rules_class`) is the reality contact.
+CRYPTO_RULE_REGIME_START = datetime(2025, 4, 28, 0, 0, tzinfo=_ET)
+RULE_REGIME_PRE = "rule_regime_pre_2025_04_28"
+RULE_TEXT_OLD = "rule_text_old_regime"
+#: The rules-text classes of one market (:func:`rules_text_class`).
+RULES_PLAIN = "plain"
+RULES_OLD = "old"
+RULES_UNRECOGNISED = "unrecognised"
+#: The OLD-regime SEMANTIC markers, frozen (tau ruling 2026-10-29): phrases, never whole
+#: sentence templates, matched against a market's whitespace-normalized, case-folded
+#: ``rules_primary`` + ``rules_secondary``. Each is quoted verbatim from a filing (the URLs
+#: are on :data:`CRYPTO_RULE_REGIME_START`):
+#:
+#: * "excluding the highest and lowest 20%": the certification (2024-03-14), Appendix A
+#:   page 7 of 8, and Amendment 1 (2024-11-12), Appendix A page 7 of 8 ("... excluding the
+#:   highest and lowest 20% of values.");
+#: * "excluding the top and bottom 20%": Amendment 2's letter (2025-04-23), page 1 of 8
+#:   ("... rather than the 60 seconds excluding the top and bottom 20% of values.");
+#: * "five minutes (300 seconds)": the certification, Appendix A page 7 of 8 ("... for the
+#:   five minutes (300 seconds) prior to <time> ...");
+#: * "300 seconds": Amendment 1's letter, page 1 of 8 ("... rather than 300 seconds.").
+#:
+#: None matches the current plain text (``test_hunt_crypto_rule_regime`` checks every
+#: pinned plain shape).
+OLD_REGIME_MARKERS: tuple[str, ...] = (
+    "excluding the highest and lowest 20%",
+    "excluding the top and bottom 20%",
+    "five minutes (300 seconds)",
+    "300 seconds",
+)
 _SIDES = {"yes": "YES", "no": "NO"}
 #: The repo root: the split's relative roots live under it by default (gmk's checkout).
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -472,6 +545,74 @@ def _int(raw: Any, what: str, lo: int) -> int:
     return raw
 
 
+def _fold(text: Any) -> str:
+    """Whitespace collapsed to one space, case-folded (``None`` is empty)."""
+    return " ".join(str(text or "").split()).casefold()
+
+
+def old_regime_markers(market: Mapping[str, Any]) -> tuple[str, ...]:
+    """The :data:`OLD_REGIME_MARKERS` found in the market object's ``rules_primary`` +
+    ``rules_secondary`` (each folded, :func:`_fold`), in the constant's order."""
+    text = _fold(f"{market.get('rules_primary') or ''} {market.get('rules_secondary') or ''}")
+    return tuple(m for m in OLD_REGIME_MARKERS if _fold(m) in text)
+
+
+def rules_text_class(market: Mapping[str, Any], series: str, strike_type: str) -> str:
+    """One venue market object's rules-text class: :data:`RULES_PLAIN` when its
+    ``hunt_crypto_terms.template_sha256`` is pinned for ``(series, strike_type)``
+    (``hunt_crypto_terms.RULES_TEMPLATE_SHA256``: the keep set), else :data:`RULES_OLD` when
+    its text carries an :data:`OLD_REGIME_MARKERS` phrase, else :data:`RULES_UNRECOGNISED`."""
+    if hct.template_sha256(market) in hct.RULES_TEMPLATE_SHA256.get((series, strike_type),
+                                                                     frozenset()):  # fmt: skip
+        return RULES_PLAIN
+    return RULES_OLD if old_regime_markers(market) else RULES_UNRECOGNISED
+
+
+def _rules_market(m: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The market row's venue object (``hunt_crypto_terms._market``: its ``raw_json``
+    decoded, else the row itself), refused when ``raw_json`` is not a JSON object."""
+    try:
+        obj = hct._market(m)
+    except ValueError:
+        raise hunt.SpecRefused(f"RULE_TEXT_UNRECOGNISED: {m.get('ticker')}: raw_json is not"
+                               " JSON") from None  # fmt: skip
+    if not isinstance(obj, Mapping):
+        raise hunt.SpecRefused(f"RULE_TEXT_UNRECOGNISED: {m.get('ticker')}: raw_json is not a"
+                               " market object")  # fmt: skip
+    return obj
+
+
+def event_rules_class(series: str,
+                      markets: Iterable[tuple[str, str, Mapping[str, Any]]]
+                      ) -> tuple[str, str | None]:  # fmt: skip
+    """An event's rules-text class from its ``(ticker, strike_type, market object)``
+    triples, each market bound by ITS OWN text (:func:`rules_text_class`):
+    :data:`RULES_UNRECOGNISED` when any market is (with ``"<ticker> template <sha12>"`` of
+    the first by ticker), else :data:`RULES_OLD` when any market is OLD, else
+    :data:`RULES_PLAIN`."""
+    classes: list[str] = []
+    for ticker, st, market in sorted(markets, key=lambda t: t[0]):
+        c = rules_text_class(market, series, st)
+        if c == RULES_UNRECOGNISED:
+            return c, f"{ticker} template {hct.template_sha256(market)[:12]}"
+        classes.append(c)
+    return (RULES_OLD if RULES_OLD in classes else RULES_PLAIN), None
+
+
+def _event_text_is_old(e: _Event) -> bool:
+    """True: drop the event (``rule_text_old_regime``); False: keep it; refuses
+    ``RULE_TEXT_UNRECOGNISED`` (a true data finding: fail closed)."""
+    got, which = event_rules_class(
+        e.series, [(str(m["ticker"]), str(m.get("strike_type")), _rules_market(m))
+                   for m in e.markets])  # fmt: skip
+    if got == RULES_UNRECOGNISED:
+        raise hunt.SpecRefused(
+            f"RULE_TEXT_UNRECOGNISED: {which}: its rules text is neither a pinned plain"
+            f" template of {e.series} nor a recognised old-regime text (event {e.event})"
+        )
+    return got == RULES_OLD
+
+
 def build_view(
     spec: Mapping[str, Any],
     markets: Iterable[Mapping[str, Any]],
@@ -481,13 +622,25 @@ def build_view(
     k_bands: int,
     cadence_s: int = CADENCE_S_DEFAULT,
     require_settlement_ts: bool,
+    check_rules_text: bool,
 ) -> CryptoView:
     """The book (and, given ``verdicts``, the outcomes) from backfill-store-shaped rows.
     ``k_bands`` and ``cadence_s`` are recorded in the census. ``require_settlement_ts``
     (required, no default: TRAIN passes False, FORWARD True; tau 2026-10-28): a prior whose
     YES rung carries no settlement
     instant drops the event (``dropped_event:anchor_settlement_unknown``), so a late
-    settlement can never pass unseen. Pure and deterministic."""
+    settlement can never pass unseen.
+
+    The crypto rule regime (tau rulings 2026-10-29), the FIRST per-event checks, before
+    the selection stamp, each counted once per event: an event whose ``close_time`` is
+    before :data:`CRYPTO_RULE_REGIME_START` drops (``dropped_event:rule_regime_pre_2025_04_28``);
+    then, when ``check_rules_text`` (required, no default: TRAIN and the holdout pass True,
+    FORWARD False: its rows carry no rules text, #2755), every market is classified by its
+    own rules text (:func:`event_rules_class`): all PLAIN keeps the event, any UNRECOGNISED
+    refuses (``RULE_TEXT_UNRECOGNISED``, naming the ticker and template sha prefix), else
+    (>= 1 OLD) it drops (``dropped_event:rule_text_old_regime``). A prior's role as an
+    anchor is NOT regime- or text-filtered: only its settled YES rung's value is read, so an
+    event dropped by either check still anchors the next one. Pure and deterministic."""
     check_spec(spec)
     k = _int(k_bands, "k_bands", 0)
     cadence = _int(cadence_s, "cadence_s", CANDLE_PERIOD_S)
@@ -499,6 +652,12 @@ def build_view(
 
     stamps: dict[str, dict[str, Any]] = {}
     for name in sorted(events):
+        if events[name].close_ts < CRYPTO_RULE_REGIME_START:
+            _count(census, f"dropped_event:{RULE_REGIME_PRE}")
+            continue
+        if check_rules_text and _event_text_is_old(events[name]):
+            _count(census, f"dropped_event:{RULE_TEXT_OLD}")
+            continue
         stamp = selection_stamp(events[name].markets)
         if isinstance(stamp, str):
             _count(census, f"dropped_event:{stamp}")
@@ -1035,7 +1194,8 @@ def load_holdout(
        outside the store refuse) and no unlisted file is present under the store (beside
        the manifest and the writer's events log);
     4. the files' rows are built IN MEMORY by :func:`build_view` (TRAIN's builder, its
-       ``require_settlement_ts=False``; outcomes from each rung's venue ``result``; market
+       ``require_settlement_ts=False``, ``check_rules_text=True``: every holdout market is
+       bound by its own rules text; outcomes from each rung's venue ``result``; market
        rows keyed under the charge's partition): nothing is written. Every file's event and
        every market row must route ``"holdout"``, never an excluded day;
     5. returns the view and the read record ``{manifest_sha256, n_files, window_id,
@@ -1172,7 +1332,7 @@ def load_holdout(
         raise _refuse("HOLDOUT_CLUSTER_KEY", str(exc)) from None
     verdicts = [{"ticker": m.get("ticker"), "venue_result": m.get("result")} for m in markets]
     view = build_view(spec, keyed, candles, verdicts, k_bands=k_bands, cadence_s=cadence_s,
-                      require_settlement_ts=False)  # fmt: skip
+                      require_settlement_ts=False, check_rules_text=True)  # fmt: skip
     # (5)
     read = {"manifest_sha256": got_sha, "n_files": len(entries), "window_id": window_id,
             "charge_verdict_id": charge_verdict_id}  # fmt: skip

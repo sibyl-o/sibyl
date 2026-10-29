@@ -9,6 +9,12 @@ exposure): they stay INSIDE the holdout range (:meth:`CryptoSplit.in_holdout` is
 them, they are never TRAIN) and no writer stores them; :meth:`CryptoSplit.route` does not name
 them, callers test ``d in split.excluded_holdout_days``.
 
+THE EFFECTIVE TRAIN (tau rulings 2026-10-29). For crypto specs, TRAIN effectively starts at
+``hunt_crypto.CRYPTO_RULE_REGIME_START`` (2025-04-28 00:00 ET), not at ``train_start``:
+``hunt_crypto.build_view`` drops every event closing before it (an older settlement rule,
+the CFTC filings quoted there; ADR-032 Amendment 2026-10-29 (b)). The toml is unchanged
+(byte-frozen); this module still routes those days ``"train"``.
+
 FAIL CLOSED. :func:`load_crypto_split` raises :class:`CryptoSplitError` (the single error type
 of this module) on a missing file, a missing key, a date that does not parse, a storage root
 that is absolute or contains ``..``, an excluded day outside the holdout, or ranges out of
