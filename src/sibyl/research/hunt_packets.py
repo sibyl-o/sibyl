@@ -255,17 +255,18 @@ CRYPTO_FEE_TERMS: dict[str, tuple[str, float]] = {
 #: The base taker coefficient ``kalshi_fee_cents`` charges (7/100): per SECONDARY sources only
 #: until the venue's fee schedule PDF is read (:data:`_CRYPTO_FEE_COEFF_ITEM`).
 CRYPTO_FEE_BASE_COEFFICIENT = Fraction(7, 100)
-#: What the venue's objects verified (a card note, not an unverified item).
-_CRYPTO_FEE_VERIFIED = (
-    "Fee type and multiplier: VERIFIED (venue objects, read-only, retrieved 2026-10-29). "
-    "GET https://api.elections.kalshi.com/trade-api/v2/series/KXBTC (11:04:56Z) and "
-    "/series/KXETH (11:04:58Z): fee_type quadratic, fee_multiplier 1 (no maker fee: not "
-    "quadratic_with_maker_fees); /series/fee_changes?series_ticker=<S>&show_historical=true "
-    "(11:05:18Z, 11:05:21Z): no change recorded or scheduled; event fee overrides "
+#: The day the fee terms were verified (the series objects' ``last_updated_ts``): a series fee
+#: change scheduled after it is a change the card has not seen (TERMS_FEE_DRIFT).
+CRYPTO_FEE_TERMS_SEEN_THROUGH = datetime(2026, 10, 22, tzinfo=UTC)
+#: A card's fee read is current only within this of the card's ``as_of`` (TERMS_FEE_STALE).
+CRYPTO_FEE_MAX_AGE = timedelta(hours=24)
+#: The one-time checks of 2026-10-29 that a card build does not repeat (cited in the note).
+_CRYPTO_FEE_PROVENANCE = (
+    "first verified 2026-10-29: GET https://api.elections.kalshi.com/trade-api/v2/series/<S> "
+    "(11:04:56Z, 11:04:58Z), /series/fee_changes (11:05:18Z, 11:05:21Z) and event fee overrides "
     "(fee_type_override / fee_multiplier_override, /events?series_ticker=<S>&status=open|settled, "
-    "11:07:02-11:07:10Z): none on 1,206 of 1,206 events (3 open + 600 settled per series, "
-    "26OCT0316..26OCT3017). Definitions: https://docs.kalshi.com/api-reference/market/get-series. "
-    "Each card build re-reads the series objects (TERMS_FEE_DRIFT / TERMS_FEE_UNREAD)."
+    "11:07:02-11:07:10Z: none on 1,206 of 1,206 events, 3 open + 600 settled per series, "
+    "26OCT0316..26OCT3017); definitions https://docs.kalshi.com/api-reference/market/get-series"
 )
 #: The base coefficient: every crypto spec's net P&L depends on it, and its only sources are
 #: secondary (tau's ruling 2026-10-29); the authority is the venue's fee schedule PDF.
@@ -284,7 +285,6 @@ _CRYPTO_TERMS_UNVERIFIED = [
 #: TERMS_UNVERIFIED (hunt_spec then refuses every crypto spec).
 _CRYPTO_ALWAYS_DEPENDED = (_CRYPTO_FEE_COEFF_ITEM,)
 _CRYPTO_TERMS_NOTES = [
-    _CRYPTO_FEE_VERIFIED,
     "Venue terms: the stored venue market objects (raw_json) of the crypto backfill store, "
     "markets/<SERIES>/<EVENT>.parquet; no SQL (venue_determination stores rules_primary only, "
     "without rules_secondary or custom_strike).",
@@ -892,22 +892,23 @@ def terms_card(
     terms: Sequence[Fact],
     *,
     reality: Sequence[hct.CheckResult] | None = None,
-    fee_series: Mapping[str, Mapping[str, Any]] | None = None,
+    fee: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """A card with no venue-rules rows is :data:`TERMS_UNVERIFIED` (fail closed). An NFL
     card is also UNVERIFIED when any template lacks a :data:`NFL_REQUIRED_CLAUSES` clause,
     its threshold check fails on any ticker, or its text mentions a settlement source or
     correction word (:func:`nfl_terms_problems`). A crypto card is also UNVERIFIED on any
     :func:`crypto_terms_problems` (``reality`` is crypto's R1-R3 and only crypto's;
-    ``fee_series`` the venue's series objects read at card build, crypto's only)."""
+    ``fee`` the venue fee read's whole file, ``scripts/hunt/crypto_series_fees.py``, crypto's
+    only)."""
     if domain not in TERMS_DOMAINS:
         raise PacketRefused("BAD_DOMAIN", f"{domain!r} not in {TERMS_DOMAINS}")
     if domain == "crypto":
-        return _crypto_terms_card(week, train_end, as_of, terms, reality, fee_series)
+        return _crypto_terms_card(week, train_end, as_of, terms, reality, fee)
     if reality is not None:
         raise PacketRefused("BAD_REALITY", f"{domain} has no reality-contact input")
-    if fee_series is not None:
-        raise PacketRefused("BAD_FEE_SERIES", f"{domain} has no venue fee-series input")
+    if fee is not None:
+        raise PacketRefused("BAD_FEE_SERIES", f"{domain} has no venue fee input")
     status = "rules_primary" if terms else TERMS_UNVERIFIED
     unverified = list(_WEATHER_TERMS_UNVERIFIED) if domain == "weather" else []
     notes: list[str] = []
@@ -962,15 +963,46 @@ def build_crypto_terms(
     return out
 
 
-def crypto_fee_problems(series: Mapping[str, Mapping[str, Any]] | None) -> list[str]:
-    """Why the venue's series objects, read at card build, do not carry the card's fee terms
-    (:data:`CRYPTO_FEE_TERMS`; empty: they do). A series not read is ``TERMS_FEE_UNREAD``
-    (fail closed: no objects, no fee terms), and one whose ``fee_type`` or ``fee_multiplier``
-    differs is ``TERMS_FEE_DRIFT``: a venue change after the card's verification refuses."""
-    if series is None:
-        return ["[TERMS_FEE_UNREAD] no venue series objects were read at card build"]
+def _venue_ts(raw: Any) -> datetime | None:
+    if not isinstance(raw, str):
+        return None
+    try:
+        t = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return t if t.tzinfo is not None and t.utcoffset() is not None else None
+
+
+def crypto_fee_problems(fee: Mapping[str, Any] | None, as_of: str) -> list[str]:
+    """Why the venue's fee read (``scripts/hunt/crypto_series_fees.py``'s file: its
+    ``retrieved_at``, each series object's fee fields, each series' fee-change history) does
+    not carry the card's fee terms (:data:`CRYPTO_FEE_TERMS`; empty: it does).
+    ``TERMS_FEE_UNREAD``: no read, a series' object or history missing (fail closed).
+    ``TERMS_FEE_STALE``: ``retrieved_at`` unreadable or more than :data:`CRYPTO_FEE_MAX_AGE`
+    from ``as_of``. ``TERMS_FEE_DRIFT``: a ``fee_type`` / ``fee_multiplier`` that differs, or
+    a fee change scheduled on or after :data:`CRYPTO_FEE_TERMS_SEEN_THROUGH` (or unreadable):
+    a venue change after the card's verification refuses."""
+    if fee is None:
+        return ["[TERMS_FEE_UNREAD] no venue fee read at card build"]
     out: list[str] = []
+    taken, card_at = _parse_ts(fee.get("retrieved_at")), _parse_ts(check_as_of(as_of))
+    assert card_at is not None
+    if taken is None or abs(card_at - taken) > CRYPTO_FEE_MAX_AGE:
+        out.append(f"[TERMS_FEE_STALE] the fee read's retrieved_at {fee.get('retrieved_at')!r}"
+                   f" is not within {CRYPTO_FEE_MAX_AGE} of the card's as_of {as_of}")  # fmt: skip
+    series, changes = fee.get("series"), fee.get("fee_changes")
+    series = series if isinstance(series, Mapping) else {}
+    changes = changes if isinstance(changes, Mapping) else {}
     for name, (fee_type, mult) in sorted(CRYPTO_FEE_TERMS.items()):
+        hist = changes.get(name)
+        if not isinstance(hist, list):
+            out.append(f"[TERMS_FEE_UNREAD] {name}: no venue fee-change history")
+        else:
+            for c in hist:
+                at = _venue_ts(c.get("scheduled_ts")) if isinstance(c, Mapping) else None
+                if at is None or at >= CRYPTO_FEE_TERMS_SEEN_THROUGH:
+                    out.append(f"[TERMS_FEE_DRIFT] {name}: a venue fee change the card has not"
+                               f" seen: {c!r}")  # fmt: skip
         obj = series.get(name)
         if not isinstance(obj, Mapping):
             out.append(f"[TERMS_FEE_UNREAD] {name}: no venue series object")
@@ -988,7 +1020,7 @@ def crypto_fee_problems(series: Mapping[str, Mapping[str, Any]] | None) -> list[
 
 def crypto_terms_problems(
     terms: Sequence[Fact], reality: Sequence[hct.CheckResult] | None,
-    fee_series: Mapping[str, Mapping[str, Any]] | None = None,
+    fee: Mapping[str, Any] | None, as_of: str,
 ) -> list[str]:  # fmt: skip
     """Why a crypto terms card cannot lift the gate (empty: it can): no terms; any of
     R1-R3 missing or failing; the venue's series objects not read or not the card's fee
@@ -1006,7 +1038,7 @@ def crypto_terms_problems(
             head = "; ".join(r.failures[:3])
             problems.append(f"[UNVERIFIED] reality contact {check} failed: {r.x_of_n} "
                             f"{r.unit} ({len(r.failures)} failures: {head})")  # fmt: skip
-    problems += crypto_fee_problems(fee_series)
+    problems += crypto_fee_problems(fee, as_of)
     problems += [f"[UNVERIFIED] always depended on: {i}" for i in _CRYPTO_ALWAYS_DEPENDED
                  if i in _CRYPTO_TERMS_UNVERIFIED]  # fmt: skip
     return problems
@@ -1042,10 +1074,22 @@ def _crypto_terms_card(
     as_of: str,
     terms: Sequence[Fact],
     reality: Sequence[hct.CheckResult] | None,
-    fee_series: Mapping[str, Mapping[str, Any]] | None,
+    fee: Mapping[str, Any] | None,
 ) -> dict[str, Any]:
     assert_reality_train_only(reality or (), train_end)
-    problems = crypto_terms_problems(terms, reality, fee_series)
+    problems = crypto_terms_problems(terms, reality, fee, as_of)
+    fee_ok = not crypto_fee_problems(fee, as_of)
+    notes = list(_CRYPTO_TERMS_NOTES)
+    if fee_ok and fee is not None:
+        # only from what this build read, and only when it carries the card's fee terms
+        read = "; ".join(
+            f"{n} {fee['series'][n]['fee_type']} x {fee['series'][n]['fee_multiplier']}"
+            f" ({len(fee['fee_changes'][n])} fee changes, none on or after"
+            f" {CRYPTO_FEE_TERMS_SEEN_THROUGH.date()})" for n in sorted(CRYPTO_FEE_TERMS)
+        )  # fmt: skip
+        notes.insert(0, f"Fee type and multiplier: VERIFIED (venue objects read"
+                        f" {fee['retrieved_at']}: {read}; no maker fee on a quadratic series;"
+                        f" {_CRYPTO_FEE_PROVENANCE})")  # fmt: skip
     return {
         "schema": TERMS_CARD_SCHEMA,
         "domain": "crypto",
@@ -1054,7 +1098,15 @@ def _crypto_terms_card(
         "as_of": as_of,
         "status": TERMS_UNVERIFIED if problems else "rules_primary",
         "unverified_items": [*problems, *_CRYPTO_TERMS_UNVERIFIED],
-        "notes": list(_CRYPTO_TERMS_NOTES),
+        "notes": notes,
+        # what this build read of the venue's fee terms, as read (None: nothing read)
+        "fee_read": None
+        if fee is None
+        else {
+            "retrieved_at": fee.get("retrieved_at"),
+            "series": fee.get("series"),
+            "fee_changes": fee.get("fee_changes"),
+        },
         "reality": [r.to_json() for r in reality or ()],
         "terms": [t.to_json() for t in terms],
     }
