@@ -51,6 +51,10 @@ EVENT_PARTITION = {"name": "event", "file": None, "sha256": None, "variance_infl
 OPEN0 = datetime(2026, 8, 10, 14, 0, tzinfo=UTC)  # KXBTC-26AUG1011: 10-11 ET (EDT)
 OPEN1 = OPEN0 + timedelta(hours=1)  # KXBTC-26AUG1012: 11-12 ET
 EV0, EV1 = "KXBTC-26AUG1011", "KXBTC-26AUG1012"
+#: A charge's cycle provenance as freeze records it (hunt_crypto_provenance; fold 2 M2).
+PROVENANCE = {"source": "cycle", "run_dir": "reports/hunt/r1", "run_id": "r1", "spec_id": "G1",
+              "spec_sha256": "a" * 64, "generator_request_sha256": "b" * 64,
+              "generator_reply_sha256": "c" * 64, "survivors_sha256": "d" * 64}  # fmt: skip
 _ROOT_NAME = "holdout" + "_root"  # this test names the key; the scan below covers src/ scripts/
 
 
@@ -102,7 +106,8 @@ def _db(root: Path, *, sha: str | None = None, window: str = WINDOW,
     db.add(domain=domain, stage=hunt.STAGE_WINDOW, outcome="ABANDONED",
            reason_code="window_open", reason_detail=json.dumps(detail), verdict_id=7)  # fmt: skip
     charge: dict[str, Any] = {"alpha": 0.05, "n": 1, "window": window, "i": 1,
-                              "cluster_partition": EVENT_PARTITION}  # fmt: skip
+                              "cluster_partition": EVENT_PARTITION,
+                              "provenance": PROVENANCE}  # fmt: skip
     if source is not None:
         charge["crypto_quotes_source"] = source
     db.add(domain=domain, stage=stage, outcome="INSUFFICIENT",

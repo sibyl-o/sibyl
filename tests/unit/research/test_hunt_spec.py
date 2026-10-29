@@ -846,6 +846,15 @@ def test_v7_every_closed_domain_is_known(domain: str) -> None:
         assert _problems(_spec(), packets=packets) == []
     elif domain == "nfl":
         assert _problems(_nfl_spec(), packets=packets) == []
+    elif domain == "crypto":
+        # the weather fixture's seen-range 2026-09-01..2026-09-30 is inside the CRYPTO
+        # holdout: a crypto spec naming it is refused by the steering ban (PR #2758 fold 2)
+        assert _codes(_problems(_spec(domain=domain), packets=packets)) == {
+            "DECISION_TIME", "CRYPTO_HOLDOUT_STEERING"}  # fmt: skip
+        train = {"provenance": {"generator": "g", "parents": [], "inspired_by_data_seen": [
+            {"start": "2025-09-01", "end": "2025-09-30", "what": "x"}]}}  # fmt: skip
+        assert _codes(_problems(_spec(domain=domain, **train), packets=packets)) == {
+            "DECISION_TIME"}  # fmt: skip
     else:  # a closed-set domain with no canonical decision_time shape (PLAN §20)
         assert _codes(_problems(_spec(domain=domain), packets=packets)) == {"DECISION_TIME"}
 
@@ -1287,6 +1296,8 @@ HARNESS_TO_CODE = [
     ("calibration.rho", "CALIBRATION"),
     ("calibration.trades_per_cluster", "CALIBRATION"),
     ("maximum net margin", "TARGET_INFEASIBLE"),
+    # PR #2758 fold 2: freeze runs the crypto steering ban first (spec_validate's V7 too)
+    ("CRYPTO_HOLDOUT_STEERING", "CRYPTO_HOLDOUT_STEERING"),
 ]
 #: Harness problems that need the rule function itself (its digest, or the --rule the CLI
 #: loaded); the generator stage has no rule, so the pin skips exactly these two. A MISSING

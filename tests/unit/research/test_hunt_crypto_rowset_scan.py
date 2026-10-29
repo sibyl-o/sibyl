@@ -38,6 +38,7 @@ take (each verified at its call sites) and why. Fail-closed checks around the sc
 from __future__ import annotations
 
 import ast
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -385,3 +386,82 @@ def test_a_dynamic_entry_contributes_its_literals_per_side() -> None:
     s = _scan_src(src, {ROW: {"r"}, VD: {"r"}}, name="_by_event")
     assert (s.keys[ROW], s.keys[VD]) == ({"ticker"}, {"requested_ticker"})
     assert ("_by_event", "r.get(key, '')") in s.dynamic_seen and s.problems == []
+
+
+# ── completeness (PR #2758 fold 2, tau m5): no literal row reader escapes the scan ────────
+
+
+#: A ROW-LIKE name: the readers' own row identifiers, and any name holding "row" / "market".
+_ROW_LIKE = re.compile(r"^(?:r|v|m|ex|have|row|rows|market|markets|rec|record|vd|bf)$|row|market")
+#: Functions of the readers' modules that read a literal key on a row-like name and are NOT
+#: readers of the row-set binding (:data:`READERS`), with why. A new function that reads a
+#: literal key on a row-like name and is in neither fails the test below.
+EXEMPT: dict[tuple[str, str], str] = {
+    (CRYPTO, "_rung"): "the view builder's rung parse of a STORE market row: the store's"
+    " bytes are bound by its manifest sha (TRAIN extract / holdout MANIFEST), not by"
+    " rows_sha256, which binds the terms-check (R1-R3, term_items) inputs only",
+    (CRYPTO, "_events"): "the view builder's event grouping of store market rows (manifest-bound)",
+    (CRYPTO, "prior_anchor"): "the view builder's prior-anchor read of store market rows"
+    " (manifest-bound)",
+    (CRYPTO, "old_regime_markers"): "the view builder's rules-text classification of a store"
+    " market object (manifest-bound; the terms card's own rules read is term_items)",
+    (CRYPTO, "_rules_market"): "the view builder's raw_json decode of a store market row"
+    " (manifest-bound); it delegates to hunt_crypto_terms._market, which IS scanned",
+    (CRYPTO, "_event_text_is_old"): "the view builder's per-event rules check (manifest-bound)",
+    (CRYPTO, "build_view"): "the view builder: store markets, candles and verdicts"
+    " (manifest-bound), never a terms-check input",
+    (CRYPTO, "_first_pass_problem"): "LEDGER rows (research_verdicts), not market rows",
+    (CRYPTO, "load_holdout"): "LEDGER rows (the charge, the window record) and the holdout"
+    " store's market rows, read inside the look (manifest-bound)",
+}
+
+
+def literal_row_reads(source: str) -> dict[str, set[str]]:
+    """Per top-level function (nested defs counted in it): the literal keys it reads with
+    ``X.get("<str>")`` or ``X["<str>"]`` where ``X``'s base name is row-like."""
+    out: dict[str, set[str]] = {}
+    for fn in ast.parse(source).body:
+        if not isinstance(fn, ast.FunctionDef):
+            continue
+        for n in ast.walk(fn):
+            recv: ast.expr | None = None
+            key: ast.expr | None = None
+            if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                    and n.func.attr == "get" and n.args):  # fmt: skip
+                recv, key = n.func.value, n.args[0]
+            elif isinstance(n, ast.Subscript) and isinstance(n.ctx, ast.Load):
+                recv, key = n.value, n.slice
+            if recv is None or not (isinstance(key, ast.Constant) and isinstance(key.value, str)):
+                continue
+            base = recv
+            while isinstance(base, ast.Subscript):
+                base = base.value
+            if isinstance(base, ast.Name) and _ROW_LIKE.search(base.id):
+                out.setdefault(fn.name, set()).add(key.value)
+    return out
+
+
+def test_every_literal_row_reader_is_scanned_or_exempt() -> None:
+    scanned = {(r.path, r.name) for r in READERS}
+    found = {(path, name) for path in (TERMS, CRYPTO)
+             for name in literal_row_reads((REPO / path).read_text())}  # fmt: skip
+    assert sorted(found - scanned - set(EXEMPT)) == []
+    assert sorted(set(EXEMPT) - found) == []  # no stale exemption
+    assert set(EXEMPT).isdisjoint(scanned)
+
+
+def test_the_completeness_scan_finds_a_new_reader() -> None:
+    """A new function reading a literal key on a row-like name is found (so it fails the
+    test above until it is a READER or EXEMPT); one reading a non-row name is not."""
+    src = ("def new_check(rows):\n    for row in rows:\n        row.get('volume')\n"
+           "def other(cfg):\n    return cfg.get('x'), cfg['y']\n"
+           "def nested(markets):\n    def f():\n        return markets[0]['ticker']\n")  # fmt: skip
+    assert literal_row_reads(src) == {"new_check": {"volume"}, "nested": {"ticker"}}
+
+
+def test_the_completeness_scan_sees_the_readers_it_already_scans() -> None:
+    """Must-survive control: every hunt_crypto_terms reader in READERS that reads a literal
+    key is found by the completeness scan too."""
+    found = literal_row_reads((REPO / TERMS).read_text())
+    for name in ("check_r1", "check_r2", "check_r3", "term_items", "close_et_date"):
+        assert name in found, name

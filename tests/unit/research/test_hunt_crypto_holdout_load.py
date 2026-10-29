@@ -391,3 +391,64 @@ def test_a_minted_holdout_load_alone_is_not_a_reader(
     _refused(lambda: hunt.validate(spec, CARD, buy_every_rung, r, holdout=load, db=db),
              hunt_crypto.HOLDOUT_LOAD_REQUIRED)  # fmt: skip
     assert spy.n == 0
+
+
+# ── fold 2 (tau m4): the reader's product is ITS OWN load_holdout call's ─────────────────
+
+
+def _failing_load(*_a: Any, **_kw: Any) -> Any:
+    raise hunt.SpecRefused("HOLDOUT_TEST_FAIL: this look's own read fails")
+
+
+def test_a_pre_seeded_cache_is_never_scored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A minted HoldoutLoad of ANOTHER look, planted in the reader's cache before the look:
+    the reader never consults a cache it did not fill in this look, so the look's own
+    (failing) read is the one bit and no read record is stored."""
+    spec, r, db, root = _setup(tmp_path)
+    foreign = _load(_db(root), tmp_path)
+    assert hunt_crypto.is_minted(foreign)
+    reader = _reader(db, tmp_path, spec)
+    object.__setattr__(reader, "_loaded", [foreign])
+    monkeypatch.setattr(hunt_crypto, "load_holdout", _failing_load)
+    verdict = hunt.validate(spec, CARD, buy_every_rung, r, holdout=reader, db=db)
+    assert verdict.public() == {"pass": False}
+    (row,) = _validate_rows(db)
+    assert json.loads(row["reason_detail"])[hunt.HOLDOUT_READ] is None
+
+
+def test_a_product_minted_before_the_readers_call_is_the_one_bit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``load_holdout`` (patched) hands back a minted HoldoutLoad made BEFORE this call (a
+    foreign look's): the reader's per-call stamp refuses it inside the look."""
+    spec, r, db, root = _setup(tmp_path)
+    foreign = _load(_db(root), tmp_path)
+    monkeypatch.setattr(hunt_crypto, "load_holdout", lambda *a, **kw: foreign)
+    verdict = hunt.validate(spec, CARD, buy_every_rung, r, holdout=_reader(db, tmp_path, spec),
+                            db=db)  # fmt: skip
+    assert verdict.public() == {"pass": False}
+    (row,) = _validate_rows(db)
+    assert json.loads(row["reason_detail"])[hunt.HOLDOUT_READ] is None
+
+
+def test_a_product_for_another_charge_is_the_one_bit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A product minted DURING the call but read for another charge (its read record names
+    it) is refused: the product must be the read of this reader's own arguments."""
+    spec, r, db, root = _setup(tmp_path)
+    real = hunt_crypto.load_holdout
+
+    def other_charge(*a: Any, **kw: Any) -> Any:
+        got = real(*a, **kw)
+        got.read["charge_verdict_id"] = CHARGE_ID + 9  # the minted object, its record changed
+        return got
+
+    monkeypatch.setattr(hunt_crypto, "load_holdout", other_charge)
+    verdict = hunt.validate(spec, CARD, buy_every_rung, r, holdout=_reader(db, tmp_path, spec),
+                            db=db)  # fmt: skip
+    assert verdict.public() == {"pass": False}
+    (row,) = _validate_rows(db)
+    assert json.loads(row["reason_detail"])[hunt.HOLDOUT_READ] is None

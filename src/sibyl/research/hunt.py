@@ -1899,6 +1899,16 @@ def _crypto_source_detail(card: Mapping[str, Any], kind: str) -> dict[str, Any]:
     }  # fmt: skip
 
 
+def _provenance_detail(
+    spec: Mapping[str, Any], kind: str, cycle_run_dir: Path | None
+) -> dict[str, Any]:  # fmt: skip
+    """What a crypto charge records of the cycle its spec came from
+    (``hunt_crypto_provenance.charge_detail``); ``{}`` for any other domain."""
+    from sibyl.research import hunt_crypto_provenance  # noqa: PLC0415 — it imports hunt
+
+    return hunt_crypto_provenance.charge_detail(spec, kind, cycle_run_dir)
+
+
 def _source_detail(domain: str, card: Mapping[str, Any], kind: str = "validate") -> dict[str, Any]:
     """What a weather charge records of the packet's quote and verdict sources (tau
     2026-10-23, B2): the look reads its rows from the same KIND of source, built with the
@@ -4253,6 +4263,7 @@ def freeze(
     rule_ref: str | None = None,
     written_by: str = "hunt_harness",
     bundle_sha256: str | None = None,
+    cycle_run_dir: Path | None = None,
 ) -> FreezeReceipt:
     """Freeze ``spec`` and CHARGE its slot (ADR-032 §2, §6, A8, A9, B1, B2, B7, B8). In order:
 
@@ -4288,6 +4299,11 @@ def freeze(
     the registration bundle the operator commits (``hunt_forward``), recorded on the charge
     as ``registration_bundle_sha256`` so the timer runs only that bundle's bytes.
 
+    ``cycle_run_dir`` (crypto; ADR-032 Amendment 2026-10-29 (c), fold 2 M2): the hunt cycle
+    run dir the spec came from (``run_spec --from-cycle``). A crypto VALIDATE must name one,
+    verified before any ledger read and recorded as ``reason_detail.provenance``
+    (``hunt_crypto_provenance``); else it refuses ``CRYPTO_SPEC_NOT_FROM_CYCLE``.
+
     Every refusal raises SpecRefused before any charge."""
     if kind not in ("validate", "forward"):
         raise ValueError(kind)
@@ -4313,8 +4329,10 @@ def freeze(
     season = str(card.get("season_id") or "")
     if not season:
         raise SpecRefused("the card names no season_id (an operator-recorded season)")
+    provenance = _provenance_detail(spec, kind, cycle_run_dir)  # its cycle (crypto), first
     clusters = _cluster_detail(domain, card)  # before the ledger read: nothing charged
     clusters.update(_source_detail(domain, card, kind))  # and the sources the look reads from
+    clusters.update(provenance)
     with db.transaction() as conn, conn.cursor() as cur:
         recorded = _read_ledger(cur, domain)
     if hold is None:

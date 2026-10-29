@@ -29,6 +29,12 @@ Inputs are files, never the venue (no Kalshi call is possible from here):
   (``reason_detail.holdout_read``).
   ``--holdout-data-base`` is the directory the split's roots live under (default: this
   checkout).
+* ``--from-cycle RUN_DIR`` (crypto; REQUIRED for a crypto ``--validate``): the hunt cycle
+  run dir the spec came from. Freeze verifies, before any ledger read, that the run dir's
+  recorded generator request passes the steering ban and its recorded reply and
+  ``survivors.jsonl`` hold this spec's canonical bytes (``hunt_crypto_provenance``), and
+  records it on the charge (``reason_detail.provenance``); a hand-written crypto spec
+  refuses ``CRYPTO_SPEC_NOT_FROM_CYCLE`` (ADR-032 Amendment 2026-10-29 (c)).
 
 Without ``--validate`` it is a PREFLIGHT: the refusals, controls (a)/(b) and the (c)/(d)
 checks at a prospective slot (``--slot``, default 1), writing nothing. ``--validate``
@@ -577,6 +583,11 @@ def _main(argv: list[str], *, db_factory: Callable[[], Any] | None) -> int:
         default=None,
         help="--holdout-source: the view's cadence_s (when the card declares none)",
     )
+    p.add_argument(
+        "--from-cycle", type=Path, default=None, metavar="RUN_DIR",
+        help="crypto: the hunt cycle run dir the spec came from (REQUIRED with a crypto"
+        " --validate; verified at freeze, recorded on the charge as reason_detail.provenance)",
+    )  # fmt: skip
     p.add_argument("--cache", type=Path, default=DEFAULT_CACHE)
     p.add_argument(
         "--validate", action="store_true", help="freeze and CHARGE alpha_i, then read the holdout"
@@ -666,7 +677,7 @@ def _main(argv: list[str], *, db_factory: Callable[[], Any] | None) -> int:
         try:
             receipt = hunt.freeze(
                 spec, card, rule, train=train, train_outcomes=train_outcomes, db=db,
-                cache=cache, rule_ref=args.rule,
+                cache=cache, rule_ref=args.rule, cycle_run_dir=args.from_cycle,
             )  # fmt: skip
         except hunt.AlreadyCharged:
             # A committed charge with no verdict (the last run died between the two): its
@@ -824,6 +835,7 @@ def _forward_register(
             receipt = hunt.freeze(
                 spec, card, rule, train=train, train_outcomes=train_outcomes, db=db,
                 cache=cache, kind="forward", rule_ref=args.rule, bundle_sha256=sha,
+                cycle_run_dir=args.from_cycle,
             )  # fmt: skip
         except hunt.SpecRefused as exc:
             try:
