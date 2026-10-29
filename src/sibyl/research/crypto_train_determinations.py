@@ -35,13 +35,15 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qsl, urlencode, urlsplit
+from urllib.parse import urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
 from sibyl.reality.determination_store import CaptureSummary
 from sibyl.reality.kalshi_determination import VenueDetermination
+from sibyl.research import crypto_backfill as cb
 from sibyl.research import crypto_determinations as cd
 from sibyl.research.hunt_crypto_split import CryptoSplit
+from sibyl.research.hunt_crypto_terms import close_et_date
 
 #: The crypto contract rules' regime start (tau 2026-10-29): TRAIN determinations before it
 #: are not asked.
@@ -51,13 +53,16 @@ ROLE = "train"
 TRAIN_DET_DIR = "determinations"
 ROWS_NAME = "determinations.jsonl"
 COMPLETE_NAME = "train_determination_complete.jsonl"
+#: Events the venue listed NO market for: terminal ("unlisted"), asked again only with
+#: ``--retry-unlisted`` (tau's #2757 review: not re-asked on every run).
+UNLISTED_NAME = "train_determination_unlisted.jsonl"
+UNLISTED = "unlisted"
 ANOMALY_NAME = "train_determination_anomalies.jsonl"
 #: This capture's OWN trip file: no recorder reads it (a batch job's 429 trips only itself).
 TRIP_NAME = "train_determinations.429-TRIPPED"
 
 HIST_MARKETS_URL = "https://api.elections.kalshi.com/trade-api/v2/historical/markets"
 _HIST_PATH = "/trade-api/v2/historical/markets"
-_ALLOWED_PARAMS = frozenset({"event_ticker", "limit", "cursor"})
 _ET = ZoneInfo("America/New_York")
 
 #: ``venue_determination``'s columns, in the TABLE's order (069, then 070, 073 and 074 appended):
@@ -73,20 +78,40 @@ TRAIN_COLUMNS: tuple[str, ...] = (*VD_COLUMNS, "split_sha256", "role")
 
 
 def guard_train_url(url: str) -> str:
-    """``url`` iff it is the HISTORICAL listing endpoint with an ``event_ticker`` and only
-    allowlisted parameters; else ``cd.ForbiddenRequest`` (before any I/O)."""
-    parts = urlsplit(url)
-    keys = {k for k, _ in parse_qsl(parts.query, keep_blank_values=True)}
-    if (
-        parts.scheme != "https"
-        or parts.netloc != "api.elections.kalshi.com"
-        or parts.path != _HIST_PATH
-        or parts.fragment
-        or "event_ticker" not in keys
-        or not keys <= _ALLOWED_PARAMS
-    ):
+    """``url`` iff it is the HISTORICAL listing endpoint and passes the backfill's allowlist
+    (``cb.guard_url``: https, the host, no repeated key, only ``event_ticker``/``limit``/
+    ``cursor``, ``limit`` exactly 200, an event of an allowed series); else
+    ``cd.ForbiddenRequest`` (``cb.ForbiddenRequest`` is one), before any I/O."""
+    if urlsplit(url).path != _HIST_PATH:
         raise cd.ForbiddenRequest(url)
-    return url
+    return cb.guard_url(url)
+
+
+#: The ONLY text a refused listing leaves behind (anomaly log, stdout): no ticker, no field.
+SCREEN_REFUSAL = "listing refused: a listed market is not this event's, or closes outside the range"
+
+
+def screen_listing(f: cd.EventFetch, start: date, end: date) -> str | None:
+    """The TRAIN firewall on an ANSWER (``guard_train_url`` guards only the ask; tau's #2757
+    review): every listed market must be an object keyed under the requested event
+    (``ticker`` ``<event>-...`` and ``event_ticker`` the event) whose ``close_time`` is an ET
+    day in ``START..END``. Else
+    :data:`SCREEN_REFUSAL`: ``cd.capture`` drops the page before any row, anomaly evidence
+    or partition is built, so a stray's outcome (a holdout-dated one too) is never stored,
+    logged or printed, not even its ticker."""
+    for m in f.markets:
+        if not isinstance(m, dict):
+            return SCREEN_REFUSAL
+        ticker, ev = m.get("ticker"), m.get("event_ticker")
+        if not isinstance(ticker, str) or not ticker.startswith(f.event + "-") or ev != f.event:
+            return SCREEN_REFUSAL
+        if not isinstance(m.get("close_time"), str):
+            return SCREEN_REFUSAL
+        # its ticker names THIS event (checked above), whose day is in range by construction
+        d = close_et_date(m)
+        if d is None or not start <= d <= end:
+            return SCREEN_REFUSAL
+    return None
 
 
 def train_list_url(event: str, cursor: str | None = None) -> str:
@@ -231,6 +256,10 @@ class TrainPaths:
         return self.root / COMPLETE_NAME
 
     @property
+    def unlisted(self) -> Path:
+        return self.root / UNLISTED_NAME
+
+    @property
     def anomalies(self) -> Path:
         return self.root / ANOMALY_NAME
 
@@ -244,13 +273,21 @@ def train_paths(train_root: Path) -> TrainPaths:
 
 
 def train_store_state(
-    events: Iterable[str], *, completions: cd.CompletionLog, store: TrainDeterminationStore
+    events: Iterable[str],
+    *,
+    completions: cd.CompletionLog,
+    store: TrainDeterminationStore,
+    unlisted: cd.CompletionLog | None = None,
+    retry_unlisted: bool = False,
 ) -> cd.StoreState | None:
-    """Which events are finished (the TRAIN completion log) and which markets are final (the
-    TRAIN rows). None when either read fails: unknown, never "nothing done"."""
+    """Which events are finished (the TRAIN completion log, and the unlisted log unless
+    ``retry_unlisted``) and which markets are final (the TRAIN rows). None when a read fails:
+    unknown, never "nothing done"."""
     events = list(events)
     try:
-        marked = completions.read()
+        marked = set(completions.read())
+        if unlisted is not None and not retry_unlisted:
+            marked |= set(unlisted.read())
         final = store.final_tickers()
     except (OSError, cd.CorruptLog):
         return None

@@ -762,11 +762,14 @@ def capture(
     url_for: Callable[[str, str | None], str] = list_url,
     guard: Callable[[str], str] | None = None,
     health: Callable[[], None] | None = None,
+    screen: Callable[[EventFetch], str | None] | None = None,
 ) -> RunResult:
     """Ask the venue about each event and record every answer. See the module docstring.
     ``url_for``/``guard``/``health``: :func:`fetch_event`'s and :class:`GetOnlyClient`'s (the
     TRAIN capture's historical listing, its allowlist, the live-job watch); the defaults are
-    the forward capture's, unchanged."""
+    the forward capture's, unchanged. ``screen`` (the TRAIN capture's firewall) reads each
+    clean listing FIRST: a reason refuses the whole event before any row, anomaly evidence or
+    partition is built from it, and the page is dropped (the reason alone is logged)."""
     if store.table not in (VENUE_TABLE, TRAIN_FILE_STORE):
         raise ValueError(f"the crypto capture writes only {VENUE_TABLE} or the TRAIN files "
                          f"({TRAIN_FILE_STORE}), not {store.table!r}")  # fmt: skip
@@ -799,6 +802,12 @@ def capture(
                             health=health)  # fmt: skip
             result.requests += f.pages
             result.events_asked += 1
+            if screen is not None and f.error is None and f.markets:
+                refused = screen(f)
+                # nothing of the page is kept, logged or printed: f.error alone already routes
+                # the event to the no-evidence failure path; clearing f.markets is a backstop
+                if refused is not None:
+                    f.error, f.markets, f.truncated = refused, [], False
             if f.error is not None or not f.markets:
                 # An EVENT-level failure: no row at all (PM ruling 4), one anomaly-log line.
                 result.event_errors += 1

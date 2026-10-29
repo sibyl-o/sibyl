@@ -39,6 +39,7 @@ PROBE_EVENT_PART = "26JUL1517"
 TRAIN_EVENT_PART = "25MAY0112"
 EVENT = f"KXBTC-{TRAIN_EVENT_PART}"
 DAY = "2025-05-01"
+PROBE_DAY = "2026-07-15"
 
 
 def _load(name: str, path: Path) -> Any:
@@ -57,8 +58,9 @@ bf = script.bf
 
 
 def _markets() -> list[dict]:
-    raw = json.loads(_PROBE.read_text())["historical_listing"]["markets"]
-    return json.loads(json.dumps(raw).replace(PROBE_EVENT_PART, TRAIN_EVENT_PART))
+    raw = json.dumps(json.loads(_PROBE.read_text())["historical_listing"]["markets"])
+    # the event AND its dates (close_time and the rest): the screen reads both
+    return json.loads(raw.replace(PROBE_EVENT_PART, TRAIN_EVENT_PART).replace(PROBE_DAY, DAY))
 
 
 @pytest.fixture(autouse=True)
@@ -95,11 +97,12 @@ class _Clock:
 
 
 class _Venue:
-    """The historical listing: the re-dated event's markets, every other event none, and
-    ``fail`` (event -> status); the two account reads for a signed run."""
+    """The historical listing: the re-dated event's markets (plus ``extra`` on its page),
+    every other event none, and ``fail`` (event -> status); the two account reads."""
 
     def __init__(self, clock: _Clock | None = None, fail: dict[str, int] | None = None,
-                 limits: Any = None) -> None:  # fmt: skip
+                 limits: Any = None, extra: list | None = None) -> None:  # fmt: skip
+        self.extra = extra or []
         self.clock = clock or _Clock()
         self.fail = fail or {}
         self.sent: list[tuple[str, dict, float]] = []
@@ -128,7 +131,8 @@ class _Venue:
         event = parse_qs(urlsplit(url).query)["event_ticker"][0]
         if event in self.fail:
             return _Resp(self.fail[event])
-        return _Resp(200, {"cursor": "", "markets": _markets() if event == EVENT else []})
+        page = [*_markets(), *self.extra] if event == EVENT else []
+        return _Resp(200, {"cursor": "", "markets": page})
 
 
 _HEALTHY = {"LoadState": "loaded", "ActiveState": "active", "ExecMainStatus": "0"}
@@ -260,9 +264,15 @@ def test_a_run_writes_train_rows_marks_the_event_and_reruns_ask_nothing(
     assert len(v.sent) == 48  # one page per event of the day
     done = json.loads(_paths(tmp_path).complete.read_text().splitlines()[0])
     assert done["event"] == EVENT
-    # a second run: the event is complete, and only the 47 unlisted ones are asked again
+    # a second run asks NOTHING: the event is complete and the 47 unlisted hours are terminal
     rc2, v2 = _main(tmp_path)
-    assert rc2 == script.EXIT_OK and len(v2.sent) == 47 and len(_rows(tmp_path)) == 9
+    assert rc2 == script.EXIT_OK and v2.sent == [] and len(_rows(tmp_path)) == 9
+    unlisted = _paths(tmp_path).unlisted.read_text().splitlines()
+    assert len(unlisted) == 47 and all(json.loads(x)["verdict"] == "unlisted" for x in unlisted)
+    # --retry-unlisted asks those 47 again, and never re-marks them
+    rc3, v3 = _main(tmp_path, "--retry-unlisted")
+    assert rc3 == script.EXIT_OK and len(v3.sent) == 47
+    assert len(_paths(tmp_path).unlisted.read_text().splitlines()) == 47
 
 
 def test_the_rows_live_under_the_train_root_never_in_postgres(tmp_path: Path) -> None:
@@ -463,3 +473,65 @@ def test_a_failed_append_counts_every_row_failed_and_none_terminal(tmp_path: Pat
     store = ctd.TrainDeterminationStore(tmp_path / "rows.jsonl", split_sha256="s")
     s = store.record_many([_vd("KXBTC-25MAY0112-T1"), _vd("KXBTC-25MAY0112-T2")], domain="c")
     assert (s.n_failed, s.n_recorded, s.terminal_tickers) == (2, 0, set())
+
+
+# ── #2757 review: the ANSWER is screened (a holdout-dated stray leaves nothing) ─────────────
+
+#: tau's probe: a HOLDOUT-dated stray on the in-range event's page, with an outcome.
+HOLDOUT_STRAY = {
+    "ticker": "KXBTC-26JUL0112-B999", "event_ticker": "KXBTC-26JUL0112",
+    "close_time": "2026-07-01T16:00:00Z", "status": "finalized", "result": "yes",
+    "expiration_value": "123456.78", "settlement_value_dollars": "1.0000",
+    "settlement_ts": "2026-07-01T16:05:00Z", "strike_type": "between",
+}  # fmt: skip
+
+
+def _in_range(**kw: Any) -> dict:
+    m = dict(_markets()[0])
+    m.update(kw)
+    return m
+
+
+@pytest.mark.parametrize("stray", [
+    HOLDOUT_STRAY,
+    # keyed under the event, but CLOSING in the holdout
+    _in_range(close_time="2026-07-01T16:00:00Z", expiration_value="123456.78"),
+    # keyed under the event by ticker, another event_ticker
+    _in_range(event_ticker="KXBTC-26JUL0112", expiration_value="123456.78"),
+    # a ticker naming another (holdout) event under this event_ticker
+    _in_range(ticker="KXBTC-26JUL0112-B999", expiration_value="123456.78"),
+    # a ticker naming ANOTHER IN-RANGE event (only the ticker prefix check sees it)
+    _in_range(ticker="KXBTC-25MAY0113-T1", expiration_value="123456.78"),
+    "not a market",
+])  # fmt: skip
+def test_a_stray_leaves_no_outcome_anywhere(tmp_path: Path, capsys, stray: Any) -> None:
+    rc, _ = _main(tmp_path, venue=_Venue(extra=[stray]))
+    out = capsys.readouterr().out
+    assert rc == script.EXIT_OK, out  # an event failure, never exit 6 (re-fetched forever)
+    p = _paths(tmp_path)
+    texts = {"stdout": out}
+    for name in ("rows", "anomalies", "complete", "unlisted"):
+        f = getattr(p, name)
+        texts[name] = f.read_text() if f.exists() else ""
+    for where, text in texts.items():
+        for needle in ("26JUL01", "123456.78", "2026-07-01"):
+            assert needle not in text, (where, needle)
+    assert _rows(tmp_path) == []  # the whole event is refused: none of its markets stored
+    assert EVENT not in texts["complete"]
+    (line,) = [json.loads(x) for x in texts["anomalies"].splitlines()
+               if json.loads(x)["event"] == EVENT]  # fmt: skip
+    assert line["reason"] == ctd.SCREEN_REFUSAL and line["evidence"] == []
+    assert f"EVENT-FAILURE event={EVENT} reason={ctd.SCREEN_REFUSAL}" in out
+
+
+@pytest.mark.parametrize("url", [
+    ctd.train_list_url(EVENT).replace("limit=200", "limit=100"),
+    ctd.train_list_url(EVENT) + "&event_ticker=" + EVENT,  # a repeated key
+    ctd.train_list_url("KXSOL-25MAY0112"),  # not an allowed series
+    ctd.train_list_url("KXBTC-2025MAY0112"),  # not an event's shape
+])  # fmt: skip
+def test_the_train_allowlist_has_the_backfills_checks(url: str) -> None:
+    from sibyl.research import crypto_determinations as cd
+
+    with pytest.raises(cd.ForbiddenRequest):
+        ctd.guard_train_url(url)

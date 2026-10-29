@@ -22,6 +22,11 @@ historical listing; ``<train root>/determinations/``, ``venue_determination``'s 
 - SIGNED (``--signed``): as the forward capture's: the backfill's GET-only signer and session,
   the startup account check (a refusal exits 11, a 429 exits 7, a network error exits 3), a
   401/403 exits 10 with an AUTH line in the trip file. The key is never printed.
+- THE ANSWER IS SCREENED (``ctd.screen_listing``): a listing with any market not keyed under
+  the requested event, or closing outside START..END, refuses that event before anything of
+  it is stored, logged or printed (a holdout-dated stray's outcome, or ticker, never lands).
+- An event the venue lists NO market for is terminal (``train_determination_unlisted.jsonl``),
+  asked again only with ``--retry-unlisted``.
 - Never the forward capture's lock, logs, trip file or table.
 
 Usage::
@@ -107,6 +112,11 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--max-consecutive-failures", type=int,
                    default=cd.DEFAULT_MAX_CONSECUTIVE_FAILURES)  # fmt: skip
     p.add_argument("--dry-run", action="store_true", help="print the plan; make no request")
+    p.add_argument(
+        "--retry-unlisted",
+        action="store_true",
+        help="ask again the events the venue listed no market for (terminal otherwise)",
+    )
     p.add_argument("--data-base", type=Path, default=bf.DEFAULT_DATA_BASE)
     p.add_argument("--split", type=Path, default=None, help="the split toml (default: committed)")
     p.add_argument("--tripwire-unit", action="append", default=None, metavar="UNIT")
@@ -208,9 +218,12 @@ def _run(
         return EXIT_TRIPWIRE
     events = ctd.range_events(split.series, start, end)
     completions = cd.CompletionLog(paths.complete)
+    unlisted = cd.CompletionLog(paths.unlisted)
     anomaly_log = cd.AnomalyLog(paths.anomalies)
     store = ctd.TrainDeterminationStore(paths.rows, split_sha256=split.sha256)
-    for name, log in (("completion", completions), ("anomaly", anomaly_log), ("rows", store)):
+    logs = (("completion", completions), ("unlisted", unlisted), ("anomaly", anomaly_log),
+            ("rows", store))  # fmt: skip
+    for name, log in logs:
         try:
             log._records()
         except cd.CorruptLog as exc:
@@ -219,7 +232,13 @@ def _run(
         except OSError as exc:
             print(f"{_TAG} BROKEN: cannot read the {name} log {log.path}: {exc}")
             return EXIT_BROKEN
-    state = ctd.train_store_state(events, completions=completions, store=store)
+    state = ctd.train_store_state(
+        events,
+        completions=completions,
+        store=store,
+        unlisted=unlisted,
+        retry_unlisted=args.retry_unlisted,
+    )
     if state is None:  # pragma: no cover - the reads above already succeeded
         print(f"{_TAG} BROKEN: the TRAIN store could not be read; asking nothing")
         return EXIT_BROKEN
@@ -290,6 +309,7 @@ def _run(
             url_for=ctd.train_list_url,
             guard=ctd.guard_train_url,
             health=watch,
+            screen=lambda f: ctd.screen_listing(f, start, end),
         )
     except cb.PeerUnhealthy as exc:
         print(f"{_TAG} TRIPWIRE (mid-run): {exc}; stopped, {bf._watch_counts(watch)}")
@@ -301,6 +321,14 @@ def _run(
         _write_trip(paths.trip, TRIP_429_LINE)
         print(f"{_TAG} RATE LIMITED: wrote {paths.trip} (no recorder reads it); remove it "
               "after review to resume")  # fmt: skip
+    # an event the venue listed NO market for is terminal (asked again with --retry-unlisted)
+    unlisted_marked = unlisted_failed = 0
+    for a in res.event_failures:
+        if a.reason == cd.NO_MARKETS:
+            if unlisted.mark(a.event, ctd.UNLISTED):
+                unlisted_marked += 1
+            else:
+                unlisted_failed += 1
     for a in res.anomalies:
         print(f"{_TAG} ANOMALY event={a.event} kind={a.kind} reason={a.reason}")
     for a in res.event_failures:
@@ -314,11 +342,12 @@ def _run(
         f"anomalies={len(res.anomalies)} event_failures={len(res.event_failures)} "
         f"rate_limited={res.rate_limited} auth_refused={res.auth_refused} "
         f"breaker={'TRIPPED' if res.breaker_tripped else 'ok'} cap_reached={res.cap_reached} "
+        f"unlisted_marked={unlisted_marked} unlisted_failed={unlisted_failed} "
         f"signed={args.signed} {bf._watch_counts(watch)}"
     )
     if res.auth_refused:
         return EXIT_AUTH
-    if s.n_failed or res.completion_failed or res.anomaly_log_failed:
+    if s.n_failed or res.completion_failed or res.anomaly_log_failed or unlisted_failed:
         return EXIT_BROKEN
     if res.rate_limited:
         return EXIT_RATE_LIMITED
