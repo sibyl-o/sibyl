@@ -58,7 +58,8 @@ second.
 - `bar` (required): {"name", "test": exactly ONE of "bootstrap_t" or "exact_binomial_failure_bound",
   "lb_gt_c" (required: a finite number >= 0, and exactly 0 when the test is
   "exact_binomial_failure_bound")}; never compare against an incumbent model: a `bar`
-  holding any of the keys "incumbent", "vs_model" or "baseline_model" is refused
+  holding any of the keys "incumbent", "vs_model" or "baseline_model" is refused. A crypto
+  spec's "test" is "bootstrap_t": crypto with "exact_binomial_failure_bound" is refused
 - `target_effect_c`: a JSON number, cents per contract, > 0 and <= 5.0, and <= 100 - p_max -
   fee/size - slippage_c, where p_max is the top of `calibration.price_band` and fee is
   kalshi_fee_cents(p_max, size). Freeze also refuses a target above min(5, 0.5 × R_train),

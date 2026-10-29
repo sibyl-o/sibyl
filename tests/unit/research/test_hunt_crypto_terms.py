@@ -10,8 +10,10 @@ venue's own wording. No row comes from any committed crypto probe fixture.
 from __future__ import annotations
 
 import copy
+import dataclasses
 import hashlib
 import json
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -391,7 +393,9 @@ def test_an_undated_backfill_row_is_refused() -> None:
 
 # ---- the crypto terms card -----------------------------------------------------------------
 TE = "2026-10-26"
-AS_OF = "2026-10-27T00:00:00Z"
+#: The end of TE's ET civil day (tau's ruling on #2736 minor a; EDT: 04:00Z). Was 00:00Z,
+#: which a crypto card now refuses (AS_OF_BEFORE_ET_DAY_END).
+AS_OF = "2026-10-27T04:00:00Z"
 
 
 def _all_rows() -> list[dict[str, Any]]:
@@ -559,7 +563,9 @@ def test_a_card_refuses_an_empty_check_and_a_check_without_a_max_close_date() ->
     empty = hct.CheckResult("R2", 0, 0, "shared events", max_close_date=TE)
     _refused(lambda: hp.terms_card("crypto", "w", TE, AS_OF, terms,
                                    reality=[ok[0], empty, ok[2]]), "REALITY_EMPTY")  # fmt: skip
-    one = hct.CheckResult("R2", 1, 1, "shared events", max_close_date=TE)
+    one = hct.CheckResult(
+        "R2", 1, 1, "shared events", max_close_date=TE, rows_sha256=ok[1].rows_sha256
+    )  # the same row set (step 1b)
     card = hp.terms_card("crypto", "w", TE, AS_OF, terms, reality=[ok[0], one, ok[2]])
     assert card["reality"][1]["x_of_n"] == "1 of 1"  # N == 1 is accepted
     undated = hct.CheckResult("R1", 3, 3, "events")
@@ -624,3 +630,111 @@ def test_weather_and_nfl_cards_are_byte_identical_to_before() -> None:
     assert _sha(hp.terms_card("nfl", "w", te, as_of, [])) == (
         "168d4cb3d52ee88044e17e656f92678d30f7618f7a52276ffcc5fbc056cab1e1"
     )
+
+
+# ---- step 1b (F): the crypto card's as_of covers train_end's whole ET day ------------------
+def test_the_as_of_floor_is_the_end_of_train_ends_et_day() -> None:
+    assert hp.crypto_as_of_floor(TE) == datetime(2026, 10, 27, 4, 0, tzinfo=UTC)  # EDT
+    assert hp.crypto_as_of_floor("2026-11-05") == datetime(2026, 11, 6, 5, 0, tzinfo=UTC)  # EST
+    # an event at 23:00 ET on train_end closes 03:00Z the next day: covered
+    assert datetime(2026, 10, 27, 3, 0, tzinfo=UTC) < hp.crypto_as_of_floor(TE)
+
+
+def test_exactly_the_floor_is_accepted_and_one_microsecond_earlier_refused() -> None:
+    floor = hp.crypto_as_of_floor(TE)
+    assert hp.check_crypto_as_of(TE, floor) == floor
+    _refused(lambda: hp.check_crypto_as_of(TE, floor - timedelta(microseconds=1)),
+             "AS_OF_BEFORE_ET_DAY_END")  # fmt: skip
+    assert hp.check_crypto_as_of(TE, "2026-10-27T04:00:00Z") == floor
+    _refused(lambda: hp.check_crypto_as_of(TE, "2026-10-27T03:59:59Z"), "AS_OF_BEFORE_ET_DAY_END")
+    _refused(lambda: hp.check_crypto_as_of(TE, datetime(2026, 10, 27, 4, 0)), "BAD_AS_OF")
+
+
+def test_the_crypto_card_refuses_an_as_of_inside_train_ends_et_day() -> None:
+    rows = _all_rows()
+    terms = hp.build_crypto_terms("w", rows, train_end=TE)
+    reality = _passing_reality(rows)
+    for early in ("2026-10-27T00:00:00Z", "2026-10-27T03:59:59Z"):  # UTC-next-day, ET-same-day
+        _refused(lambda e=early: hp.terms_card("crypto", "w", TE, e, terms, reality=reality),
+                 "AS_OF_BEFORE_ET_DAY_END")  # fmt: skip
+    assert hp.terms_card("crypto", "w", TE, AS_OF, terms, reality=reality)["as_of"] == AS_OF
+
+
+def test_the_weather_card_keeps_its_utc_as_of_rule() -> None:
+    """Must-survive control: the ET rule is crypto's only."""
+    card = hp.terms_card("weather", "w", TE, "2026-10-27T00:00:00Z", [])
+    assert card["as_of"] == "2026-10-27T00:00:00Z"
+
+
+# ---- step 1b (G): R1-R3 checked the terms' row set ------------------------------------------
+def test_each_check_records_the_sha_of_the_rows_it_checked() -> None:
+    rows = _all_rows()
+    want = hct.rows_sha256(rows)
+    r1, r2, r3 = hct.reality_contact(rows, _vd(rows), max_close_date=TE)
+    assert r1.rows_sha256 == r2.rows_sha256 == r3.rows_sha256 == want
+    assert r2.vd_rows_sha256 == hct.rows_sha256(_vd(rows), "requested_ticker")
+    assert r1.to_json()["rows_sha256"] == want and r1.to_json()["vd_rows_sha256"] is None
+    assert hct.rows_sha256(rows) == hct.rows_sha256(list(reversed(rows)))  # sorted: order-blind
+    assert hct.rows_sha256(rows[1:]) != want
+
+
+def test_the_card_records_its_terms_row_set_and_accepts_the_same_rows() -> None:
+    rows = _all_rows()
+    terms = hp.build_crypto_terms("w", rows, train_end=TE)
+    assert {t.values["rows_sha256"] for t in terms} == {hct.rows_sha256(rows)}
+    card = hp.terms_card("crypto", "w", TE, AS_OF, terms, reality=_passing_reality(rows))
+    assert card["terms_rows_sha256"] == hct.rows_sha256(rows)
+    assert [r["rows_sha256"] for r in card["reality"]] == [hct.rows_sha256(rows)] * 3
+
+
+@pytest.mark.parametrize("which", [0, 1, 2])
+def test_the_card_refuses_a_check_over_another_row_set(which: int) -> None:
+    rows = _all_rows()
+    terms = hp.build_crypto_terms("w", rows, train_end=TE)
+    ok = _passing_reality(rows)
+    other = hct.reality_contact(rows[:-3], _vd(rows[:-3]), max_close_date=TE)  # passes too
+    assert all(r.passed for r in other)
+    mixed = [*ok[:which], other[which], *ok[which + 1 :]]
+    _refused(lambda: hp.terms_card("crypto", "w", TE, AS_OF, terms, reality=mixed),
+             "REALITY_ROWSET_MISMATCH")  # fmt: skip
+    unrecorded = [*ok[:which], dataclasses.replace(ok[which], rows_sha256=None),
+                  *ok[which + 1 :]]  # fmt: skip
+    _refused(lambda: hp.terms_card("crypto", "w", TE, AS_OF, terms, reality=unrecorded),
+             "REALITY_ROWSET_MISMATCH")  # fmt: skip
+
+
+def test_the_card_refuses_terms_over_another_row_set_than_r1_to_r3() -> None:
+    rows = _all_rows()
+    terms = hp.build_crypto_terms("w", rows[:-3], train_end=TE)
+    _refused(lambda: hp.terms_card("crypto", "w", TE, AS_OF, terms,
+                                   reality=_passing_reality(rows)), "REALITY_ROWSET_MISMATCH")  # fmt: skip
+
+
+# ---- step 1b (D): the checks run behind the split's firewall ------------------------------
+def test_a_check_capped_inside_the_holdout_refuses() -> None:
+    _refused_reality = pytest.raises(hct.RealityRefused)
+    with _refused_reality as exc:
+        hct.check_r1(_ladder("80532.45"), max_close_date="2026-08-10")
+    assert exc.value.code in ("ROW_AFTER_MAX_CLOSE_DATE", "MAX_CLOSE_DATE_IN_HOLDOUT")
+    held = _ladder("80532.45", close="2026-08-10T16:00:00Z")
+    with pytest.raises(hct.RealityRefused) as exc:
+        hct.check_r1(held, max_close_date="2026-08-10")
+    assert exc.value.code == "MAX_CLOSE_DATE_IN_HOLDOUT"
+
+
+def test_a_forward_capped_check_refuses_a_holdout_dated_row() -> None:
+    rows = _ladder("80532.45") + _ladder("80532.45", event="KXBTC-26AUG1012",
+                                         close="2026-08-10T16:00:00Z")  # fmt: skip
+    with pytest.raises(hct.RealityRefused) as exc:
+        hct.check_r1(rows, max_close_date=MAXD)
+    assert exc.value.code == "ROW_NOT_FORWARD"
+    _refused(lambda: hp.build_crypto_terms("w", rows, train_end=MAXD), "ROW_NOT_FORWARD")
+
+
+def test_a_train_capped_check_reads_train_rows_only() -> None:
+    train = _ladder("80532.45", event="KXBTC-26JUN2112", close="2026-06-21T16:00:00Z")
+    assert hct.check_r1(train, max_close_date="2026-06-21").passed  # control: TRAIN is read
+    early = _ladder("80532.45", event="KXBTC-24OCT2412", close="2024-10-24T16:00:00Z")
+    with pytest.raises(hct.RealityRefused) as exc:
+        hct.check_r1(train + early, max_close_date="2026-06-21")
+    assert exc.value.code == "ROW_NOT_TRAIN"

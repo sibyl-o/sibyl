@@ -7,9 +7,11 @@ Reads the backfill's TRAIN store ONLY (``<data-base>/<split train_root>/markets|
 database, no write but ``--out``. The report's ``l_star`` is the value a follow-up PR commits
 as ``block_h`` in ``src/sibyl/research/hunt_cluster_maps/crypto_blocks.json``.
 
-THE TRAIN-ONLY GUARD (plan §9.2; stands in for ``hunt_crypto.assert_train_only`` until step
-1b lands). Before any value is computed, every market file is read and checked, and ANY
-failure refuses the whole run (exit 2, printing tickers and dates, never a value):
+THE TRAIN-ONLY GUARD (plan §9.2). Before any value is computed, every market file is read and
+checked, and ANY failure refuses the whole run (exit 2, printing tickers and dates, never a
+value). ``hunt_crypto.assert_train_only`` (step 1b, the one firewall every crypto TRAIN reader
+calls) runs on each market file's path and rows and each candle file's path, beside this
+script's own checks:
 
 - its ``realpath`` (symlinks resolved) must lie under the TRAIN root's ``realpath``: an
   allowlist, so a symlink into any other root refuses;
@@ -38,6 +40,7 @@ from typing import Any
 
 import pyarrow.parquet as pq
 
+from sibyl.research import hunt_crypto
 from sibyl.research import hunt_crypto_rho as hr
 from sibyl.research.hunt_crypto_split import (
     DEFAULT_SPLIT_PATH,
@@ -95,6 +98,14 @@ def guard_markets(split: CryptoSplit, path: Path, rows: Sequence[dict[str, Any]]
                           f" {row.get('selection_rule')!r} is not outcome-blind")  # fmt: skip
 
 
+def _firewall(split: CryptoSplit, paths: Sequence[Path], rows: Sequence[dict[str, Any]]) -> None:
+    """``hunt_crypto.assert_train_only`` (TRAIN), its refusal as this script's."""
+    try:
+        hunt_crypto.assert_train_only(paths, rows, split)
+    except hunt_crypto.TrainOnlyRefused as exc:
+        raise Refused(str(exc)) from None
+
+
 def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -105,8 +116,10 @@ def measure_train(
     root, files = train_files(split, data_base)
     markets: list[tuple[Path, list[dict[str, Any]]]] = []
     for p in files:  # the whole guard runs before any value is computed
+        _firewall(split, [p], [])  # the path, before a byte is read
         rows = pq.read_table(p).to_pylist()
         guard_markets(split, p, rows)
+        _firewall(split, [p], rows)
         markets.append((p, rows))
     census: Counter[str] = Counter()
     obs: list[hr.EventObs] = []
@@ -120,6 +133,7 @@ def measure_train(
             continue
         if not _under(cpath, root):
             raise Refused(f"candles/{rel.parent.name}/{p.name} resolves outside the TRAIN root")
+        _firewall(split, [cpath], [])
         digest.update(f"candles/{rel.parent.name}/{p.name} {_sha256(cpath)}\n".encode())
         candles = pq.read_table(cpath, columns=CANDLE_COLUMNS).to_pylist()
         o = hr.event_obs(rows, candles)

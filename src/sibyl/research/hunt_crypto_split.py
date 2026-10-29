@@ -17,9 +17,11 @@ root.
 
 THE ROOTS. ``train_root``, the holdout's root and ``forward_backfill_root`` are paths
 RELATIVE to the repo (gmk's checkout) and stay relative here; the caller joins
-them to its data base. The holdout root is named only by the toml, by this module and by the
-writer (:mod:`sibyl.research.crypto_backfill`); a static test pins that allowlist (e2's
-``hunt_crypto.load_holdout`` joins it when it lands).
+them to its data base. The holdout root is named only by the toml, by this module, by the
+writer (:mod:`sibyl.research.crypto_backfill`) and by ``hunt_crypto.load_holdout``'s body:
+:data:`HOLDOUT_READERS`, which a static test pins against the toml's own comment and
+enforces over ``src/`` and ``scripts/``. Every other crypto reader refuses a path under the
+holdout root through :func:`holdout_path_problem` (``hunt_crypto.assert_train_only``).
 
 THE MANIFEST (``holdout_manifest`` under the holdout root). JSON Lines, one line per stored
 parquet file: ``{"close_ts", "event_ticker", "path", "sha256"}`` as canonical JSON
@@ -31,6 +33,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import tomllib
 from dataclasses import dataclass
@@ -47,6 +50,18 @@ ROUTE_FORWARD = "forward"
 
 _SHA_RE = re.compile(r"[0-9a-f]{64}")
 _MANIFEST_KEYS = frozenset({"path", "sha256", "event_ticker", "close_ts"})
+
+#: The ONLY code under ``src/`` and ``scripts/`` that may name the holdout root (tau's
+#: ruling on step 1b: the allowlist lives HERE, never in the byte-frozen toml). A whole file,
+#: or ``<file>::<function>`` for one function's body. The toml's comment names its readers
+#: as "the backfill writer and hunt_crypto.load_holdout"; this parser is the third entry
+#: (it reads the key). A static test pins this constant against that comment and scans the
+#: tree (``tests/unit/research/test_hunt_crypto_holdout_firewall.py``).
+HOLDOUT_READERS = (
+    "src/sibyl/research/hunt_crypto_split.py",
+    "src/sibyl/research/crypto_backfill.py",
+    "src/sibyl/research/hunt_crypto.py::load_holdout",
+)
 
 
 class CryptoSplitError(Exception):
@@ -175,6 +190,27 @@ def load_crypto_split(path: Path | None = None) -> CryptoSplit:
         series=tuple(series),
         sha256=hashlib.sha256(raw).hexdigest(),
     )
+
+
+def holdout_path_problem(
+    path: Path | str, split: CryptoSplit, *, data_base: Path | None = None
+) -> str | None:
+    """Why a TRAIN or FORWARD reader may not open ``path`` (None: it may). The path is
+    resolved first (``os.path.realpath``: every symlink, at any depth), then refused when
+    its components contain the holdout root's (``data/crypto_holdout`` anywhere in the
+    resolved path, whatever the data base), or, given ``data_base``, when it lies under the
+    resolved ``data_base / holdout_root``. Names and resolution only: nothing is opened."""
+    real = Path(os.path.realpath(path))
+    want = split.holdout_root.parts
+    parts = real.parts
+    for i in range(len(parts) - len(want) + 1):
+        if parts[i : i + len(want)] == want:
+            return f"{path} resolves into the holdout root ({real})"
+    if data_base is not None:
+        root = Path(os.path.realpath(Path(data_base) / split.holdout_root))
+        if real == root or real.is_relative_to(root):
+            return f"{path} resolves under the holdout root {root}"
+    return None
 
 
 # ── the manifest ───────────────────────────────────────────────────────────────────────────

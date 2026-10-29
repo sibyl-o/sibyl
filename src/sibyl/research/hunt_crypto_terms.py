@@ -1,5 +1,6 @@
 """Crypto (KXBTC / KXETH) venue terms and the ADR-031 reality contact R1-R3 (crypto hunt plan
-step 2). Pure functions over rows: no I/O, no network, no database.
+step 2). Pure functions over rows: no network, no database; the one read is the committed
+split (``configs/hunt/crypto_split.toml``, once, when no ``split`` is passed).
 
 WHY. Every other gate compares our code to our code. These three compare our reading of the
 contract to the venue's own record, so they fail when the WORLD moves (a new index, a new
@@ -27,8 +28,17 @@ after 2026-10-20; e.g. ``KXBTC-26OCT2512``):
 THE CHECKS. Each takes rows and a REQUIRED ``max_close_date`` (``YYYY-MM-DD``): a row whose
 close date (the ET date of the venue ``close_time``; for a ``venue_determination`` row, the ET
 date the ticker names) is after it is REFUSED (:class:`RealityRefused`), never filtered. This
-is the hook the holdout split (plan step 1b, ``assert_train_only``) plugs into: the caller
-passes the TRAIN end, and a mis-routed row stops the check instead of being read.
+is the hook the holdout split (plan step 1b) plugs into: the caller passes the TRAIN end,
+and a mis-routed row stops the check instead of being read. Then ``hunt_crypto.
+assert_train_only`` runs on the rows (:func:`guard_rows`): a ``max_close_date`` on or before
+the split's ``train_end`` makes it a TRAIN read (every row TRAIN-dated), one on or after
+``forward_start`` a FORWARD read (every row forward-dated), and one inside the holdout
+refuses (``MAX_CLOSE_DATE_IN_HOLDOUT``): no check ever reads a holdout row.
+
+Every :class:`CheckResult` records ``rows_sha256`` (:func:`rows_sha256`: the sha256 of the
+sorted ticker list it checked; R2's is its backfill side, ``vd_rows_sha256`` its
+``venue_determination`` side): the terms card refuses R1-R3 that did not check the row set
+its terms were built from (``REALITY_ROWSET_MISMATCH``).
 
 - :func:`check_r1` (derived vs venue): per event, the outcome derived from
   ``expiration_value`` and the strike fields equals the venue ``result`` on EVERY rung,
@@ -48,6 +58,7 @@ pass (nothing was checked).
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import re
@@ -59,6 +70,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from sibyl.civil import Basis, civil_day
+from sibyl.research.hunt_crypto_split import CryptoSplit, load_crypto_split
 
 ET = ZoneInfo("America/New_York")
 SERIES = ("KXBTC", "KXETH")
@@ -146,6 +158,12 @@ class CheckResult:
     failures: tuple[str, ...] = ()
     detail: Mapping[str, int | str] = field(default_factory=dict)
     max_close_date: str | None = None
+    #: :func:`rows_sha256` of the rows checked (R2: its backfill side); None: not recorded
+    #: (a terms card refuses it, ``REALITY_ROWSET_MISMATCH``).
+    rows_sha256: str | None = None
+    #: R2 only: :func:`rows_sha256` of the ``venue_determination`` rows it compared against
+    #: (the latest row per ticker).
+    vd_rows_sha256: str | None = None
 
     @property
     def passed(self) -> bool:
@@ -162,6 +180,8 @@ class CheckResult:
             "x_of_n": self.x_of_n,
             "n": self.n,
             "max_close_date": self.max_close_date,
+            "rows_sha256": self.rows_sha256,
+            "vd_rows_sha256": self.vd_rows_sha256,
             "unit": self.unit,
             "failures": list(self.failures),
             "detail": dict(self.detail),
@@ -206,11 +226,26 @@ def close_et_date(row: Mapping[str, Any]) -> date | None:
     return ticker_et_date(str(row.get("requested_ticker") or row.get("ticker") or ""))
 
 
+@functools.cache
+def _committed_split() -> CryptoSplit:
+    return load_crypto_split()
+
+
+def rows_sha256(rows: Iterable[Mapping[str, Any]], key: str = "ticker") -> str:
+    """sha256 of the rows' sorted ``key`` values (tickers), one per line: the identity of
+    the row set a check or the terms ran over."""
+    tickers = sorted(str(r.get(key)) for r in rows)
+    return hashlib.sha256("\n".join(tickers).encode("utf-8")).hexdigest()
+
+
 def guard_rows(
-    rows: Iterable[Mapping[str, Any]], max_close_date: str, *, what: str
-) -> list[Mapping[str, Any]]:
+    rows: Iterable[Mapping[str, Any]], max_close_date: str, *, what: str,
+    split: CryptoSplit | None = None,
+) -> list[Mapping[str, Any]]:  # fmt: skip
     """``rows`` as a list, or :class:`RealityRefused` when any row is undated or closes after
-    ``max_close_date`` (the holdout hook: refused, never filtered)."""
+    ``max_close_date`` (the holdout hook: refused, never filtered), then the split's
+    firewall (``hunt_crypto.assert_train_only``, module docstring THE CHECKS; ``split``
+    default: the committed one), its refusal code kept."""
     cap = _max_date(max_close_date)
     out = list(rows)
     for i, row in enumerate(out):
@@ -219,6 +254,20 @@ def guard_rows(
             raise RealityRefused("ROW_UNDATED", f"{what} row {i}: no close date")
         if d > cap:
             raise RealityRefused("ROW_AFTER_MAX_CLOSE_DATE", f"{what} row {i}: closes {d} > {cap}")
+    from sibyl.research import hunt_crypto  # noqa: PLC0415 — hunt_crypto imports this module
+
+    s = split if split is not None else _committed_split()
+    if cap <= s.train_end:
+        family = "train"
+    elif cap < s.forward_start:
+        raise RealityRefused("MAX_CLOSE_DATE_IN_HOLDOUT", f"{what}: max_close_date {cap} is in"
+                             f" the holdout {s.holdout_start}..{s.holdout_end}")  # fmt: skip
+    else:
+        family = "forward"
+    try:
+        hunt_crypto.assert_train_only((), out, s, family=family)
+    except hunt_crypto.TrainOnlyRefused as exc:
+        raise RealityRefused(exc.code, f"{what}: {exc.detail}") from None
     return out
 
 
@@ -262,10 +311,12 @@ def _by_event(rows: Sequence[Mapping[str, Any]], key: str) -> dict[str, list[Map
     return out
 
 
-def check_r1(rows: Iterable[Mapping[str, Any]], *, max_close_date: str) -> CheckResult:
+def check_r1(
+    rows: Iterable[Mapping[str, Any]], *, max_close_date: str, split: CryptoSplit | None = None
+) -> CheckResult:
     """R1: per event, derived == venue result on every rung, exactly one YES (venue and
     derived), one expiration_value, every strike_type known. Unit: events."""
-    got = guard_rows(rows, max_close_date, what="R1 market")
+    got = guard_rows(rows, max_close_date, what="R1 market", split=split)
     events = _by_event(got, "ticker")
     failures: list[str] = []
     ok_events = rows_agree = 0
@@ -312,6 +363,7 @@ def check_r1(rows: Iterable[Mapping[str, Any]], *, max_close_date: str) -> Check
     return CheckResult(
         "R1", ok_events, len(events), "events", tuple(failures),
         {"rows_agree": f"{rows_agree} of {len(got)}"}, max_close_date=max_close_date,
+        rows_sha256=rows_sha256(got),
     )  # fmt: skip
 
 
@@ -336,13 +388,16 @@ def check_r2(
     vd_rows: Iterable[Mapping[str, Any]],
     *,
     max_close_date: str,
+    split: CryptoSplit | None = None,
 ) -> CheckResult:
     """R2: per event in BOTH the backfill and ``venue_determination`` (latest row per
     ticker), every latest row settled yes/no, one YES ticker on each side, the same ticker,
     and the same expiration_value.
     Unit: shared events. Events on one side only are counted in ``detail``, not failed."""
-    bf = _by_event(guard_rows(backfill_rows, max_close_date, what="R2 backfill"), "ticker")
-    vd_latest = _latest_vd(guard_rows(vd_rows, max_close_date, what="R2 venue_determination"))
+    bf_rows = guard_rows(backfill_rows, max_close_date, what="R2 backfill", split=split)
+    bf = _by_event(bf_rows, "ticker")
+    vd_latest = _latest_vd(guard_rows(vd_rows, max_close_date, what="R2 venue_determination",
+                                      split=split))  # fmt: skip
     vd = _by_event(list(vd_latest.values()), "requested_ticker")
     shared = sorted(set(bf) & set(vd))
     failures: list[str] = []
@@ -375,7 +430,9 @@ def check_r2(
         "vd_only": len(set(vd) - set(bf)),
     }
     return CheckResult("R2", ok, len(shared), "shared events", tuple(failures), detail,
-                       max_close_date=max_close_date)  # fmt: skip
+                       max_close_date=max_close_date, rows_sha256=rows_sha256(bf_rows),
+                       vd_rows_sha256=rows_sha256(vd_latest.values(),
+                                                  "requested_ticker"))  # fmt: skip
 
 
 # ---- R3 ------------------------------------------------------------------------------------
@@ -419,13 +476,14 @@ def check_r3(
     *,
     max_close_date: str,
     pinned: Mapping[tuple[str, str], frozenset[str]] | None = None,
+    split: CryptoSplit | None = None,
 ) -> CheckResult:
     """R3: every market's :func:`template_sha256` is pinned for its (series, strike_type)
     (default :data:`RULES_TEMPLATE_SHA256`; an unpinned key fails), and its
     ``expiration_value`` lies on the :data:`VALUE_QUANTUM` grid (the rounding, checked on
     the value itself). Unit: markets."""
     pins = RULES_TEMPLATE_SHA256 if pinned is None else pinned
-    got = guard_rows(rows, max_close_date, what="R3 market")
+    got = guard_rows(rows, max_close_date, what="R3 market", split=split)
     seen: dict[tuple[str, str, str], list[str]] = {}
     off_grid: list[str] = []
     ok = 0
@@ -449,7 +507,7 @@ def check_r3(
         failures.append(f"expiration_value off the {VALUE_QUANTUM} grid on {len(off_grid)} "
                         f"markets (e.g. {min(off_grid)})")  # fmt: skip
     return CheckResult("R3", ok, len(got), "markets", tuple(failures),
-                       max_close_date=max_close_date)  # fmt: skip
+                       max_close_date=max_close_date, rows_sha256=rows_sha256(got))  # fmt: skip
 
 
 def reality_contact(
@@ -457,12 +515,13 @@ def reality_contact(
     vd_rows: Sequence[Mapping[str, Any]],
     *,
     max_close_date: str,
+    split: CryptoSplit | None = None,
 ) -> list[CheckResult]:
     """R1, R2, R3 over one set of rows (the card's ``reality`` input)."""
     return [
-        check_r1(backfill_rows, max_close_date=max_close_date),
-        check_r2(backfill_rows, vd_rows, max_close_date=max_close_date),
-        check_r3(backfill_rows, max_close_date=max_close_date),
+        check_r1(backfill_rows, max_close_date=max_close_date, split=split),
+        check_r2(backfill_rows, vd_rows, max_close_date=max_close_date, split=split),
+        check_r3(backfill_rows, max_close_date=max_close_date, split=split),
     ]
 
 
@@ -473,13 +532,15 @@ def is_daily_slot(row: Mapping[str, Any]) -> bool:
     return t is not None and t.hour == DAILY_SLOT_ET_HOUR and t.minute == 0
 
 
-def term_items(rows: Iterable[Mapping[str, Any]], *, max_close_date: str) -> list[dict[str, Any]]:
+def term_items(
+    rows: Iterable[Mapping[str, Any]], *, max_close_date: str, split: CryptoSplit | None = None
+) -> list[dict[str, Any]]:
     """The crypto T items (unnumbered) from stored venue market rows: per series, the
     settlement source and averaging (quoting rules_primary / rules_secondary), the rounding
     fields, one strike-semantics item per strike type (quoting its rules_primary); then the
     v1 calendar. Each item is ``{key, series, text, values}``; ``values`` carries
     ``td_first`` / ``td_last`` (ET close dates) for the TRAIN-only scan."""
-    got = guard_rows(rows, max_close_date, what="crypto terms")
+    got = guard_rows(rows, max_close_date, what="crypto terms", split=split)
     out: list[dict[str, Any]] = []
     by_series: dict[str, list[Mapping[str, Any]]] = {}
     for r in got:

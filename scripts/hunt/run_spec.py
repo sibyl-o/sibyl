@@ -20,6 +20,14 @@ Inputs are files, never the venue (no Kalshi call is possible from here):
   the spec DECLARES ``trade_rule.fill_mode = "size_unverified"`` at ``size`` 1 (tau's
   ruling #2, for weather); the report then carries ``"size_unverified": true``.
 * ``--{train,holdout}-outcomes``: JSONL ``{ticker, settled_side}`` (YES / NO).
+* ``--holdout-source crypto:<window_id>`` (crypto only; INSTEAD of the three ``--holdout-*``
+  files, exactly one form per ``--validate``): the crypto holdout store, read by
+  ``hunt_crypto.load_holdout`` INSIDE the look (after the committed charge, from that
+  charge's id) and built in memory at the card's ``crypto_quotes_source`` ``k_bands`` /
+  ``cadence_s`` (else ``--holdout-k-bands`` / ``--holdout-cadence-s``); the validate row
+  records what it read (``reason_detail.holdout_read``).
+  ``--holdout-data-base`` is the directory the split's roots live under (default: this
+  checkout).
 
 Without ``--validate`` it is a PREFLIGHT: the refusals, controls (a)/(b) and the (c)/(d)
 checks at a prospective slot (``--slot``, default 1), writing nothing. ``--validate``
@@ -32,7 +40,13 @@ the operator's season record (ADR-032 B2): a charge commits only in its domain's
 season; with no ``--clock-end`` the season is FORWARD-ONLY (open with no end; no window opens
 in it). ``--open-window W --domain D --start YYYY-MM-DD --end YYYY-MM-DD --season S --units
 N --opened-by WHO`` is the operator's window record (ADR-032 §3): a validate charges only in
-a recorded window whose holdout is the card's, and n may not exceed its units.
+a recorded window whose holdout is the card's, and n may not exceed its units. A CRYPTO
+window also takes ``--holdout-manifest-sha SHA`` (required; the holdout store's
+``MANIFEST.jsonl`` sha256, printed by ``scripts/crypto_backfill.py``) and refuses unless
+``--start``/``--end`` are the committed split's holdout range; before it, the operator runs
+``hunt_crypto.holdout_vd_count_sql`` read-only on gmk and passes its count as
+``--holdout-vd-count`` (anything but 0 refuses: a crypto ``venue_determination`` row dated in
+the holdout). The ledger session cannot run that query (``hunt_ledger.ALLOWED``).
 ``--forward-register`` freezes the spec for a FORWARD look and charges its beta_j slot in the
 card's season (``hunt.freeze(kind="forward")``, every freeze guard applied; the card may
 name no window) and reads nothing.
@@ -279,23 +293,52 @@ def open_window_main(argv: list[str], *, db_factory: Callable[[], Any] | None) -
     p.add_argument("--season", required=True, help="the domain's open season")
     p.add_argument("--units", type=int, required=True, help="the holdout's unseen clusters")
     p.add_argument("--opened-by", required=True, help="the operator recording it")
+    p.add_argument(
+        "--holdout-manifest-sha",
+        default=None,
+        help="crypto (required): the holdout store's MANIFEST.jsonl sha256",
+    )
+    p.add_argument(
+        "--holdout-vd-count",
+        type=int,
+        default=None,
+        help="crypto (required): hunt_crypto.holdout_vd_count_sql's count on gmk",
+    )
     _ledger_args(p)
     args = p.parse_args(argv)
+    if args.domain == "crypto":
+        from sibyl.research import hunt_crypto
+
+        problem = hunt_crypto.holdout_vd_problem(args.holdout_vd_count)
+        if problem:
+            print(json.dumps({"mode": "open_window", "refused": problem}))
+            return 2
+    elif args.holdout_vd_count is not None:
+        why = "--holdout-vd-count is a crypto window's check only"
+        print(json.dumps({"mode": "open_window", "refused": why}))
+        return 2
     db = _ledger(args, db_factory)
     try:
         w = hunt.open_window(
             db, domain=args.domain, window=args.window, start=args.start,
             end=args.end, season=args.season, units=args.units, opened_by=args.opened_by,
-            today=hunt.hunt_today(),
+            today=hunt.hunt_today(), holdout_manifest_sha=args.holdout_manifest_sha,
         )  # fmt: skip
     except hunt.SpecRefused as exc:
         print(json.dumps({"mode": "open_window", "refused": exc.reason}))
         return 2
     finally:
         _close(db)
-    print(json.dumps({"mode": "open_window", "window": w.window,
-                      "holdout": {"start": w.start, "end": w.end}, "season": w.season,
-                      "units": w.units}))  # fmt: skip
+    out = {
+        "mode": "open_window",
+        "window": w.window,
+        "holdout": {"start": w.start, "end": w.end},
+        "season": w.season,
+        "units": w.units,
+    }
+    if w.holdout_manifest_sha is not None:
+        out["holdout_manifest_sha"] = w.holdout_manifest_sha
+    print(json.dumps(out))
     return 0
 
 
@@ -506,6 +549,29 @@ def _main(argv: list[str], *, db_factory: Callable[[], Any] | None) -> int:
     for part in ("train", "holdout"):
         for what in ("decisions", "snapshots", "outcomes"):
             p.add_argument(f"--{part}-{what}", type=Path, required=part == "train")
+    p.add_argument(
+        "--holdout-source",
+        default=None,
+        help="--validate, crypto: crypto:<window_id> (instead of the --holdout-* files)",
+    )
+    p.add_argument(
+        "--holdout-data-base",
+        type=Path,
+        default=None,
+        help="--holdout-source: where the split's roots live (default: the checkout)",
+    )
+    p.add_argument(
+        "--holdout-k-bands",
+        type=int,
+        default=None,
+        help="--holdout-source: the view's k_bands (when the card declares none)",
+    )
+    p.add_argument(
+        "--holdout-cadence-s",
+        type=int,
+        default=None,
+        help="--holdout-source: the view's cadence_s (when the card declares none)",
+    )
     p.add_argument("--cache", type=Path, default=DEFAULT_CACHE)
     p.add_argument(
         "--validate", action="store_true", help="freeze and CHARGE alpha_i, then read the holdout"
@@ -559,8 +625,22 @@ def _main(argv: list[str], *, db_factory: Callable[[], Any] | None) -> int:
         out.update(_unverified(spec))
         print(json.dumps(out, indent=1, default=str))
         return 2 if pre.refused else 0
-    if not (args.holdout_decisions and args.holdout_snapshots and args.holdout_outcomes):
-        raise SystemExit("--validate needs --holdout-decisions/-snapshots/-outcomes")
+    files = (args.holdout_decisions, args.holdout_snapshots, args.holdout_outcomes)
+    if args.holdout_source is not None:
+        if any(f is not None for f in files):
+            raise SystemExit("--holdout-source and the --holdout-* files are two forms: one")
+        try:
+            crypto_window, view_args = _crypto_holdout_source(
+                args.holdout_source, spec, card, k_bands=args.holdout_k_bands,
+                cadence_s=args.holdout_cadence_s,
+            )  # fmt: skip
+        except hunt.SpecRefused as exc:
+            print(json.dumps({"mode": "validate", "refused": exc.reason, "result": None},
+                             indent=1))  # fmt: skip
+            return 2
+    elif not all(files):
+        raise SystemExit("--validate needs --holdout-decisions/-snapshots/-outcomes"
+                         " or --holdout-source crypto:<window_id>")  # fmt: skip
     db = _ledger(args, db_factory)
     try:
         try:
@@ -572,16 +652,20 @@ def _main(argv: list[str], *, db_factory: Callable[[], Any] | None) -> int:
             # A committed charge with no verdict (the last run died between the two): its
             # one look runs now, from the committed charge (ADR-032 A12).
             receipt = hunt.receipt_for(db, spec, card, rule, "validate")
-        decisions: Path = args.holdout_decisions
-        snapshots: Path = args.holdout_snapshots
-        path: Path = args.holdout_outcomes
-        verdict = hunt.validate(
-            spec, card, rule, receipt,
-            # Both are loaded only inside hunt.validate: after the committed charge, where
-            # a crash is the one non-PASS bit, never a stranded charge.
-            holdout=lambda: load_book(decisions, snapshots),
-            read_holdout_outcomes=lambda: load_outcomes(path), db=db,
-        )  # fmt: skip
+        if args.holdout_source is not None:
+            verdict = _validate_crypto(spec, card, rule, receipt, db=db, window=crypto_window,
+                                       data_base=args.holdout_data_base, **view_args)  # fmt: skip
+        else:
+            decisions: Path = args.holdout_decisions
+            snapshots: Path = args.holdout_snapshots
+            path: Path = args.holdout_outcomes
+            verdict = hunt.validate(
+                spec, card, rule, receipt,
+                # Both are loaded only inside hunt.validate: after the committed charge, where
+                # a crash is the one non-PASS bit, never a stranded charge.
+                holdout=lambda: load_book(decisions, snapshots),
+                read_holdout_outcomes=lambda: load_outcomes(path), db=db,
+            )  # fmt: skip
     except hunt.SpecRefused as exc:
         print(json.dumps({"mode": "validate", "refused": exc.reason, "result": None}, indent=1))
         return 2
@@ -595,6 +679,71 @@ def _main(argv: list[str], *, db_factory: Callable[[], Any] | None) -> int:
     }  # fmt: skip
     print(json.dumps(out, indent=1, default=str))
     return 0
+
+
+#: ``--holdout-source``'s one kind (the crypto holdout store, plan step 1b).
+HOLDOUT_SOURCE_CRYPTO = "crypto"
+
+
+def _crypto_holdout_source(
+    raw: str, spec: Mapping[str, Any], card: Mapping[str, Any], *,
+    k_bands: int | None = None, cadence_s: int | None = None,
+) -> tuple[str, dict[str, int]]:  # fmt: skip
+    """``crypto:<window_id>`` -> (the window id, the view's ``k_bands`` / ``cadence_s``: the
+    card's ``crypto_quotes_source`` when it declares one, which the charge then records and
+    ``load_holdout`` re-checks; else the two flags). Refuses (before any ledger session) a
+    kind that is not crypto, a spec that is not crypto, a window that is not the card's
+    ``window_id``, flags that disagree with the card, or no int build parameters."""
+    kind, sep, window = raw.partition(":")
+    if kind != HOLDOUT_SOURCE_CRYPTO or not sep or not window:
+        raise hunt.SpecRefused(f"--holdout-source {raw!r} is not crypto:<window_id>")
+    if spec.get("domain") != HOLDOUT_SOURCE_CRYPTO:
+        raise hunt.SpecRefused(f"--holdout-source crypto: the spec's domain is"
+                               f" {spec.get('domain')!r}")  # fmt: skip
+    if card.get("window_id") != window:
+        raise hunt.SpecRefused(f"--holdout-source window {window!r} is not the card's"
+                               f" window_id {card.get('window_id')!r}")  # fmt: skip
+    quotes = card.get("crypto_quotes_source")
+    if isinstance(quotes, Mapping):
+        got = (quotes.get("k_bands"), quotes.get("cadence_s"))
+        if (k_bands, cadence_s) not in ((None, None), got):
+            raise hunt.SpecRefused(f"--holdout-k-bands/--holdout-cadence-s {(k_bands, cadence_s)}"
+                                   f" are not the card's crypto_quotes_source {got}")  # fmt: skip
+        k_bands, cadence_s = got
+    if type(k_bands) is not int or type(cadence_s) is not int:
+        raise hunt.SpecRefused("--holdout-source crypto: no int k_bands / cadence_s (the view's"
+                               " build parameters: the card's crypto_quotes_source, else"
+                               " --holdout-k-bands / --holdout-cadence-s)")  # fmt: skip
+    return window, {"k_bands": k_bands, "cadence_s": cadence_s}
+
+
+def _validate_crypto(
+    spec: Mapping[str, Any], card: Mapping[str, Any], rule: hunt.Rule,
+    receipt: hunt.FreezeReceipt, *, db: Any, window: str, data_base: Path | None,
+    k_bands: int, cadence_s: int,
+) -> Any:  # fmt: skip
+    """``hunt.validate`` on the crypto holdout store: the book, the outcomes and the read
+    record come from ONE ``hunt_crypto.load_holdout`` call, made by the lazy loaders inside
+    the look (after the committed charge; any failure there is the one non-PASS bit), with
+    the receipt's committed charge id."""
+    from sibyl.research import hunt_crypto
+
+    loaded: list[Any] = []
+
+    def load() -> Any:
+        if not loaded:
+            loaded.append(hunt_crypto.load_holdout(
+                window, receipt.charge_verdict_id, db, k_bands=k_bands, cadence_s=cadence_s,
+                spec=spec, data_base=data_base,
+            ))  # fmt: skip
+        return loaded[0]
+
+    return hunt.validate(
+        spec, card, rule, receipt,
+        holdout=lambda: load().view.book,
+        read_holdout_outcomes=lambda: load().view.outcomes,
+        read_source=lambda: load().read, db=db,
+    )  # fmt: skip
 
 
 def _forward_register(

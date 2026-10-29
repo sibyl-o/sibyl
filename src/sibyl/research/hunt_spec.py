@@ -780,6 +780,21 @@ def _freeze_parity_v7_problems(spec: Mapping[str, Any]) -> list[str]:
     return problems
 
 
+def _exact_test_domain_problems(spec: Mapping[str, Any]) -> list[str]:
+    """V7 freeze parity (#2744's mirror): ``hunt.freeze_problems`` refuses
+    ``bar.test == exact_binomial_failure_bound`` in every :data:`hunt.KAPPA_DOMAINS` domain
+    (crypto: a charge is inflated by its cluster map's variance inflation, and the exact
+    failure bound has no SE to inflate), so the spec is refused here, before any freeze:
+    a crypto spec uses ``bootstrap_t``."""
+    bar = spec.get("bar")
+    domain = spec.get("domain")
+    if isinstance(bar, Mapping) and bar.get("test") == EXACT_TEST and domain in hunt.KAPPA_DOMAINS:
+        return [f"BAR_TEST_DOMAIN:bar.test {EXACT_TEST!r} is refused for {domain}: its charge is"
+                f" inflated by the cluster map's variance inflation, which the exact bound"
+                f" cannot carry; use {BOOTSTRAP_TEST!r}"]  # fmt: skip
+    return []
+
+
 # ── V8: kill query ────────────────────────────────────────────────────────────
 
 _FORBIDDEN_SQL_RE = re.compile(
@@ -1019,6 +1034,7 @@ def spec_problems(
     problems += _effect_problems(spec)  # V6
     problems += _identity_problems(spec, domain, packets)  # V7
     problems += _freeze_parity_v7_problems(spec)  # V7 freeze parity (audit #12)
+    problems += _exact_test_domain_problems(spec)  # V7 freeze parity (#2744's mirror)
     problems += _kill_query_problems(spec, domain, packets)  # V8
     return problems
 

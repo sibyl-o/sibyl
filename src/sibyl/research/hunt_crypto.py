@@ -92,22 +92,46 @@ in :func:`build_view`, no clock, no database, no venue.
   rows, ``domain='crypto'``); anything else is unsettled and counted.
   ``build_view(..., verdicts=None)`` is outcome-blind: it reads the PRIOR event's settled
   YES rung (public before every decision it keeps) and nothing of this event's outcome.
+* **The holdout firewall (crypto plan step 1b, §9.2/§9.4).** :func:`load_holdout` is the
+  ONLY code that opens the split's holdout store (``hunt_crypto_split.HOLDOUT_READERS``,
+  pinned by a static test): it refuses before any holdout byte unless the ledger's committed
+  validate charge names this window and the split's holdout range and the window record's
+  manifest sha is the manifest's, re-hashes every listed file (a missing, changed or
+  unlisted file refuses), and builds the book IN MEMORY through :func:`build_view`. Every
+  other crypto reader calls :func:`assert_train_only` (TRAIN, or FORWARD for the forward
+  family) on the paths and rows it reads.
 """
 
 from __future__ import annotations
 
+import hashlib
 import math
+import os
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sibyl.research import hunt, hunt_weather
-from sibyl.research.crypto_backfill import dollars_to_cents_exact
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from sibyl.research import hunt, hunt_clusters, hunt_weather
+from sibyl.research import hunt_crypto_terms as hct
+from sibyl.research.crypto_backfill import EVENTS_LOG_NAME, dollars_to_cents_exact, event_et_date
+from sibyl.research.hunt_crypto_split import (
+    ROUTE_FORWARD,
+    ROUTE_HOLDOUT,
+    ROUTE_TRAIN,
+    CryptoSplit,
+    CryptoSplitError,
+    holdout_path_problem,
+    load_crypto_split,
+    parse_manifest,
+)
 
 Row = dict[str, Any]
 
@@ -145,6 +169,8 @@ ANCHOR_PUBLIC_LAG_S = 900
 #: 2026-10-28, B3): that quote is no row; the view is still built.
 SUBPENNY_QUOTE = "subpenny_quote"
 _SIDES = {"yes": "YES", "no": "NO"}
+#: The repo root: the split's relative roots live under it by default (gmk's checkout).
+REPO_ROOT = Path(__file__).resolve().parents[3]
 _STRIKES = {"between": ("floor_strike", "cap_strike"), "less": ("cap_strike",),
             "greater": ("floor_strike",)}  # fmt: skip
 
@@ -749,3 +775,297 @@ def write_view(view: CryptoView, out_dir: Path, *, with_outcomes: bool = False) 
         hunt_weather.WeatherView(view.book, view.outcomes, view.census), out_dir,
         with_outcomes=with_outcomes,
     )  # fmt: skip
+
+
+# ── the holdout firewall (crypto plan step 1b) ──────────────────────────────────
+
+
+class TrainOnlyRefused(hunt.SpecRefused):
+    """A crypto reader was handed a path or a row of a family it may not read: ``code``
+    names why (``HOLDOUT_PATH``, ``ROW_UNDATED``, ``ROW_NOT_TRAIN``, ``ROW_NOT_FORWARD``,
+    ``SPLIT_SHA_MISMATCH``). Raised before any value is computed, never filtered."""
+
+    def __init__(self, code: str, detail: str) -> None:
+        super().__init__(f"{code}: {detail}")
+        self.code = code
+        self.detail = detail
+
+
+def assert_train_only(
+    paths: Iterable[Path | str],
+    rows: Iterable[Mapping[str, Any]],
+    split: CryptoSplit,
+    *,
+    family: str = ROUTE_TRAIN,
+    pinned_split_sha: str | None = None,
+    data_base: Path | None = None,
+) -> None:
+    """Refuse (:class:`TrainOnlyRefused`) unless every path and row belongs to ``family``
+    (``"train"``, or ``"forward"`` for a forward reader) of ``split``:
+
+    * a path that RESOLVES (``realpath``: symlinks too) into the holdout root
+      (``hunt_crypto_split.holdout_path_problem``; under ``data_base`` too, when given);
+    * a row with no close date (``hunt_crypto_terms.close_et_date``: the ET day of its venue
+      ``close_time``, else of the day its ticker names), and, for TRAIN, a row dated before
+      ``train_start``, inside the holdout or after ``train_end``; for FORWARD, a row the
+      split does not route ``"forward"``;
+    * a split sha that is not this split's: ``pinned_split_sha`` (a manifest's or report's
+      pin) or any row's own ``split_sha256`` (the backfill stamps one).
+
+    Names, dates and shas only: nothing is opened."""
+    if family not in (ROUTE_TRAIN, ROUTE_FORWARD):
+        raise ValueError(f"family {family!r} is not {ROUTE_TRAIN!r} or {ROUTE_FORWARD!r}")
+    if pinned_split_sha is not None and pinned_split_sha != split.sha256:
+        raise TrainOnlyRefused("SPLIT_SHA_MISMATCH", f"pinned {pinned_split_sha!r}, the split"
+                               f" is {split.sha256}")  # fmt: skip
+    for p in paths:
+        problem = holdout_path_problem(p, split, data_base=data_base)
+        if problem is not None:
+            raise TrainOnlyRefused("HOLDOUT_PATH", problem)
+    for i, row in enumerate(rows):
+        pinned = row.get("split_sha256")
+        if pinned is not None and pinned != split.sha256:
+            raise TrainOnlyRefused("SPLIT_SHA_MISMATCH", f"row {i} pins {pinned!r}, the split"
+                                   f" is {split.sha256}")  # fmt: skip
+        d = hct.close_et_date(row)
+        if d is None:
+            raise TrainOnlyRefused("ROW_UNDATED", f"row {i} ({row.get('ticker')!r}) has no"
+                                   " close date")  # fmt: skip
+        if family == ROUTE_TRAIN:
+            if d < split.train_start or split.in_holdout(d) or d > split.train_end:
+                raise TrainOnlyRefused(
+                    "ROW_NOT_TRAIN",
+                    f"row {i} ({row.get('ticker')!r}) closes {d}: TRAIN is"
+                    f" {split.train_start}..{split.train_end}",
+                )
+        elif d < split.train_start or split.route(d) != ROUTE_FORWARD:
+            raise TrainOnlyRefused(
+                "ROW_NOT_FORWARD",
+                f"row {i} ({row.get('ticker')!r}) closes {d}: FORWARD starts {split.forward_start}",
+            )
+
+
+#: The read-only count the operator runs on gmk before ``--open-window`` for crypto
+#: (``docker exec sibyl-db-1 psql -U sibyl -d sibyl -At -c '<this>'``, with the split's
+#: holdout range substituted): crypto ``venue_determination`` rows whose ticker names an ET
+#: close day inside the holdout. The day is read off the ticker as
+#: ``crypto_export_verdicts.sql`` reads it. A count only: no result, no value.
+HOLDOUT_VD_COUNT_SQL = (
+    "SELECT count(*) FROM venue_determination WHERE domain = 'crypto'"
+    " AND split_part(requested_ticker, '-', 2) ~ '^[0-9]{2}[A-Z]{3}[0-9]{4}$'"
+    " AND to_date(left(split_part(requested_ticker, '-', 2), 7), 'YYMONDD')"
+    " BETWEEN DATE '{start}' AND DATE '{end}'"
+)
+
+
+def holdout_vd_count_sql(split: CryptoSplit) -> str:
+    """:data:`HOLDOUT_VD_COUNT_SQL` at ``split``'s holdout range."""
+    return HOLDOUT_VD_COUNT_SQL.replace("{start}", split.holdout_start.isoformat()).replace(
+        "{end}", split.holdout_end.isoformat()
+    )
+
+
+def holdout_vd_problem(count: Any) -> str | None:
+    """Why a crypto window may not open given :func:`holdout_vd_count_sql`'s result (None:
+    it may): anything but the integer 0 (a crypto ``venue_determination`` row dated in the
+    holdout means its outcome was captured where a reader can see it)."""
+    if type(count) is not int or count < 0:
+        return f"HOLDOUT_VD_COUNT: {count!r} is not a row count"
+    if count != 0:
+        return (
+            f"HOLDOUT_VD_ROWS: {count} crypto venue_determination rows are dated in the"
+            " holdout: the holdout is not unread"
+        )
+    return None
+
+
+@dataclass(frozen=True)
+class HoldoutLoad:
+    """What :func:`load_holdout` returns: the holdout view (book and outcomes, built in
+    memory) and the read record the validate row stores (``reason_detail.holdout_read``:
+    counts and shas only, no outcome information)."""
+
+    view: CryptoView
+    read: dict[str, Any]
+
+
+def _charge_rows(db: Any) -> list[dict[str, Any]]:
+    """The crypto ledger rows, read the way the harness reads them: inside a look, the very
+    rows the look read under the domain lock (``hunt.locked_ledger_rows``); otherwise one
+    read-only ``hunt._read_ledger`` (no lock, no write)."""
+    rows = hunt.locked_ledger_rows(db)
+    if rows is not None:
+        return rows
+    with db.transaction() as conn, conn.cursor() as cur:
+        return hunt._read_ledger(cur, DOMAIN)
+
+
+def _refuse(code: str, detail: str) -> hunt.SpecRefused:
+    return hunt.SpecRefused(f"{code}: {detail}")
+
+
+def load_holdout(
+    window_id: str,
+    charge_verdict_id: Any,
+    db: Any,
+    *,
+    split: CryptoSplit | None = None,
+    k_bands: int,
+    cadence_s: int,
+    spec: Mapping[str, Any],
+    data_base: Path | None = None,
+) -> HoldoutLoad:
+    """The crypto holdout's ONE reader (ADR-032 A7; plan §9.2/§9.4). In order, failing
+    closed (:class:`hunt.SpecRefused`), and opening NO holdout byte before (1) passes:
+
+    1. the committed charge row ``charge_verdict_id``, read from the crypto ledger (the
+       harness's read, read-only), must be a ``validate_charge`` row of window
+       ``window_id`` whose ``bar.window`` is the window record's range, which is the
+       split's holdout range; the window record must carry a ``holdout_manifest_sha``; a
+       charge recording a crypto source must have been charged at these ``k_bands`` /
+       ``cadence_s``; it must record its cluster partition. Then the manifest's bytes are
+       read and must hash to the record's sha;
+    2. the manifest parses (``hunt_crypto_split.parse_manifest``);
+    3. every listed file is re-hashed (a missing file, a changed byte, a path resolving
+       outside the store refuse) and no unlisted file is present under the store (beside
+       the manifest and the writer's events log);
+    4. the files' rows are built IN MEMORY by :func:`build_view` (TRAIN's builder, its
+       ``require_settlement_ts=False``; outcomes from each rung's venue ``result``; market
+       rows keyed under the charge's partition): nothing is written. Every file's event and
+       every market row must route ``"holdout"``, never an excluded day;
+    5. returns the view and the read record ``{manifest_sha256, n_files, window_id,
+       charge_verdict_id}``.
+
+    Called inside ``hunt.validate``'s look (``run_spec --holdout-source crypto:<window>``),
+    after the charge committed: any refusal there is the look's one non-PASS bit."""
+    check_spec(spec)
+    split = split if split is not None else load_crypto_split()
+    # (1) the committed charge, before any holdout byte
+    rows = _charge_rows(db)
+    if charge_verdict_id is None:
+        raise _refuse("HOLDOUT_NO_CHARGE", "no committed charge id")
+    mine = [r for r in rows if r.get("verdict_id") is not None
+            and str(r.get("verdict_id")) == str(charge_verdict_id)]  # fmt: skip
+    if len(mine) != 1:
+        raise _refuse("HOLDOUT_NO_CHARGE", f"{len(mine)} crypto ledger rows have id"
+                      f" {charge_verdict_id!r}")  # fmt: skip
+    charge = mine[0]
+    if charge.get("stage") != hunt.STAGE_CHARGE:
+        raise _refuse("HOLDOUT_NOT_A_CHARGE", f"row {charge_verdict_id} is a"
+                      f" {charge.get('stage')!r} row, not {hunt.STAGE_CHARGE!r}")  # fmt: skip
+    detail = hunt._json_field(charge.get("reason_detail"))
+    bar = hunt._json_field(charge.get("bar"))
+    if detail.get("window") != window_id:
+        raise _refuse("HOLDOUT_WINDOW_MISMATCH", f"the charge is window"
+                      f" {detail.get('window')!r}, not {window_id!r}")  # fmt: skip
+    holdout = {"start": split.holdout_start.isoformat(), "end": split.holdout_end.isoformat()}
+    if bar.get("window") != holdout:
+        raise _refuse("HOLDOUT_RANGE_MISMATCH", f"the charge's bar.window {bar.get('window')!r}"
+                      f" is not the split's holdout {holdout}")  # fmt: skip
+    record = hunt.windows_of(rows).get(window_id)
+    if record is None or {"start": record.start, "end": record.end} != holdout:
+        got = None if record is None else (record.start, record.end)
+        raise _refuse("HOLDOUT_RANGE_MISMATCH", f"window {window_id!r}'s record {got} is not"
+                      f" the split's holdout {holdout}")  # fmt: skip
+    want_sha = record.holdout_manifest_sha
+    if not (isinstance(want_sha, str) and hunt._SHA256.match(want_sha)):
+        raise _refuse("HOLDOUT_NO_MANIFEST_SHA", f"window {window_id!r} records no"
+                      " holdout_manifest_sha")  # fmt: skip
+    source = detail.get("crypto_quotes_source")
+    if isinstance(source, Mapping) and (source.get("k_bands"), source.get("cadence_s")) != (
+        k_bands, cadence_s
+    ):  # fmt: skip
+        raise _refuse("HOLDOUT_VIEW_MISMATCH", f"the charge built at k_bands"
+                      f" {source.get('k_bands')!r} cadence_s {source.get('cadence_s')!r}, not"
+                      f" {k_bands!r} / {cadence_s!r}")  # fmt: skip
+    try:
+        partition = hunt_clusters.from_record(detail.get("cluster_partition"))
+    except hunt_clusters.ClusterKeyError as exc:
+        raise _refuse("HOLDOUT_NO_PARTITION", str(exc)) from None
+    base = Path(data_base) if data_base is not None else REPO_ROOT
+    root = base / split.holdout_root
+    try:
+        manifest_bytes = (root / split.holdout_manifest).read_bytes()  # the first holdout byte
+    except OSError as exc:
+        raise _refuse("HOLDOUT_MANIFEST_MISSING", f"{exc}") from None
+    got_sha = hashlib.sha256(manifest_bytes).hexdigest()
+    if got_sha != want_sha:
+        raise _refuse("HOLDOUT_MANIFEST_SHA_MISMATCH", f"the manifest is {got_sha}, the window"
+                      f" record {want_sha}")  # fmt: skip
+    # (2) the manifest parses
+    try:
+        entries = parse_manifest(manifest_bytes.decode("utf-8"))
+    except (CryptoSplitError, UnicodeDecodeError) as exc:
+        raise _refuse("HOLDOUT_MANIFEST_BAD", str(exc)) from None
+    # (3) every listed file re-hashed; nothing unlisted
+    real_root = Path(os.path.realpath(root))
+    data: dict[str, bytes] = {}
+    for e in entries:
+        p = root / e.path
+        if not Path(os.path.realpath(p)).is_relative_to(real_root):
+            raise _refuse("HOLDOUT_FILE_ESCAPES", f"{e.path} resolves outside the store")
+        try:
+            blob = p.read_bytes()
+        except OSError:
+            raise _refuse("HOLDOUT_FILE_MISSING", f"{e.path} is listed and missing") from None
+        if hashlib.sha256(blob).hexdigest() != e.sha256:
+            raise _refuse("HOLDOUT_FILE_SHA_MISMATCH", f"{e.path} does not hash to its line")
+        data[e.path] = blob
+    allowed_top = {split.holdout_manifest, EVENTS_LOG_NAME}
+    present: set[str] = set()
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames.sort()
+        for name in filenames:
+            rel = (Path(dirpath) / name).relative_to(root).as_posix()
+            if rel not in allowed_top:
+                present.add(rel)
+    unlisted = sorted(present - set(data))
+    if unlisted:
+        raise _refuse("HOLDOUT_UNLISTED_FILE", f"{len(unlisted)} files under the store are not"
+                      f" in the manifest (e.g. {unlisted[0]})")  # fmt: skip
+    # (4) the view, in memory; every row routes to the holdout
+    markets: list[Row] = []
+    candles: list[Row] = []
+    for e in entries:
+        kind, _, rest = e.path.partition("/")
+        if kind not in ("markets", "candles") or Path(rest).stem != e.event_ticker:
+            raise _refuse("HOLDOUT_FILE_UNEXPECTED", f"{e.path} is not a markets/candles file"
+                          f" of {e.event_ticker}")  # fmt: skip
+        d = _holdout_day(e.event_ticker, split)
+        got = pq.read_table(pa.BufferReader(data[e.path])).to_pylist()
+        for r in got:
+            if r.get("event_ticker") != e.event_ticker:
+                raise _refuse("HOLDOUT_FILE_UNEXPECTED", f"{e.path} holds a row of"
+                              f" {r.get('event_ticker')!r}")  # fmt: skip
+            if kind == "markets":
+                rd = hct.close_et_date(r)
+                if rd != d:
+                    raise _refuse("HOLDOUT_ROW_NOT_HOLDOUT", f"{e.path}: a row closes {rd},"
+                                  f" its event {d}")  # fmt: skip
+        (markets if kind == "markets" else candles).extend(got)
+    try:
+        keyed = hunt_clusters.stamp([{**m, "close_ts": m.get("close_time")} for m in markets],
+                                    partition)  # fmt: skip
+    except hunt_clusters.ClusterKeyError as exc:
+        raise _refuse("HOLDOUT_CLUSTER_KEY", str(exc)) from None
+    verdicts = [{"ticker": m.get("ticker"), "venue_result": m.get("result")} for m in markets]
+    view = build_view(spec, keyed, candles, verdicts, k_bands=k_bands, cadence_s=cadence_s,
+                      require_settlement_ts=False)  # fmt: skip
+    # (5)
+    read = {"manifest_sha256": got_sha, "n_files": len(entries), "window_id": window_id,
+            "charge_verdict_id": charge_verdict_id}  # fmt: skip
+    return HoldoutLoad(view, read)
+
+
+def _holdout_day(event: str, split: CryptoSplit) -> date:
+    """``event``'s ET close day, refused unless the split routes it ``"holdout"`` and it is
+    not an excluded day (the writer never stores one)."""
+    try:
+        d = event_et_date(event)
+        route = split.route(d)
+    except (ValueError, CryptoSplitError) as exc:
+        raise _refuse("HOLDOUT_ROW_NOT_HOLDOUT", f"{event}: {exc}") from None
+    if route != ROUTE_HOLDOUT or d in split.excluded_holdout_days:
+        why = " (an excluded day)" if d in split.excluded_holdout_days else ""
+        raise _refuse("HOLDOUT_ROW_NOT_HOLDOUT", f"{event} closes {d}, routed {route}{why}")
+    return d

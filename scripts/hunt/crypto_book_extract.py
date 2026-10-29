@@ -193,6 +193,25 @@ def remote_argv(
     return out
 
 
+def forward_range_problem(start: date, end: date, split: Any = None) -> str | None:
+    """Why the extract may not read ``[start, end]`` (None: it may): it is a FORWARD reader
+    (plan §9.2), and its folders are UTC dates, whose first hours are the PREVIOUS ET day
+    (00:00Z is 20:00 ET), so ``start``'s previous day must already be forward-dated by the
+    committed split (``hunt_crypto_split``): no holdout or TRAIN quote is ever read."""
+    from datetime import timedelta
+
+    from sibyl.research.hunt_crypto_split import ROUTE_FORWARD, load_crypto_split
+
+    s = split if split is not None else load_crypto_split()
+    first_et = start - timedelta(days=1)
+    if first_et < s.train_start or s.route(first_et) != ROUTE_FORWARD or end < start:
+        return (
+            f"--start {start}: its first UTC hours are ET {first_et}, not forward-dated"
+            f" (the forward family starts {s.forward_start}; --start >= the day after)"
+        )
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
     ap.add_argument("--start", required=True, type=date.fromisoformat)
@@ -214,6 +233,10 @@ def main(argv: list[str] | None = None) -> int:
         or not all(s.isalnum() and s.isupper() for s in series)
     ):
         print(f"REFUSED --series {args.series!r}", file=sys.stderr)
+        return 2
+    problem = forward_range_problem(args.start, args.end)
+    if problem:
+        print(f"REFUSED {problem}", file=sys.stderr)
         return 2
     if args.out.exists():
         print(f"REFUSED {args.out} exists", file=sys.stderr)

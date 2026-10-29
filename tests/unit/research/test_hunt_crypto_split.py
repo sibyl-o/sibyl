@@ -270,12 +270,11 @@ def test_parse_manifest_refuses_unsorted_and_duplicate_paths() -> None:
 
 # ── the static allowlist ───────────────────────────────────────────────────────────────────
 
-#: The ONLY files under src/ and scripts/ that may name the holdout root (the split's parser
-#: and the backfill writer). e2's hunt_crypto.load_holdout joins this list when it lands.
-HOLDOUT_ROOT_ALLOWLIST = frozenset({
-    "src/sibyl/research/hunt_crypto_split.py",
-    "src/sibyl/research/crypto_backfill.py",
-})  # fmt: skip
+#: The ONLY files under src/ and scripts/ that may name the holdout root: the files of
+#: ``hunt_crypto_split.HOLDOUT_READERS`` (the parser, the backfill writer and, since step 1b,
+#: hunt_crypto.py for load_holdout; that test file scopes hunt_crypto.py to load_holdout's
+#: body: tests/unit/research/test_hunt_crypto_holdout_firewall.py).
+HOLDOUT_ROOT_ALLOWLIST = frozenset(e.partition("::")[0] for e in hcs.HOLDOUT_READERS)
 
 
 def holdout_root_namers(repo: Path) -> set[str]:
@@ -291,6 +290,11 @@ def holdout_root_namers(repo: Path) -> set[str]:
 
 
 def test_only_the_allowlisted_files_name_the_holdout_root() -> None:
+    assert HOLDOUT_ROOT_ALLOWLIST == {
+        "src/sibyl/research/hunt_crypto_split.py",
+        "src/sibyl/research/crypto_backfill.py",
+        "src/sibyl/research/hunt_crypto.py",
+    }
     namers = holdout_root_namers(_REPO)
     assert namers == HOLDOUT_ROOT_ALLOWLIST, sorted(namers ^ HOLDOUT_ROOT_ALLOWLIST)
     assert "scripts/crypto_backfill.py" not in namers  # it passes the split through

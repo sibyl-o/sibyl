@@ -101,7 +101,9 @@ from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 
+from sibyl.civil import Basis, day_bounds
 from sibyl.research import hunt_crypto_terms as hct
+from sibyl.research.hunt_crypto_split import CryptoSplit
 from sibyl.research.hunt_nfl_props import ANCHOR_HOURS, ANCHOR_MAX_AGE_HOURS
 from sibyl.research.hunt_sandbox import TrainSandbox
 from sibyl.research.hunt_spec import QUOTE_MAX_AGE_S_DEFAULT
@@ -903,20 +905,26 @@ def terms_card(
 
 # ---- crypto terms --------------------------------------------------------------------
 def build_crypto_terms(
-    week: str, rows: Sequence[Mapping[str, Any]], *, train_end: str
-) -> list[Fact]:
+    week: str, rows: Sequence[Mapping[str, Any]], *, train_end: str,
+    split: CryptoSplit | None = None,
+) -> list[Fact]:  # fmt: skip
     """Crypto T### terms from stored venue market rows (``raw_json`` + the store's columns):
     :func:`hunt_crypto_terms.term_items`, numbered in its order. A row closing after
-    ``train_end`` is refused (``ROW_AFTER_TRAIN_END``)."""
+    ``train_end`` is refused (``ROW_AFTER_TRAIN_END``), and so is any row the split's
+    firewall refuses (``hunt_crypto_terms.guard_rows``). Every term carries ``rows_sha256``
+    (:func:`hunt_crypto_terms.rows_sha256` of ``rows``): the row set R1-R3 must have
+    checked (:func:`assert_reality_rowset`)."""
     try:
-        items = hct.term_items(rows, max_close_date=train_end)
+        items = hct.term_items(rows, max_close_date=train_end, split=split)
     except hct.RealityRefused as exc:
         raise PacketRefused("ROW_AFTER_TRAIN_END" if exc.code == "ROW_AFTER_MAX_CLOSE_DATE"
                             else exc.code, exc.detail) from exc  # fmt: skip
     out: list[Fact] = []
+    rowset = hct.rows_sha256(rows)
     for n, item in enumerate(items, start=1):
         tid = f"T{n:03d}"
-        values = {k: _value(v) for k, v in {**item["values"], "key": item["key"]}.items()}
+        values = {k: _value(v) for k, v in {**item["values"], "key": item["key"],
+                                            "rows_sha256": rowset}.items()}  # fmt: skip
         out.append(
             Fact(
                 id=tid,
@@ -978,6 +986,59 @@ def assert_reality_train_only(reality: Sequence[hct.CheckResult], train_end: str
             raise PacketRefused("REALITY_EMPTY", f"reality[{i}] {r.check}: N={r.n} {r.unit}")
 
 
+def crypto_as_of_floor(train_end: str) -> datetime:
+    """The earliest ``as_of`` a crypto card dated ``train_end`` may carry (tau's ruling on
+    #2736 minor a): the END of ``train_end``'s ET civil day (``train_end + 1`` 00:00
+    America/New_York, ``civil.day_bounds`` under ``Basis.KALSHI_ET``), as a UTC instant. An
+    event closing 23:00 ET on ``train_end`` (03:00Z the next day) is settled before it."""
+    te = _parse_date(train_end)
+    if te is None:
+        raise PacketRefused("BAD_TRAIN_END", repr(train_end))
+    return day_bounds(te, Basis.KALSHI_ET)[1]
+
+
+def check_crypto_as_of(train_end: str, as_of: str | datetime) -> datetime:
+    """``as_of`` (``YYYY-MM-DDTHH:MM[:SS]Z``, or an aware instant) as a UTC instant, refused
+    (``AS_OF_BEFORE_ET_DAY_END``) when it is before :func:`crypto_as_of_floor`: exactly the
+    floor is accepted."""
+    if isinstance(as_of, datetime):
+        if as_of.tzinfo is None or as_of.utcoffset() is None:
+            raise PacketRefused("BAD_AS_OF", f"{as_of!r} has no zone")
+        at = as_of.astimezone(UTC)
+    else:
+        parsed = _parse_ts(check_as_of(as_of))
+        if parsed is None:
+            raise PacketRefused("BAD_AS_OF", repr(as_of))
+        at = parsed
+    floor = crypto_as_of_floor(train_end)
+    if at < floor:
+        raise PacketRefused(
+            "AS_OF_BEFORE_ET_DAY_END",
+            f"as_of {at.isoformat()} is before the end of train_end {train_end}'s ET day"
+            f" ({floor.isoformat()}): a crypto event closing that ET evening settles later",
+        )
+    return at
+
+
+def assert_reality_rowset(terms: Sequence[Fact], reality: Sequence[hct.CheckResult]) -> None:
+    """Refuse (``REALITY_ROWSET_MISMATCH``) R1-R3 that did not check the row set the terms
+    were built from: every term's ``rows_sha256`` must be one value, and R1's, R2's (its
+    backfill side) and R3's ``rows_sha256`` must each equal it (with no terms, equal each
+    other). A result recording none refuses. Nothing to compare without reality."""
+    if not reality:
+        return
+    shas = {r.rows_sha256 for r in reality}
+    if terms:
+        shas |= {t.values.get("rows_sha256") for t in terms}  # type: ignore[misc]
+    if len(shas) != 1 or None in shas:
+        got = {r.check: r.rows_sha256 for r in reality}
+        raise PacketRefused(
+            "REALITY_ROWSET_MISMATCH",
+            f"R1-R3 rows_sha256 {got} are not the terms' row set"
+            f" {sorted(str(t.values.get('rows_sha256')) for t in terms)[:1]}",
+        )
+
+
 def _crypto_terms_card(
     week: str,
     train_end: str,
@@ -985,7 +1046,9 @@ def _crypto_terms_card(
     terms: Sequence[Fact],
     reality: Sequence[hct.CheckResult] | None,
 ) -> dict[str, Any]:
+    check_crypto_as_of(train_end, as_of)
     assert_reality_train_only(reality or (), train_end)
+    assert_reality_rowset(terms, reality or ())
     problems = crypto_terms_problems(terms, reality)
     return {
         "schema": TERMS_CARD_SCHEMA,
@@ -997,6 +1060,8 @@ def _crypto_terms_card(
         "unverified_items": [*problems, *_CRYPTO_TERMS_UNVERIFIED],
         "notes": list(_CRYPTO_TERMS_NOTES),
         "reality": [r.to_json() for r in reality or ()],
+        # the row set the terms were built from (R1-R3 checked exactly it)
+        "terms_rows_sha256": next((t.values.get("rows_sha256") for t in terms), None),
         "terms": [t.to_json() for t in terms],
     }
 

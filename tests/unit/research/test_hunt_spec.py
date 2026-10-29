@@ -3069,3 +3069,40 @@ def test_generator_addendum_points_decision_time_at_the_block_and_overrides() ->
     (exempt,) = re.findall(r"`unit` and `bar`: (.*?); inside `detectable_effect`", flat)
     assert not {"offset", "fill_at"} & {k.strip() for k in exempt.split(",")}
     assert '"legs": [{"side": "rule", "price": "ask"}]' in flat and '"settlement"' in flat
+
+
+# ── step 1b (H): freeze's crypto exact-test refusal, mirrored before any freeze ──────────
+_EXACT = {"name": "venue-net-v1", "test": hs.EXACT_TEST, "lb_gt_c": 0}
+_BOOT = {"name": "venue-net-v1", "test": hs.BOOTSTRAP_TEST, "lb_gt_c": 0.0}
+
+
+def test_a_crypto_exact_test_spec_is_refused_by_name() -> None:
+    codes = _codes(_problems(_spec(domain="crypto", bar=dict(_EXACT))))
+    assert "BAR_TEST_DOMAIN" in codes
+
+
+def test_a_crypto_bootstrap_spec_is_not_refused_on_its_test() -> None:
+    """Must-survive control: crypto with bootstrap_t passes this check."""
+    assert "BAR_TEST_DOMAIN" not in _codes(_problems(_spec(domain="crypto", bar=dict(_BOOT))))
+    assert hs._exact_test_domain_problems(_spec(domain="crypto", bar=dict(_BOOT))) == []
+
+
+def test_a_weather_exact_test_spec_is_unchanged() -> None:
+    """Must-survive control: weather + exact refuses exactly as before (nothing new)."""
+    spec = _spec(bar=dict(_EXACT))
+    assert hs._exact_test_domain_problems(spec) == []
+    assert "BAR_TEST_DOMAIN" not in _codes(_problems(spec))
+
+
+def test_the_mirror_is_freezes_own_domain_set() -> None:
+    """The refusal reads hunt.KAPPA_DOMAINS, the set freeze_problems refuses exact in."""
+    for domain in sorted(hunt.KAPPA_DOMAINS):
+        assert hs._exact_test_domain_problems(_spec(domain=domain, bar=dict(_EXACT)))
+    for domain in sorted(hs.HUNT_DOMAINS - hunt.KAPPA_DOMAINS):
+        assert hs._exact_test_domain_problems(_spec(domain=domain, bar=dict(_EXACT))) == []
+
+
+def test_the_generator_prompt_says_crypto_uses_bootstrap_t() -> None:
+    text = (Path(hs.__file__).parent / "hunt_prompts" / "generator.md").read_text()
+    flat = " ".join(text.split())
+    assert 'A crypto spec\'s "test" is "bootstrap_t"' in flat
