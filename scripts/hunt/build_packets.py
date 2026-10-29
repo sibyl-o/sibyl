@@ -75,7 +75,9 @@ directory): ``data_card.json``, ``terms_card.json``, ``anomalies.json``,
 
 Sandbox tables (TRAIN only; no table carries a row past train_end or past the cut):
   weather: wx_quotes (cohort YES touch, quote observed <= decision, + cluster_key), wx_verdicts
-           (latest venue verdict + rules text per ticker).
+           (latest venue verdict + rules text per ticker; venue_expiration_value is REAL, the
+           venue's value only when it is a number, else NULL, and any other non-empty value,
+           e.g. a bracket label "70° to 71°", is venue_value_label TEXT).
   nfl:     nfl_games (no scores/odds), nfl_snapshots (live ladder rows observed in the
            last ``--nfl-window-hours`` (default 24) before kickoff: the full pre-kickoff
            history is ~2.5M rows, so the export keeps the decision-relevant window
@@ -462,8 +464,8 @@ EXPORTS: dict[str, tuple[ExportSpec, ...]] = {
             "wx_export_verdicts.sql",
             (
                 ("ticker", _T), ("event_ticker", _T), ("series", _T), ("target_date", _T),
-                ("venue_result", _T), ("venue_expiration_value", _T), ("geometry", _T),
-                ("rules_primary", _T),
+                ("venue_result", _T), ("venue_expiration_value", _R), ("venue_value_label", _T),
+                ("geometry", _T), ("rules_primary", _T),
             ),
             "target_date",
         ),

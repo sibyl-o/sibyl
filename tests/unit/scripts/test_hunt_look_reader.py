@@ -108,7 +108,7 @@ def _verdict(td: str = LO) -> list[Any]:
     t = td.replace("-", "")[2:]
     mon = datetime.strptime(td, "%Y-%m-%d").strftime("%b").upper()
     ticker = f"KXHIGHNY-{t[:2]}{mon}{t[4:]}-B70.5"
-    return [ticker, ticker.rsplit("-", 1)[0], "KXHIGHNY", td, "no", "68", "between",
+    return [ticker, ticker.rsplit("-", 1)[0], "KXHIGHNY", td, "no", 68, None, "between",
             "If the highest temperature ... is between 70-71°"]  # fmt: skip
 
 

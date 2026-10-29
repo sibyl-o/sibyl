@@ -140,6 +140,17 @@ Exit codes:
 - 7: skipped (the books saw only NWS timeouts or 5xx). The skip writes no STOPPED, but a
   later check in the same run that latches leaves STOPPED behind, and the exit line then says
   STOPPED (7).
+- 8: refused, after every window day's SUMMARY line: a venue bracket LABEL ("70° to 71°")
+  that is not exactly the one 'between' YES rung the venue's own rules name for that day
+  (``venue_label_mismatch``). No STOPPED: the next run re-reads and re-checks.
+
+VENUE VALUES IN THE SUMMARY (``fw.venue_vs_cli``). A decided value is a number, or (once, on
+KXHIGHLAX-26OCT22) the YES rung's bracket label, read as the closed interval [a, b] and
+cross-checked against the YES rung's rules text (the venue read carries ``rules_primary``).
+``venue_ne_cli`` names a series whose number does not round half-up to the CLI high, or whose
+interval does not contain it. Any other value is ``venue_value_unparsed`` (series, raw):
+never compared, the run goes on (exit 0), and the day's ``clean=no``. ``clean=yes`` needs
+every part acquired and no unparsed or mismatched venue value.
 """
 
 from __future__ import annotations
@@ -196,6 +207,7 @@ METAR_HEADER = "station,valid,metar"
 UNITS = ("sibyl-paper-weather", "sibyl-paper-weather-ensemble")
 DEFAULT_ROOT = Path("/home/sibyl/sibyl/data/v4_forward/capture")
 SKIP_EXIT = 7
+REFUSE_EXIT = 8
 #: nws_fetcher's line; its cause (``str(exc)``) is inline. ``[^/]+`` is the city code.
 _NWS_FETCH = re.compile(r"NWS fetch failed for [^/]+/\d{4}-\d{2}-\d{2}: (?P<cause>.*)", re.DOTALL)
 #: httpx's ``raise_for_status`` message for a 4xx/5xx (any other status is an unknown cause).
@@ -230,6 +242,13 @@ class Skip(Stop):
 
     def __init__(self, reason: str) -> None:
         super().__init__(SKIP_EXIT, reason)
+
+
+class Refused(Stop):
+    """Exit 8: a venue label disagrees with the venue's own YES rung. No STOPPED is written."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(REFUSE_EXIT, reason)
 
 
 # ── the IEM-only opener ─────────────────────────────────────────────────────────────────
@@ -382,10 +401,13 @@ def _us(t: datetime) -> int:
 
 def gmk_venue(day: date) -> tuple[int | None, str, str]:
     """(psql rc, stdout, first stderr line): the latest ``venue_determination`` row per KXHIGH
-    ticker of ``day``, read under ``default_transaction_read_only=on``."""
+    ticker of ``day``, read under ``default_transaction_read_only=on``: ticker, status,
+    result, expiration_value and rules_primary (its ``|`` and line breaks made spaces, so a
+    row stays one 5-field line)."""
     sql = (
         "select distinct on (venue_ticker) venue_ticker, venue_status, venue_result, "
-        "coalesce(venue_expiration_value,'') from venue_determination "
+        "coalesce(venue_expiration_value,''), "
+        "translate(coalesce(venue_rules_primary,''), E'|\\n\\r', '   ') from venue_determination "
         f"where venue_ticker like 'KXHIGH%-{fw.event_suffix(day)}-%' "
         "order by venue_ticker, fetched_at desc"
     )
@@ -815,7 +837,7 @@ def derive(root: Path, days: list[date], out: Callable[[str], None] = print) -> 
             else None
         )
         venue = venue_union(raw, d)
-        j = fw.join_day(d, latest, idx, venue, afos)
+        j = fw.join_day(d, latest, idx, venue, afos, yes_bounds_union(raw, d))
         for s in j["stations"]:
             s["cli_history"] = history.get(s["icao"], [])
         put_atomic(root / "daily" / f"{key}.json", json.dumps(j, indent=1) + "\n")
@@ -838,29 +860,54 @@ def venue_union(raw: Raw, day: date) -> dict[str, list[str]] | None:
     return {series: sorted(v) for series, v in sorted(union.items())}
 
 
+def yes_bounds_union(raw: Raw, day: date) -> dict[str, list[tuple[int, int]]]:
+    """The day's decided 'between' YES rungs' ``(floor, cap)`` from their rules text, the union
+    over every eligible file (a file read before the rules column adds none)."""
+    union: dict[str, set[tuple[int, int]]] = {}
+    for ts, p in raw.venue(day):
+        if ts >= ready_at(day):
+            for series, bounds in fw.venue_yes_bounds(p.read_text(), day).items():
+                union.setdefault(series, set()).update(bounds)
+    return {series: sorted(b) for series, b in sorted(union.items())}
+
+
+def venue_findings(j: dict) -> dict[str, list]:
+    """Per day: ``ne_cli`` (series), ``unparsed`` ((series, raw)) and ``mismatch`` ((series,
+    raw, the YES rungs' bounds)), from ``fw.venue_vs_cli`` on each station's venue values."""
+    out: dict[str, list] = {"ne_cli": [], "unparsed": [], "mismatch": []}
+    for s in j["stations"]:
+        if not s["venue_values"]:
+            continue
+        bounds = s.get("venue_yes_bounds") or []
+        got = fw.venue_vs_cli(s["venue_values"], bounds, s["cli_high"])
+        if got["ne_cli"]:
+            out["ne_cli"].append(s["series"])
+        out["unparsed"] += [(s["series"], v) for v in got["unparsed"]]
+        out["mismatch"] += [(s["series"], v, bounds) for v in got["label_mismatch"]]
+    return out
+
+
 def summary_line(j: dict, parts: dict[str, bool], venue_state: str, made: int, trip: str) -> str:
     """The one journal line per worked day that tau reads health from."""
     st = j["stations"]
     gaps = [s["series"] for s in st if s["cli_high"] is None or s["metar_n"] == 0]
-    disagree = [
-        s["series"]
-        for s in st
-        if s["venue_values"]
-        and s["cli_high"] is not None
-        and any(fw.round_half_up(float(v)) != s["cli_high"] for v in s["venue_values"])
-    ]
+    found = venue_findings(j)
+    disagree = found["ne_cli"]
     multi = [
         s["series"]
         for s in st
         if s["cli_morning_issuances"] and s["cli_morning_issuances"]["count"] > 1
     ]
     missing = [k for k in PARTS if not parts[k]]
+    clean = not missing and not found["unparsed"] and not found["mismatch"]
     return (
         f"v4-forward SUMMARY day={j['day']} acquired={'yes' if not missing else 'no'} "
+        f"clean={'yes' if clean else 'no'} "
         f"missing={missing} cli={sum(s['cli_high'] is not None for s in st)}/{len(st)} "
         f"metar={sum(s['metar_n'] > 0 for s in st)}/{len(st)} label_gaps={gaps} "
-        f"venue={venue_state} venue_ne_cli={disagree} cli_morning_issuances_gt1={multi} "
-        f"requests={made} tripwire={trip}"
+        f"venue={venue_state} venue_ne_cli={disagree} "
+        f"venue_value_unparsed={found['unparsed']} venue_label_mismatch={found['mismatch']} "
+        f"cli_morning_issuances_gt1={multi} requests={made} tripwire={trip}"
     )
 
 
@@ -948,10 +995,14 @@ def run_daily(
                     root / "venue" / f"{d.isoformat()}.{stamp(r.now())}.tsv", text.encode()
                 )
         joins = derive(root, win, r.out)
+        refused: list[str] = []
         for d in win:
             newest = raw.newest_venue(d)
             vs = venue_state(newest.read_text() if newest else None, d, errs.get(d))
             r.out(summary_line(joins[d], raw.parts(d), vs, r.made, r.trip_state))
+            refused += [f"{d.isoformat()} {m}" for m in venue_findings(joins[d])["mismatch"]]
+        if refused:  # after EVERY day's line: one bad label never hides the other days
+            raise Refused(f"venue_label_mismatch {refused}")
         return todo
 
 
@@ -993,6 +1044,8 @@ def main(argv: list[str] | None = None) -> int:
     except Stop as s:
         latched = (args.root / "STOPPED").exists()  # a later hit may have latched after a skip
         word = "SKIPPED" if s.code == SKIP_EXIT and not latched else "STOPPED"
+        if s.code == REFUSE_EXIT and not latched:
+            word = "REFUSED"
         print(f"v4-forward {word} ({s.code}): {s}", flush=True)
         return s.code
     print(f"done: {len(done)} day(s) worked, {r.made} request(s)", flush=True)

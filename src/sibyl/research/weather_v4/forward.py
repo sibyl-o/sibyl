@@ -17,7 +17,10 @@ Sources are LABELS and observations only; no venue price is read here.
 - gmk's ``venue_determination`` (read-only) holds the venue's ``expiration_value``. It covers
   5 series only (CHI, DEN, LAX, MIA, NY) from 2026-09-17. Only a row whose status is DECIDED
   (``finalized`` or ``determined``) with a non-empty value counts: on gmk, 2026-10-02, every
-  ``active``/``closed`` row has an empty value, and so do some decided ones.
+  ``active``/``closed`` row has an empty value, and so do some decided ones. A decided value
+  is a number, except KXHIGHLAX-26OCT22's bracket LABEL "70° to 71°" (finalized 2026-10-27
+  after a held expiration): :func:`read_venue_value` reads a 'between' label as the closed
+  interval it names, and anything else as ``unparsed``, never a guessed number.
 
 THE METAR DAY MAX is the maximum over the climate day's readings: the T-group in tenths of °C
 where present, otherwise whole °C (``metar.temp_c``), in °F. It is rounded half-up to whole
@@ -34,7 +37,10 @@ import bisect
 import math
 import re
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
+from decimal import Decimal
+from typing import Any
 
 from sibyl.research.weather_v4 import metar
 from sibyl.research.weather_v4.climate_day import climate_day_utc
@@ -188,17 +194,96 @@ def event_suffix(day: date) -> str:
 
 
 VENUE_DECIDED = frozenset({"finalized", "determined"})
+#: A decided value the venue wrote as a NUMBER ("74.00", "80").
+_SCALAR = re.compile(r"-?\d+(?:\.\d+)?")
+#: A decided value the venue wrote as the YES rung's bracket LABEL, its ``yes_sub_title``
+#: "a° to b°". Seen once: KXHIGHLAX-26OCT22, finalized 2026-10-27 16:46Z after a held
+#: expiration, ``expiration_value`` "70° to 71°" on all 6 rungs, YES on B70.5 (floor 70, cap
+#: 71). A 'between' bracket settles YES on floor <= high <= cap in whole °F, so the label is
+#: the closed interval [a, b]: the settled high is somewhere inside it, never a number.
+_LABEL = re.compile(r"(-?\d+)° to (-?\d+)°")
+#: A 'between' rung's bounds in the venue's own rules text ("... is between 70-71° ...").
+_RULES_BETWEEN = re.compile(r"\bbetween (-?\d+)-(-?\d+)°")
 
 
-def _venue_rows(tsv: str, day: date) -> dict[str, list[tuple[str, str]]]:
-    """Per series, the (status, value) of each of ``day``'s legs."""
-    out: dict[str, list[tuple[str, str]]] = {}
+@dataclass(frozen=True)
+class VenueValue:
+    """One decided venue value, read only as far as the venue states it: ``scalar`` (``lo`` ==
+    ``hi``, the number), ``interval`` (the closed ``[lo, hi]`` of a 'between' label) or
+    ``unparsed`` (anything else; ``lo`` / ``hi`` None, never guessed)."""
+
+    raw: str
+    kind: str
+    lo: Decimal | None = None
+    hi: Decimal | None = None
+
+
+def read_venue_value(raw: str) -> VenueValue:
+    """``raw`` as a :class:`VenueValue` (whole-string matches only)."""
+    if _SCALAR.fullmatch(raw):
+        return VenueValue(raw, "scalar", Decimal(raw), Decimal(raw))
+    m = _LABEL.fullmatch(raw)
+    if m and int(m.group(1)) <= int(m.group(2)):
+        return VenueValue(raw, "interval", Decimal(m.group(1)), Decimal(m.group(2)))
+    return VenueValue(raw, "unparsed")
+
+
+def _venue_legs(tsv: str, day: date) -> dict[str, list[tuple[str, str, str, str]]]:
+    """Per series, the (status, result, value, rules_primary) of each of ``day``'s legs. A
+    file written before the rules column (4 fields) has rules ``""``."""
+    out: dict[str, list[tuple[str, str, str, str]]] = {}
     tok = f"-{event_suffix(day)}-"
     for line in tsv.splitlines():
         parts = line.split("|")
         if len(parts) < 4 or tok not in parts[0]:
             continue
-        out.setdefault(parts[0].split("-", 1)[0], []).append((parts[1].strip(), parts[3].strip()))
+        rules = parts[4].strip() if len(parts) > 4 else ""
+        out.setdefault(parts[0].split("-", 1)[0], []).append(
+            (parts[1].strip(), parts[2].strip(), parts[3].strip(), rules)
+        )
+    return out
+
+
+def _venue_rows(tsv: str, day: date) -> dict[str, list[tuple[str, str]]]:
+    """Per series, the (status, value) of each of ``day``'s legs."""
+    return {s: [(st, v) for st, _, v, _ in legs] for s, legs in _venue_legs(tsv, day).items()}
+
+
+def venue_yes_bounds(tsv: str, day: date) -> dict[str, list[tuple[int, int]]]:
+    """Per series, the sorted distinct ``(floor, cap)`` read from the rules text of each
+    DECIDED YES leg that is a 'between' bracket (a YES tail, or rules not read, adds none)."""
+    out: dict[str, list[tuple[int, int]]] = {}
+    for series, legs in sorted(_venue_legs(tsv, day).items()):
+        got = set()
+        for status, result, _, rules in legs:
+            m = _RULES_BETWEEN.search(rules)
+            if status in VENUE_DECIDED and result == "yes" and m:
+                got.add((int(m.group(1)), int(m.group(2))))
+        out[series] = sorted(got)
+    return out
+
+
+def venue_vs_cli(
+    values: Sequence[str], yes_bounds: Sequence[Sequence[int]], cli_high: int | None
+) -> dict[str, Any]:
+    """The day's venue values for one series against its CLI high: ``ne_cli`` (a scalar whose
+    half-up rounding is not the CLI high, or an interval not containing it), ``unparsed``
+    (the raw values that are neither) and ``label_mismatch`` (the interval values that are not
+    EXACTLY the one 'between' YES rung the venue's own rules name: none, several, or other
+    bounds). A mismatched or unparsed value is never compared with the CLI."""
+    bounds = [tuple(b) for b in yes_bounds]
+    out: dict[str, Any] = {"ne_cli": False, "unparsed": [], "label_mismatch": []}
+    for raw in values:
+        v = read_venue_value(raw)
+        if v.kind == "unparsed" or v.lo is None or v.hi is None:
+            out["unparsed"].append(raw)
+        elif v.kind == "interval":
+            if bounds != [(int(v.lo), int(v.hi))]:
+                out["label_mismatch"].append(raw)
+            elif cli_high is not None and not v.lo <= cli_high <= v.hi:
+                out["ne_cli"] = True
+        elif cli_high is not None and round_half_up(float(v.lo)) != cli_high:
+            out["ne_cli"] = True
     return out
 
 
@@ -225,9 +310,11 @@ def join_day(
     metar_rows: Mapping[str, Sequence[Row]],
     venue: Mapping[str, list[str]] | None,
     afos: Mapping[str, list[str]] | None = None,
+    yes_bounds: Mapping[str, list[tuple[int, int]]] | None = None,
 ) -> dict:
     """The per-station join for one day. ``cli`` maps ICAO → its ``cli_rows``;
-    ``metar_rows`` is ``index_rows``'s output."""
+    ``metar_rows`` is ``index_rows``'s output; ``yes_bounds`` is :func:`venue_yes_bounds`
+    (each station's ``venue_yes_bounds``, ``[]`` when none was read)."""
     out = []
     for st in STATIONS:
         c = cli.get(st.icao, {}).get(day.isoformat())
@@ -246,6 +333,7 @@ def join_day(
                     None if high is None or m["max_f_round"] is None else high - m["max_f_round"]
                 ),
                 "venue_values": v,
+                "venue_yes_bounds": [list(b) for b in (yes_bounds or {}).get(st.series, [])],
                 "cli_morning_issuances": (
                     None
                     if afos is None
