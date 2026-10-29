@@ -166,31 +166,18 @@ def test_findings_name_form_and_offset_and_the_refusal_names_where() -> None:
 # ── the committed generator-facing templates ────────────────────────────────────────────
 
 
-#: The ONE known finding in the committed generator prompt: its worked FORMAT example (a
-#: weather spec) declares ``inspired_by_data_seen`` 2026-09-07..2026-10-11, inside the crypto
-#: holdout. The prompt is shared by every domain and is not edited here (the weather path
-#: does not move), so a crypto cycle FAILS CLOSED at the chokepoint until crypto's packet
-#: step (step 5) moves those dates or gives crypto its own example. Pinned exactly: a new
-#: finding, or this one gone, turns this test red.
-KNOWN_PROMPT_FINDINGS = [("iso", "2026-09-07"), ("iso", "2026-10-11")]
-
-
-def test_the_committed_generator_prompt_has_exactly_the_known_finding() -> None:
+def test_the_committed_generator_prompt_passes_the_checker() -> None:
+    """The committed generator prompt carries no crypto holdout date or ticker (tau ruling
+    2026-10-29: its worked format example's ``inspired_by_data_seen`` moved from
+    2026-09-07..2026-10-11, inside the holdout, to 2026-10-20..2026-10-26, forward)."""
     text = hs.load_prompt("generator")
-    found = st.steering_findings(text, *st.holdout_window())
-    assert [(f.form, f.text) for f in found] == KNOWN_PROMPT_FINDINGS
-    (line,) = {text.count("\n", 0, f.start) for f in found}
-    assert (
-        '"inspired_by_data_seen": [{"start": "2026-09-07", "end": "2026-10-11"'
-        in (text.splitlines()[line])
-    )
+    assert st.steering_findings(text, *st.holdout_window()) == []
+    st.check_generator_text(text, domain="crypto", where="hunt_prompts/generator.md")
+    assert '"inspired_by_data_seen": [{"start": "2026-10-20", "end": "2026-10-26"' in text
 
 
-def test_a_crypto_cycle_is_refused_while_the_prompt_carries_the_finding() -> None:
-    with pytest.raises(hc.CycleError) as exc:
-        hc.generator_request("crypto", "m", _cards(), "{}")
-    assert exc.value.code == st.CRYPTO_HOLDOUT_STEERING
-    assert "hunt_prompts/generator.md" in str(exc.value)
+def test_a_crypto_cycle_with_the_committed_prompt_is_not_refused() -> None:
+    hc.generator_request("crypto", "m", _cards(), "{}")
 
 
 def test_the_other_committed_generator_templates_pass_the_checker() -> None:
@@ -206,9 +193,6 @@ def test_the_other_committed_generator_templates_pass_the_checker() -> None:
         "decision_time_block": hs.decision_time_block(),
         "rule_catalog": hc._rule_catalog(),
         "graveyard seed (digest fields)": json.dumps(seen),
-        "generator.md without its format example": hs.load_prompt("generator").replace(
-            '"start": "2026-09-07", "end": "2026-10-11"', ""
-        ),
     }
     for where, text in pieces.items():
         st.check_generator_text(text, domain="crypto", where=where)
