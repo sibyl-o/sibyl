@@ -950,7 +950,7 @@ class TestAnomalyBeforeCompletion:
 
         db = _Db()
 
-        def killed(event, verdict):
+        def killed(event, verdict, *settlement):
             assert len(db.anomalies.read()) == 1  # the anomaly line landed FIRST
             raise _Killed
 
@@ -1048,3 +1048,141 @@ class TestStrayDedupe:
         a = cd.Anomaly(EVENT, "x", ({"floor_strike": 1},), kind=cd.KIND_PARTITION)
         b = cd.Anomaly(EVENT, "x", ({"floor_strike": 2},), kind=cd.KIND_PARTITION)
         assert log.record([a, b]) == 1
+
+
+# ───────────────────────────────────────── settlement times (tau 2026-10-28, for #2740)
+
+
+def _settled(ms: list[dict]) -> list[dict]:
+    """DERIVED: the venue partition with a distinct verbatim ``settlement_ts`` per market (the
+    venue's microsecond ``Z`` form; the fixture predates the field)."""
+    for i, m in enumerate(ms):
+        m["settlement_ts"] = f"2026-08-29T13:0{3 + i % 6}:36.{875756 + i:06d}Z"
+    return ms
+
+
+def _line(db: _Db) -> dict:
+    (line,) = _log_lines(db)
+    return json.loads(line)
+
+
+class TestSettlementTimes:
+    def test_the_completion_line_maps_every_listed_market_to_its_settlement_ts(self):
+        db = _Db()
+        markets = _settled(_venue_markets())
+        _capture([EVENT], _Venue({EVENT: _one_page(copy.deepcopy(markets))}), db, final=set())
+        line = _line(db)
+        # exactly the venue's listing: the map's tickers ARE the event-filtered partition
+        assert line["settlement_ts"] == {m["ticker"]: m["settlement_ts"] for m in markets}
+        (yes,) = [m["ticker"] for m in markets if m["result"] == "yes"]
+        assert line["settlement_ts_unparsed"] == []
+        assert line["yes_ticker"] == yes  # the consumer checks it against the determination's
+        assert line["yes_settlement_ts"] == line["settlement_ts"][yes]  # one copy, never two
+        assert line["verdict"] == cd.PARTITION_OK and line["event"] == EVENT
+
+    def test_values_are_the_venues_strings_verbatim(self):
+        db = _Db()
+        markets = _settled(_venue_markets())
+        markets[0]["settlement_ts"] = "2026-08-29T13:03:36.875756Z"
+        markets[1]["settlement_ts"] = "2026-08-29T09:03:36-04:00"  # an offset form, kept as sent
+        _capture([EVENT], _Venue({EVENT: _one_page(copy.deepcopy(markets))}), db, final=set())
+        got = _line(db)["settlement_ts"]
+        assert got[markets[0]["ticker"]] == "2026-08-29T13:03:36.875756Z"
+        assert got[markets[1]["ticker"]] == "2026-08-29T09:03:36-04:00"
+
+    @pytest.mark.parametrize(
+        "bad",
+        ["", 1798547016, "2026-08-29T13:03:36", "yesterday", {"t": 1}, "MISSING"],
+        ids=["empty", "int", "naive", "unparsable", "dict", "missing"],
+    )
+    def test_anything_but_an_aware_iso_instant_is_null_and_listed_unparsed(self, bad):
+        """tau's #2745 fold: only a tz-aware ISO-8601 instant is stored (verbatim); anything
+        else is null AND named in settlement_ts_unparsed, so a venue format change is seen."""
+        db = _Db()
+        markets = _settled(_venue_markets())
+        (yes,) = [m for m in markets if m["result"] == "yes"]
+        if bad == "MISSING":
+            del yes["settlement_ts"]
+        else:
+            yes["settlement_ts"] = bad
+        _capture([EVENT], _Venue({EVENT: _one_page(copy.deepcopy(markets))}), db, final=set())
+        line = _line(db)
+        assert line["settlement_ts"][yes["ticker"]] is None
+        assert line["settlement_ts_unparsed"] == [yes["ticker"]]
+        assert (line["yes_ticker"], line["yes_settlement_ts"]) == (yes["ticker"], None)
+        others = {m["ticker"]: m["settlement_ts"] for m in markets if m is not yes}
+        assert {t: line["settlement_ts"][t] for t in others} == others  # untouched
+
+    @pytest.mark.parametrize(
+        "good", ["2026-08-29T13:03:36.875756Z", "2026-08-29T13:03:36Z", "2026-08-29T09:03:36-04:00"]
+    )
+    def test_an_aware_instant_is_kept_verbatim(self, good):
+        assert cd.is_aware_instant(good)
+        markets = _settled(_venue_markets())
+        markets[0]["settlement_ts"] = good
+        st = cd.settlement_times(markets)
+        assert st.times[markets[0]["ticker"]] == good and st.unparsed == ()
+
+    @pytest.mark.parametrize("partition", [_zero_yes, _two_yes], ids=["zero_yes", "two_yes"])
+    def test_an_anomalous_partition_has_no_yes_settlement_ts(self, partition):
+        db = _Db()
+        markets = _settled(partition())
+        _capture([EVENT], _Venue({EVENT: _one_page(copy.deepcopy(markets))}), db, final=set())
+        line = _line(db)
+        assert line["verdict"] == cd.PARTITION_ANOMALOUS
+        assert line["yes_ticker"] is None and line["yes_settlement_ts"] is None
+        assert line["settlement_ts_unparsed"] == []
+        assert line["settlement_ts"] == {m["ticker"]: m["settlement_ts"] for m in markets}
+
+    def test_an_anomaly_carries_settlement_ts_outside_the_markets_identity(self):
+        db = _Db()
+        markets = _settled(_zero_yes())
+        _capture([EVENT], _Venue({EVENT: _one_page(copy.deepcopy(markets))}), db, final=set())
+        (rec,) = db.anomalies.read()
+        assert [e["settlement_ts"] for e in rec["evidence"]] == [
+            m["settlement_ts"] for m in markets
+        ]
+        # a stray that settles later is the SAME stray: the identity hash ignores the field
+        bare = {k: v for k, v in markets[0].items() if k != "settlement_ts"}
+        assert cd.market_sha256(markets[0]) == cd.market_sha256(bare)
+        assert "settlement_ts" not in cd.EVIDENCE_KEYS
+
+    def test_a_line_written_before_the_change_still_reads(self, tmp_path):
+        log = cd.CompletionLog(tmp_path / "complete.jsonl")
+        old = {"completed_at": "2026-10-25T07:00:00+00:00", "event": EVENT, "verdict": "ok"}
+        log.path.write_text(json.dumps(old) + "\n")
+        assert log.read() == {EVENT: "ok"}
+        st = cd.SettlementTimes({"T": "2026-08-29T13:03:36Z"}, (), "T", "2026-08-29T13:03:36Z")
+        assert log.mark(EVENT, "ok", st)  # already marked: no second line
+        assert log.path.read_text().count("\n") == 1
+
+    def test_the_capture_writes_where_the_forward_reader_looks(self):
+        """The unit's ExecStart passes no --complete-log (gmk, read 2026-10-28T19:05:39Z):
+        the path a reader imports is the path the capture writes."""
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "ccd",
+            Path(__file__).resolve().parents[3] / "scripts" / "crypto_capture_determinations.py",
+        )
+        assert spec is not None and spec.loader is not None
+        ccd = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ccd)
+        root = Path("/home/sibyl/sibyl")
+        assert ccd.DEFAULT_COMPLETE_LOG == root / cd.FORWARD_DATA_DIR / cd.COMPLETION_LOG_NAME
+        assert ccd.DEFAULT_ANOMALY_LOG == root / cd.FORWARD_DATA_DIR / cd.ANOMALY_LOG_NAME
+        assert str(ccd.DEFAULT_COMPLETE_LOG) == (
+            "/home/sibyl/sibyl/data/crypto_forward/crypto_determination_complete.jsonl"
+        )
+
+
+def test_only_a_yes_result_counts_as_the_yes_rung():
+    """An unreadable result ('' or anything not yes/no) is not a YES: with one real YES the
+    YES time is that market's, never null and never the unreadable one's."""
+    markets = _settled(_venue_markets())
+    no = next(m for m in markets if m["result"] == "no")
+    no["result"] = ""  # DERIVED: an unreadable result beside the one YES
+    (yes,) = [m for m in markets if m["result"] == "yes"]
+    st = cd.settlement_times(markets)
+    assert st.yes_ticker == yes["ticker"]
+    assert st.yes_settlement_ts == yes["settlement_ts"] == st.times[yes["ticker"]]

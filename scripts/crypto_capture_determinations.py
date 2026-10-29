@@ -78,15 +78,15 @@ from typing import Any
 from sibyl.reality.determination_store import DeterminationStore
 from sibyl.research import crypto_determinations as cd
 
-_DATA = Path("/home/sibyl/sibyl/data/crypto_forward")
+_DATA = Path("/home/sibyl/sibyl") / cd.FORWARD_DATA_DIR
 DEFAULT_LOCK_PATH = _DATA / "crypto_determinations.lock"
 #: Written ONLY on a venue 429 (one line, ``<iso> HTTP 429 from the venue``). Both order-book
 #: recorders read it as a peer 429 (configs/book_recorder_series.toml ``peer_trip_files``; a
 #: test pins that path == this constant).
 DEFAULT_TRIP_FILE = _DATA / "crypto_determinations.429-TRIPPED"
-DEFAULT_ANOMALY_LOG = _DATA / "crypto_determination_anomalies.jsonl"
+DEFAULT_ANOMALY_LOG = _DATA / cd.ANOMALY_LOG_NAME
 #: The capture's OWN event-completion marker (``cd.CompletionLog``): never a table row.
-DEFAULT_COMPLETE_LOG = _DATA / "crypto_determination_complete.jsonl"
+DEFAULT_COMPLETE_LOG = _DATA / cd.COMPLETION_LOG_NAME
 #: The recorders whose tripwire stop blocks this capture: the weather recorder and the crypto
 #: recorder (#2705, #2706). Both run scripts/weather_v4_book_recorder.py, so both exit 3 on
 #: their own tripwire. A ``--tripwire-unit`` replaces this whole list.

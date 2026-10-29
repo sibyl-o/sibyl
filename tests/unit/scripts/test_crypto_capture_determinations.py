@@ -452,7 +452,7 @@ def test_a_kill_between_the_anomaly_line_and_the_mark_is_healed_by_the_next_run(
     class _Killed(BaseException):
         pass
 
-    def killed(self, event, verdict):
+    def killed(self, event, verdict, *settlement):
         raise _Killed
 
     with monkeypatch.context() as m:
