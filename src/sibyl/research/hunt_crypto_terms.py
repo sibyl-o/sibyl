@@ -36,9 +36,10 @@ the split's ``train_end`` makes it a TRAIN read (every row TRAIN-dated), one on 
 refuses (``MAX_CLOSE_DATE_IN_HOLDOUT``): no check ever reads a holdout row.
 
 Every :class:`CheckResult` records ``rows_sha256`` (:func:`rows_sha256`: the sha256 of the
-sorted ticker list it checked; R2's is its backfill side, ``vd_rows_sha256`` its
-``venue_determination`` side): the terms card refuses R1-R3 that did not check the row set
-its terms were built from (``REALITY_ROWSET_MISMATCH``).
+rows it checked, each restricted to :data:`ROWSET_FIELDS`, the fields the checks and the
+terms read; R2's is its backfill side, ``vd_rows_sha256`` its ``venue_determination``
+side): the terms card refuses R1-R3 that did not check the row set its terms were built
+from (``REALITY_ROWSET_MISMATCH``).
 
 - :func:`check_r1` (derived vs venue): per event, the outcome derived from
   ``expiration_value`` and the strike fields equals the venue ``result`` on EVERY rung,
@@ -231,11 +232,39 @@ def _committed_split() -> CryptoSplit:
     return load_crypto_split()
 
 
-def rows_sha256(rows: Iterable[Mapping[str, Any]], key: str = "ticker") -> str:
-    """sha256 of the rows' sorted ``key`` values (tickers), one per line: the identity of
-    the row set a check or the terms ran over."""
-    tickers = sorted(str(r.get(key)) for r in rows)
-    return hashlib.sha256("\n".join(tickers).encode("utf-8")).hexdigest()
+#: Every row field R1, R2 (its backfill side), R3, :func:`guard_rows` (with the split's
+#: ``hunt_crypto.assert_train_only``: ``split_sha256``) and :func:`term_items` read,
+#: directly or through :func:`_market` (``raw_json``, else the row itself): what
+#: :func:`rows_sha256` binds. A field outside it is read by none of them (tau 2026-10-29: a
+#: tickers-only digest let a rules-text swap pass the row-set binding).
+ROWSET_FIELDS: tuple[str, ...] = (
+    "ticker", "event_ticker", "series", "strike_type", "result", "expiration_value",
+    "floor_strike", "cap_strike", "close_time", "requested_ticker", "raw_json",
+    "rules_primary", "rules_secondary", "custom_strike", "settlement_timer_seconds",
+    "price_level_structure", "yes_sub_title", "split_sha256",
+)  # fmt: skip
+#: The ``venue_determination`` fields R2 (and :func:`guard_rows`) read: ``vd_rows_sha256``.
+VD_ROWSET_FIELDS: tuple[str, ...] = (
+    "requested_ticker", "ticker", "event_ticker", "close_time", "venue_result",
+    "venue_expiration_value", "fetched_at", "determination_id", "split_sha256",
+)  # fmt: skip
+
+
+def rows_sha256(
+    rows: Iterable[Mapping[str, Any]], key: str = "ticker",
+    fields: Sequence[str] = ROWSET_FIELDS,
+) -> str:  # fmt: skip
+    """sha256 of the rows, one per line, sorted by ``key`` (the ticker): each row's
+    canonical JSON (sorted keys, ``(",", ":")``, ``ensure_ascii=False``) restricted to
+    ``fields`` that it carries (a field's presence is bound too): the identity of the row
+    set a check or the terms ran over."""
+    lines = sorted(
+        (str(r.get(key)),
+         json.dumps({k: r[k] for k in fields if k in r}, sort_keys=True,
+                    separators=(",", ":"), ensure_ascii=False, default=str))
+        for r in rows
+    )  # fmt: skip
+    return hashlib.sha256("\n".join(line for _, line in lines).encode("utf-8")).hexdigest()
 
 
 def guard_rows(
@@ -431,8 +460,8 @@ def check_r2(
     }
     return CheckResult("R2", ok, len(shared), "shared events", tuple(failures), detail,
                        max_close_date=max_close_date, rows_sha256=rows_sha256(bf_rows),
-                       vd_rows_sha256=rows_sha256(vd_latest.values(),
-                                                  "requested_ticker"))  # fmt: skip
+                       vd_rows_sha256=rows_sha256(vd_latest.values(), "requested_ticker",
+                                                  VD_ROWSET_FIELDS))  # fmt: skip
 
 
 # ---- R3 ------------------------------------------------------------------------------------

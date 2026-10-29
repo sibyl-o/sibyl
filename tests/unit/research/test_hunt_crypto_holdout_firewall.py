@@ -91,20 +91,20 @@ def _manifest_sha(root: Path) -> str:
 def _db(root: Path, *, sha: str | None = None, window: str = WINDOW,
         bar_window: dict[str, str] | None = None, record: dict[str, str] | None = None,
         stage: str = hunt.STAGE_CHARGE, fp: str = "f" * 64,
-        source: dict[str, Any] | None = None) -> _Db:  # fmt: skip
+        source: dict[str, Any] | None = None, domain: str = "crypto") -> _Db:  # fmt: skip
     """The crypto ledger: the operator's window record (with the manifest sha) and the
     committed validate charge ``CHARGE_ID``."""
     db = _Db(season=None, window=None)
     detail: dict[str, Any] = {"window": WINDOW, "holdout": record or HOLD, "season": "c",
                               "units": 60, "status": "open",
                               hunt.HOLDOUT_MANIFEST_SHA: sha or _manifest_sha(root)}  # fmt: skip
-    db.add(domain="crypto", stage=hunt.STAGE_WINDOW, outcome="ABANDONED",
+    db.add(domain=domain, stage=hunt.STAGE_WINDOW, outcome="ABANDONED",
            reason_code="window_open", reason_detail=json.dumps(detail), verdict_id=7)  # fmt: skip
     charge: dict[str, Any] = {"alpha": 0.05, "n": 1, "window": window, "i": 1,
                               "cluster_partition": EVENT_PARTITION}  # fmt: skip
     if source is not None:
         charge["crypto_quotes_source"] = source
-    db.add(domain="crypto", stage=stage, outcome="INSUFFICIENT",
+    db.add(domain=domain, stage=stage, outcome="INSUFFICIENT",
            reason_code="BUDGET_CHARGED_PRE_READ", subject_fingerprint=fp,
            reason_detail=json.dumps(charge),
            bar=json.dumps({"alpha": 0.05, "slot": 1, "test": "bootstrap_t",
@@ -821,16 +821,44 @@ def test_a_crash_reading_the_holdout_is_the_one_bit_with_no_read_record(tmp_path
     assert json.loads(row["reason_detail"])[hunt.HOLDOUT_READ] is None
 
 
-def test_a_validate_without_a_read_source_writes_no_holdout_read(tmp_path: Path) -> None:
-    """Must-survive control: weather / file-based validates keep their row unchanged."""
+def test_a_crypto_validate_without_a_read_source_refuses_before_the_look(tmp_path: Path) -> None:
+    """tau 10-29 MAJOR 1: ``hunt.validate`` called directly for crypto with no
+    ``read_source`` (no ``load_holdout``) refuses HOLDOUT_SOURCE_REQUIRED: neither loader is
+    called and no validate row is written; the charge stays as it was."""
     root = _store(tmp_path)
     spec = _crypto_spec()
     r = _receipt(spec)
     db = _db(root, fp=r.fingerprint)
     view = _load(db, tmp_path).view
+    called: list[str] = []
+
+    def book() -> hunt.Book:
+        called.append("book")
+        return view.book
+
+    def outcomes() -> dict[str, str]:
+        called.append("outcomes")
+        return dict(view.outcomes)
+
+    before = list(db.rows)
+    _refused(lambda: hunt.validate(spec, CARD, buy_every_rung, r, holdout=book,
+                                   read_holdout_outcomes=outcomes, db=db),
+             "HOLDOUT_SOURCE_REQUIRED")  # fmt: skip
+    assert called == [] and db.rows == before
+
+
+def test_a_weather_validate_without_a_read_source_writes_no_holdout_read(tmp_path: Path) -> None:
+    """Must-survive control: a weather (file-form) validate needs no read_source and keeps
+    its row unchanged (no ``holdout_read``)."""
+    root = _store(tmp_path)
+    spec = _hunt_spec(domain="weather")
+    r = _receipt(spec)
+    db = _db(root, fp=r.fingerprint, domain="weather")
+    view = _load(_db(root), tmp_path).view
     hunt.validate(spec, CARD, buy_every_rung, r, holdout=view.book,
                   read_holdout_outcomes=lambda: view.outcomes, db=db)  # fmt: skip
     (row,) = [x for x in db.rows if x["stage"] == hunt.STAGE_VALIDATE]
+    assert row["domain"] == "weather"
     assert hunt.HOLDOUT_READ not in json.loads(row["reason_detail"])
 
 
@@ -906,6 +934,52 @@ def test_the_cli_reads_no_holdout_byte_before_the_charge_commits(
     assert events == ["charge_commit@0"] and store_opens  # read, and only after the charge
     (row,) = [x for x in db.rows if x["stage"] == hunt.STAGE_VALIDATE]
     assert json.loads(row["reason_detail"])[hunt.HOLDOUT_READ]["n_files"] == 3
+
+
+def _validate_argv(tmp_path: Path, spec: dict[str, Any], rule_ref: str,
+                   holdout: list[str]) -> list[str]:  # fmt: skip
+    (tmp_path / "spec.json").write_text(json.dumps(spec))
+    (tmp_path / "card.json").write_text(json.dumps(CARD))
+    argv = ["--spec", str(tmp_path / "spec.json"), "--card", str(tmp_path / "card.json"),
+            "--rule", rule_ref, "--cache", str(tmp_path / "cache.json"), "--ledger", "dev",
+            "--validate", "--holdout-data-base", str(tmp_path), *holdout]  # fmt: skip
+    for what in ("decisions", "snapshots", "outcomes"):
+        (tmp_path / f"train_{what}.jsonl").write_text("")
+        argv += [f"--train-{what}", str(tmp_path / f"train_{what}.jsonl")]
+    return argv
+
+
+def test_a_crypto_cli_validate_on_the_holdout_files_refuses_before_the_charge(
+    tmp_path: Path, opens: list[str], monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    """tau 10-29 MAJOR 1: ``run_spec --validate`` for crypto with the weather-style
+    ``--holdout-decisions/-snapshots/-outcomes`` files (no ``--holdout-source``) refuses
+    HOLDOUT_SOURCE_REQUIRED before any ledger session: no freeze, no charge, no row, and
+    none of the holdout files is opened."""
+    spec = _crypto_spec()
+    rules = tmp_path / "rules.py"
+    rules.write_text("def buy_every_rung(rows):\n    return [(r.ticker, 'YES', 1) for r in rows]\n")
+    hold = tmp_path / "hold"
+    hold.mkdir()
+    files = []
+    for what in ("decisions", "snapshots", "outcomes"):
+        (hold / f"{what}.jsonl").write_text("")
+        files += [f"--holdout-{what}", str(hold / f"{what}.jsonl")]
+    argv = _validate_argv(tmp_path, spec, f"{rules}:buy_every_rung", files)
+
+    def no_freeze(*a: Any, **k: Any) -> Any:
+        raise AssertionError("freeze ran")
+
+    def no_ledger() -> Any:
+        raise AssertionError("a ledger session was opened")
+
+    monkeypatch.setattr(hunt, "freeze", no_freeze)
+    opens.clear()
+    rc = _run_spec().main(argv, db_factory=no_ledger)
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 2 and out["refused"].startswith("HOLDOUT_SOURCE_REQUIRED"), out
+    assert out["result"] is None
+    assert not [o for o in opens if str(hold) in o]
 
 
 def _train_files(d: Path, *, ts: str = "2026-06-21T20:00:00Z",
@@ -1041,7 +1115,7 @@ def test_the_cli_refuses_a_bad_holdout_source_before_any_ledger(
     assert needle in json.loads(capsys.readouterr().out)["refused"]
 
 
-def test_the_cli_takes_exactly_one_holdout_form(tmp_path: Path) -> None:
+def test_the_cli_takes_exactly_one_holdout_form(tmp_path: Path, capsys: Any) -> None:
     rs = _run_spec()
     (tmp_path / "spec.json").write_text(json.dumps(_crypto_spec()))
     (tmp_path / "card.json").write_text(json.dumps(CARD))
@@ -1058,6 +1132,11 @@ def test_the_cli_takes_exactly_one_holdout_form(tmp_path: Path) -> None:
             "--holdout-decisions", str(tmp_path / "holdout_decisions.jsonl")]  # fmt: skip
     with pytest.raises(SystemExit, match="two forms"):
         rs.main(both, db_factory=_Db)
+    # crypto with neither form: its one reader is required (refused before any session)
+    assert rs.main([*base, *train], db_factory=_Db) == 2
+    assert json.loads(capsys.readouterr().out)["refused"].startswith("HOLDOUT_SOURCE_REQUIRED")
+    # weather with neither form: the files are what it needs
+    (tmp_path / "spec.json").write_text(json.dumps(_hunt_spec(domain="weather")))
     with pytest.raises(SystemExit, match="or --holdout-source"):
         rs.main([*base, *train], db_factory=_Db)
 

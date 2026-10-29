@@ -344,8 +344,9 @@ def test_validate_scores_one_exposure_unit(fills_seen) -> None:
     r = _receipt(spec, CARD, rule, "validate")
     db = _crypto_db(hunt.STAGE_CHARGE, r.fingerprint, {"window": "c-1"},
                     {"window": {"start": DAY, "end": DAY}})  # fmt: skip
+    # crypto requires a read_source (HOLDOUT_SOURCE_REQUIRED); a stub names this test's read
     hunt.validate(spec, CARD, rule, r, holdout=_book(), read_holdout_outcomes=lambda: TRUTH,
-                  db=db)  # fmt: skip
+                  db=db, read_source=dict)  # fmt: skip
     (fills,) = fills_seen
     _one_event(fills)
     (row,) = [x for x in db.rows if x["stage"] == hunt.STAGE_VALIDATE]

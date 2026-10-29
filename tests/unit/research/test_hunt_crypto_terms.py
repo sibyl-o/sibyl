@@ -22,6 +22,7 @@ import pytest
 from sibyl.research import hunt_crypto_terms as hct
 from sibyl.research import hunt_packets as hp
 from sibyl.research import hunt_spec as hs
+from sibyl.research.hunt_crypto_split import load_crypto_split
 from sibyl.research.hunt_packets import PacketIndex, PacketRefused
 
 MAXD = "2026-10-28"
@@ -672,7 +673,8 @@ def test_each_check_records_the_sha_of_the_rows_it_checked() -> None:
     want = hct.rows_sha256(rows)
     r1, r2, r3 = hct.reality_contact(rows, _vd(rows), max_close_date=TE)
     assert r1.rows_sha256 == r2.rows_sha256 == r3.rows_sha256 == want
-    assert r2.vd_rows_sha256 == hct.rows_sha256(_vd(rows), "requested_ticker")
+    assert r2.vd_rows_sha256 == hct.rows_sha256(_vd(rows), "requested_ticker",
+                                                hct.VD_ROWSET_FIELDS)  # fmt: skip
     assert r1.to_json()["rows_sha256"] == want and r1.to_json()["vd_rows_sha256"] is None
     assert hct.rows_sha256(rows) == hct.rows_sha256(list(reversed(rows)))  # sorted: order-blind
     assert hct.rows_sha256(rows[1:]) != want
@@ -708,6 +710,68 @@ def test_the_card_refuses_terms_over_another_row_set_than_r1_to_r3() -> None:
     terms = hp.build_crypto_terms("w", rows[:-3], train_end=TE)
     _refused(lambda: hp.terms_card("crypto", "w", TE, AS_OF, terms,
                                    reality=_passing_reality(rows)), "REALITY_ROWSET_MISMATCH")  # fmt: skip
+
+
+def _bump(row: dict[str, Any], field: str) -> Any:
+    """A one-character change to ``row[field]`` that keeps the row buildable (an absent or
+    non-text field is added / replaced: its presence is bound too)."""
+    v = row.get(field)
+    if field == "close_time":
+        return str(v).replace(":00Z", ":01Z")
+    if field == "split_sha256":  # absent -> the committed split's own sha (passes the guard)
+        return load_crypto_split().sha256
+    if field == "raw_json":  # its rules_primary: CF Benchmarks -> CG Benchmarks
+        return str(v).replace("CF Benchmarks", "CG Benchmarks", 1)
+    if isinstance(v, str) and v:
+        return v[:-1] + ("1" if v[-1] != "1" else "2")
+    return "x"
+
+
+#: tau 10-29 MAJOR 2: every field R1-R3 and the terms read (the module's one constant).
+_BOUND = sorted(hct.ROWSET_FIELDS)
+
+
+def test_the_bound_fields_are_what_r1_r3_and_the_terms_read() -> None:
+    assert set(_BOUND) == {
+        "ticker", "event_ticker", "series", "strike_type", "result", "expiration_value",
+        "floor_strike", "cap_strike", "close_time", "requested_ticker", "raw_json",
+        "rules_primary", "rules_secondary", "custom_strike", "settlement_timer_seconds",
+        "price_level_structure", "yes_sub_title", "split_sha256",
+    }  # fmt: skip
+
+
+@pytest.mark.parametrize("field", _BOUND)
+def test_one_changed_bound_field_between_terms_and_reality_refuses(field: str) -> None:
+    rows = _all_rows()
+    altered = copy.deepcopy(rows)
+    altered[1][field] = _bump(altered[1], field)  # a between rung: floor and cap present
+    assert altered[1] != rows[1]
+    assert hct.rows_sha256(altered) != hct.rows_sha256(rows)
+    terms = hp.build_crypto_terms("w", altered, train_end=TE)
+    _refused(lambda: hp.terms_card("crypto", "w", TE, AS_OF, terms,
+                                   reality=_passing_reality(rows)), "REALITY_ROWSET_MISMATCH")  # fmt: skip
+
+
+def test_the_reviewers_index_swap_refuses() -> None:
+    """tau's probe: CF Benchmarks -> Coinbase spot in every rules text, terms built from
+    the altered rows, reality from the original rows: REALITY_ROWSET_MISMATCH."""
+    rows = _all_rows()
+    altered = [{**r, "raw_json": r["raw_json"].replace("CF Benchmarks'", "Coinbase spot")}
+               for r in rows]  # fmt: skip
+    terms = hp.build_crypto_terms("w", altered, train_end=TE)
+    assert any("Coinbase spot" in str(t.values.get("quote")) for t in terms)
+    _refused(lambda: hp.terms_card("crypto", "w", TE, AS_OF, terms,
+                                   reality=_passing_reality(rows)), "REALITY_ROWSET_MISMATCH")  # fmt: skip
+
+
+def test_an_unbound_field_change_does_not_refuse() -> None:
+    """Must-survive control: a field no check and no term reads is not bound."""
+    rows = _all_rows()
+    altered = [{**r, "volume": 7, "last_price": 41} for r in rows]
+    assert hct.rows_sha256(altered) == hct.rows_sha256(rows)
+    terms = hp.build_crypto_terms("w", altered, train_end=TE)
+    card = hp.terms_card("crypto", "w", TE, AS_OF, terms, reality=_passing_reality(rows))
+    assert card["terms_rows_sha256"] == hct.rows_sha256(rows)
 
 
 # ---- step 1b (D): the checks run behind the split's firewall ------------------------------

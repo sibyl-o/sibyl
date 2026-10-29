@@ -4754,6 +4754,14 @@ def locked_ledger_rows(db: Any) -> list[dict[str, Any]] | None:
 #: ``verdicts.GENERATOR_REASON_DETAIL_FIELDS``: no generator-facing reader sees it.
 HOLDOUT_READ = "holdout_read"
 
+#: The domains whose holdout has ONE declared reader (crypto: ``hunt_crypto.load_holdout``,
+#: run inside the look by ``run_spec --holdout-source``). A validate for one of them names
+#: what the reader read (``read_source``), else it refuses HOLDOUT_SOURCE_REQUIRED before
+#: the look: a caller's own book and outcomes would skip the reader's retired / exposed /
+#: after-PASS / manifest checks (tau 2026-10-29).
+HOLDOUT_SOURCE_DOMAINS = frozenset({"crypto"})
+HOLDOUT_SOURCE_REQUIRED = "HOLDOUT_SOURCE_REQUIRED"
+
 
 def _judge_once(
     spec: Mapping[str, Any], card: Mapping[str, Any], rule: Rule, receipt: FreezeReceipt, *,
@@ -4951,9 +4959,13 @@ def validate(
     ONLY reader of holdout outcomes (ADR-032 A7). ``read_source`` (called inside the look,
     after the book and the outcomes) names what the loader read: stored on the row as
     :data:`HOLDOUT_READ` (None when the read did not complete); without it the row is
-    unchanged."""
+    unchanged. A domain in :data:`HOLDOUT_SOURCE_DOMAINS` without ``read_source`` refuses
+    (HOLDOUT_SOURCE_REQUIRED) before the look: no holdout loader is called, no row written."""
     if receipt.kind != "validate":
         raise SpecRefused("not a validate receipt")
+    if spec.get("domain") in HOLDOUT_SOURCE_DOMAINS and read_source is None:
+        why = "reads its holdout through its declared reader only (read_source)"
+        raise SpecRefused(f"{HOLDOUT_SOURCE_REQUIRED}: a {spec.get('domain')} validate {why}")
     return _judge_once(
         spec, card, rule, receipt, load_book=_lazy(holdout), read_outcomes=read_holdout_outcomes,
         db=db, stage=STAGE_VALIDATE, charge_stage=STAGE_CHARGE, written_by=written_by,

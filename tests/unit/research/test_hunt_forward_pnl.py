@@ -293,6 +293,12 @@ def test_the_generator_allowlist_is_exact_and_holds_no_pnl() -> None:
     assert verdicts.PNL_COMPUTED == "pnl_computed"
     hidden = set(verdicts.FORWARD_PNL_FIELDS) | {verdicts.PNL_COMPUTED}
     assert not hidden & set(verdicts.GENERATOR_REASON_DETAIL_FIELDS)
+    # ADR-032 Amendment 2026-10-29 (1): a validate's holdout_read is never generator-facing
+    assert hunt.HOLDOUT_READ == "holdout_read"
+    assert hunt.HOLDOUT_READ not in verdicts.GENERATOR_REASON_DETAIL_FIELDS
+    assert hunt.HOLDOUT_READ not in verdicts.generator_reason_detail(
+        {hunt.HOLDOUT_READ: {"n_files": 3}}, released=True
+    )
 
 
 def test_generator_reason_detail_projects_the_allowlist() -> None:

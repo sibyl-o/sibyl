@@ -27,7 +27,10 @@ CSV on stdout, gzipped locally into ``--out``:
 * ``D,<json>``: ``{event, settlement_ts, yes_ticker}`` for each finished event of ``--series``
   in the determination capture's completion log (:data:`DETERMINATIONS_FILE`) that carries
   the venue's per-market settlement instants (verbatim strings) and its one YES ticker;
-  never its verdict;
+  never its verdict. Only an event whose ticker's ET date is in the extract's range (the day
+  before ``start``, whose last ET hours the ``start`` UTC folder holds, through ``end``)
+  and on or after the committed split's ``forward_start`` (baked into the program by
+  :func:`driver`); every other is dropped and counted (``determinations_out_of_range``);
 * ``S,<json>``: the replay's counters, the discovery counts, and the extract's own range:
   ``extract_start`` / ``extract_end`` (the UTC date folders read), ``grid_s``, ``series``,
   ``extracted_at`` (taken BEFORE the files are listed) and the determination counts
@@ -66,6 +69,20 @@ _root, _start, _end, _grid = _sys.argv[1], _sys.argv[2], _sys.argv[3], int(_sys.
 _series = tuple(s for s in _sys.argv[5].split(",") if s)
 _det_path = _sys.argv[6]
 _FIELDS = __FIELDS__
+# a D line only for a forward-dated event inside the extract's ET range
+_FWD = _date.fromisoformat(__FORWARD_START__)
+_d_lo = max(_date.fromisoformat(_start) - _td(days=1), _FWD)
+_d_hi = _date.fromisoformat(_end)
+_MON = {m: i for i, m in enumerate(("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG",
+                                    "SEP", "OCT", "NOV", "DEC"), 1)}
+def _ev_day(ev):
+    p = ev.split("-")
+    if len(p) < 2 or len(p[1]) != 9 or p[1][2:5] not in _MON:
+        return None
+    try:
+        return _date(2000 + int(p[1][:2]), _MON[p[1][2:5]], int(p[1][5:7]))
+    except ValueError:
+        return None
 # BEFORE the files are listed: rows written after the listing are never read, so the
 # extract covers the recorder's data no later than this instant
 _extracted_at = _dt.now(_tz.utc).isoformat()
@@ -122,7 +139,7 @@ _discovery(_paths)
 # {event, settlement_ts} only, never its verdict; a torn LAST line is ignored, any other
 # unreadable line is counted
 _det = {"determinations_read": None, "determinations_with_settlement": 0,
-        "determinations_unreadable": 0}
+        "determinations_unreadable": 0, "determinations_out_of_range": 0}
 if _os.path.exists(_det_path):
     with open(_det_path, encoding="utf-8") as _fh:
         _text = _fh.read()
@@ -143,6 +160,10 @@ if _os.path.exists(_det_path):
         _det["determinations_read"] += 1
         _ev, _map = str(_o.get("event", "")), _o.get("settlement_ts")
         if not _ev.startswith(_pre) or not isinstance(_map, dict):
+            continue
+        _day_ev = _ev_day(_ev)
+        if _day_ev is None or not _d_lo <= _day_ev <= _d_hi:
+            _det["determinations_out_of_range"] += 1
             continue
         _det["determinations_with_settlement"] += 1
         _rec = {"event": _ev, "settlement_ts": _map, "yes_ticker": _o.get("yes_ticker")}
@@ -176,9 +197,16 @@ def _wx20() -> Any:
     return sys.modules[name]
 
 
+def driver() -> str:
+    """:data:`DRIVER` with the committed split's ``forward_start`` baked in."""
+    from sibyl.research.hunt_crypto_split import load_crypto_split
+
+    return DRIVER.replace("__FORWARD_START__", repr(load_crypto_split().forward_start.isoformat()))
+
+
 def remote_program() -> str:
     """The exact program text gmk executes."""
-    return str(_wx20().remote_program(DRIVER))
+    return str(_wx20().remote_program(driver()))
 
 
 def remote_argv(
@@ -187,7 +215,7 @@ def remote_argv(
 ) -> list[str]:  # fmt: skip
     """The ssh command (``host`` None: the same command, run locally on gmk)."""
     out: list[str] = _wx20().remote_argv(
-        start, end, grid_s, host, REMOTE_ROOT, driver=DRIVER,
+        start, end, grid_s, host, REMOTE_ROOT, driver=driver(),
         extra=[",".join(series), determinations],
     )  # fmt: skip
     return out

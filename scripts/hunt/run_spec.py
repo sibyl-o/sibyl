@@ -20,12 +20,13 @@ Inputs are files, never the venue (no Kalshi call is possible from here):
   the spec DECLARES ``trade_rule.fill_mode = "size_unverified"`` at ``size`` 1 (tau's
   ruling #2, for weather); the report then carries ``"size_unverified": true``.
 * ``--{train,holdout}-outcomes``: JSONL ``{ticker, settled_side}`` (YES / NO).
-* ``--holdout-source crypto:<window_id>`` (crypto only; INSTEAD of the three ``--holdout-*``
-  files, exactly one form per ``--validate``): the crypto holdout store, read by
-  ``hunt_crypto.load_holdout`` INSIDE the look (after the committed charge, from that
-  charge's id) and built in memory at the card's ``crypto_quotes_source`` ``k_bands`` /
-  ``cadence_s`` (else ``--holdout-k-bands`` / ``--holdout-cadence-s``); the validate row
-  records what it read (``reason_detail.holdout_read``).
+* ``--holdout-source crypto:<window_id>`` (crypto only, and REQUIRED for a crypto
+  ``--validate``: the ``--holdout-*`` files refuse HOLDOUT_SOURCE_REQUIRED before freeze):
+  the crypto holdout store, read by ``hunt_crypto.load_holdout`` INSIDE the look (after
+  the committed charge, from that charge's id) and built in memory at the card's
+  ``crypto_quotes_source`` ``k_bands`` / ``cadence_s`` (else ``--holdout-k-bands`` /
+  ``--holdout-cadence-s``); the validate row records what it read
+  (``reason_detail.holdout_read``).
   ``--holdout-data-base`` is the directory the split's roots live under (default: this
   checkout).
 
@@ -649,6 +650,14 @@ def _main(argv: list[str], *, db_factory: Callable[[], Any] | None) -> int:
             print(json.dumps({"mode": "validate", "refused": exc.reason, "result": None},
                              indent=1))  # fmt: skip
             return 2
+    elif spec.get("domain") in hunt.HOLDOUT_SOURCE_DOMAINS:
+        # crypto's holdout has one reader (load_holdout, via --holdout-source): the files
+        # form would skip its checks. Refused before any ledger session, freeze or open.
+        print(json.dumps({"mode": "validate", "refused": f"{hunt.HOLDOUT_SOURCE_REQUIRED}:"
+                          f" a {spec.get('domain')} --validate reads its holdout through"
+                          " --holdout-source crypto:<window_id> only, never the --holdout-*"
+                          " files", "result": None}, indent=1))  # fmt: skip
+        return 2
     elif not all(files):
         raise SystemExit("--validate needs --holdout-decisions/-snapshots/-outcomes"
                          " or --holdout-source crypto:<window_id>")  # fmt: skip
