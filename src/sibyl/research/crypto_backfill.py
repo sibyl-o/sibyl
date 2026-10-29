@@ -302,6 +302,21 @@ a batch of any other shape pulls the whole event per market and is counted
 The guard admits a batch only of ONE event's tickers, so a batch belongs to one root (TRAIN or
 holdout) by construction and goes through that root's writer like any other pull.
 
+SIGNED READ-ONLY RUNS (P1; dro 2026-10-29, "Yes, read-only at 4 req/s"). A signed run's GETs
+carry the account key's headers, from :class:`GetSigner`: built here, apart from every trading
+client, it signs GET ONLY (the method is fixed; there is no method argument) and names neither
+the key nor its ID in a repr or an error. :class:`SignedGetSession` is its only caller: it
+admits a market-data GET :func:`guard_url` admits, or exactly ``/account/limits`` or
+``/account/endpoint_costs``, BEFORE signing. :func:`account_problem` runs at startup and
+refuses unless the read budget is at least :data:`SIGNED_MIN_READ_TOKENS` tokens a second and
+every entry at another cost that might be a GET is under :data:`UNRELATED_COST_PREFIXES`
+(fail closed: it never tries to recognise our paths' spellings). The SESSION spaces every
+signed GET, the account reads included, by :data:`SIGNED_THROTTLE_S` (4 GETs a second, never
+faster); a 401/403 is :class:`AuthRefused`, a hard stop (``BackfillClient(stop_on_auth=True)``).
+A value that may be key text (a line break, over :data:`_KEY_PATH_MAX` bytes, a leading
+``-----``) is never handed to a filesystem call, and a load failure is raised outside its
+``except`` (no cause, no context): an OSError naming the "path" would carry the key.
+
 TRAFFIC. GET only through :class:`BackfillClient`: one request in flight, at least the run's
 gap between the starts of two requests (``throttle_s``, default :data:`DEFAULT_THROTTLE_S`
 = 3 s, never below :data:`MIN_THROTTLE_S`), a hard per-run request budget it refuses to
@@ -339,7 +354,7 @@ import re
 import tempfile
 import time
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as dtime
@@ -482,6 +497,11 @@ SKIP_UNVERIFIED = "candles_unverified"
 
 class ForbiddenRequest(Exception):
     """A URL outside the allowlist. Raised before the inner client sees it."""
+
+
+class AuthRefused(Exception):
+    """A signed run's GET drew 401 or 403: the key was refused. The run stops at once (a hard
+    stop; module docstring, SIGNED READ-ONLY RUNS). The message never carries the key."""
 
 
 class RateLimited(Exception):
@@ -856,8 +876,8 @@ class BackfillClient:
     attribute delegation: no write verb of the inner client is reachable through it."""
 
     __slots__ = ("__inner", "__gap", "__clock", "__sleep", "__wall", "__log", "__last",
-                 "__max_429", "__streak", "max_requests", "requests", "http_429",
-                 "requests_by_class", "http_429_by_class")  # fmt: skip
+                 "__max_429", "__streak", "__stop_on_auth", "max_requests", "requests",
+                 "http_429", "requests_by_class", "http_429_by_class")  # fmt: skip
 
     def __init__(
         self,
@@ -870,6 +890,7 @@ class BackfillClient:
         sleep: Callable[[float], None] = time.sleep,
         wall: Callable[[], datetime] = lambda: datetime.now(UTC),
         log: Callable[[str], None] = lambda _msg: None,
+        stop_on_auth: bool = False,
     ) -> None:
         if throttle_s < MIN_THROTTLE_S:
             raise ValueError(f"throttle_s {throttle_s} is below the {MIN_THROTTLE_S} s floor")
@@ -886,6 +907,8 @@ class BackfillClient:
         self.__last: float | None = None
         self.__max_429 = max_429_retries
         self.__streak = 0
+        #: A signed run: a 401/403 is :class:`AuthRefused` (a hard stop), never an event error.
+        self.__stop_on_auth = stop_on_auth
         self.max_requests = max_requests
         self.requests = 0
         self.http_429 = 0
@@ -927,6 +950,8 @@ class BackfillClient:
             except Exception as exc:  # noqa: BLE001 — a network error is an event outcome
                 raise EventError(f"network error: {type(exc).__name__}", transient=True) from exc
             status = getattr(resp, "status_code", None)
+            if self.__stop_on_auth and status in (401, 403):
+                raise AuthRefused(f"HTTP {status} on {cls}: the key was refused; stopping")
             if status != 429:
                 break
             self.http_429 += 1
@@ -1492,6 +1517,232 @@ def candle_windows(start_ts: int, end_ts: int, period: int) -> list[tuple[int, i
         lo = out[-1][1]
         out.append((lo, min(lo + span, end_ts)))
     return out
+
+
+# ── signed read-only runs (P1; dro 2026-10-29: "Yes, read-only at 4 req/s") ──────────────
+
+#: A signed run's gap: 4 GETs a second (20% of the Basic tier's documented 20 reads a second,
+#: the rest left to the live recorders that may share the account's bucket). Never faster.
+SIGNED_THROTTLE_S = 0.25
+#: The read budget a signed run requires (/account/limits ``read.refill_rate``, tokens a
+#: second): the Basic tier's 200, i.e. 20 default-cost reads a second.
+SIGNED_MIN_READ_TOKENS = 200
+#: The venue's default endpoint cost; a signed run refuses unless every path it asks is it.
+DEFAULT_ENDPOINT_COST = 10
+#: The two account reads a signed run makes, at startup only (never through BackfillClient).
+_ACCOUNT_PATHS = (f"{_PREFIX}/account/limits", f"{_PREFIX}/account/endpoint_costs")
+#: Path prefixes of the venue's cost list KNOWN to be unrelated to market data (the account's
+#: own state). A non-default-cost entry that might be a GET refuses a signed run unless its
+#: path is plainly under one of these (:func:`unrelated_cost_path`); keep the list tiny.
+UNRELATED_COST_PREFIXES = ("/portfolio", "/exchange", "/account")
+
+
+def unrelated_cost_path(path: Any) -> bool:
+    """Whether a cost-list ``path`` is plainly under :data:`UNRELATED_COST_PREFIXES`: lowercased,
+    its query dropped, an optional ``/trade-api/v2`` prefix dropped, then one of the prefixes on
+    a segment boundary. A ``..`` or a non-string is never unrelated (fail closed)."""
+    if not isinstance(path, str):
+        return False
+    p = path.strip().lower().split("?", 1)[0]
+    if ".." in p:
+        return False
+    if p.startswith(_PREFIX):
+        p = p[len(_PREFIX) :]
+    return any(p == pre or p.startswith(pre + "/") for pre in UNRELATED_COST_PREFIXES)
+
+
+#: The longest value :class:`GetSigner` will treat as a key FILE path (a POSIX name limit):
+#: a PEM is longer, and stat-ing it puts it in the OSError's message (tau's #2749 review).
+_KEY_PATH_MAX = 255
+
+
+def _may_be_key_path(value: str) -> bool:
+    """Whether ``value`` may be a key FILE path: never one with a line break, longer than
+    :data:`_KEY_PATH_MAX` bytes, or (after leading whitespace or quotes) starting ``-----``,
+    so key text is never handed to a filesystem call."""
+    if "\n" in value or "\r" in value or value.lstrip(" \t'\"").startswith("-----"):
+        return False
+    # surrogatepass: a non-UTF-8 env byte arrives as a lone surrogate, and a plain encode()
+    # would raise an error whose args hold the whole value (tau's #2749 verify pass)
+    return len(value.encode("utf-8", errors="surrogatepass")) <= _KEY_PATH_MAX
+
+
+def _read_key_file(value: str) -> str | None:
+    """The file's text, or None (any OS error, swallowed: its message would name the path)."""
+    text = None
+    try:
+        path = Path(value)
+        if path.is_file():
+            text = path.read_text()
+    except (OSError, ValueError):
+        text = None
+    return text
+
+
+class GetSigner:
+    """Kalshi's RSA-PSS request headers for GET ONLY (module docstring, SIGNED READ-ONLY
+    RUNS). Built here, apart from every trading client: the method is fixed (there is no method
+    argument), so nothing this signs can be an order. The key ID and the key are held in
+    private slots; ``repr`` and every error name neither."""
+
+    __slots__ = ("__key_id", "__key")
+
+    def __init__(self, key_id: str, private_key: Any) -> None:
+        self.__key_id = key_id
+        self.__key = private_key
+
+    def __repr__(self) -> str:
+        return "GetSigner(<redacted>)"
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None) -> GetSigner:
+        """From ``KALSHI_KEY_ID`` and ``KALSHI_PRIVATE_KEY`` (a PEM, inline or a file path),
+        the existing env. Raises ValueError naming the VARIABLE, never its value."""
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+
+        env = os.environ if env is None else env
+        key_id = env.get("KALSHI_KEY_ID", "")
+        data = env.get("KALSHI_PRIVATE_KEY", "")
+        if not key_id:
+            raise ValueError("KALSHI_KEY_ID is not set")
+        if not data:
+            raise ValueError("KALSHI_PRIVATE_KEY is not set")
+        if _may_be_key_path(data):
+            text = _read_key_file(data)
+            if text is None:
+                raise ValueError("KALSHI_PRIVATE_KEY names no readable file")
+            data = text
+        key = None
+        try:
+            key = serialization.load_pem_private_key(data.encode(), password=None)
+        except Exception:  # noqa: BLE001 — re-raised below, OUTSIDE this block (no context)
+            key = None
+        if key is None:  # raised here so neither __cause__ nor __context__ carries the key
+            raise ValueError("KALSHI_PRIVATE_KEY is not a readable PEM private key")
+        if not isinstance(key, rsa.RSAPrivateKey):
+            raise ValueError("KALSHI_PRIVATE_KEY is not an RSA private key")
+        return cls(key_id, key)
+
+    def headers(self, path: str, timestamp_ms: int | None = None) -> dict[str, str]:
+        """The three headers of a GET of ``path`` (no query: the venue signs the path)."""
+        import base64
+
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import padding
+
+        ts = str(int(time.time() * 1000) if timestamp_ms is None else timestamp_ms)
+        message = f"{ts}GET{path.split('?')[0]}".encode()
+        sig = self.__key.sign(
+            message,
+            padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=padding.PSS.DIGEST_LENGTH),
+            hashes.SHA256(),
+        )
+        return {"KALSHI-ACCESS-KEY": self.__key_id, "KALSHI-ACCESS-TIMESTAMP": ts,
+                "KALSHI-ACCESS-SIGNATURE": base64.b64encode(sig).decode()}  # fmt: skip
+
+
+def guard_signed_url(url: str) -> str:
+    """``url`` iff a signed run may ask it: a market-data GET :func:`guard_url` admits, or one
+    of the two account reads exactly (no query). Raises :class:`ForbiddenRequest` otherwise."""
+    parts = urlsplit(url)
+    if parts.path in _ACCOUNT_PATHS:
+        if parts.scheme != "https" or parts.netloc != _HOST or parts.query or parts.fragment:
+            raise ForbiddenRequest(url)
+        return url
+    return guard_url(url)
+
+
+class SignedGetSession:
+    """A signed run's inner client: :meth:`get` ONLY, each URL through
+    :func:`guard_signed_url` BEFORE it is signed, then sent with the signer's GET headers. No
+    attribute delegation: the wrapped client's other verbs are unreachable."""
+
+    __slots__ = ("__inner", "__signer", "__clock", "__sleep", "__last")
+
+    def __init__(
+        self, inner: Any, signer: GetSigner, *, clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:  # fmt: skip
+        self.__inner = inner
+        self.__signer = signer
+        self.__clock = clock
+        self.__sleep = sleep
+        self.__last: float | None = None
+
+    def get(self, url: str) -> Any:
+        """Guard, wait until :data:`SIGNED_THROTTLE_S` after the last signed GET (whoever
+        asked it: the account check or :class:`BackfillClient`), sign, send."""
+        guard_signed_url(url)
+        if self.__last is not None:
+            wait = self.__last + SIGNED_THROTTLE_S - self.__clock()
+            if wait > 0:
+                self.__sleep(wait)
+        self.__last = self.__clock()
+        return self.__inner.get(url, headers=self.__signer.headers(urlsplit(url).path))
+
+    def close(self) -> None:
+        close = getattr(self.__inner, "close", None)
+        if callable(close):
+            close()
+
+
+def account_problem(
+    session: SignedGetSession, *, bodies: dict[str, Any] | None = None
+) -> str | None:
+    """Why a signed run must not start, or None (module docstring, SIGNED READ-ONLY RUNS):
+    ``/account/limits`` must read 200 with ``read.refill_rate`` >= :data:`SIGNED_MIN_READ_TOKENS`
+    and ``/account/endpoint_costs`` must read 200 with ``default_cost`` ==
+    :data:`DEFAULT_ENDPOINT_COST`, and EVERY entry at another cost whose method might be GET
+    (GET in any case, ``*``, empty, missing or not a string) must sit under
+    :data:`UNRELATED_COST_PREFIXES` (:func:`unrelated_cost_path`): the check never tries to
+    recognise our own paths' spellings, it fails closed (tau's #2749 verify pass). A 401/403 is
+    :class:`AuthRefused`. Two GETs, at startup, spaced like every signed GET. ``bodies``, when
+    given, receives both 200 bodies (the first signed run's capture)."""
+
+    def read(path: str) -> tuple[int | None, Any]:
+        resp = session.get(f"{BASE_URL}{path.removeprefix(_PREFIX)}")
+        status = getattr(resp, "status_code", None)
+        if status in (401, 403):
+            raise AuthRefused(f"HTTP {status} on {path}: the key was refused")
+        body = None
+        if status == 200:
+            try:
+                body = resp.json()
+            except ValueError:
+                body = None
+        if bodies is not None and body is not None:
+            bodies[path.removeprefix(_PREFIX)] = body
+        return status, body
+
+    status, limits = read(_ACCOUNT_PATHS[0])
+    if status != 200 or not isinstance(limits, dict):
+        return f"/account/limits answered {status}"
+    bucket = limits.get("read")
+    rate = bucket.get("refill_rate") if isinstance(bucket, dict) else None
+    if type(rate) is not int or rate < SIGNED_MIN_READ_TOKENS:
+        return f"/account/limits read.refill_rate {rate!r} < {SIGNED_MIN_READ_TOKENS} tokens/s"
+    status, costs = read(_ACCOUNT_PATHS[1])
+    if status != 200 or not isinstance(costs, dict):
+        return f"/account/endpoint_costs answered {status}"
+    default = costs.get("default_cost")
+    if type(default) is not int or default != DEFAULT_ENDPOINT_COST:
+        return f"/account/endpoint_costs default_cost {default!r} != {DEFAULT_ENDPOINT_COST}"
+    listed = costs.get("endpoint_costs")
+    if not isinstance(listed, list):
+        return "/account/endpoint_costs has no endpoint_costs list"
+    for e in listed:
+        if not isinstance(e, dict):
+            return f"/account/endpoint_costs lists a non-object {e!r}"
+        cost, method = e.get("cost"), e.get("method")
+        if type(cost) is int and cost == default:
+            continue  # at the default: whatever it is, it costs what we budget
+        maybe_get = not isinstance(method, str) or method.strip().upper() in ("GET", "*", "")
+        if maybe_get and not unrelated_cost_path(e.get("path")):
+            return (f"/account/endpoint_costs lists {method!r} {e.get('path')!r} at cost "
+                    f"{cost!r}, not the default {DEFAULT_ENDPOINT_COST}, outside "
+                    f"{UNRELATED_COST_PREFIXES}: refused (fail closed)")  # fmt: skip
+    return None
 
 
 # ── the store ──────────────────────────────────────────────────────────────────────────────

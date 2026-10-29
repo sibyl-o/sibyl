@@ -144,6 +144,18 @@ Exit codes::
        outcome-selected rule were left untouched (nothing asked for them); rerun with
        --reselect (a TRAIN-root legacy file refuses the run instead, exit 2). Exits 1, 7,
        3, 4 and 6 take precedence, in that order.
+   10  AUTH: a --signed run's key was refused (HTTP 401 or 403, at startup or mid-run); the
+       run stopped at once and wrote --own-trip-file. The key is never printed.
+
+SIGNED READ-ONLY RUNS (``--signed``; dro 2026-10-29, "Yes, read-only at 4 req/s"). Every GET
+is signed with the account's key from the existing env (``KALSHI_KEY_ID``,
+``KALSHI_PRIVATE_KEY``) by ``cb.GetSigner``, which signs GET only; ``cb.SignedGetSession``
+admits the market-data allowlist and two account reads, nothing else. At startup the run
+reads ``/account/limits`` and ``/account/endpoint_costs`` and REFUSES (exit 2) unless the read
+budget is at least ``cb.SIGNED_MIN_READ_TOKENS`` tokens a second and every market-data GET is
+at the default cost. The gap defaults to ``cb.SIGNED_THROTTLE_S`` (4 GETs a second) and may
+not be shorter; 429s back off as unsigned runs do, into the run's own trip file. Neither the
+key nor its ID is printed, logged or put in an error.
 """
 
 from __future__ import annotations
@@ -203,6 +215,7 @@ EXIT_FAILED = 6
 EXIT_RATE_LIMITED = 7
 EXIT_TRIPWIRE = 8
 EXIT_LEGACY = 9
+EXIT_AUTH = 10
 
 _TAG = "crypto-backfill"
 
@@ -289,9 +302,16 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--throttle-s",
         type=float,
-        default=cb.DEFAULT_THROTTLE_S,
-        help=f"seconds between GETs (default {cb.DEFAULT_THROTTLE_S}, floor "
-        f"{cb.MIN_THROTTLE_S}; doubled after each 429, up to {cb.MAX_GAP_S:g})",
+        default=None,
+        help=f"seconds between GETs (default {cb.DEFAULT_THROTTLE_S}, or {cb.SIGNED_THROTTLE_S} "
+        f"with --signed; floor {cb.MIN_THROTTLE_S}, {cb.SIGNED_THROTTLE_S} with --signed; "
+        f"doubled after each 429, up to {cb.MAX_GAP_S:g})",
+    )
+    p.add_argument(
+        "--signed",
+        action="store_true",
+        help="sign every GET with the account's key from the env (read-only market data at "
+        "4 GETs a second; see SIGNED READ-ONLY RUNS)",
     )
     p.add_argument(
         "--max-429-retries",
@@ -394,6 +414,8 @@ def main(
     sleep: Callable[[float], None] = time.sleep,
 ) -> int:
     args = _parser().parse_args(argv)
+    if args.throttle_s is None:
+        args.throttle_s = _default_throttle(signed=args.signed)
     try:
         split = hcs.load_crypto_split(args.split)
     except hcs.CryptoSplitError as exc:
@@ -559,6 +581,9 @@ def _refusal(args: argparse.Namespace, split: hcs.CryptoSplit) -> str | None:
                 f"family, never to this backfill)")  # fmt: skip
     if args.throttle_s < cb.MIN_THROTTLE_S:
         return f"--throttle-s {args.throttle_s} < {cb.MIN_THROTTLE_S}"
+    if args.signed and args.throttle_s < cb.SIGNED_THROTTLE_S:
+        return (f"--throttle-s {args.throttle_s} < {cb.SIGNED_THROTTLE_S}: a --signed run asks "
+                f"at most 4 GETs a second")  # fmt: skip
     if not 1 <= args.max_requests <= cb.MAX_REQUESTS_CEILING:
         return f"--max-requests {args.max_requests} is outside 1..{cb.MAX_REQUESTS_CEILING}"
     if args.end < args.start:
@@ -584,6 +609,38 @@ def _hmm(seconds: float) -> str:
     """``h:mm``, rounded up to the minute."""
     minutes = -(-int(round(seconds)) // 60)
     return f"{minutes // 60}:{minutes % 60:02d}"
+
+
+#: The signed run's account reads, as answered (tau's #2749 review: the first signed run's
+#: real /account/endpoint_costs body becomes a fixture). Tier and cost metadata only.
+ACCOUNT_CAPTURE_NAME = "signed_account_check.json"
+
+
+def _capture_account(root: Path, bodies: dict[str, Any]) -> None:
+    """Write the account reads' 200 bodies to ``root``/:data:`ACCOUNT_CAPTURE_NAME`
+    (best-effort: a failed write never stops the run)."""
+    import json
+
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        doc = {"captured_at": datetime.now(UTC).isoformat(), "bodies": bodies}
+        (root / ACCOUNT_CAPTURE_NAME).write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n")
+    except OSError:
+        print(f"{_TAG} note: could not write {root / ACCOUNT_CAPTURE_NAME}")
+
+
+def _default_throttle(*, signed: bool) -> float:
+    """The gap when --throttle-s is not given: 3 s public, 0.25 s (4 GETs a second) signed."""
+    return cb.SIGNED_THROTTLE_S if signed else cb.DEFAULT_THROTTLE_S
+
+
+def _auth_stop(args: argparse.Namespace, exc: cb.AuthRefused) -> int:
+    """A --signed run's key was refused: write the own trip file, stop (exit 10)."""
+    own = args.own_trip_file
+    own.parent.mkdir(parents=True, exist_ok=True)
+    own.write_text(f"{datetime.now(UTC).isoformat()} AUTH REFUSED (HTTP 401/403)\n")
+    print(f"{_TAG} AUTH: {exc}; wrote {own}; remove it after review to resume")
+    return EXIT_AUTH
 
 
 def _tripwire(args: argparse.Namespace, show: Callable[[str], dict[str, str] | None]) -> str | None:
@@ -701,18 +758,38 @@ def _run(
     if why is not None:
         print(f"{_TAG} TRIPWIRE: {why}; nothing asked")
         return EXIT_TRIPWIRE
+    if args.signed:
+        try:
+            signer = cb.GetSigner.from_env()
+        except ValueError as exc:  # names the variable, never its value
+            print(f"{_TAG} REFUSED: --signed: {exc}; nothing asked")
+            return EXIT_REFUSED
     if client_factory is not None:
         inner = client_factory()
     else:
         import httpx
 
         inner = httpx.Client(timeout=30.0, headers={"User-Agent": "sibyl-research-backfill"})
+    if args.signed:
+        inner = cb.SignedGetSession(inner, signer, clock=clock, sleep=sleep)
+        bodies: dict[str, Any] = {}
+        try:
+            problem = cb.account_problem(inner, bodies=bodies)
+        except cb.AuthRefused as exc:
+            inner.close()
+            return _auth_stop(args, exc)
+        _capture_account(router.train.root, bodies)
+        if problem is not None:
+            inner.close()
+            print(f"{_TAG} REFUSED: --signed startup check: {problem}; nothing else asked")
+            return EXIT_REFUSED
     print(
         f"{_TAG} START events={len(events)} chunks={len(chunks)} {filt} "
         f"max_requests={args.max_requests} throttle_s={args.throttle_s} "
         f"train={router.train.root} holdout={router.holdout.root if router.holdout else '-'} "
         f"split_sha256={router.split.sha256 if router.split else '-'} "
-        f"route_by_cutoff={not args.no_cutoff_routing} live_batch={not args.no_live_batch}"
+        f"route_by_cutoff={not args.no_cutoff_routing} live_batch={not args.no_live_batch} "
+        f"signed={args.signed}"
     )
     # Every line a run prints while it works goes through ONE gate: it names no rung while a
     # holdout event is in hand (sibyl.research.crypto_backfill, NO LEAK).
@@ -726,6 +803,7 @@ def _run(
             clock=clock,
             sleep=sleep,
             log=gate,
+            stop_on_auth=args.signed,
         )
         try:
             res = cb.backfill_chunks(
@@ -749,6 +827,8 @@ def _run(
         except cb.MisroutedWrite as exc:
             print(f"{_TAG} BROKEN: a store refused a mis-routed write: {exc}")
             return EXIT_BROKEN
+        except cb.AuthRefused as exc:
+            return _auth_stop(args, exc)
     finally:
         close = getattr(inner, "close", None)
         if callable(close):
