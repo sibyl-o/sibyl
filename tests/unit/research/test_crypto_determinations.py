@@ -349,9 +349,11 @@ class TestAllowlist:
                 raise AssertionError("stream reached")
 
         client = cd.GetOnlyClient(_Full())
-        for name in ("post", "put", "patch", "delete", "request", "send", "stream", "_inner"):
+        for name in ("post", "put", "patch", "delete", "request", "send", "stream", "_inner",
+                     "_guard"):  # fmt: skip
             assert not hasattr(client, name), name
-        assert type(client).__slots__ == ("__inner",)
+        # the allowlist is a slot too (the TRAIN capture passes its historical one)
+        assert type(client).__slots__ == ("__inner", "__guard")
         with client as entered:
             assert entered is client
             for name in ("post", "delete", "request"):

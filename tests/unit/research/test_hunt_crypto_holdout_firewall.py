@@ -1808,6 +1808,8 @@ TESTS_NAMING_IT = frozenset({
     "tests/unit/scripts/test_crypto_block_rho.py",
     # its holdout-root refusal test builds a tmp store under the split's holdout root name
     "tests/unit/scripts/test_hunt_crypto_rule_regime_count.py",
+    # synthetic: a tmp TRAIN determinations dir symlinked into a tmp holdout root is refused
+    "tests/unit/scripts/test_crypto_train_determinations.py",
 })  # fmt: skip
 
 

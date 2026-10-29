@@ -4859,3 +4859,15 @@ def test_an_httpx_timeout_in_the_backfills_account_check_is_a_recorded_stop(
     assert (
         "STARTUP-FAILURE: the --signed account check failed: ReadTimeout" in capsys.readouterr().out
     )
+
+
+def test_the_train_determination_captures_429_file_stops_the_backfill(tmp_path: Path) -> None:
+    """The other bulk job's own 429 (one IP): the backfill refuses on it, asking nothing."""
+    from sibyl.research import crypto_train_determinations as ctd
+
+    trip = ctd.train_paths(tmp_path / "root").trip
+    trip.parent.mkdir(parents=True)
+    trip.write_text("2026-10-29T20:00:00+00:00 HTTP 429 from the venue (TRAIN determinations)\n")
+    v = Venue(live={CLI_EVENT: live_ladder(CLI_EVENT)})
+    assert cli(tmp_path, v, "--skip-recorder-check") == script.EXIT_TRIPWIRE
+    assert v.urls == []
