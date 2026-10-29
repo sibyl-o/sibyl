@@ -98,10 +98,13 @@ def guard_markets(split: CryptoSplit, path: Path, rows: Sequence[dict[str, Any]]
                           f" {row.get('selection_rule')!r} is not outcome-blind")  # fmt: skip
 
 
-def _firewall(split: CryptoSplit, paths: Sequence[Path], rows: Sequence[dict[str, Any]]) -> None:
-    """``hunt_crypto.assert_train_only`` (TRAIN), its refusal as this script's."""
+def _firewall(
+    split: CryptoSplit, paths: Sequence[Path], rows: Sequence[dict[str, Any]], data_base: Path
+) -> None:
+    """``hunt_crypto.assert_train_only`` (TRAIN) against the holdout root under this run's
+    ``data_base``, its refusal as this script's."""
     try:
-        hunt_crypto.assert_train_only(paths, rows, split)
+        hunt_crypto.assert_train_only(paths, rows, split, data_base=data_base)
     except hunt_crypto.TrainOnlyRefused as exc:
         raise Refused(str(exc)) from None
 
@@ -116,10 +119,10 @@ def measure_train(
     root, files = train_files(split, data_base)
     markets: list[tuple[Path, list[dict[str, Any]]]] = []
     for p in files:  # the whole guard runs before any value is computed
-        _firewall(split, [p], [])  # the path, before a byte is read
+        _firewall(split, [p], [], data_base)  # the path, before a byte is read
         rows = pq.read_table(p).to_pylist()
         guard_markets(split, p, rows)
-        _firewall(split, [p], rows)
+        _firewall(split, [p], rows, data_base)
         markets.append((p, rows))
     census: Counter[str] = Counter()
     obs: list[hr.EventObs] = []
@@ -133,7 +136,7 @@ def measure_train(
             continue
         if not _under(cpath, root):
             raise Refused(f"candles/{rel.parent.name}/{p.name} resolves outside the TRAIN root")
-        _firewall(split, [cpath], [])
+        _firewall(split, [cpath], [], data_base)
         digest.update(f"candles/{rel.parent.name}/{p.name} {_sha256(cpath)}\n".encode())
         candles = pq.read_table(cpath, columns=CANDLE_COLUMNS).to_pylist()
         o = hr.event_obs(rows, candles)

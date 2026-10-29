@@ -4658,21 +4658,41 @@ def forward_pnl(
     }  # fmt: skip
 
 
-#: The ledger rows each running look read under its domain lock, by ``id(db)``
-#: (:func:`locked_ledger_rows`): a one-item list once read, empty before.
-_LOOK_ROWS: dict[int, list[list[dict[str, Any]]]] = {}
+@dataclass
+class Look:
+    """One running look on a ledger session (:func:`_judge_once`, under the domain lock, in
+    its own transaction): its ``stage``, and once its locked re-read is done, the ``rows``
+    it read and the ``charge_verdict_id`` of the committed charge it reads for. Only
+    :func:`_look_scope` makes one, and only :func:`_judge_once` opens that scope: a loader
+    (``hunt_crypto.load_holdout``) asks :func:`current_look` whether it runs inside the
+    look of ITS charge before it reads anything."""
+
+    stage: str
+    rows: list[dict[str, Any]] | None = None
+    charge_verdict_id: Any = None
+
+
+#: The running look on each ledger session, by ``id(db)`` (:func:`current_look`).
+_LOOKS: dict[int, Look] = {}
 
 
 @contextlib.contextmanager
-def _look_scope(db: Any) -> Iterator[list[list[dict[str, Any]]]]:
-    """The scope of one look on ``db``: :func:`locked_ledger_rows` serves the rows the
-    look appends (its locked read) until the look's transaction ends, however it ends."""
-    held: list[list[dict[str, Any]]] = []
-    _LOOK_ROWS[id(db)] = held
+def _look_scope(db: Any, stage: str) -> Iterator[Look]:
+    """The scope of one ``stage`` look on ``db``: :func:`current_look` serves it (once the
+    look has filled in its locked read) until the look's transaction ends, however it
+    ends."""
+    look = Look(stage)
+    _LOOKS[id(db)] = look
     try:
-        yield held
+        yield look
     finally:
-        _LOOK_ROWS.pop(id(db), None)
+        _LOOKS.pop(id(db), None)
+
+
+def current_look(db: Any) -> Look | None:
+    """The look running on ``db`` whose locked re-read is done; None outside one."""
+    look = _LOOKS.get(id(db))
+    return look if look is not None and look.rows is not None else None
 
 
 def locked_ledger_rows(db: Any) -> list[dict[str, Any]] | None:
@@ -4680,8 +4700,8 @@ def locked_ledger_rows(db: Any) -> list[dict[str, Any]] | None:
     the domain lock, in its own transaction; None outside one. A loader called inside the
     look (``hunt_crypto.load_holdout``) re-reads its charge from these rows: a second
     transaction on the same ledger would nest (``GmkLedger`` refuses that)."""
-    held = _LOOK_ROWS.get(id(db))
-    return held[0] if held else None
+    look = current_look(db)
+    return None if look is None else look.rows
 
 
 #: The validate row's record of what the holdout loader read (``read_source``): counts and
@@ -4722,13 +4742,14 @@ def _judge_once(
     definition = fingerprint_definition(spec, card, rule, receipt.kind)
     gen_fp = generator_fingerprint(spec)  # for audit: the idea the verdict is about
     name = str(spec.get("name") or fp[:12])
-    with db.transaction() as conn, conn.cursor() as cur, _look_scope(db) as look:
+    with db.transaction() as conn, conn.cursor() as cur, _look_scope(db, stage) as look:
         cur.execute(_LOCK, (domain_lock(domain),))
         rows = _read_ledger(cur, domain)
         charge, charge_bar = _committed_charge(rows, fp, charge_stage)
         if any(r.get("stage") == stage and str(r.get("subject_fingerprint")) == fp for r in rows):
             raise SpecRefused(f"this fingerprint already has a {stage} verdict: one look")
-        look.append(rows)  # what a loader inside this look re-reads (locked_ledger_rows)
+        # what a loader inside this look re-reads (current_look), and for which charge
+        look.rows, look.charge_verdict_id = rows, charge.get("charge_verdict_id")
         a = float(charge["alpha"])
         n = int(charge["n"])
         inflation = charge_inflation(domain, charge)  # what the charge cut, before any read

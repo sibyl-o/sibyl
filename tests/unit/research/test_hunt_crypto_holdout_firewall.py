@@ -13,6 +13,7 @@ dates (2026-08-10). No byte of any real store, and no committed probe fixture, i
 from __future__ import annotations
 
 import ast
+import contextlib
 import hashlib
 import io
 import json
@@ -107,7 +108,25 @@ def _db(root: Path, *, sha: str | None = None, window: str = WINDOW,
     return db
 
 
+@contextlib.contextmanager
+def _in_look(db: Any, charge: Any = CHARGE_ID, stage: str = hunt.STAGE_VALIDATE) -> Iterator[Any]:
+    """A synthetic look on ``db`` (what ``hunt._judge_once`` opens): its stage, the rows its
+    locked re-read returned (the ledger as it stands) and the charge it reads for."""
+    with hunt._look_scope(db, stage) as look:
+        look.rows = [dict(r) for r in db.rows]
+        look.charge_verdict_id = charge
+        yield look
+
+
 def _load(db: Any, base: Path, **kw: Any) -> hunt_crypto.HoldoutLoad:
+    """``load_holdout`` inside a validate look for the charge it is called with."""
+    charge = kw.get("charge", CHARGE_ID)
+    with _in_look(db, charge):
+        return _load_direct(db, base, **kw)
+
+
+def _load_direct(db: Any, base: Path, **kw: Any) -> hunt_crypto.HoldoutLoad:
+    """``load_holdout`` called as the reviewer called it: no look around it."""
     args: dict[str, Any] = {"k_bands": 1, "cadence_s": 300, "spec": _crypto_spec(),
                             "data_base": base}  # fmt: skip
     args.update(kw)
@@ -319,6 +338,175 @@ def test_a_missing_store_refuses(tmp_path: Path) -> None:
     _refused(lambda: _load(db, tmp_path), "HOLDOUT_MANIFEST_MISSING")
 
 
+# ── (A2) one look per charge: outside a look, after its verdict, after a retire ────
+
+
+def test_a_direct_call_outside_any_look_refuses_before_any_byte(
+    tmp_path: Path, opens: list[str]
+) -> None:
+    """ADR-032 A7: validate is the only reader. A call that is not inside a validate look
+    on this ledger session refuses before the ledger is read or a holdout byte opened."""
+    db = _db(_store(tmp_path))
+    log_before = list(db.log)
+    opens.clear()
+    _refused(lambda: _load_direct(db, tmp_path), "HOLDOUT_NOT_IN_LOOK")
+    assert opens == [] and db.log == log_before
+
+
+@pytest.mark.parametrize(
+    ("stage", "look_charge"),
+    [(hunt.STAGE_FORWARD, CHARGE_ID), (hunt.STAGE_VALIDATE, 202), (hunt.STAGE_VALIDATE, None)],
+)
+def test_a_look_that_is_not_this_charges_validate_refuses(
+    tmp_path: Path, opens: list[str], stage: str, look_charge: Any
+) -> None:
+    db = _db(_store(tmp_path))
+    opens.clear()
+    with _in_look(db, look_charge, stage):
+        _refused(lambda: _load_direct(db, tmp_path), "HOLDOUT_NOT_IN_LOOK")
+    assert opens == []
+
+
+def test_a_look_on_another_ledger_session_does_not_admit_this_one(
+    tmp_path: Path, opens: list[str]
+) -> None:
+    db = _db(_store(tmp_path))
+    other = _db(tmp_path / SPLIT.holdout_root)
+    opens.clear()
+    with _in_look(other):
+        _refused(lambda: _load_direct(db, tmp_path), "HOLDOUT_NOT_IN_LOOK")
+    assert opens == []
+
+
+def _looked(tmp_path: Path) -> tuple[_Db, dict[str, Any], hunt.FreezeReceipt]:
+    """A store, its charge, and the charge's one look already run (its verdict row)."""
+    root = _store(tmp_path)
+    spec = _crypto_spec()
+    r = _receipt(spec)
+    db = _db(root, fp=r.fingerprint)
+    _run_spec()._validate_crypto(spec, CARD, buy_every_rung, r, db=db, window=WINDOW,
+                                 data_base=tmp_path, k_bands=1, cadence_s=300)  # fmt: skip
+    assert [x["stage"] for x in db.rows].count(hunt.STAGE_VALIDATE) == 1
+    return db, spec, r
+
+
+def test_the_reviewers_rereads_after_the_verdict_refuse_with_no_byte(
+    tmp_path: Path, opens: list[str]
+) -> None:
+    """The reviewer's p5: three re-reads after the validate row existed. Each refuses, and
+    so does a second look through the harness; nothing under the store is opened."""
+    db, spec, r = _looked(tmp_path)
+    opens.clear()
+    for _ in range(3):
+        _refused(lambda: _load_direct(db, tmp_path), "HOLDOUT_NOT_IN_LOOK")
+    with pytest.raises(hunt.SpecRefused, match="one look"):
+        _run_spec()._validate_crypto(spec, CARD, buy_every_rung, r, db=db, window=WINDOW,
+                                     data_base=tmp_path, k_bands=1, cadence_s=300)  # fmt: skip
+    assert opens == []
+    assert [x["stage"] for x in db.rows].count(hunt.STAGE_VALIDATE) == 1
+
+
+def test_inside_a_look_a_charge_that_already_has_its_result_refuses(
+    tmp_path: Path, opens: list[str]
+) -> None:
+    """(a) on its own: even a validate look for the charge refuses once a result row binds
+    to it (``reason_detail.charge_verdict_id``), before any holdout byte."""
+    db, _, _ = _looked(tmp_path)
+    opens.clear()
+    _refused(lambda: _load(db, tmp_path), "HOLDOUT_ALREADY_READ")
+    assert opens == []
+
+
+def test_a_result_row_of_another_charge_does_not_refuse(tmp_path: Path) -> None:
+    """Must-survive control for (a): only a result bound to THIS charge id counts."""
+    root = _store(tmp_path)
+    db = _db(root)
+    db.add(domain="crypto", stage=hunt.STAGE_VALIDATE, outcome="FAIL",
+           reason_code=hunt.NOT_PASSED, subject_fingerprint="e" * 64,
+           reason_detail=json.dumps({"charge_verdict_id": 999, "window": WINDOW}))  # fmt: skip
+    assert _load(db, tmp_path).read["charge_verdict_id"] == CHARGE_ID
+
+
+def _retire_exposed(db: _Db, window: str = WINDOW) -> None:
+    hunt.record_holdout_exposure(db, domain="crypto", window=window, written_by="t", why="p6")
+
+
+def _retire_other_code(db: _Db, window: str = WINDOW) -> None:
+    db.add(domain="crypto", stage=hunt.STAGE_RETIRE, outcome="ABANDONED",
+           reason_code="window_closed", reason_detail=json.dumps({"window": window}))  # fmt: skip
+
+
+def _retire_by_pass(db: _Db, window: str = WINDOW) -> None:
+    """Another spec's PASS in the window (the window's first PASS retires it)."""
+    db.add(domain="crypto", stage=hunt.STAGE_VALIDATE, outcome="PASS",
+           reason_code="lb_above_bar", subject_fingerprint="e" * 64,
+           reason_detail=json.dumps({"charge_verdict_id": 555, "window": window}))  # fmt: skip
+
+
+RETIREMENTS = {"exposed": _retire_exposed, "other_code": _retire_other_code,
+               "pass": _retire_by_pass}  # fmt: skip
+
+
+@pytest.mark.parametrize("how", sorted(RETIREMENTS))
+def test_a_read_of_a_retired_window_refuses_with_no_byte(
+    tmp_path: Path, opens: list[str], how: str
+) -> None:
+    """The reviewer's p6: a read after a HOLDOUT_EXPOSED retire row (and the other two
+    retirements a window has)."""
+    db = _db(_store(tmp_path))
+    RETIREMENTS[how](db)
+    opens.clear()
+    _refused(lambda: _load(db, tmp_path), "HOLDOUT_WINDOW_RETIRED")
+    assert opens == []
+
+
+def test_a_look_on_a_retired_window_reads_nothing_and_records_no_read(
+    tmp_path: Path, opens: list[str]
+) -> None:
+    root = _store(tmp_path)
+    spec = _crypto_spec()
+    r = _receipt(spec)
+    db = _db(root, fp=r.fingerprint)
+    _retire_exposed(db)
+    opens.clear()
+    verdict = _run_spec()._validate_crypto(spec, CARD, buy_every_rung, r, db=db, window=WINDOW,
+                                           data_base=tmp_path, k_bands=1, cadence_s=300)  # fmt: skip
+    assert verdict.public() == {"pass": False} and opens == []
+    (row,) = [x for x in db.rows if x["stage"] == hunt.STAGE_VALIDATE]
+    assert json.loads(row["reason_detail"])[hunt.HOLDOUT_READ] is None
+
+
+@pytest.mark.parametrize("how", sorted(RETIREMENTS))
+def test_another_windows_retirement_does_not_refuse(tmp_path: Path, how: str) -> None:
+    """Must-survive control for (b): a retirement is the window's own."""
+    db = _db(_store(tmp_path))
+    RETIREMENTS[how](db, "crypto-h0")
+    assert _load(db, tmp_path).read["window_id"] == WINDOW
+
+
+def test_a_crash_between_charge_and_verdict_reruns_its_one_look(
+    tmp_path: Path, opens: list[str]
+) -> None:
+    """ADR-032 A12: a committed charge with no verdict re-runs its one look from
+    ``hunt.receipt_for``: it reads the store once and writes the verdict; then no more."""
+    root = _store(tmp_path)
+    spec = _crypto_spec()
+    fp = hunt.spec_fingerprint(spec, CARD, buy_every_rung, "validate")
+    db = _db(root, fp=fp)  # the charge committed; the run died before its look
+    receipt = hunt.receipt_for(db, spec, CARD, buy_every_rung, "validate")
+    assert receipt.charge_verdict_id == CHARGE_ID
+    opens.clear()
+    _run_spec()._validate_crypto(spec, CARD, buy_every_rung, receipt, db=db, window=WINDOW,
+                                 data_base=tmp_path, k_bands=1, cadence_s=300)  # fmt: skip
+    assert opens.count(f"open:{root / SPLIT.holdout_manifest}") == 1
+    (row,) = [x for x in db.rows if x["stage"] == hunt.STAGE_VALIDATE]
+    detail = json.loads(row["reason_detail"])
+    assert detail["charge_verdict_id"] == CHARGE_ID
+    assert detail[hunt.HOLDOUT_READ]["charge_verdict_id"] == CHARGE_ID
+    with pytest.raises(hunt.SpecRefused, match="one look"):
+        hunt.receipt_for(db, spec, CARD, buy_every_rung, "validate")
+
+
 # ── (B) the look: hunt.validate reads the holdout only inside it ─────────────────
 
 
@@ -409,8 +597,6 @@ def test_inside_the_look_the_loader_reads_the_locked_rows_not_a_second_transacti
     real = db.transaction
     depth: list[int] = [0]
 
-    import contextlib
-
     @contextlib.contextmanager
     def one_at_a_time() -> Iterator[Any]:
         assert depth[0] == 0, "a nested transaction"
@@ -472,6 +658,109 @@ def test_the_cli_reads_no_holdout_byte_before_the_charge_commits(
     assert events == ["charge_commit@0"] and store_opens  # read, and only after the charge
     (row,) = [x for x in db.rows if x["stage"] == hunt.STAGE_VALIDATE]
     assert json.loads(row["reason_detail"])[hunt.HOLDOUT_READ]["n_files"] == 3
+
+
+def _train_files(d: Path, *, ts: str = "2026-06-21T20:00:00Z",
+                 ticker: str = "KXBTC-26JUN2117-B80350") -> dict[str, Path]:  # fmt: skip
+    """TRAIN JSONL files (run_spec.load_book's schema) under ``d``, dated ``ts``."""
+    d.mkdir(parents=True, exist_ok=True)
+    rows = {
+        "decisions": {"decision_id": "d1", "decision_ts": ts, "cluster": "c1",
+                      "tickers": [ticker]},
+        "snapshots": {"ticker": ticker, "observed_at": ts, "yes_bid": 40, "yes_ask": 42},
+        "outcomes": {"ticker": ticker, "settled_side": "NO"},
+    }  # fmt: skip
+    out = {}
+    for what, row in rows.items():
+        out[what] = d / f"train_{what}.jsonl"
+        out[what].write_text(json.dumps(row) + "\n")
+    return out
+
+
+def _preflight(tmp_path: Path, files: dict[str, Path], *, base: Path, spec: Any = None,
+               capsys: Any) -> tuple[int, dict[str, Any]]:  # fmt: skip
+    """``run_spec`` PREFLIGHT (no ledger) on ``files`` as the --train-* inputs."""
+    rs = _run_spec()
+    (tmp_path / "spec.json").write_text(json.dumps(spec or _crypto_spec()))
+    (tmp_path / "card.json").write_text(json.dumps(CARD))
+    rules = tmp_path / "rules.py"
+    rules.write_text("def r(rows):\n    return []\n")
+    argv = ["--spec", str(tmp_path / "spec.json"), "--card", str(tmp_path / "card.json"),
+            "--rule", f"{rules}:r", "--cache", str(tmp_path / "cache.json"),
+            "--holdout-data-base", str(base)]  # fmt: skip
+    for what, path in files.items():
+        argv += [f"--train-{what}", str(path)]
+
+    def no_ledger() -> Any:
+        raise AssertionError("a ledger session was opened")
+
+    try:
+        rc = rs.main(argv, db_factory=no_ledger)
+    except Exception as exc:  # noqa: BLE001 — a later stage's failure is not this guard's
+        return -1, {"refused": f"raised {type(exc).__name__}"}
+    out = capsys.readouterr().out
+    return rc, json.loads(out) if out.strip() else {}
+
+
+def test_the_reviewers_train_paths_into_the_holdout_root_refuse_unread(
+    tmp_path: Path, opens: list[str], capsys: Any
+) -> None:
+    """The reviewer's p4: --train-* JSONL under the holdout root (here a synthetic base).
+    Preflight refuses on the path, before it opens any of them."""
+    base = tmp_path / "base"
+    files = _train_files(base / SPLIT.holdout_root / "x")
+    opens.clear()
+    rc, out = _preflight(tmp_path, files, base=base, capsys=capsys)
+    assert rc == 2 and out["refused"].startswith("HOLDOUT_PATH"), out
+    assert not [o for o in opens if "train_" in o and o.endswith(".jsonl")]
+
+
+def test_train_paths_through_a_symlinked_holdout_root_refuse(tmp_path: Path, capsys: Any) -> None:
+    base, target = _real_store(tmp_path)
+    files = _train_files(target / "x")
+    rc, out = _preflight(tmp_path, files, base=base, capsys=capsys)
+    assert rc == 2 and out["refused"].startswith("HOLDOUT_PATH"), out
+
+
+@pytest.mark.parametrize(
+    ("kw", "code"),
+    [
+        ({"ts": "2026-08-10T15:00:00Z"}, "ROW_NOT_TRAIN"),  # a decision + quote in the holdout
+        ({"ts": "2026-06-22T04:30:00Z"}, "ROW_NOT_TRAIN"),  # 00:30 ET on holdout_start
+        ({"ts": "2026-10-21T15:00:00Z"}, "ROW_NOT_TRAIN"),  # forward-dated
+        ({"ticker": "KXBTC-26AUG1012-B80350"}, "ROW_NOT_TRAIN"),  # a holdout outcome
+        ({"ticker": "KXBTC-NODATE-B1"}, "ROW_UNDATED"),
+    ],
+)
+def test_train_rows_dated_after_train_end_refuse(
+    tmp_path: Path, capsys: Any, kw: dict[str, str], code: str
+) -> None:
+    files = _train_files(tmp_path / "train", **kw)
+    rc, out = _preflight(tmp_path, files, base=tmp_path / "base", capsys=capsys)
+    assert rc == 2 and out["refused"].startswith(code), out
+
+
+def test_a_snapshot_dated_in_the_holdout_refuses_alone(tmp_path: Path, capsys: Any) -> None:
+    files = _train_files(tmp_path / "train")
+    snap = json.loads(files["snapshots"].read_text())
+    files["snapshots"].write_text(json.dumps({**snap, "observed_at": "2026-07-01T15:00:00Z"}))
+    rc, out = _preflight(tmp_path, files, base=tmp_path / "base", capsys=capsys)
+    assert rc == 2 and out["refused"].startswith("ROW_NOT_TRAIN"), out
+
+
+def test_train_rows_on_train_end_pass_the_guard(tmp_path: Path, capsys: Any) -> None:
+    """Must-survive control: 23:00 ET on train_end (03:00Z the next UTC day) is TRAIN."""
+    files = _train_files(tmp_path / "train", ts="2026-06-22T03:00:00Z")
+    _, out = _preflight(tmp_path, files, base=tmp_path / "base", capsys=capsys)
+    assert not str(out.get("refused") or "").startswith(("HOLDOUT_PATH", "ROW_")), out
+
+
+def test_a_weather_spec_is_not_held_to_the_crypto_split(tmp_path: Path, capsys: Any) -> None:
+    """Must-survive control: the guard is crypto's; weather's inputs are unchanged."""
+    files = _train_files(tmp_path / "train", ts="2026-08-10T15:00:00Z")
+    _, out = _preflight(tmp_path, files, base=tmp_path / "base", spec=_hunt_spec(),
+                        capsys=capsys)  # fmt: skip
+    assert not str(out.get("refused") or "").startswith(("HOLDOUT_PATH", "ROW_")), out
 
 
 @pytest.mark.parametrize(
@@ -725,6 +1014,84 @@ def test_a_path_under_a_renamed_store_refuses_given_the_data_base(tmp_path: Path
     assert _code(lambda: _train_ok([], [p], data_base=tmp_path)) == "HOLDOUT_PATH"
 
 
+def _real_store(tmp_path: Path) -> tuple[Path, Path]:
+    """A data base whose holdout root is a SYMLINK to a directory with an innocent name
+    (``realpath`` of a path through the target never names the holdout root)."""
+    base = tmp_path / "base"
+    target = tmp_path / "elsewhere" / "store"
+    (target / "markets").mkdir(parents=True)
+    (target / "markets" / "a.parquet").write_bytes(b"x")
+    (base / SPLIT.holdout_root).parent.mkdir(parents=True)
+    (base / SPLIT.holdout_root).symlink_to(target, target_is_directory=True)
+    return base, target
+
+
+def test_a_path_through_a_symlinked_holdout_roots_target_refuses(tmp_path: Path) -> None:
+    """The reviewer's case: the root is a symlink, the path names its target. The root is
+    identified by identity (st_dev, st_ino), not by name."""
+    base, target = _real_store(tmp_path)
+    p = target / "markets" / "a.parquet"
+    assert hcs.holdout_path_problem(p, SPLIT, data_base=base) is not None
+    assert hcs.holdout_path_problem(target, SPLIT, data_base=base) is not None  # the root itself
+    assert _code(lambda: _train_ok([], [p], data_base=base)) == "HOLDOUT_PATH"
+
+
+def test_a_sibling_of_the_symlinked_roots_target_is_not_refused(tmp_path: Path) -> None:
+    """Must-survive control: identity, not proximity."""
+    base, target = _real_store(tmp_path)
+    sib = target.parent / "train" / "a.parquet"
+    sib.parent.mkdir()
+    sib.write_bytes(b"x")
+    assert hcs.holdout_path_problem(sib, SPLIT, data_base=base) is None
+    assert hcs.holdout_path_problem(base / SPLIT.train_root / "x", SPLIT, data_base=base) is None
+
+
+def _case_insensitive(d: Path) -> bool:
+    probe = d / "CaseProbe"
+    probe.write_text("x")
+    try:
+        return (d / "caseprobe").exists()
+    finally:
+        probe.unlink()
+
+
+def test_a_case_variant_of_the_holdout_root_refuses(tmp_path: Path) -> None:
+    if not _case_insensitive(tmp_path):
+        pytest.skip("a case-sensitive filesystem: a case variant is another directory")
+    base, target = _real_store(tmp_path)
+    upper = Path(str(target).upper()) / "MARKETS" / "A.PARQUET"  # the same file on APFS
+    assert upper.exists()
+    assert hcs.holdout_path_problem(upper, SPLIT, data_base=base) is not None
+    named = tmp_path / "DATA" / "CRYPTO_HOLDOUT" / "x"  # by name, case folded
+    assert hcs.holdout_path_problem(named, SPLIT, data_base=tmp_path / "nowhere") is not None
+
+
+def test_a_dotdot_path_into_the_holdout_root_refuses(tmp_path: Path) -> None:
+    base, _ = _real_store(tmp_path)
+    (base / SPLIT.train_root).mkdir(parents=True)
+    p = base / SPLIT.train_root / ".." / SPLIT.holdout_root.name / "markets" / "a.parquet"
+    assert hcs.holdout_path_problem(p, SPLIT, data_base=base) is not None
+
+
+def test_a_relative_path_from_another_cwd_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base, target = _real_store(tmp_path)
+    monkeypatch.chdir(target)  # inside the root's target: "markets/a.parquet" is a holdout file
+    assert hcs.holdout_path_problem("markets/a.parquet", SPLIT, data_base=base) is not None
+    monkeypatch.chdir(target.parent)
+    assert hcs.holdout_path_problem("store/markets/a.parquet", SPLIT, data_base=base) is not None
+
+
+def test_the_data_base_defaults_to_the_repo_root() -> None:
+    """Never None: an unwired caller is checked against the checkout's own root."""
+    import inspect
+
+    default = inspect.signature(hcs.holdout_path_problem).parameters["data_base"].default
+    assert default == REPO and default is not None
+    assert inspect.signature(hunt_crypto.assert_train_only).parameters["data_base"].default == REPO
+
+
 def test_a_split_sha_mismatch_refuses() -> None:
     _train_ok([{**_row(SPLIT.train_end), "split_sha256": SPLIT.sha256}])
     assert _code(lambda: _train_ok([{**_row(SPLIT.train_end), "split_sha256": "0" * 64}])) == (
@@ -802,14 +1169,49 @@ def _docstring_ids(tree: ast.AST) -> set[int]:
     return out
 
 
+def _fold_args(nodes: list[ast.expr]) -> list[str]:
+    """Each node's folded text, ``""`` where it does not fold (a runtime value)."""
+    return [_fold(n) or "" for n in nodes]
+
+
 def _fold(node: ast.AST) -> str | None:
     """A string expression's constant text: a literal, ``a + b`` of foldable parts, an
-    f-string's literal parts (and constant fields), ``"sep".join([literals])``."""
+    f-string's literal parts (and constant fields), ``"sep".join([literals])``, and (Fold 1)
+    ``"tmpl" % args`` / ``"tmpl".format(...)`` on a literal template (each argument folded,
+    ``""`` where it does not fold; a template that cannot take them stays as written)."""
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
         a, b = _fold(node.left), _fold(node.right)
         return None if a is None or b is None else a + b
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
+        tmpl = _fold(node.left)
+        if tmpl is None:
+            return None
+        r = node.right
+        args: Any
+        if isinstance(r, ast.Tuple):
+            args = tuple(_fold_args(r.elts))
+        elif isinstance(r, ast.Dict):
+            args = {(_fold(k) if k is not None else ""): (_fold(v) or "")
+                    for k, v in zip(r.keys, r.values, strict=True)}  # fmt: skip
+        else:
+            args = _fold(r) or ""
+        try:
+            return str(tmpl % args)
+        except (TypeError, ValueError, KeyError):
+            return tmpl
+    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "format"):  # fmt: skip
+        tmpl = _fold(node.func.value)
+        if tmpl is None:
+            return None
+        pos = _fold_args(node.args)
+        kws = {k.arg: (_fold(k.value) or "") for k in node.keywords if k.arg is not None}
+        try:
+            return tmpl.format(*pos, **kws)
+        except (IndexError, KeyError, ValueError, AttributeError):
+            return tmpl
     if isinstance(node, ast.JoinedStr):
         parts = []
         for v in node.values:
@@ -828,13 +1230,80 @@ def _fold(node: ast.AST) -> str | None:
     return None
 
 
+_SPLIT_TYPE = "CryptoSplit"
+_SPLIT_LOADER = "load_crypto_split"
+#: Whole-object readers: each hands every field of a split (the holdout root among them)
+#: to code that never names it.
+_WHOLE_OBJECT_CALLS = frozenset({"vars", "asdict", "astuple", "getattr"})
+
+
+def _names_split_type(annotation: ast.AST | None) -> bool:
+    if annotation is None:
+        return False
+    for n in ast.walk(annotation):
+        if isinstance(n, ast.Name) and n.id == _SPLIT_TYPE:
+            return True
+        if isinstance(n, ast.Attribute) and n.attr == _SPLIT_TYPE:
+            return True
+        if isinstance(n, ast.Constant) and isinstance(n.value, str) and _SPLIT_TYPE in n.value:
+            return True
+    return False
+
+
+def _is_split_load(node: ast.AST) -> bool:
+    if not isinstance(node, ast.Call):
+        return False
+    f = node.func
+    return (isinstance(f, ast.Name) and f.id == _SPLIT_LOADER) or (
+        isinstance(f, ast.Attribute) and f.attr == _SPLIT_LOADER
+    )
+
+
+def _split_names(tree: ast.AST) -> set[str]:
+    """The names a module types as a CryptoSplit (flow-insensitive, module-wide): a
+    parameter or an annotated target whose annotation names ``CryptoSplit``, and a name
+    assigned ``load_crypto_split(...)``."""
+    out: set[str] = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.arg) and _names_split_type(n.annotation):
+            out.add(n.arg)
+        elif isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name):
+            if _names_split_type(n.annotation) or (n.value is not None
+                                                   and _is_split_load(n.value)):  # fmt: skip
+                out.add(n.target.id)
+        elif isinstance(n, ast.Assign) and _is_split_load(n.value):
+            out.update(t.id for t in n.targets if isinstance(t, ast.Name))
+    return out
+
+
+def _whole_split_access(node: ast.AST, splits: set[str]) -> str | None:
+    """``vars`` / ``dataclasses.asdict`` / ``astuple`` / ``getattr`` of, or ``.__dict__``
+    on, a CryptoSplit-typed name or a ``load_crypto_split(...)`` result."""
+
+    def is_split(e: ast.AST) -> bool:
+        return (isinstance(e, ast.Name) and e.id in splits) or _is_split_load(e)
+
+    if isinstance(node, ast.Attribute) and node.attr == "__dict__" and is_split(node.value):
+        return "__dict__ of a CryptoSplit"
+    if isinstance(node, ast.Call) and node.args and is_split(node.args[0]):
+        f = node.func
+        name = f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else ""
+        if name in _WHOLE_OBJECT_CALLS:
+            return f"{name}() of a CryptoSplit"
+    return None
+
+
 def holdout_references(source: str) -> list[tuple[int, str]]:
     """Every reference to the holdout root in ``source``: an identifier (a name, an
     attribute, an import alias, a keyword or parameter, a def) that IS ``holdout_root`` /
-    ``holdout_manifest``, and every string expression (folded, :func:`_fold`; docstrings
-    excepted) whose text names ``crypto_holdout`` or either key. Comments are not code."""
+    ``holdout_manifest``, every string expression (folded, :func:`_fold`; docstrings
+    excepted) whose text names ``crypto_holdout`` or either key, and (Fold 1) every
+    whole-object read of a CryptoSplit (:func:`_whole_split_access`). Comments are not
+    code. What a static scan cannot see is the PR's stated limit; the runtime guard
+    (``hunt_crypto_split.holdout_path_problem``) is the backstop."""
     tree = ast.parse(source)
     docs = _docstring_ids(tree)
+    splits = _split_names(tree)
     out: list[tuple[int, str]] = []
     for node in ast.walk(tree):
         names: list[str] = []
@@ -857,6 +1326,9 @@ def holdout_references(source: str) -> list[tuple[int, str]]:
             text = _fold(node)
             if text is not None and _NEEDLE_TEXT.search(text):
                 out.append((node.lineno, f"text {text!r}"))
+            whole = _whole_split_access(node, splits)
+            if whole is not None:
+                out.append((node.lineno, whole))
     return out
 
 
@@ -925,6 +1397,22 @@ EVASIONS = {
     "os.path.join": "p = os.path.join('data', 'crypto_holdout')\n",
     "keyword": "f(holdout_root=1)\n",
     "parameter": "def f(holdout_root):\n    return 1\n",
+    # Fold 1: % formatting and str.format on literals
+    "percent getattr": "r = getattr(split, '%s_%s' % ('holdout', 'root'))\n",
+    "percent single": "r = getattr(s, 'holdout_%s' % 'root')\n",
+    "percent mapping": "r = getattr(s, '%(a)s_root' % {'a': 'holdout'})\n",
+    "format getattr": "r = getattr(split, '{}_{}'.format('holdout', 'root'))\n",
+    "format keywords": "r = getattr(s, '{a}_{b}'.format(a='holdout', b='manifest'))\n",
+    "format path": "p = '{}/{}_{}'.format('data', 'crypto', 'holdout')\n",
+    # Fold 1: whole-object access on a CryptoSplit
+    "vars annotated": "def f(split: CryptoSplit):\n    return vars(split)\n",
+    "vars loaded": "s = load_crypto_split()\nd = vars(s)\n",
+    "vars of the call": "d = vars(hcs.load_crypto_split())\n",
+    "asdict": "import dataclasses\ns = load_crypto_split()\nd = dataclasses.asdict(s)\n",
+    "bare asdict": "from dataclasses import asdict\ndef f(x: CryptoSplit | None): return asdict(x)\n",
+    "astuple": "from dataclasses import astuple\nt = astuple(load_crypto_split())\n",
+    "getattr variable": "def f(split: 'CryptoSplit', k: str):\n    return getattr(split, k)\n",
+    "dunder dict": "s: CryptoSplit = load_crypto_split()\nd = s.__dict__\n",
 }
 
 
@@ -940,6 +1428,19 @@ def test_the_scan_ignores_docstrings_comments_and_other_names() -> None:
            "# split.holdout_root in a comment\n"
            "HOLDOUT_MANIFEST_SHA = 'holdout_manifest_sha'\n"
            "x = d.holdout_manifest_sha\n")  # fmt: skip
+    assert holdout_references(src) == []
+
+
+def test_whole_object_access_on_other_objects_is_not_flagged() -> None:
+    """Must-survive controls: vars/asdict/getattr/__dict__ of anything that is not a
+    CryptoSplit, and a split's other attributes, are not holdout references."""
+    src = ("import dataclasses\n"
+           "def f(row: dict, cfg: Config, split: CryptoSplit):\n"
+           "    a = vars(row)\n"
+           "    b = dataclasses.asdict(cfg)\n"
+           "    c = getattr(cfg, 'name')\n"
+           "    d = cfg.__dict__\n"
+           "    return split.train_root, split.holdout_start, '%s-%s' % ('a', 'b')\n")  # fmt: skip
     assert holdout_references(src) == []
 
 

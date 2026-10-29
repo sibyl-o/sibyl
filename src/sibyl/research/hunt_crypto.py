@@ -798,13 +798,14 @@ def assert_train_only(
     *,
     family: str = ROUTE_TRAIN,
     pinned_split_sha: str | None = None,
-    data_base: Path | None = None,
+    data_base: Path = REPO_ROOT,
 ) -> None:
     """Refuse (:class:`TrainOnlyRefused`) unless every path and row belongs to ``family``
     (``"train"``, or ``"forward"`` for a forward reader) of ``split``:
 
     * a path that RESOLVES (``realpath``: symlinks too) into the holdout root
-      (``hunt_crypto_split.holdout_path_problem``; under ``data_base`` too, when given);
+      (``hunt_crypto_split.holdout_path_problem``: the root ``data_base / holdout_root``
+      by identity, its name as the fallback; ``data_base`` defaults to the checkout);
     * a row with no close date (``hunt_crypto_terms.close_et_date``: the ET day of its venue
       ``close_time``, else of the day its ticker names), and, for TRAIN, a row dated before
       ``train_start``, inside the holdout or after ``train_end``; for FORWARD, a row the
@@ -843,6 +844,27 @@ def assert_train_only(
                 "ROW_NOT_FORWARD",
                 f"row {i} ({row.get('ticker')!r}) closes {d}: FORWARD starts {split.forward_start}",
             )
+
+
+def assert_train_book(book: hunt.Book, outcomes: Mapping[str, str], split: CryptoSplit) -> None:
+    """Refuse (:class:`TrainOnlyRefused`, ``ROW_NOT_TRAIN`` / ``ROW_UNDATED``) a TRAIN book
+    any of whose rows is dated after ``train_end`` (the holdout, or forward): every
+    decision's ``decision_ts`` and every snapshot's ``observed_at`` by its ET day, and
+    every outcome by the ET day its ticker names (``run_spec``'s ``--train-*`` inputs,
+    checked before any scoring). Dates only: nothing is opened."""
+    dated: list[tuple[str, date | None]] = []
+    dated += [(f"decision {d.decision_id}", d.decision_ts.astimezone(_ET).date())
+              for d in book.decisions]  # fmt: skip
+    dated += [(f"snapshot {s.ticker}@{s.observed_at.isoformat()}",
+               s.observed_at.astimezone(_ET).date())
+              for ss in book.snapshots.values() for s in ss]  # fmt: skip
+    dated += [(f"outcome {t}", hct.ticker_et_date(str(t))) for t in outcomes]
+    for what, d in dated:
+        if d is None:
+            raise TrainOnlyRefused("ROW_UNDATED", f"{what} names no ET close day")
+        if d > split.train_end:
+            raise TrainOnlyRefused("ROW_NOT_TRAIN", f"{what} is dated {d}: TRAIN ends"
+                                   f" {split.train_end}")  # fmt: skip
 
 
 #: The read-only count the operator runs on gmk before ``--open-window`` for crypto
@@ -889,15 +911,24 @@ class HoldoutLoad:
     read: dict[str, Any]
 
 
-def _charge_rows(db: Any) -> list[dict[str, Any]]:
-    """The crypto ledger rows, read the way the harness reads them: inside a look, the very
-    rows the look read under the domain lock (``hunt.locked_ledger_rows``); otherwise one
-    read-only ``hunt._read_ledger`` (no lock, no write)."""
-    rows = hunt.locked_ledger_rows(db)
-    if rows is not None:
-        return rows
-    with db.transaction() as conn, conn.cursor() as cur:
-        return hunt._read_ledger(cur, DOMAIN)
+def _look_rows(db: Any, charge_verdict_id: Any) -> list[dict[str, Any]]:
+    """The crypto ledger rows the running validate look on ``db`` read under the domain
+    lock (``hunt.current_look``), refused unless that look IS the validate look of the
+    charge ``charge_verdict_id`` (ADR-032 A7: validate is the only reader of holdout
+    outcomes). Outside a look nothing is read, not even the ledger."""
+    look = hunt.current_look(db)
+    if (
+        look is None
+        or look.rows is None
+        or look.stage != hunt.STAGE_VALIDATE
+        or look.charge_verdict_id is None
+        or str(look.charge_verdict_id) != str(charge_verdict_id)
+    ):
+        got = None if look is None else (look.stage, look.charge_verdict_id)
+        raise _refuse("HOLDOUT_NOT_IN_LOOK", f"the holdout is read only inside the validate look"
+                      f" of its charge {charge_verdict_id!r} (hunt.validate); the running look"
+                      f" on this ledger session is {got}")  # fmt: skip
+    return look.rows
 
 
 def _refuse(code: str, detail: str) -> hunt.SpecRefused:
@@ -913,15 +944,22 @@ def load_holdout(
     k_bands: int,
     cadence_s: int,
     spec: Mapping[str, Any],
-    data_base: Path | None = None,
+    data_base: Path = REPO_ROOT,
 ) -> HoldoutLoad:
     """The crypto holdout's ONE reader (ADR-032 A7; plan §9.2/§9.4). In order, failing
-    closed (:class:`hunt.SpecRefused`), and opening NO holdout byte before (1) passes:
+    closed (:class:`hunt.SpecRefused`), and opening NO holdout byte before (0) and (1) pass:
 
-    1. the committed charge row ``charge_verdict_id``, read from the crypto ledger (the
-       harness's read, read-only), must be a ``validate_charge`` row of window
-       ``window_id`` whose ``bar.window`` is the window record's range, which is the
-       split's holdout range; the window record must carry a ``holdout_manifest_sha``; a
+    0. the call must run INSIDE ``hunt.validate``'s look of this charge on ``db``
+       (``hunt.current_look``: its stage is ``validate`` and its charge id is
+       ``charge_verdict_id``); a direct call, a forward look, another charge's look or
+       another ledger session refuses, reading nothing;
+    1. the committed charge row ``charge_verdict_id``, read from the rows the look read
+       under the domain lock, must be a ``validate_charge`` row of window ``window_id``
+       with NO validate result bound to it yet (``reason_detail.charge_verdict_id``: one
+       look per charge), in a window that is not retired (no ``window_retired`` row, no
+       PASS: ``hunt.window_state``), whose ``bar.window`` is the window record's range,
+       which is the split's holdout range; the window record must carry a
+       ``holdout_manifest_sha``; a
        charge recording a crypto source must have been charged at these ``k_bands`` /
        ``cadence_s``; it must record its cluster partition. Then the manifest's bytes are
        read and must hash to the record's sha;
@@ -941,9 +979,9 @@ def load_holdout(
     check_spec(spec)
     split = split if split is not None else load_crypto_split()
     # (1) the committed charge, before any holdout byte
-    rows = _charge_rows(db)
     if charge_verdict_id is None:
         raise _refuse("HOLDOUT_NO_CHARGE", "no committed charge id")
+    rows = _look_rows(db, charge_verdict_id)
     mine = [r for r in rows if r.get("verdict_id") is not None
             and str(r.get("verdict_id")) == str(charge_verdict_id)]  # fmt: skip
     if len(mine) != 1:
@@ -958,6 +996,21 @@ def load_holdout(
     if detail.get("window") != window_id:
         raise _refuse("HOLDOUT_WINDOW_MISMATCH", f"the charge is window"
                       f" {detail.get('window')!r}, not {window_id!r}")  # fmt: skip
+    # one look per charge: a result row bound to it (ADR-032 §8) means its look happened
+    bound = [r for r in rows if r.get("stage") == hunt.STAGE_VALIDATE
+             and str(hunt._json_field(r.get("reason_detail")).get("charge_verdict_id"))
+             == str(charge_verdict_id)]  # fmt: skip
+    if bound:
+        raise _refuse("HOLDOUT_ALREADY_READ", f"charge {charge_verdict_id} already has its"
+                      f" validate result (row {bound[0].get('verdict_id')}): one look")  # fmt: skip
+    # a retired window is never read again: a HOLDOUT_EXPOSED (or any) retire row, or its
+    # first PASS (hunt.window_state)
+    state = hunt.window_state(rows, window_id)
+    retired = [r for r in rows if r.get("stage") == hunt.STAGE_RETIRE
+               and hunt._json_field(r.get("reason_detail")).get("window") == window_id]  # fmt: skip
+    if state.exposed or state.passed or retired:
+        why = "a PASS" if state.passed and not (state.exposed or retired) else "a retire row"
+        raise _refuse("HOLDOUT_WINDOW_RETIRED", f"window {window_id!r} is retired ({why})")
     holdout = {"start": split.holdout_start.isoformat(), "end": split.holdout_end.isoformat()}
     if bar.get("window") != holdout:
         raise _refuse("HOLDOUT_RANGE_MISMATCH", f"the charge's bar.window {bar.get('window')!r}"
@@ -982,8 +1035,7 @@ def load_holdout(
         partition = hunt_clusters.from_record(detail.get("cluster_partition"))
     except hunt_clusters.ClusterKeyError as exc:
         raise _refuse("HOLDOUT_NO_PARTITION", str(exc)) from None
-    base = Path(data_base) if data_base is not None else REPO_ROOT
-    root = base / split.holdout_root
+    root = Path(data_base) / split.holdout_root
     try:
         manifest_bytes = (root / split.holdout_manifest).read_bytes()  # the first holdout byte
     except OSError as exc:

@@ -91,7 +91,7 @@ import importlib
 import importlib.util
 import json
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -558,7 +558,8 @@ def _main(argv: list[str], *, db_factory: Callable[[], Any] | None) -> int:
         "--holdout-data-base",
         type=Path,
         default=None,
-        help="--holdout-source: where the split's roots live (default: the checkout)",
+        help="crypto: where the split's roots live, for --holdout-source and the --train-*"
+        " firewall (default: the checkout)",
     )
     p.add_argument(
         "--holdout-k-bands",
@@ -604,8 +605,15 @@ def _main(argv: list[str], *, db_factory: Callable[[], Any] | None) -> int:
     except hunt.SpecRefused as exc:
         print(json.dumps({"mode": mode, "refused": exc.reason, "result": None}, indent=1))
         return 2
-    train = load_book(args.train_decisions, args.train_snapshots)
-    train_outcomes = load_outcomes(args.train_outcomes)
+    train_paths = (args.train_decisions, args.train_snapshots, args.train_outcomes)
+    try:
+        _crypto_train_paths(spec, train_paths, args.holdout_data_base)  # before any open
+        train = load_book(args.train_decisions, args.train_snapshots)
+        train_outcomes = load_outcomes(args.train_outcomes)
+        _crypto_train_rows(spec, train, train_outcomes)  # before any scoring
+    except hunt.SpecRefused as exc:
+        print(json.dumps({"mode": mode, "refused": exc.reason, "result": None}, indent=1))
+        return 2
     cache = hunt.CalibrationCache(args.cache)
     if args.forward_register:
         return _forward_register(args, spec, card, rule, train, train_outcomes, cache,
@@ -681,6 +689,39 @@ def _main(argv: list[str], *, db_factory: Callable[[], Any] | None) -> int:
     return 0
 
 
+def _data_base(data_base: Path | None) -> Path:
+    """The directory the crypto split's roots live under: ``--holdout-data-base``, else
+    this checkout (the writer's base on gmk). Never None past here."""
+    from sibyl.research import hunt_crypto_split
+
+    return Path(data_base) if data_base is not None else hunt_crypto_split.REPO_ROOT
+
+
+def _crypto_train_paths(
+    spec: Mapping[str, Any], paths: Iterable[Path], data_base: Path | None
+) -> None:
+    """Crypto only (plan step 1b): the ``--train-*`` paths, resolved, are not under the
+    split's holdout root (``hunt_crypto.assert_train_only``), before any of them is read."""
+    if spec.get("domain") != HOLDOUT_SOURCE_CRYPTO:
+        return
+    from sibyl.research import hunt_crypto
+
+    hunt_crypto.assert_train_only(list(paths), [], hunt_crypto.load_crypto_split(),
+                                  data_base=_data_base(data_base))  # fmt: skip
+
+
+def _crypto_train_rows(
+    spec: Mapping[str, Any], train: hunt.Book, outcomes: Mapping[str, str]
+) -> None:
+    """Crypto only: every loaded TRAIN row is dated on or before ``train_end``
+    (``hunt_crypto.assert_train_book``), before any scoring."""
+    if spec.get("domain") != HOLDOUT_SOURCE_CRYPTO:
+        return
+    from sibyl.research import hunt_crypto
+
+    hunt_crypto.assert_train_book(train, outcomes, hunt_crypto.load_crypto_split())
+
+
 #: ``--holdout-source``'s one kind (the crypto holdout store, plan step 1b).
 HOLDOUT_SOURCE_CRYPTO = "crypto"
 
@@ -734,7 +775,7 @@ def _validate_crypto(
         if not loaded:
             loaded.append(hunt_crypto.load_holdout(
                 window, receipt.charge_verdict_id, db, k_bands=k_bands, cadence_s=cadence_s,
-                spec=spec, data_base=data_base,
+                spec=spec, data_base=_data_base(data_base),
             ))  # fmt: skip
         return loaded[0]
 

@@ -41,8 +41,11 @@ from datetime import date, timedelta
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+#: The checkout this module lives in: the data base the split's relative roots join to when
+#: a caller names none (on gmk it IS the writer's ``--data-base``, ``/home/sibyl/sibyl``).
+REPO_ROOT = Path(__file__).resolve().parents[3]
 #: The committed split (``configs/hunt/crypto_split.toml``), resolved from this file.
-DEFAULT_SPLIT_PATH = Path(__file__).resolve().parents[3] / "configs" / "hunt" / "crypto_split.toml"
+DEFAULT_SPLIT_PATH = REPO_ROOT / "configs" / "hunt" / "crypto_split.toml"
 
 ROUTE_TRAIN = "train"
 ROUTE_HOLDOUT = "holdout"
@@ -192,24 +195,42 @@ def load_crypto_split(path: Path | None = None) -> CryptoSplit:
     )
 
 
+def _identity(path: Path) -> tuple[int, int] | None:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_dev, st.st_ino
+
+
 def holdout_path_problem(
-    path: Path | str, split: CryptoSplit, *, data_base: Path | None = None
+    path: Path | str, split: CryptoSplit, *, data_base: Path = REPO_ROOT
 ) -> str | None:
     """Why a TRAIN or FORWARD reader may not open ``path`` (None: it may). The path is
-    resolved first (``os.path.realpath``: every symlink, at any depth), then refused when
-    its components contain the holdout root's (``data/crypto_holdout`` anywhere in the
-    resolved path, whatever the data base), or, given ``data_base``, when it lies under the
-    resolved ``data_base / holdout_root``. Names and resolution only: nothing is opened."""
+    resolved first (``os.path.realpath``: every symlink, at any depth; ``..``; a relative
+    path against the cwd), then refused when:
+
+    * IDENTITY: the resolved path, or any of its resolved ancestors, IS the holdout root
+      ``data_base / holdout_root`` (the same ``(st_dev, st_ino)``, when that root exists):
+      a symlinked root whose target has another name, or a case variant on a
+      case-insensitive filesystem, is the same directory;
+    * NAME (the fallback, and kept when the root exists): its components contain the
+      holdout root's, compared case-folded (``data/crypto_holdout`` anywhere in it).
+
+    ``data_base`` defaults to this checkout (:data:`REPO_ROOT`), never None. Names, stats
+    and resolution only: nothing is opened."""
     real = Path(os.path.realpath(path))
-    want = split.holdout_root.parts
-    parts = real.parts
-    for i in range(len(parts) - len(want) + 1):
-        if parts[i : i + len(want)] == want:
+    root = Path(os.path.realpath(Path(data_base) / split.holdout_root))
+    want = _identity(root)
+    if want is not None:
+        for anc in (real, *real.parents):
+            if _identity(anc) == want:
+                return f"{path} resolves under the holdout root {root} (as {real})"
+    name = tuple(p.casefold() for p in split.holdout_root.parts)
+    parts = tuple(p.casefold() for p in real.parts)
+    for i in range(len(parts) - len(name) + 1):
+        if parts[i : i + len(name)] == name:
             return f"{path} resolves into the holdout root ({real})"
-    if data_base is not None:
-        root = Path(os.path.realpath(Path(data_base) / split.holdout_root))
-        if real == root or real.is_relative_to(root):
-            return f"{path} resolves under the holdout root {root}"
     return None
 
 
