@@ -855,8 +855,10 @@ def test_a_crash_reading_the_holdout_is_the_one_bit_with_no_read_record(tmp_path
 
 def test_a_crypto_validate_without_a_read_source_refuses_before_the_look(tmp_path: Path) -> None:
     """tau 10-29 MAJOR 1: ``hunt.validate`` called directly for crypto with no
-    ``read_source`` (no ``load_holdout``) refuses HOLDOUT_SOURCE_REQUIRED: neither loader is
-    called and no validate row is written; the charge stays as it was."""
+    ``read_source`` (no ``load_holdout``) refuses before the look: neither loader is called
+    and no validate row is written; the charge stays as it was. Since #2758 Part B1 the code
+    is HOLDOUT_LOAD_REQUIRED (crypto takes its holdout only as a ``holdout_reader``;
+    ``test_hunt_crypto_holdout_load.py``)."""
     root = _store(tmp_path)
     spec = _crypto_spec()
     r = _receipt(spec)
@@ -875,7 +877,7 @@ def test_a_crypto_validate_without_a_read_source_refuses_before_the_look(tmp_pat
     before = list(db.rows)
     _refused(lambda: hunt.validate(spec, CARD, buy_every_rung, r, holdout=book,
                                    read_holdout_outcomes=outcomes, db=db),
-             "HOLDOUT_SOURCE_REQUIRED")  # fmt: skip
+             hunt_crypto.HOLDOUT_LOAD_REQUIRED)  # fmt: skip
     assert called == [] and db.rows == before
 
 

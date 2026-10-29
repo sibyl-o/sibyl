@@ -358,14 +358,24 @@ CARD = {"window_id": "c-1", "season_id": "c", "holdout": {"start": DAY, "end": D
         "numbers": []}  # fmt: skip
 
 
-def test_validate_scores_one_exposure_unit(fills_seen) -> None:
+def test_validate_scores_one_exposure_unit(fills_seen, monkeypatch: pytest.MonkeyPatch) -> None:
     spec, rule = _spec(), buy_every_rung
     r = _receipt(spec, CARD, rule, "validate")
     db = _crypto_db(hunt.STAGE_CHARGE, r.fingerprint, {"window": "c-1"},
                     {"window": {"start": DAY, "end": DAY}})  # fmt: skip
-    # crypto requires a read_source (HOLDOUT_SOURCE_REQUIRED); a stub names this test's read
-    hunt.validate(spec, CARD, rule, r, holdout=_book(), read_holdout_outcomes=lambda: TRUTH,
-                  db=db, read_source=dict)  # fmt: skip
+    # crypto takes its holdout only as a minted hunt_crypto.holdout_reader (#2758 B1): its
+    # load_holdout is stubbed to mint this test's view (the test names the private mint)
+    view = hunt_crypto.CryptoView(_book(), dict(TRUTH))
+
+    def minted(*_a: Any, **_k: Any) -> hunt_crypto.HoldoutLoad:
+        out = hunt_crypto.HoldoutLoad(view, {}, hunt_crypto._MINT)
+        hunt_crypto._MINTED.add(out)
+        return out
+
+    monkeypatch.setattr(hunt_crypto, "load_holdout", minted)
+    reader = hunt_crypto.holdout_reader("c-1", r.charge_verdict_id, db, k_bands=1,
+                                        cadence_s=300, spec=spec)  # fmt: skip
+    hunt.validate(spec, CARD, rule, r, holdout=reader, db=db)
     (fills,) = fills_seen
     _one_event(fills)
     (row,) = [x for x in db.rows if x["stage"] == hunt.STAGE_VALIDATE]

@@ -1,0 +1,387 @@
+"""``hunt_crypto_terms.ROWSET_FIELDS`` / ``VD_ROWSET_FIELDS`` are exactly the row keys their
+readers read (PR #2758 Part B2): an AST scan of the reader functions.
+
+The constants stay the source of truth (``rows_sha256`` binds them); this test derives the
+same sets from the readers' code and asserts equality both ways, so a new field read
+without updating the constant fails, and so does a constant field no reader reads.
+
+THE SCAN, precisely. For each function in :data:`READERS` (its module, its name) and each
+side (``"row"``: a backfill market row or the venue market object ``_market`` returns,
+which is the row itself when there is no ``raw_json``; ``"vd"``: a ``venue_determination``
+row), the declaration names the function's identifiers that hold ONE row of that side
+(:data:`READERS` ``rows``) and those whose subscript ``x[i]`` is one row (``lists``). A
+ROW EXPRESSION is such a name, or a subscript of a ``lists`` name. Walking the function's
+body (annotations excluded), a READ is:
+
+* ``E.get(K, ...)`` - a call of attribute ``get`` on a row expression ``E``;
+* ``E[K]`` - a subscript of a row expression in a load context;
+* ``K in E`` / ``K not in E`` - a membership test against a row expression.
+
+A string-constant ``K`` is collected for every side the row expression's name is declared
+on. A ``K`` that is a name bound by a comprehension over a literal tuple of strings is
+resolved to those strings (``rules_template``'s ``{k: market.get(k) for k in (...)}``).
+Any other ``K`` is DYNAMIC and must be listed in :data:`DYNAMIC` with the literals it can
+take (each verified at its call sites) and why. Fail-closed checks around the scan:
+
+* any OTHER attribute of a row expression (``.items()``, ``.keys()``, ``.values()``...)
+  is an unclassified whole-row read: the test fails;
+* a string-constant read on a receiver that is NOT a row expression must be listed in
+  :data:`NOT_ROW_READS` (so a new, undeclared row variable cannot hide a read);
+* a row (or row-list) name passed as a call argument must go to another reader in
+  :data:`READERS` or to a sink in :data:`SINKS` (so a row cannot escape to an unscanned
+  function);
+* every declared name occurs in its function (no stale declaration).
+
+``rows_sha256`` itself is NOT a reader: it is the binder, and reads exactly the constant.
+"""
+
+from __future__ import annotations
+
+import ast
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import pytest
+
+from sibyl.research import hunt_crypto_terms as hct
+
+REPO = Path(__file__).resolve().parents[3]
+TERMS = "src/sibyl/research/hunt_crypto_terms.py"
+CRYPTO = "src/sibyl/research/hunt_crypto.py"
+ROW, VD = "row", "vd"
+
+
+@dataclass(frozen=True)
+class Reader:
+    path: str
+    name: str
+    #: side -> identifiers holding one row of that side
+    rows: dict[str, frozenset[str]] = field(default_factory=dict)
+    #: side -> identifiers whose subscript is one row of that side
+    lists: dict[str, frozenset[str]] = field(default_factory=dict)
+
+
+def _r(path: str, name: str, rows: dict[str, set[str]],
+       lists: dict[str, set[str]] | None = None) -> Reader:  # fmt: skip
+    return Reader(path, name, {k: frozenset(v) for k, v in rows.items()},
+                  {k: frozenset(v) for k, v in (lists or {}).items()})  # fmt: skip
+
+
+#: Every function that reads a row field R1-R3, the guard, or the terms card read
+#: (``hunt_packets.build_crypto_terms`` reads no row key itself: it calls ``term_items``
+#: and ``rows_sha256``). Pass-through functions (``guard_rows``, ``template_sha256``,
+#: ``reality_contact``) are listed so a row passed to them is not an escape.
+READERS: tuple[Reader, ...] = (
+    _r(TERMS, "close_et_date", {ROW: {"row"}, VD: {"row"}}),
+    _r(TERMS, "guard_rows", {ROW: {"row"}, VD: {"row"}}),
+    _r(TERMS, "_by_event", {ROW: {"r"}, VD: {"r"}}),
+    _r(TERMS, "check_r1", {ROW: {"r"}}),
+    _r(TERMS, "_latest_vd", {VD: {"r", "have"}}),
+    _r(TERMS, "check_r2", {ROW: {"r"}, VD: {"v"}}),
+    _r(TERMS, "rules_template", {ROW: {"market"}}),
+    _r(TERMS, "template_sha256", {ROW: {"market"}}),
+    _r(TERMS, "_market", {ROW: {"row"}}),
+    _r(TERMS, "check_r3", {ROW: {"r"}}),
+    _r(TERMS, "reality_contact", {}),
+    _r(TERMS, "is_daily_slot", {ROW: {"row"}}),
+    _r(TERMS, "term_items", {ROW: {"r", "ex", "m"}}, {ROW: {"members", "hit"}}),
+    _r(CRYPTO, "assert_train_only", {ROW: {"row"}, VD: {"row"}}),
+)
+
+#: (function, receiver source) -> (side -> the literals it reads, why). Verified below.
+DYNAMIC: dict[tuple[str, str], tuple[dict[str, frozenset[str]], str]] = {
+    ("_by_event", "r.get(key, '')"): (
+        {ROW: frozenset({"ticker"}), VD: frozenset({"requested_ticker"})},
+        "the event's fallback key: every call passes a literal ``key`` (checked below):"
+        " 'ticker' for backfill rows, 'requested_ticker' for venue_determination rows",
+    ),
+}
+
+#: (function, receiver source, key) -> why it is not a row field.
+NOT_ROW_READS: dict[tuple[str, str, str], str] = {
+    (
+        "term_items",
+        "ex.get('custom_strike') or {}",
+        "round_digits",
+    ): "a key inside the custom_strike VALUE (custom_strike itself is the field read)",
+}
+
+#: Callees a row or row list may be passed to without escaping the scan: builtins that
+#: neither read a key nor keep the row past the call, the binder, and list/dict growth.
+SINKS = frozenset({"sorted", "list", "len", "enumerate", "rows_sha256", "append"})
+
+_READER_NAMES = frozenset(r.name for r in READERS)
+
+
+@dataclass
+class Scan:
+    keys: dict[str, set[str]] = field(default_factory=lambda: {ROW: set(), VD: set()})
+    problems: list[str] = field(default_factory=list)
+    dynamic_seen: set[tuple[str, str]] = field(default_factory=set)
+    not_row_seen: set[tuple[str, str, str]] = field(default_factory=set)
+
+
+def _functions(path: str) -> dict[str, ast.FunctionDef]:
+    tree = ast.parse((REPO / path).read_text())
+    return {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+
+
+def _body_nodes(fn: ast.FunctionDef) -> list[ast.AST]:
+    """Every node of ``fn``'s body, annotation subtrees excluded."""
+    skip: set[int] = set()
+    for n in ast.walk(fn):
+        ann = getattr(n, "annotation", None) if isinstance(n, ast.AnnAssign | ast.arg) else None
+        if ann is not None:
+            skip |= {id(x) for x in ast.walk(ann)}
+    out: list[ast.AST] = []
+    for stmt in fn.body:
+        out += [n for n in ast.walk(stmt) if id(n) not in skip]
+    return out
+
+
+def _literal_tuple_vars(nodes: list[ast.AST]) -> dict[str, frozenset[str]]:
+    """Names bound by a comprehension generator over a tuple of string constants."""
+    out: dict[str, frozenset[str]] = {}
+    for n in nodes:
+        if (isinstance(n, ast.comprehension) and isinstance(n.target, ast.Name)
+                and isinstance(n.iter, ast.Tuple)
+                and all(isinstance(e, ast.Constant) and isinstance(e.value, str)
+                        for e in n.iter.elts)):  # fmt: skip
+            out[n.target.id] = frozenset(e.value for e in n.iter.elts)  # type: ignore[attr-defined]
+    return out
+
+
+def scan_reader(reader: Reader, fn: ast.FunctionDef, scan: Scan) -> None:
+    nodes = _body_nodes(fn)
+    sides_of: dict[str, set[str]] = {}
+    for side, names in reader.rows.items():
+        for name in names:
+            sides_of.setdefault(name, set()).add(side)
+    list_sides: dict[str, set[str]] = {}
+    for side, names in reader.lists.items():
+        for name in names:
+            list_sides.setdefault(name, set()).add(side)
+    resolved = _literal_tuple_vars(nodes)
+    where = f"{reader.name}"
+
+    def row_sides(e: ast.expr) -> set[str]:
+        if isinstance(e, ast.Name) and e.id in sides_of:
+            return sides_of[e.id]
+        if isinstance(e, ast.Subscript) and isinstance(e.value, ast.Name):
+            return list_sides.get(e.value.id, set())
+        return set()
+
+    def read(recv: ast.expr, key: ast.expr, line: int) -> None:
+        sides = row_sides(recv)
+        lit = key.value if isinstance(key, ast.Constant) and isinstance(key.value, str) else None
+        if not sides:
+            if lit is not None:
+                k3 = (reader.name, ast.unparse(recv), lit)
+                if k3 in NOT_ROW_READS:
+                    scan.not_row_seen.add(k3)
+                else:
+                    scan.problems.append(f"{where}:{line} unclassified literal read {lit!r} on"
+                                         f" {ast.unparse(recv)!r} (a row? declare it)")  # fmt: skip
+            return
+        if lit is not None:
+            for s in sides:
+                scan.keys[s].add(lit)
+        elif isinstance(key, ast.Name) and key.id in resolved:
+            for s in sides:
+                scan.keys[s] |= resolved[key.id]
+        else:
+            dyn_key = (reader.name, current_src[0])
+            if dyn_key in DYNAMIC:
+                scan.dynamic_seen.add(dyn_key)
+                for s in sides:
+                    scan.keys[s] |= DYNAMIC[dyn_key][0].get(s, frozenset())
+            else:
+                scan.problems.append(f"{where}:{line} dynamic read {current_src[0]!r} not in"
+                                     " DYNAMIC")  # fmt: skip
+
+    current_src = [""]
+    used: set[str] = set()
+    for n in nodes:
+        if isinstance(n, ast.Name):
+            used.add(n.id)
+        elif isinstance(n, ast.arg):
+            used.add(n.arg)
+    for a in fn.args.args + fn.args.kwonlyargs:
+        used.add(a.arg)
+    for name in set(sides_of) | set(list_sides):
+        if name not in used:
+            scan.problems.append(f"{where}: declared name {name!r} does not occur")
+    for n in nodes:
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute):
+            if row_sides(n.func.value):
+                if n.func.attr == "get" and n.args:
+                    current_src[0] = ast.unparse(n)
+                    read(n.func.value, n.args[0], n.lineno)
+            elif n.func.attr == "get" and n.args:
+                k = n.args[0]
+                if isinstance(k, ast.Constant) and isinstance(k.value, str):
+                    current_src[0] = ast.unparse(n)
+                    read(n.func.value, k, n.lineno)
+        if isinstance(n, ast.Attribute) and row_sides(n.value) and n.attr != "get":
+            scan.problems.append(f"{where}:{n.lineno} whole-row access .{n.attr} on"
+                                 f" {ast.unparse(n.value)!r}")  # fmt: skip
+        if isinstance(n, ast.Subscript) and isinstance(n.ctx, ast.Load):
+            if row_sides(n.value):
+                current_src[0] = ast.unparse(n)
+                read(n.value, n.slice, n.lineno)
+            elif isinstance(n.slice, ast.Constant) and isinstance(n.slice.value, str):
+                current_src[0] = ast.unparse(n)
+                read(n.value, n.slice, n.lineno)
+        if isinstance(n, ast.Compare):
+            left = n.left
+            for op, right in zip(n.ops, n.comparators, strict=True):
+                if isinstance(op, ast.In | ast.NotIn) and (
+                    row_sides(right)
+                    or (isinstance(left, ast.Constant) and isinstance(left.value, str))
+                ):  # fmt: skip
+                    current_src[0] = ast.unparse(n)
+                    read(right, left, n.lineno)
+                left = right
+        if isinstance(n, ast.Call):
+            callee = (n.func.id if isinstance(n.func, ast.Name)
+                      else n.func.attr if isinstance(n.func, ast.Attribute) else "?")  # fmt: skip
+            for a in [*n.args, *(k.value for k in n.keywords)]:
+                is_row = bool(row_sides(a)) or (
+                    isinstance(a, ast.Name)
+                    and (a.id in list_sides or a.id in _ROW_LISTS.get(reader.name, ()))
+                )
+                if is_row and callee not in _READER_NAMES | SINKS:
+                    scan.problems.append(f"{where}:{n.lineno} row {ast.unparse(a)!r} escapes"
+                                         f" to {callee}()")  # fmt: skip
+
+
+#: Per reader: the identifiers holding a LIST of rows (iterated, never indexed into a row
+#: here): checked only for escapes (a row list passed to an unscanned function).
+_ROW_LISTS: dict[str, frozenset[str]] = {
+    "guard_rows": frozenset({"rows", "out"}),
+    "_by_event": frozenset({"rows"}),
+    "check_r1": frozenset({"rows", "got", "members"}),
+    "_latest_vd": frozenset({"rows"}),
+    "check_r2": frozenset({"backfill_rows", "vd_rows", "bf_rows"}),
+    "check_r3": frozenset({"rows", "got"}),
+    "reality_contact": frozenset({"backfill_rows", "vd_rows"}),
+    "term_items": frozenset({"rows", "got", "members", "hit"}),
+    "assert_train_only": frozenset({"rows"}),
+}
+
+
+def run_scan() -> Scan:
+    scan = Scan()
+    fns = {p: _functions(p) for p in {r.path for r in READERS}}
+    for reader in READERS:
+        fn = fns[reader.path].get(reader.name)
+        if fn is None:
+            scan.problems.append(f"{reader.path}: no function {reader.name}")
+            continue
+        scan_reader(reader, fn, scan)
+    for k in set(DYNAMIC) - scan.dynamic_seen:
+        scan.problems.append(f"DYNAMIC entry {k} is not in the code (stale)")
+    for k in set(NOT_ROW_READS) - scan.not_row_seen:
+        scan.problems.append(f"NOT_ROW_READS entry {k} is not in the code (stale)")
+    return scan
+
+
+@pytest.fixture(scope="module")
+def scan() -> Scan:
+    return run_scan()
+
+
+def test_the_scan_is_clean(scan: Scan) -> None:
+    assert scan.problems == []
+
+
+def test_rowset_fields_are_exactly_what_the_readers_read(scan: Scan) -> None:
+    got, want = scan.keys[ROW], set(hct.ROWSET_FIELDS)
+    assert (sorted(got - want), sorted(want - got)) == ([], [])
+    assert len(hct.ROWSET_FIELDS) == len(want)  # no duplicate in the constant
+
+
+def test_vd_rowset_fields_are_exactly_what_the_readers_read(scan: Scan) -> None:
+    got, want = scan.keys[VD], set(hct.VD_ROWSET_FIELDS)
+    assert (sorted(got - want), sorted(want - got)) == ([], [])
+    assert len(hct.VD_ROWSET_FIELDS) == len(want)
+
+
+def test_every_by_event_call_passes_a_literal_key_of_its_side() -> None:
+    """The DYNAMIC entry's literals: ``_by_event(rows, "<key>")`` at every call site."""
+    keys = set()
+    for fn in _functions(TERMS).values():
+        for n in ast.walk(fn):
+            if (
+                isinstance(n, ast.Call)
+                and isinstance(n.func, ast.Name)
+                and n.func.id == "_by_event"
+            ):
+                (_, k) = n.args
+                assert isinstance(k, ast.Constant) and isinstance(k.value, str), ast.unparse(n)
+                keys.add(k.value)
+    want = DYNAMIC[("_by_event", "r.get(key, '')")][0]
+    assert keys == set().union(*want.values())
+
+
+# ── the scan catches what it must (each form, on a synthetic reader) ───────────────
+
+
+def _scan_src(src: str, rows: dict[str, set[str]], lists: dict[str, set[str]] | None = None,
+              name: str = "check_r1") -> Scan:  # fmt: skip
+    fn = ast.parse(src).body[0]
+    assert isinstance(fn, ast.FunctionDef)
+    scan = Scan()
+    scan_reader(_r("x.py", name, rows, lists), fn, scan)
+    return scan
+
+
+@pytest.mark.parametrize("src,key", [
+    ("def check_r1(rows):\n    for r in rows:\n        r.get('volume')\n", "volume"),
+    ("def check_r1(rows):\n    for r in rows:\n        r['volume']\n", "volume"),
+    ("def check_r1(rows):\n    for r in rows:\n        'volume' in r\n", "volume"),
+    ("def check_r1(rows):\n    for r in rows:\n        x = 'volume' not in r\n", "volume"),
+])  # fmt: skip
+def test_a_new_literal_read_is_collected(src: str, key: str) -> None:
+    s = _scan_src(src, {ROW: {"r"}})
+    assert key in s.keys[ROW] and s.problems == []
+
+
+@pytest.mark.parametrize("src", [
+    "def check_r1(rows):\n    for row2 in rows:\n        row2.get('volume')\n",  # undeclared
+    "def check_r1(rows):\n    for r in rows:\n        r.get(k)\n",  # dynamic
+    "def check_r1(rows):\n    for r in rows:\n        r.items()\n",  # whole row
+    "def check_r1(rows):\n    for r in rows:\n        helper(r)\n",  # escape
+    "def check_r1(rows):\n    helper(rows)\n",  # a row list escapes
+    "def check_r1(rows):\n    return 1\n",  # declared name r does not occur
+])  # fmt: skip
+def test_the_scan_refuses_each_unclassified_form(src: str) -> None:
+    assert _scan_src(src, {ROW: {"r"}}).problems
+
+
+def test_a_list_subscript_is_a_row() -> None:
+    s = _scan_src("def term_items(rows):\n    members = rows\n    members[0].get('x')\n",
+                  {}, {ROW: {"members"}}, name="term_items")  # fmt: skip
+    assert s.keys[ROW] == {"x"} and s.problems == []
+
+
+def test_annotations_and_non_row_dynamic_reads_are_not_reads() -> None:
+    """Must-survive controls: ``Mapping[str, Any]`` annotations, a dict read by a
+    non-literal key on a non-row (``pins.get((s, t))``), sorted / len on a row list."""
+    src = ("def check_r1(rows: list[dict[str, int]]) -> dict[str, int]:\n"
+           "    out: dict[str, int] = {}\n"
+           "    for r in sorted(rows):\n"
+           "        out.get(r.get('ticker'))\n"
+           "        pins.get((1, 2))\n"
+           "    return len(rows)\n")  # fmt: skip
+    s = _scan_src(src, {ROW: {"r"}})
+    assert s.keys[ROW] == {"ticker"} and s.problems == []
+
+
+def test_a_dynamic_entry_contributes_its_literals_per_side() -> None:
+    """The DYNAMIC entry is resolved per side (``_by_event``'s ``key``): its literals are
+    collected even where no other reader reads them."""
+    src = "def _by_event(rows, key):\n    for r in rows:\n        r.get(key, '')\n"
+    s = _scan_src(src, {ROW: {"r"}, VD: {"r"}}, name="_by_event")
+    assert (s.keys[ROW], s.keys[VD]) == ({"ticker"}, {"requested_ticker"})
+    assert ("_by_event", "r.get(key, '')") in s.dynamic_seen and s.problems == []

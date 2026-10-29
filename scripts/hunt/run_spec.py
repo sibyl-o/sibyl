@@ -775,28 +775,18 @@ def _validate_crypto(
     receipt: hunt.FreezeReceipt, *, db: Any, window: str, data_base: Path | None,
     k_bands: int, cadence_s: int,
 ) -> Any:  # fmt: skip
-    """``hunt.validate`` on the crypto holdout store: the book, the outcomes and the read
-    record come from ONE ``hunt_crypto.load_holdout`` call, made by the lazy loaders inside
-    the look (after the committed charge; any failure there is the one non-PASS bit), with
-    the receipt's committed charge id."""
+    """``hunt.validate`` on the crypto holdout store: its holdout is a
+    ``hunt_crypto.holdout_reader`` (the only form ``hunt.validate`` accepts for crypto), so
+    the book, the outcomes and the read record come from ONE ``hunt_crypto.load_holdout``
+    call made inside the look (after the committed charge; any failure there is the one
+    non-PASS bit), with the receipt's committed charge id."""
     from sibyl.research import hunt_crypto
 
-    loaded: list[Any] = []
-
-    def load() -> Any:
-        if not loaded:
-            loaded.append(hunt_crypto.load_holdout(
-                window, receipt.charge_verdict_id, db, k_bands=k_bands, cadence_s=cadence_s,
-                spec=spec, data_base=_data_base(data_base),
-            ))  # fmt: skip
-        return loaded[0]
-
-    return hunt.validate(
-        spec, card, rule, receipt,
-        holdout=lambda: load().view.book,
-        read_holdout_outcomes=lambda: load().view.outcomes,
-        read_source=lambda: load().read, db=db,
+    reader = hunt_crypto.holdout_reader(
+        window, receipt.charge_verdict_id, db, k_bands=k_bands, cadence_s=cadence_s,
+        spec=spec, data_base=_data_base(data_base),
     )  # fmt: skip
+    return hunt.validate(spec, card, rule, receipt, holdout=reader, db=db)
 
 
 def _forward_register(

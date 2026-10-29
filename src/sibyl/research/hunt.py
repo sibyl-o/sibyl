@@ -4755,12 +4755,16 @@ def locked_ledger_rows(db: Any) -> list[dict[str, Any]] | None:
 HOLDOUT_READ = "holdout_read"
 
 #: The domains whose holdout has ONE declared reader (crypto: ``hunt_crypto.load_holdout``,
-#: run inside the look by ``run_spec --holdout-source``). A validate for one of them names
-#: what the reader read (``read_source``), else it refuses HOLDOUT_SOURCE_REQUIRED before
-#: the look: a caller's own book and outcomes would skip the reader's retired / exposed /
-#: after-PASS / manifest checks (tau 2026-10-29).
+#: run inside the look by ``run_spec --holdout-source``). A validate for one of them takes
+#: its holdout only as that reader's ``hunt_crypto.holdout_reader`` (:func:`validate`), else
+#: it refuses ``hunt_crypto.HOLDOUT_LOAD_REQUIRED`` before the look: a caller's own book and
+#: outcomes would skip the reader's retired / exposed / after-PASS / manifest checks (tau
+#: 2026-10-29). ``run_spec`` refuses the ``--holdout-*`` files for one of them
+#: (HOLDOUT_SOURCE_REQUIRED) before freeze.
 HOLDOUT_SOURCE_DOMAINS = frozenset({"crypto"})
 HOLDOUT_SOURCE_REQUIRED = "HOLDOUT_SOURCE_REQUIRED"
+#: Any other domain's validate without ``read_holdout_outcomes``: refused before the look.
+HOLDOUT_OUTCOMES_REQUIRED = "HOLDOUT_OUTCOMES_REQUIRED"
 
 
 def _judge_once(
@@ -4949,7 +4953,7 @@ def forward_readiness(
 
 def validate(
     spec: Mapping[str, Any], card: Mapping[str, Any], rule: Rule, receipt: FreezeReceipt, *,
-    holdout: Book | Callable[[], Book], read_holdout_outcomes: Callable[[], Mapping[str, str]],
+    holdout: Any, read_holdout_outcomes: Callable[[], Mapping[str, str]] | None = None,
     db: Any, written_by: str = "hunt_harness",
     read_source: Callable[[], Mapping[str, Any]] | None = None,
 ) -> Verdict:  # fmt: skip
@@ -4959,15 +4963,29 @@ def validate(
     ONLY reader of holdout outcomes (ADR-032 A7). ``read_source`` (called inside the look,
     after the book and the outcomes) names what the loader read: stored on the row as
     :data:`HOLDOUT_READ` (None when the read did not complete); without it the row is
-    unchanged. A domain in :data:`HOLDOUT_SOURCE_DOMAINS` without ``read_source`` refuses
-    (HOLDOUT_SOURCE_REQUIRED) before the look: no holdout loader is called, no row written."""
+    unchanged.
+
+    A domain in :data:`HOLDOUT_SOURCE_DOMAINS` (crypto) takes its holdout ONLY as a
+    ``hunt_crypto.holdout_reader`` (whose one product is ``hunt_crypto.load_holdout``'s
+    minted ``HoldoutLoad``), with no outcomes and no read record of the caller's own
+    (``hunt_crypto.validate_source``): anything else refuses HOLDOUT_LOAD_REQUIRED before
+    the look (no transaction, no loader called, no row written). Every other domain passes
+    ``holdout`` and ``read_holdout_outcomes`` (HOLDOUT_OUTCOMES_REQUIRED without them)."""
     if receipt.kind != "validate":
         raise SpecRefused("not a validate receipt")
-    if spec.get("domain") in HOLDOUT_SOURCE_DOMAINS and read_source is None:
-        why = "reads its holdout through its declared reader only (read_source)"
-        raise SpecRefused(f"{HOLDOUT_SOURCE_REQUIRED}: a {spec.get('domain')} validate {why}")
+    if spec.get("domain") in HOLDOUT_SOURCE_DOMAINS:
+        from sibyl.research import hunt_crypto  # noqa: PLC0415 — hunt_crypto imports hunt
+
+        load_book, read_outcomes, read_source = hunt_crypto.validate_source(
+            holdout, read_holdout_outcomes, read_source, receipt=receipt, db=db, spec=spec
+        )
+    elif read_holdout_outcomes is None:
+        raise SpecRefused(f"{HOLDOUT_OUTCOMES_REQUIRED}: a {spec.get('domain')} validate"
+                          " names its holdout outcomes (read_holdout_outcomes)")  # fmt: skip
+    else:
+        load_book, read_outcomes = _lazy(holdout), read_holdout_outcomes
     return _judge_once(
-        spec, card, rule, receipt, load_book=_lazy(holdout), read_outcomes=read_holdout_outcomes,
+        spec, card, rule, receipt, load_book=load_book, read_outcomes=read_outcomes,
         db=db, stage=STAGE_VALIDATE, charge_stage=STAGE_CHARGE, written_by=written_by,
         key=f"hunt-validate:{receipt.fingerprint}", read_source=read_source,
     )  # fmt: skip
