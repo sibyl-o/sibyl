@@ -18,7 +18,9 @@ from __future__ import annotations
 import ast
 import copy
 import importlib.util
+import io
 import json
+import os
 import subprocess
 import sys
 from collections import Counter
@@ -56,6 +58,30 @@ def _load_script() -> Any:
 
 
 script = _load_script()
+
+#: The script's path defaults AS IMPORTED (the real gmk paths): only the pins read them.
+_GMK_DEFAULTS = {
+    name: getattr(script, name)
+    for name in ("DEFAULT_DATA_BASE", "DEFAULT_TRAIN_ROOT", "DEFAULT_OWN_TRIP_FILE",
+                 "DEFAULT_PEER_TRIP_FILE")
+} | {"cap.DEFAULT_TRIP_FILE": script.cap.DEFAULT_TRIP_FILE}  # fmt: skip
+
+
+@pytest.fixture(autouse=True)
+def _hermetic_defaults(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: Any) -> Path:
+    """Every path default under a per-test tmp dir: the one-way yield ALWAYS checks the
+    capture's trip file, whatever ``--peer-trip-file`` says, so a test left on the real default
+    read gmk's LIVE file and went red on every PR while it existed (2026-10-29, 79 tests). The
+    scripts conftest's ``gmk_data_guard`` fails any touch of the real tree."""
+    base = tmp_path_factory.mktemp("gmk_base")
+    capture = base / "data" / "crypto_forward" / "crypto_determinations.429-TRIPPED"
+    train = base / "data" / "crypto_backfill"
+    monkeypatch.setattr(script.cap, "DEFAULT_TRIP_FILE", capture)
+    monkeypatch.setattr(script, "DEFAULT_PEER_TRIP_FILE", capture)
+    monkeypatch.setattr(script, "DEFAULT_DATA_BASE", base)
+    monkeypatch.setattr(script, "DEFAULT_TRAIN_ROOT", train)
+    monkeypatch.setattr(script, "DEFAULT_OWN_TRIP_FILE", train / script.TRIP_FILE_NAME)
+    return base
 
 
 def write_split(base: Path, *, train_root: str = "root", holdout_root: str | None = None,
@@ -1315,13 +1341,14 @@ def test_cli_a_429_streak_writes_only_the_backfills_own_trip_file(tmp_path: Path
 
 
 def test_the_default_trip_files_are_decoupled() -> None:
+    g = _GMK_DEFAULTS  # the defaults as imported; every test runs on tmp copies of them
     capture = Path("/home/sibyl/sibyl/data/crypto_forward/crypto_determinations.429-TRIPPED")
-    assert script.DEFAULT_PEER_TRIP_FILE == capture == script.cap.DEFAULT_TRIP_FILE
-    assert script.DEFAULT_TRAIN_ROOT == Path("/home/sibyl/sibyl/data/crypto_backfill")
-    assert script.DEFAULT_TRAIN_ROOT == script.DEFAULT_DATA_BASE / (
+    assert g["DEFAULT_PEER_TRIP_FILE"] == capture == g["cap.DEFAULT_TRIP_FILE"]
+    assert g["DEFAULT_TRAIN_ROOT"] == Path("/home/sibyl/sibyl/data/crypto_backfill")
+    assert g["DEFAULT_TRAIN_ROOT"] == g["DEFAULT_DATA_BASE"] / (
         script.hcs.load_crypto_split().train_root)  # fmt: skip
-    assert script.DEFAULT_OWN_TRIP_FILE == script.DEFAULT_TRAIN_ROOT / "backfill.429-TRIPPED"
-    assert script.DEFAULT_OWN_TRIP_FILE != capture
+    assert g["DEFAULT_OWN_TRIP_FILE"] == g["DEFAULT_TRAIN_ROOT"] / "backfill.429-TRIPPED"
+    assert g["DEFAULT_OWN_TRIP_FILE"] != capture
     assert script.cap.RECORDER_TRIPPED_STATUS == "3"
     args = script._parser().parse_args(["--start", "2026-10-25", "--end", "2026-10-25"])
     assert args.throttle_s is None  # resolved in main(): 3 s public, 0.25 s signed
@@ -1339,9 +1366,42 @@ def test_no_recorder_reads_the_backfills_trip_file() -> None:
     profiles = load_registry()
     assert profiles
     for name, prof in profiles.items():
-        assert script.DEFAULT_OWN_TRIP_FILE not in prof.peer_trip_files, name
+        assert _GMK_DEFAULTS["DEFAULT_OWN_TRIP_FILE"] not in prof.peer_trip_files, name
         assert not [t for t in prof.peer_trip_files if t.name == script.TRIP_FILE_NAME], name
-    assert any(script.DEFAULT_PEER_TRIP_FILE in p.peer_trip_files for p in profiles.values())
+    real_capture = _GMK_DEFAULTS["DEFAULT_PEER_TRIP_FILE"]
+    assert any(real_capture in p.peer_trip_files for p in profiles.values())
+
+
+def test_a_tripped_real_capture_file_cannot_reach_the_suite(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """gmk on 2026-10-29, simulated: the real capture trip file EXISTS with a 429 line (a
+    layer over the guard answers for it), and a plain CLI run still proceeds. Were any default
+    still the real path, this run would stop at the tripwire (exit 8)."""
+    real = {str(_GMK_DEFAULTS["DEFAULT_PEER_TRIP_FILE"]), str(_GMK_DEFAULTS["cap.DEFAULT_TRIP_FILE"]),
+            str(_GMK_DEFAULTS["DEFAULT_OWN_TRIP_FILE"])}  # fmt: skip
+    asked: list[str] = []
+    guarded_stat, guarded_open = os.stat, io.open
+
+    def stat(path: Any, *a: Any, **k: Any) -> Any:
+        if isinstance(path, (str, os.PathLike)) and os.fspath(path) in real:
+            asked.append(os.fspath(path))
+            return os.stat_result((0o100644, 0, 0, 1, 0, 0, 60, 0, 0, 0))
+        return guarded_stat(path, *a, **k)
+
+    def open_(path: Any, *a: Any, **k: Any) -> Any:
+        if isinstance(path, (str, os.PathLike)) and os.fspath(path) in real:
+            asked.append(os.fspath(path))
+            return io.StringIO("2026-10-29T15:35:25+00:00 HTTP 429 from the venue\n")
+        return guarded_open(path, *a, **k)
+
+    monkeypatch.setattr(os, "stat", stat)
+    monkeypatch.setattr(io, "open", open_)
+    assert Path(next(iter(real))).exists()  # the simulation really answers for the real path
+    asked.clear()
+    v = Venue(live={CLI_EVENT: live_ladder(CLI_EVENT)})
+    assert cli(tmp_path, v) == script.EXIT_OK
+    assert asked == [] and v.urls  # the real files were never consulted; the run asked
 
 
 def test_cli_the_own_trip_file_defaults_under_root(tmp_path: Path) -> None:

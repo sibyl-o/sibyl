@@ -203,6 +203,7 @@ markers = [
     "integration: requires devdb01 PostgreSQL (deselect with '-m not integration')",
     "slow: trainer tests that fit XGBoost models (skip with '-m not slow')",
     "enable_socket: opt this unit test back in to real network access (rare; integration tests use -m integration instead)",
+    "live_gmk_data: exempt from the root conftest's gmk_data_guard (deliberate reality contact with gmk's live deploy); allowed ONLY under tests/integration/ops/",
     "serial: must run in a single worker — has process-level state (env vars, singletons, cwd) that contaminates xdist neighbors. See docs/plans/test-ordering-flakiness.md (A11).",
 ]
 
