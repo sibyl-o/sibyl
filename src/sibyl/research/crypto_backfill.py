@@ -376,6 +376,7 @@ from sibyl.research.crypto_determinations import (
     partition_verdict,
     planned_events,
 )
+from sibyl.research.crypto_determinations import ForbiddenRequest as _CaptureForbidden
 from sibyl.research.crypto_determinations import event_ticker as _event_ticker
 from sibyl.research.hunt_crypto_split import (
     ROUTE_FORWARD,
@@ -495,13 +496,27 @@ SKIP_UNVERIFIED = "candles_unverified"
 # ── errors ─────────────────────────────────────────────────────────────────────────────────
 
 
-class ForbiddenRequest(Exception):
-    """A URL outside the allowlist. Raised before the inner client sees it."""
+class ForbiddenRequest(_CaptureForbidden):
+    """A URL outside the allowlist. Raised before the inner client sees it. A subclass of the
+    capture's own ``ForbiddenRequest`` (tau, #2752): a signed capture's ``fetch_event``
+    re-raises it as a hard stop, never records it as a network error."""
 
 
 class AuthRefused(Exception):
     """A signed run's GET drew 401 or 403: the key was refused. The run stops at once (a hard
     stop; module docstring, SIGNED READ-ONLY RUNS). The message never carries the key."""
+
+
+class AccountRateLimited(Exception):
+    """A signed run's startup account read drew 429 (:func:`account_problem`): the caller
+    writes its trip file and stops, as for any 429 (tau, #2752: a refusal string here let
+    the capture's 429 go unrecorded, and the backfill's watch resume)."""
+
+
+class PeerUnhealthy(Exception):
+    """A live job the backfill yields to is unhealthy (a trip file, a recorder's tripwire stop,
+    a 429 in its journal, or its state unreadable), raised by ``BackfillClient``'s ``health``
+    hook BEFORE a GET. The run stops at once and never proceeds (tau, the 10-29 incident)."""
 
 
 class RateLimited(Exception):
@@ -876,8 +891,8 @@ class BackfillClient:
     attribute delegation: no write verb of the inner client is reachable through it."""
 
     __slots__ = ("__inner", "__gap", "__clock", "__sleep", "__wall", "__log", "__last",
-                 "__max_429", "__streak", "__stop_on_auth", "max_requests", "requests",
-                 "http_429", "requests_by_class", "http_429_by_class")  # fmt: skip
+                 "__max_429", "__streak", "__stop_on_auth", "__health", "max_requests",
+                 "requests", "http_429", "requests_by_class", "http_429_by_class")  # fmt: skip
 
     def __init__(
         self,
@@ -891,6 +906,7 @@ class BackfillClient:
         wall: Callable[[], datetime] = lambda: datetime.now(UTC),
         log: Callable[[str], None] = lambda _msg: None,
         stop_on_auth: bool = False,
+        health: Callable[[], None] | None = None,
     ) -> None:
         if throttle_s < MIN_THROTTLE_S:
             raise ValueError(f"throttle_s {throttle_s} is below the {MIN_THROTTLE_S} s floor")
@@ -909,6 +925,10 @@ class BackfillClient:
         self.__streak = 0
         #: A signed run: a 401/403 is :class:`AuthRefused` (a hard stop), never an event error.
         self.__stop_on_auth = stop_on_auth
+        #: Called before EVERY GET (a 429 retry included), after the throttle wait and
+        #: OUTSIDE the network-error catch: it may wait (yield to a live job) or raise
+        #: :class:`PeerUnhealthy`, which stops the run and is never an event error.
+        self.__health = health
         self.max_requests = max_requests
         self.requests = 0
         self.http_429 = 0
@@ -942,6 +962,8 @@ class BackfillClient:
                 wait = self.__last + self.__gap - self.__clock()
                 if wait > 0:
                     self.__sleep(wait)
+            if self.__health is not None:
+                self.__health()
             self.__last = self.__clock()
             self.requests += 1
             self.requests_by_class[cls] = self.requests_by_class.get(cls, 0) + 1
@@ -1521,9 +1543,14 @@ def candle_windows(start_ts: int, end_ts: int, period: int) -> list[tuple[int, i
 
 # ── signed read-only runs (P1; dro 2026-10-29: "Yes, read-only at 4 req/s") ──────────────
 
-#: A signed run's gap: 4 GETs a second (20% of the Basic tier's documented 20 reads a second,
+#: A signed run's FLOOR: 4 GETs a second (20% of the Basic tier's documented 20 reads a second,
 #: the rest left to the live recorders that may share the account's bucket). Never faster.
 SIGNED_THROTTLE_S = 0.25
+#: A signed run's DEFAULT gap: 1 GET a second. On 2026-10-29 the first signed run at the floor
+#: (9,972 GETs in 41 min) overlapped the unsigned capture's hourly run, which drew a 429 on its
+#: second GET; the venue's docs do not say whether signed traffic counts against a per-IP
+#: limit, so a signed run yields by default (tau).
+SIGNED_DEFAULT_GAP_S = 1.0
 #: The read budget a signed run requires (/account/limits ``read.refill_rate``, tokens a
 #: second): the Basic tier's 200, i.e. 20 default-cost reads a second.
 SIGNED_MIN_READ_TOKENS = 200
@@ -1665,26 +1692,31 @@ def guard_signed_url(url: str) -> str:
 class SignedGetSession:
     """A signed run's inner client: :meth:`get` ONLY, each URL through
     :func:`guard_signed_url` BEFORE it is signed, then sent with the signer's GET headers. No
-    attribute delegation: the wrapped client's other verbs are unreachable."""
+    attribute delegation: the wrapped client's other verbs are unreachable. ``gap_s`` is the
+    minimum spacing of its signed GETs, never below :data:`SIGNED_THROTTLE_S` (the signed
+    determination capture asks 1 s). A context manager too (the capture's ``with``)."""
 
-    __slots__ = ("__inner", "__signer", "__clock", "__sleep", "__last")
+    __slots__ = ("__inner", "__signer", "__clock", "__sleep", "__last", "__gap")
 
     def __init__(
         self, inner: Any, signer: GetSigner, *, clock: Callable[[], float] = time.monotonic,
-        sleep: Callable[[float], None] = time.sleep,
+        sleep: Callable[[float], None] = time.sleep, gap_s: float = SIGNED_THROTTLE_S,
     ) -> None:  # fmt: skip
+        if not gap_s >= SIGNED_THROTTLE_S:  # a NaN refuses too
+            raise ValueError(f"gap_s {gap_s} is below the {SIGNED_THROTTLE_S} s signed floor")
         self.__inner = inner
         self.__signer = signer
         self.__clock = clock
         self.__sleep = sleep
         self.__last: float | None = None
+        self.__gap = gap_s
 
     def get(self, url: str) -> Any:
-        """Guard, wait until :data:`SIGNED_THROTTLE_S` after the last signed GET (whoever
-        asked it: the account check or :class:`BackfillClient`), sign, send."""
+        """Guard, wait until ``gap_s`` after the last signed GET (whoever asked it: the
+        account check, :class:`BackfillClient` or the capture), sign, send."""
         guard_signed_url(url)
         if self.__last is not None:
-            wait = self.__last + SIGNED_THROTTLE_S - self.__clock()
+            wait = self.__last + self.__gap - self.__clock()
             if wait > 0:
                 self.__sleep(wait)
         self.__last = self.__clock()
@@ -1695,9 +1727,18 @@ class SignedGetSession:
         if callable(close):
             close()
 
+    def __enter__(self) -> SignedGetSession:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
 
 def account_problem(
-    session: SignedGetSession, *, bodies: dict[str, Any] | None = None
+    session: SignedGetSession,
+    *,
+    bodies: dict[str, Any] | None = None,
+    before: Callable[[], None] | None = None,
 ) -> str | None:
     """Why a signed run must not start, or None (module docstring, SIGNED READ-ONLY RUNS):
     ``/account/limits`` must read 200 with ``read.refill_rate`` >= :data:`SIGNED_MIN_READ_TOKENS`
@@ -1706,14 +1747,20 @@ def account_problem(
     (GET in any case, ``*``, empty, missing or not a string) must sit under
     :data:`UNRELATED_COST_PREFIXES` (:func:`unrelated_cost_path`): the check never tries to
     recognise our own paths' spellings, it fails closed (tau's #2749 verify pass). A 401/403 is
-    :class:`AuthRefused`. Two GETs, at startup, spaced like every signed GET. ``bodies``, when
-    given, receives both 200 bodies (the first signed run's capture)."""
+    :class:`AuthRefused`; a 429 is :class:`AccountRateLimited`. Two GETs, at startup, spaced
+    like every signed GET. ``bodies``, when given, receives both 200 bodies (the first signed
+    run's capture). ``before`` runs before EACH of the two reads (the backfill's live-job
+    watch: it may wait or raise)."""
 
     def read(path: str) -> tuple[int | None, Any]:
+        if before is not None:
+            before()
         resp = session.get(f"{BASE_URL}{path.removeprefix(_PREFIX)}")
         status = getattr(resp, "status_code", None)
         if status in (401, 403):
             raise AuthRefused(f"HTTP {status} on {path}: the key was refused")
+        if status == 429:
+            raise AccountRateLimited(f"{path.removeprefix(_PREFIX)} answered 429")
         body = None
         if status == 200:
             try:

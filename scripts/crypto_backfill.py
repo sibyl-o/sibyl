@@ -129,17 +129,21 @@ Exit codes::
        --end before --start, a missing --start/--end, --max-429-retries < 1, the own trip
        file named as a peer's), a missing or broken --split, --start before its train_start
        or --end on or after its forward_start, or THE STARTUP CHECK; nothing asked
-    3  the breaker stopped the run (consecutive network/5xx event failures)
+    3  the breaker stopped the run (consecutive network/5xx event failures), or a --signed
+       run's startup account check met a network error (STARTUP-FAILURE; nothing else asked)
     4  CAP: the request budget stopped the run before every event was done; rerun
     5  LOCKED: another run holds the lock; nothing asked
     6  an event FAILED (HTTP error, schema drift, truncated listing, unkeyed market; not
        stored, asked again next run), a stored event's partition is ANOMALOUS (stored once,
        logged once), or a stored event holds candles of another --period (left untouched;
        pass --replace-period to swap them)
-    7  RATE LIMITED: a 429 after --max-429-retries retries (or a Retry-After over 600 s); the
-       run stopped and wrote --own-trip-file (never the capture's trip file)
+    7  RATE LIMITED: a 429 after --max-429-retries retries (or a Retry-After over 600 s), or
+       at once on a --signed run's startup account read; the run stopped and wrote
+       --own-trip-file (never the capture's trip file)
     8  TRIPWIRE: --own-trip-file or a --peer-trip-file exists, or a recorder is tripped (or
-       unreadable); nothing asked
+       unreadable); nothing asked. MID-RUN (the live-job watch): the same, or the capture's
+       or a recorder's journal shows its own 429 (or is unreadable), or a yield to the
+       capture ran over MAX_YIELD_S; the run stopped at once and wrote NO trip file
     9  LEGACY: the run was otherwise clean, but stored HOLDOUT events selected by the old
        outcome-selected rule were left untouched (nothing asked for them); rerun with
        --reselect (a TRAIN-root legacy file refuses the run instead, exit 2). Exits 1, 7,
@@ -153,15 +157,36 @@ is signed with the account's key from the existing env (``KALSHI_KEY_ID``,
 admits the market-data allowlist and two account reads, nothing else. At startup the run
 reads ``/account/limits`` and ``/account/endpoint_costs`` and REFUSES (exit 2) unless the read
 budget is at least ``cb.SIGNED_MIN_READ_TOKENS`` tokens a second and every market-data GET is
-at the default cost. The gap defaults to ``cb.SIGNED_THROTTLE_S`` (4 GETs a second) and may
-not be shorter; 429s back off as unsigned runs do, into the run's own trip file. Neither the
-key nor its ID is printed, logged or put in an error.
+at the default cost. The gap defaults to ``cb.SIGNED_DEFAULT_GAP_S`` (1 GET a second; it was
+4 until the 10-29 incident) and may not be shorter than ``cb.SIGNED_THROTTLE_S`` (4 a
+second); 429s back off as unsigned runs do, into the run's own trip file. Neither the key nor
+its ID is printed, logged or put in an error.
+
+THE LIVE-JOB WATCH (tau, after 10-29: a 4 GET/s signed run overlapped the unsigned capture's
+hourly run, which drew a 429 on its 2nd GET; the trip file then stopped both recorders). Every
+GET, the signed account reads included, waits on ``LiveJobWatch``:
+- YIELD: while ``sibyl-crypto-determinations.service`` is anything but inactive/failed, its
+  single-flight lock is held (a hand-run capture too; read from /proc/locks, never taken; on a
+  filesystem whose /proc/locks identity differs from stat's, e.g. btrfs or overlay, this check
+  fails OPEN: gmk's data is on nvme, 103:06), or
+  its timer fires within ``CAPTURE_LEAD_S``, no GET is sent; once idle, ``CAPTURE_SETTLE_S`` more.
+  An unreadable state or timer counts as busy; a yield over ``MAX_YIELD_S`` stops (exit 8).
+- HEALTH, before the first GET, every ``HEALTH_EVERY`` GETs and after each yield: the startup
+  tripwire again (trip files, recorder tripwire stops), and the capture's and both recorders'
+  user journals since the run started, for their OWN 429 (the capture's ``EVENT-FAILURE ...
+  reason=HTTP 429`` line; a recorder's ``bk.peer_stop`` line). A hit or an unreadable journal
+  stops the run (exit 8) and it never proceeds.
+``--skip-recorder-check`` (off gmk: no systemd, no journal) keeps only the trip-file re-reads.
 """
 
 from __future__ import annotations
 
 import argparse
 import importlib.util
+import json
+import os
+import re
+import subprocess
 import sys
 import time
 from collections.abc import Callable
@@ -173,6 +198,7 @@ from typing import Any
 
 from sibyl.research import crypto_backfill as cb
 from sibyl.research import hunt_crypto_split as hcs
+from sibyl.research.weather_v4 import book_registry as bk
 
 _CAPTURE_PATH = Path(__file__).resolve().parent / "crypto_capture_determinations.py"
 
@@ -303,7 +329,7 @@ def _parser() -> argparse.ArgumentParser:
         "--throttle-s",
         type=float,
         default=None,
-        help=f"seconds between GETs (default {cb.DEFAULT_THROTTLE_S}, or {cb.SIGNED_THROTTLE_S} "
+        help=f"seconds between GETs (default {cb.DEFAULT_THROTTLE_S}, or {cb.SIGNED_DEFAULT_GAP_S} "
         f"with --signed; floor {cb.MIN_THROTTLE_S}, {cb.SIGNED_THROTTLE_S} with --signed; "
         f"doubled after each 429, up to {cb.MAX_GAP_S:g})",
     )
@@ -399,7 +425,8 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--skip-recorder-check",
         action="store_true",
-        help="skip the recorder-unit check (off gmk); the trip files still block",
+        help="skip the recorder-unit check and the live-job watch's unit, timer and journal "
+        "reads (off gmk); the trip files still block, at startup and mid-run",
     )
     return p
 
@@ -412,10 +439,32 @@ def main(
     systemctl_show: Callable[[str], dict[str, str] | None] | None = None,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
+    unit_state: Callable[[str], str | None] | None = None,
+    timer_next: Callable[[str], tuple[bool, float | None]] | None = None,
+    journal: Callable[[str, str | None, int], JournalRead | None] | None = None,
+    lock_held: Callable[[Path], bool | None] | None = None,
+    wall: Callable[[], float] = time.time,
 ) -> int:
     args = _parser().parse_args(argv)
     if args.throttle_s is None:
         args.throttle_s = _default_throttle(signed=args.signed)
+    show = systemctl_show or cap.systemctl_show
+
+    def watch_factory(say: Callable[[str], None]) -> LiveJobWatch:
+        # the readers resolve HERE, at call time, so a test's module-level stand-ins apply
+        return LiveJobWatch(
+            args,
+            show=show,
+            unit_state=unit_state or read_unit_state,
+            timer_next=timer_next or read_timer_next,
+            journal=journal or read_journal,
+            lock_held=lock_held or read_lock_held,
+            wall=wall,
+            clock=clock,
+            sleep=sleep,
+            say=say,
+        )
+
     try:
         split = hcs.load_crypto_split(args.split)
     except hcs.CryptoSplitError as exc:
@@ -458,9 +507,10 @@ def main(
                 router=router,
                 now=now or datetime.now(UTC),
                 client_factory=client_factory,
-                show=systemctl_show or cap.systemctl_show,
+                show=show,
                 clock=clock,
                 sleep=sleep,
+                watch_factory=watch_factory,
             )
 
         if args.plan:  # read-only: no manifest is written
@@ -630,8 +680,31 @@ def _capture_account(root: Path, bodies: dict[str, Any]) -> None:
 
 
 def _default_throttle(*, signed: bool) -> float:
-    """The gap when --throttle-s is not given: 3 s public, 0.25 s (4 GETs a second) signed."""
-    return cb.SIGNED_THROTTLE_S if signed else cb.DEFAULT_THROTTLE_S
+    """The gap when --throttle-s is not given: 3 s public, 1 s signed (the 0.25 s signed floor
+    only by an explicit --throttle-s)."""
+    return cb.SIGNED_DEFAULT_GAP_S if signed else cb.DEFAULT_THROTTLE_S
+
+
+def _transport_errors() -> tuple[type[BaseException], ...]:
+    """What a network failure raises: OSError (ConnectionError, socket errors) and httpx's
+    TransportError (its timeouts included). Anything else is a code bug and crashes with its
+    traceback, never a retried "network error" (tau, #2752)."""
+    import httpx
+
+    return (OSError, httpx.TransportError)
+
+
+def _watch_counts(watch: LiveJobWatch) -> str:
+    return (f"health_checks={watch.checks} yields={watch.yields} "
+            f"yield_s={watch.yield_s:.0f}")  # fmt: skip
+
+
+def _peer_stop(exc: cb.PeerUnhealthy, watch: LiveJobWatch, client: Any = None) -> int:
+    """A live job the backfill yields to is unhealthy: stop at once (exit 8), never proceed.
+    The backfill's own trip file is NOT written: nothing of its own drew a 429."""
+    sent = f"requests={client.requests} " if client is not None else ""
+    print(f"{_TAG} TRIPWIRE (mid-run): {exc}; stopped, {sent}{_watch_counts(watch)}")
+    return EXIT_TRIPWIRE
 
 
 def _auth_stop(args: argparse.Namespace, exc: cb.AuthRefused) -> int:
@@ -663,6 +736,249 @@ def _tripwire(args: argparse.Namespace, show: Callable[[str], dict[str, str] | N
     return None
 
 
+# ── the live-job watch: the backfill YIELDS (tau, after the 10-29 incident) ─────────────────
+
+#: The capture the backfill yields to. While its unit is starting or running, or its timer
+#: fires within :data:`CAPTURE_LEAD_S`, no GET is sent; once idle, :data:`CAPTURE_SETTLE_S`
+#: more. On 10-29 its hourly run drew a 429 on its 2nd GET inside a 4 GET/s signed run.
+CAPTURE_UNIT = "sibyl-crypto-determinations.service"
+CAPTURE_TIMER = "sibyl-crypto-determinations.timer"
+CAPTURE_LEAD_S = 60.0
+CAPTURE_SETTLE_S = 60.0
+YIELD_POLL_S = 5.0
+#: A yield longer than this stops the run (exit 8): a capture stuck running, or a state that
+#: stays unreadable, never becomes an unbounded wait.
+MAX_YIELD_S = 1800.0
+#: The mid-run health check (trip files, recorder tripwires, journals) runs before the first
+#: GET, every this many GETs after it, and right after every yield.
+HEALTH_EVERY = 25
+#: Unit states that are idle; anything else (activating, active, deactivating, reloading, an
+#: unknown state) is busy.
+_IDLE_STATES = frozenset({"inactive", "failed"})
+#: The capture's OWN 429 lines, anchored at the message start, so a 429 quoted inside another
+#: line never matches: a market GET's (``EVENT-FAILURE event=<e> reason=HTTP 429``) and a
+#: signed run's startup account read's (``cap.STARTUP_429_LINE``; tau, #2752).
+_CAPTURE_429 = re.compile(
+    rf"{re.escape(cap._TAG)} (?:EVENT-FAILURE event=\S+ reason=HTTP 429$"
+    rf"|{re.escape(cap.STARTUP_429_LINE)}: )"
+)
+#: A journal read never blocks a run for long.
+JOURNAL_TIMEOUT_S = 20
+
+#: ``(entries, cursor)``: ``[(µs timestamp, message)]`` after the cursor, and the next cursor.
+JournalRead = tuple[list[tuple[int, str]], str | None]
+
+
+def read_unit_state(unit: str) -> str | None:
+    """A user unit's ActiveState, or None when it cannot be read."""
+    props = cap.systemctl_show(unit)
+    return None if props is None else props.get("ActiveState") or None
+
+
+def lock_ident(st: os.stat_result) -> str:
+    """A file's identity as ``/proc/locks`` prints it: ``<MAJ>:<MIN>:<inode>``, major and minor
+    in hex as ``%02x`` (gmk: ``103:06:35673761`` for the capture's lock, 2026-10-29)."""
+    return f"{os.major(st.st_dev):02x}:{os.minor(st.st_dev):02x}:{st.st_ino}"
+
+
+def locks_hold(text: str, ident: str) -> bool:
+    """Whether ``/proc/locks`` text shows a lock HELD on the file ``ident``
+    (:func:`lock_ident`). A holder's line reads ``1: FLOCK  ADVISORY  WRITE <pid> <ident> 0
+    EOF``, its ident the SIXTH field; a blocked waiter's line (``1: -> FLOCK ...``) holds
+    nothing and has its pid there instead, so it never matches."""
+    want = ident.lower()
+    for line in text.splitlines():
+        f = line.split()
+        if len(f) >= 6 and f[5].lower() == want:
+            return True
+    return False
+
+
+def read_lock_held(path: Path) -> bool | None:
+    """Whether some process holds the capture's single-flight lock (a timer run OR a hand-run
+    recovery capture; tau, #2752), read from ``/proc/locks``: NEVER by taking the lock, which
+    would make a capture starting that instant exit LOCKED. False when the file is absent;
+    None when unreadable."""
+    try:
+        st = os.stat(path)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return None
+    try:
+        text = Path("/proc/locks").read_text()
+    except OSError:
+        return None
+    return locks_hold(text, lock_ident(st))
+
+
+def read_timer_next(timer: str) -> tuple[bool, float | None]:
+    """``(readable, next elapse as epoch seconds or None when not scheduled)``, from
+    ``systemctl --user list-timers --output=json`` (``next`` is in µs)."""
+    try:
+        res = subprocess.run(
+            ["systemctl", "--user", "list-timers", "--all", "--output=json", timer],
+            capture_output=True, text=True, timeout=10, check=False,
+        )  # fmt: skip
+        if res.returncode != 0:
+            return False, None
+        rows = json.loads(res.stdout)
+        row = next(r for r in rows if r.get("unit") == timer)
+        nxt = row.get("next")
+    except (OSError, subprocess.SubprocessError, ValueError, StopIteration, AttributeError):
+        return False, None
+    if nxt in (None, 0):
+        return True, None
+    if type(nxt) is not int or nxt < 0:
+        return False, None
+    return True, nxt / 1_000_000
+
+
+def read_journal(unit: str, cursor: str | None, since_s: int) -> JournalRead | None:
+    """A user unit's journal entries after ``cursor`` (on the first read, since ``since_s``),
+    and the cursor to resume from; None when unreadable."""
+    where = ["--after-cursor", cursor] if cursor else ["--since", f"@{since_s}"]
+    try:
+        res = subprocess.run(
+            ["journalctl", "--user", "-u", unit, *where, "-o", "json", "--no-pager", "-q"],
+            capture_output=True, encoding="utf-8", errors="replace",
+            stdin=subprocess.DEVNULL, timeout=JOURNAL_TIMEOUT_S, check=False,
+        )  # fmt: skip
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if res.returncode != 0:
+        return None
+    entries: list[tuple[int, str]] = []
+    last = cursor
+    try:
+        for line in res.stdout.splitlines():
+            if not line.strip():
+                continue
+            rec = json.loads(line)
+            msg = rec.get("MESSAGE")
+            if isinstance(msg, list):  # journald's byte-array form for a non-UTF-8 message
+                msg = bytes(msg).decode("utf-8", errors="replace")
+            entries.append((int(rec["__REALTIME_TIMESTAMP"]), str(msg)))
+            last = str(rec["__CURSOR"])
+    except (ValueError, KeyError, TypeError):
+        return None
+    return entries, last
+
+
+def journal_429(unit: str, message: str) -> str | None:
+    """Why ``message`` from ``unit`` stops the backfill, else None: the capture's own 429 line,
+    or a recorder's own venue stop (``bk.peer_stop``: its own 401/403/429 or WS 9/27, the
+    recorders' single-sourced format). A recorder's REST suspension is a 5xx or a book error,
+    never a 429, and does not stop it."""
+    if unit == CAPTURE_UNIT:
+        return "its own HTTP 429" if _CAPTURE_429.match(message) else None
+    why = bk.peer_stop(message)
+    return None if why is None else f"its own stop ({why})"
+
+
+class LiveJobWatch:
+    """``BackfillClient``'s ``health`` hook: called before EVERY GET. It YIELDS while the
+    capture is busy (:data:`CAPTURE_UNIT`), and before the first GET, every
+    :data:`HEALTH_EVERY` GETs and after each yield it re-runs the startup tripwire (trip files,
+    recorder tripwire stops) and reads the capture's and the recorders' journals since the run
+    started for their OWN 429. Any of those, or an unreadable state, timer or journal, raises
+    ``cb.PeerUnhealthy``: the run stops (exit 8) and never proceeds. With
+    ``--skip-recorder-check`` (off gmk: no systemd, no journal) only the trip files are
+    re-read."""
+
+    def __init__(
+        self,
+        args: argparse.Namespace,
+        *,
+        show: Callable[[str], dict[str, str] | None],
+        unit_state: Callable[[str], str | None],
+        timer_next: Callable[[str], tuple[bool, float | None]],
+        journal: Callable[[str, str | None, int], JournalRead | None],
+        lock_held: Callable[[Path], bool | None],
+        wall: Callable[[], float],
+        clock: Callable[[], float],
+        sleep: Callable[[float], None],
+        say: Callable[[str], None],
+    ) -> None:
+        self.args, self.show, self.unit_state = args, show, unit_state
+        self.timer_next, self.journal, self.lock_held = timer_next, journal, lock_held
+        self.wall, self.clock, self.sleep, self.say = wall, clock, sleep, say
+        self.start_s = int(wall())
+        self.cursor: dict[str, str | None] = {}
+        self.gets = 0
+        self.checks = 0
+        self.yields = 0
+        self.yield_s = 0.0
+
+    @property
+    def systemd(self) -> bool:
+        return not self.args.skip_recorder_check
+
+    def __call__(self) -> None:
+        yielded = self.systemd and self._yield_to_capture()
+        if yielded or self.gets % HEALTH_EVERY == 0:
+            self.check()
+        self.gets += 1
+
+    def capture_busy(self) -> str | None:
+        """Why the capture counts as busy now, or None when it is idle and not about to run."""
+        state = self.unit_state(CAPTURE_UNIT)
+        if state is None:
+            return f"{CAPTURE_UNIT}'s state is unreadable"
+        if state not in _IDLE_STATES:
+            return f"{CAPTURE_UNIT} is {state}"
+        held = self.lock_held(cap.DEFAULT_LOCK_PATH)
+        if held is None:
+            return f"{cap.DEFAULT_LOCK_PATH}'s holder is unreadable"
+        if held:
+            return f"{cap.DEFAULT_LOCK_PATH} is held (a capture is running)"
+        readable, nxt = self.timer_next(CAPTURE_TIMER)
+        if not readable:
+            return f"{CAPTURE_TIMER} is unreadable"
+        if nxt is not None and nxt - self.wall() <= CAPTURE_LEAD_S:
+            return f"{CAPTURE_TIMER} fires in {max(nxt - self.wall(), 0):.0f} s"
+        return None
+
+    def _yield_to_capture(self) -> bool:
+        why = self.capture_busy()
+        if why is None:
+            return False
+        t0 = self.clock()
+        self.yields += 1
+        self.say(f"YIELD: {why}; no GET until it is idle + {CAPTURE_SETTLE_S:g} s")
+        while why is not None:
+            while why is not None:
+                if self.clock() - t0 > MAX_YIELD_S:
+                    raise cb.PeerUnhealthy(f"yielded over {MAX_YIELD_S:g} s and {why}")
+                self.sleep(YIELD_POLL_S)
+                why = self.capture_busy()
+            self.sleep(CAPTURE_SETTLE_S)
+            why = self.capture_busy()
+        waited = self.clock() - t0
+        self.yield_s += waited
+        self.say(f"YIELD over after {waited:.0f} s")
+        return True
+
+    def check(self) -> None:
+        """The trip files, the recorders' tripwire stops, and the journals; raises
+        ``cb.PeerUnhealthy`` on any trouble or anything unreadable."""
+        self.checks += 1
+        why = _tripwire(self.args, self.show)
+        if why is not None:
+            raise cb.PeerUnhealthy(why)
+        if not self.systemd:
+            return
+        for unit in (CAPTURE_UNIT, *(self.args.tripwire_unit or cap.DEFAULT_TRIPWIRE_UNITS)):
+            got = self.journal(unit, self.cursor.get(unit), self.start_s)
+            if got is None:
+                raise cb.PeerUnhealthy(f"cannot read {unit}'s journal (fail closed)")
+            entries, self.cursor[unit] = got
+            for _ts, msg in entries:
+                hit = journal_429(unit, msg)
+                if hit is not None:
+                    raise cb.PeerUnhealthy(f"{unit} logged {hit}: {msg[:160]}")
+
+
 def _run(
     args: argparse.Namespace,
     *,
@@ -672,6 +988,7 @@ def _run(
     show: Callable[[str], dict[str, str] | None],
     clock: Callable[[], float],
     sleep: Callable[[float], None],
+    watch_factory: Callable[[Callable[[str], None]], LiveJobWatch],
 ) -> int:
     band: int | None = None if args.all_rungs else args.rungs_band
     series = tuple(dict.fromkeys(args.series or cb.SERIES))
@@ -758,6 +1075,8 @@ def _run(
     if why is not None:
         print(f"{_TAG} TRIPWIRE: {why}; nothing asked")
         return EXIT_TRIPWIRE
+    # the live-job watch: every GET waits on it, the signed account reads included
+    watch = watch_factory(lambda msg: print(f"{_TAG} {msg}", flush=True))
     if args.signed:
         try:
             signer = cb.GetSigner.from_env()
@@ -771,13 +1090,32 @@ def _run(
 
         inner = httpx.Client(timeout=30.0, headers={"User-Agent": "sibyl-research-backfill"})
     if args.signed:
-        inner = cb.SignedGetSession(inner, signer, clock=clock, sleep=sleep)
+        inner = cb.SignedGetSession(
+            inner, signer, clock=clock, sleep=sleep, gap_s=args.throttle_s
+        )  # the account reads too
         bodies: dict[str, Any] = {}
         try:
-            problem = cb.account_problem(inner, bodies=bodies)
+            # the two account reads are GETs too: the watch runs before EACH of them
+            problem = cb.account_problem(inner, bodies=bodies, before=watch)
         except cb.AuthRefused as exc:
             inner.close()
             return _auth_stop(args, exc)
+        except cb.PeerUnhealthy as exc:
+            inner.close()
+            return _peer_stop(exc, watch)
+        except cb.AccountRateLimited as exc:
+            inner.close()
+            own = args.own_trip_file
+            own.parent.mkdir(parents=True, exist_ok=True)
+            own.write_text(f"{datetime.now(UTC).isoformat()} {TRIP_LINE}\n")
+            print(f"{_TAG} RATE LIMITED at the --signed startup check: {exc}; wrote {own}; "
+                  "remove it after review to resume")  # fmt: skip
+            return EXIT_RATE_LIMITED
+        except _transport_errors() as exc:  # a network error: a recorded stop, no traceback
+            inner.close()
+            print(f"{_TAG} STARTUP-FAILURE: the --signed account check failed: "
+                  f"{type(exc).__name__}; nothing else asked")  # fmt: skip
+            return EXIT_BREAKER
         _capture_account(router.train.root, bodies)
         if problem is not None:
             inner.close()
@@ -794,6 +1132,7 @@ def _run(
     # Every line a run prints while it works goes through ONE gate: it names no rung while a
     # holdout event is in hand (sibyl.research.crypto_backfill, NO LEAK).
     gate = cb.LogGate(lambda msg: print(f"{_TAG} {msg}", flush=True))
+    watch.say = gate
     try:
         client = cb.BackfillClient(
             inner,
@@ -804,6 +1143,7 @@ def _run(
             sleep=sleep,
             log=gate,
             stop_on_auth=args.signed,
+            health=watch,
         )
         try:
             res = cb.backfill_chunks(
@@ -829,6 +1169,8 @@ def _run(
             return EXIT_BROKEN
         except cb.AuthRefused as exc:
             return _auth_stop(args, exc)
+        except cb.PeerUnhealthy as exc:
+            return _peer_stop(exc, watch, client)
     finally:
         close = getattr(inner, "close", None)
         if callable(close):
@@ -863,7 +1205,8 @@ def _run(
         f"http_429={client.http_429} gap_s={client.gap_s:g} "
         f"requests_by_class={cb._counts(client.requests_by_class)} "
         f"http_429_by_class={cb._counts(client.http_429_by_class)} "
-        f"cutoff_unreadable={res.cutoff_unreadable} live_batch_fallback={res.live_batch_fallback}"
+        f"cutoff_unreadable={res.cutoff_unreadable} live_batch_fallback={res.live_batch_fallback} "
+        f"{_watch_counts(watch)}"
     )
     if res.log_failed:
         return EXIT_BROKEN
