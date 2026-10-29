@@ -1,6 +1,6 @@
 # Crypto holdout exposure audit (2026-10-29)
 
-**Status:** repo side computed at `ab91b1b37` (the #2756 merge); DB side **pending operator run**.
+**Status:** repo side recomputed at `03a88c21d` (PR #2758 fold 2, rebased onto `51c7b83b8`); DB side **pending operator run**.
 **Ruling:** ADR-032 Amendment 2026-10-29 (c) (`docs/adr/032-hunt-error-budget.md`).
 
 > Operator decision, verbatim: "Keep it, disclose, require forward" (dro, 2026-10-29, on the crypto holdout's exposure; relayed by the PM session).
@@ -14,7 +14,7 @@ The holdout is **kept**. Its exposure is **disclosed** here. For crypto, the hol
 ## What was exposed
 
 - **gmk's `alpha_event_ledger`** holds crypto predictions and settlements through 2026-08-29: the live crypto paper loop ran then. The per-day counts are the DB queries below, pending the operator's run.
-- **The repo** carries holdout-dated KXBTC/KXETH tickers in 67 tracked files, among them 3 fixtures. Two of those fixtures carry outcome-bearing keys: `tests/unit/reality/fixtures/kxbtc_26aug2909.json` and `tests/unit/scripts/fixtures/crypto_backfill_probe_2026-10-27.json`, the latter on the excluded day only. The tables are below.
+- **The repo** carries holdout-dated KXBTC/KXETH tickers in 75 tracked files at `03a88c21d`, among them 3 fixtures. (Correction, fold 2: this said 67, computed at `ab91b1b37`, before this PR's own files existed. tau counted 74 at the PR head `2db4fa3f3`; the scanner gives 74 there too, the 67 plus this PR's 7 files that name a holdout ticker. The rebase onto `51c7b83b8` adds `tests/unit/scripts/test_crypto_train_determinations.py` from #2757, which makes 75.) Two of those fixtures carry outcome-bearing keys: `tests/unit/reality/fixtures/kxbtc_26aug2909.json` and `tests/unit/scripts/fixtures/crypto_backfill_probe_2026-10-27.json`, the latter on the excluded day only. The tables are below.
 - **The generator's own prompt.** The worked FORMAT example in `src/sibyl/research/hunt_prompts/generator.md` (a weather spec) declared `inspired_by_data_seen` 2026-09-07..2026-10-11, inside the crypto holdout. The generator saw those dates as illustrative format text, never as data. Per tau's ruling of 2026-10-29, this PR first moved them to 2026-10-20..2026-10-26 (forward). That postdated the example's own `train_end` (2026-10-11), and the spec validator refused the example (`SEEN_NOT_A_RANGE`, 9 tests in `test_hunt_prompt_class.py`), so fold 2 moves them to 2026-05-11..2026-06-14, before both. `test_the_committed_generator_prompt_passes_the_checker` pins that the committed prompt passes the steering ban.
 
 ## How this audit was made (outcome-blind)
@@ -67,7 +67,7 @@ docker exec -e PGOPTIONS='-c default_transaction_read_only=on' sibyl-db-1 psql -
 
 Paste each query's output verbatim, with its run timestamp, as a reply comment on the PR, or append it here in a follow-up. The output holds counts only.
 
-## Repo side (computed at `ab91b1b37`)
+## Repo side (computed at `03a88c21d`)
 
 ```sh
 python scripts/hunt/crypto_holdout_exposure_scan.py           # text
@@ -82,7 +82,7 @@ python scripts/hunt/crypto_holdout_exposure_scan.py --json    # the source of th
 
 **Limits.** The scan does not tell a synthetic test ticker from a venue-sourced one. Most hits outside the fixtures are hand-written test tickers or docstring examples, and the scan cannot certify which. It also does not count bare `YYMONDD` tokens without a series prefix, or calendar dates.
 
-**67 files** carry a holdout-dated KXBTC*/KXETH* ticker. 3 of them are fixtures.
+**75 files** carry a holdout-dated KXBTC*/KXETH* ticker. 3 of them are fixtures.
 
 | file | distinct tickers | distinct events | holdout ET days | of which excluded-day tickers (07-15) | name dates one | fixture outcome keys (name=count) |
 |---|---:|---:|---:|---:|---|---|
@@ -91,16 +91,19 @@ python scripts/hunt/crypto_holdout_exposure_scan.py --json    # the source of th
 | `deploy/systemd-user/sibyl-crypto-determinations.timer` | 1 | 1 | 1 | 0 | no | (not a fixture) |
 | `docs/SESSION_LOG.md` | 2 | 2 | 1 | 0 | no | (not a fixture) |
 | `docs/VENUE_FACTS.md` | 2 | 1 | 1 | 0 | no | (not a fixture) |
+| `docs/adr/032-hunt-error-budget.md` | 1 | 1 | 1 | 0 | no | (not a fixture) |
 | `docs/audits/2026-08-01-data-layer-audit.md` | 1 | 1 | 1 | 0 | no | (not a fixture) |
 | `docs/audits/dashboard_2026-07-17/00_verified_findings.md` | 1 | 1 | 1 | 1 | no | (not a fixture) |
 | `docs/audits/dashboard_2026-07-17/measurement-honesty.md` | 1 | 1 | 1 | 0 | no | (not a fixture) |
 | `docs/process/2026-09-24-prob-convention/q6_dir.out` | 6 | 6 | 4 | 0 | no | (not a fixture) |
 | `docs/process/2026-09-24-prob-convention/q8_backfill_fixture_sample.out` | 22 | 12 | 7 | 4 | no | (not a fixture) |
+| `docs/process/2026-10-29-crypto-holdout-exposure.md` | 1 | 1 | 1 | 0 | no | (not a fixture) |
 | `docs/superpowers/plans/2026-07-14-crypto-p1b-full-ladder-recording.md` | 1 | 1 | 1 | 0 | no | (not a fixture) |
 | `docs/superpowers/specs/2026-07-14-crypto-p1b-full-ladder-recording-design.md` | 2 | 2 | 2 | 0 | no | (not a fixture) |
 | `docs/superpowers/specs/2026-07-17-dashboard-panel-review-design.md` | 1 | 1 | 1 | 0 | no | (not a fixture) |
 | `migrations/versions/060_ael_event_model_partial_index.py` | 1 | 1 | 1 | 0 | no | (not a fixture) |
 | `migrations/versions/070_venue_determination_expiration_value.py` | 1 | 1 | 1 | 0 | no | (not a fixture) |
+| `scripts/hunt/crypto_holdout_exposure_scan.py` | 1 | 1 | 1 | 0 | no | (not a fixture) |
 | `src/sibyl/domains/crypto/README.md` | 2 | 1 | 1 | 0 | no | (not a fixture) |
 | `src/sibyl/domains/crypto/expiry.py` | 1 | 1 | 1 | 0 | no | (not a fixture) |
 | `src/sibyl/domains/crypto/model.py` | 1 | 1 | 1 | 0 | no | (not a fixture) |
@@ -113,6 +116,7 @@ python scripts/hunt/crypto_holdout_exposure_scan.py --json    # the source of th
 | `src/sibyl/reality/kalshi_determination.py` | 1 | 1 | 1 | 0 | no | (not a fixture) |
 | `src/sibyl/research/crypto_backfill.py` | 2 | 1 | 1 | 0 | no | (not a fixture) |
 | `src/sibyl/research/crypto_determinations.py` | 1 | 1 | 1 | 0 | no | (not a fixture) |
+| `src/sibyl/research/hunt_crypto_steering.py` | 1 | 1 | 1 | 0 | no | (not a fixture) |
 | `src/sibyl/research/weather_v4/book_registry.py` | 3 | 1 | 1 | 0 | no | (not a fixture) |
 | `tests/fixtures/prob_convention/backfill_sample_rows.json` | 22 | 12 | 7 | 4 | no | none of the listed keys |
 | `tests/integration/test_backfill_prob_convention_pg.py` | 6 | 4 | 4 | 2 | no | (not a fixture) |
@@ -143,26 +147,31 @@ python scripts/hunt/crypto_holdout_exposure_scan.py --json    # the source of th
 | `tests/unit/reality/test_kalshi_determination.py` | 2 | 1 | 1 | 0 | no | (not a fixture) |
 | `tests/unit/research/test_crypto_determinations.py` | 11 | 6 | 1 | 0 | no | (not a fixture) |
 | `tests/unit/research/test_hunt_crypto_holdout_firewall.py` | 6 | 5 | 3 | 1 | no | (not a fixture) |
+| `tests/unit/research/test_hunt_crypto_holdout_load.py` | 1 | 1 | 1 | 0 | no | (not a fixture) |
 | `tests/unit/research/test_hunt_crypto_split.py` | 1 | 1 | 1 | 0 | no | (not a fixture) |
+| `tests/unit/research/test_hunt_crypto_steering.py` | 10 | 8 | 5 | 1 | no | (not a fixture) |
 | `tests/unit/research/test_hunt_crypto_terms.py` | 1 | 1 | 1 | 0 | no | (not a fixture) |
 | `tests/unit/research/weather_v4/test_book_registry.py` | 8 | 3 | 1 | 0 | no | (not a fixture) |
 | `tests/unit/scripts/fixtures/crypto_backfill_probe_2026-10-27.json` | 10 | 1 | 1 | 10 | no | `expiration_value`=18, `result`=18, `settlement_ts`=18, `settlement_value_dollars`=18 |
 | `tests/unit/scripts/test_crypto_backfill.py` | 8 | 7 | 7 | 2 | no | (not a fixture) |
 | `tests/unit/scripts/test_crypto_book_recorder.py` | 5 | 3 | 1 | 0 | no | (not a fixture) |
 | `tests/unit/scripts/test_crypto_capture_determinations.py` | 3 | 3 | 1 | 0 | no | (not a fixture) |
+| `tests/unit/scripts/test_crypto_train_determinations.py` | 2 | 1 | 1 | 0 | no | (not a fixture) |
 | `tests/unit/scripts/test_edge_services_stale_spot.py` | 1 | 1 | 1 | 0 | no | (not a fixture) |
+| `tests/unit/scripts/test_hunt_crypto_holdout_exposure_scan.py` | 8 | 6 | 6 | 1 | no | (not a fixture) |
 | `tests/unit/scripts/test_hunt_crypto_rule_regime_count.py` | 2 | 2 | 2 | 0 | no | (not a fixture) |
 | `tests/unit/scripts/test_hunt_look_reader_crypto.py` | 2 | 2 | 1 | 0 | no | (not a fixture) |
 
-**33 holdout ET days** are named by at least one ticker:
+**35 holdout ET days** are named by at least one ticker:
 
 | ET day | files | distinct tickers |
 |---|---:|---:|
-| 2026-06-22 | 2 | 2 |
+| 2026-06-22 | 4 | 4 |
 | 2026-06-29 | 4 | 5 |
-| 2026-07-01 | 3 | 2 |
+| 2026-07-01 | 4 | 4 |
 | 2026-07-02 | 3 | 2 |
 | 2026-07-03 | 5 | 15 |
+| 2026-07-04 | 3 | 4 |
 | 2026-07-05 | 5 | 7 |
 | 2026-07-06 | 3 | 4 |
 | 2026-07-07 | 1 | 1 |
@@ -171,17 +180,18 @@ python scripts/hunt/crypto_holdout_exposure_scan.py --json    # the source of th
 | 2026-07-12 | 1 | 1 |
 | 2026-07-13 | 1 | 1 |
 | 2026-07-14 | 14 | 16 |
-| 2026-07-15 (excluded day) | 11 | 22 |
+| 2026-07-15 (excluded day) | 13 | 23 |
 | 2026-07-16 | 4 | 5 |
 | 2026-07-23 | 1 | 1 |
-| 2026-08-01 | 3 | 4 |
+| 2026-08-01 | 5 | 9 |
 | 2026-08-02 | 1 | 1 |
 | 2026-08-03 | 1 | 1 |
 | 2026-08-05 | 1 | 1 |
-| 2026-08-10 | 3 | 4 |
+| 2026-08-10 | 4 | 4 |
 | 2026-08-27 | 3 | 2 |
-| 2026-08-29 | 16 | 14 |
+| 2026-08-29 | 19 | 14 |
 | 2026-08-30 | 1 | 1 |
+| 2026-09-01 | 1 | 1 |
 | 2026-09-17 | 6 | 5 |
 | 2026-09-21 | 6 | 15 |
 | 2026-09-30 | 1 | 1 |
@@ -190,7 +200,7 @@ python scripts/hunt/crypto_holdout_exposure_scan.py --json    # the source of th
 | 2026-10-09 | 1 | 1 |
 | 2026-10-15 | 1 | 1 |
 | 2026-10-16 | 1 | 1 |
-| 2026-10-19 | 1 | 2 |
+| 2026-10-19 | 3 | 4 |
 
 ## Consequences (ADR-032 Amendment 2026-10-29 (c))
 
