@@ -12,6 +12,8 @@ Override SIBYL_TEST_MODE with: SIBYL_TEST_MODE=0 uv run pytest ... -n0
 """
 
 import atexit
+import builtins
+import io
 import logging
 import os
 import pathlib
@@ -20,7 +22,8 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from typing import Any
 
 import pytest
 import structlog
@@ -767,3 +770,59 @@ def _autopilot_audit_trail_stays_in_tmp(
         return real(target, event)
 
     monkeypatch.setattr(retrain_loop, "_append_audit", guarded)
+
+
+#: gmk's live data tree. CI runs on gmk's runner, where LIVE files sit under it: on 2026-10-29
+#: the capture's real ``crypto_forward/crypto_determinations.429-TRIPPED`` turned 79 tests red
+#: on every PR (the backfill's one-way yield always checks it; the recorders' registry names
+#: it). A test must never read, stat, list or write anything there.
+GMK_DATA = "/home/sibyl/sibyl/data"
+
+
+class GmkDataTouched(AssertionError):
+    """A test touched :data:`GMK_DATA`: point the path (or the module default) at tmp_path."""
+
+
+def _gmk_path(arg: object) -> str | None:
+    if isinstance(arg, int) or not isinstance(arg, (str, bytes, os.PathLike)):
+        return None
+    s = os.fspath(arg)
+    if isinstance(s, bytes):
+        s = s.decode("utf-8", errors="replace")
+    s = os.path.normpath(s) if s.startswith("/") else s
+    return s if s == GMK_DATA or s.startswith(GMK_DATA + "/") else None
+
+
+#: Every filesystem entry point a path reaches: ``Path.exists``/``is_file``/``stat`` go through
+#: ``os.stat`` (which has no audit event, hence patching rather than an audit hook),
+#: ``Path.open``/``read_text``/``write_text`` through ``io.open``, ``touch`` through ``os.open``.
+_GUARDED: tuple[tuple[Any, str], ...] = (
+    (os, "stat"), (os, "lstat"), (os, "open"), (os, "access"), (os, "scandir"),
+    (os, "listdir"), (os, "mkdir"), (os, "unlink"), (os, "rename"), (os, "replace"),
+    (os, "rmdir"), (io, "open"), (builtins, "open"),
+)  # fmt: skip
+
+
+@pytest.fixture(autouse=True)
+def gmk_data_guard(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
+    """Fail any test that touches :data:`GMK_DATA`: the call raises :class:`GmkDataTouched`,
+    and, in case the code under test swallowed it, teardown fails on the recorded touch.
+    Yields the touch list (a test of the guard itself clears it)."""
+    touches: list[str] = []
+
+    def wrap(fn: Callable[..., Any], name: str) -> Callable[..., Any]:
+        def guarded(*args: Any, **kwargs: Any) -> Any:
+            for arg in (*args, *kwargs.values()):
+                hit = _gmk_path(arg)
+                if hit is not None:
+                    touches.append(f"{name}({hit})")
+                    raise GmkDataTouched(f"a test touched {hit} via {name}: use tmp_path")
+            return fn(*args, **kwargs)
+
+        return guarded
+
+    for mod, attr in _GUARDED:
+        monkeypatch.setattr(mod, attr, wrap(getattr(mod, attr), f"{mod.__name__}.{attr}"))
+    yield touches
+    if touches:
+        pytest.fail(f"touched {GMK_DATA}: {sorted(set(touches))}", pytrace=False)

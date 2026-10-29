@@ -1836,7 +1836,8 @@ def journal(unit, cursor, since):
 client = httpx.AsyncClient(transport=httpx.MockTransport(lambda req: httpx.Response(200, json={})))
 key = ed25519.Ed25519PrivateKey.generate()
 rec = m.Recorder(br.Signer("0f8c3a52-9d1e-4b7a-8c2d-5e6f7a8b9c0d", key), root, client,
-                 connect=lambda *a, **k: Hang(), journal=journal, sleep=tick, out=print)
+                 connect=lambda *a, **k: Hang(), journal=journal, sleep=tick, out=print,
+                 peer_trip_files=(root / "no-capture-trip-file",))  # never gmk's LIVE file
 rec.event("one")
 
 async def go():
