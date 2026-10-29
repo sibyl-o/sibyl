@@ -4829,3 +4829,33 @@ def test_the_signed_allowlist_refusal_is_the_captures_hard_stop() -> None:
 
     with pytest.raises(cb.ForbiddenRequest):  # never a recorded network error
         cd.fetch_event(Refusing(), "KXBTC-26OCT2903")  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("err", [ZeroDivisionError("a code bug"), KeyError("x")])
+def test_a_code_bug_in_the_backfills_account_check_crashes_with_its_traceback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rsa_key: Any, err: Exception
+) -> None:
+    """tau, #2752: only a TRANSPORT failure is a recorded network stop (exit 3, retried by the
+    loop); a code bug propagates, never disguised as a network error."""
+
+    def bug(*a: Any, **k: Any) -> Any:
+        raise err
+
+    monkeypatch.setattr(cb, "account_problem", bug)
+    with pytest.raises(type(err)):
+        _signed_cli(tmp_path, _account_venue(), monkeypatch, rsa_key)
+
+
+def test_an_httpx_timeout_in_the_backfills_account_check_is_a_recorded_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rsa_key: Any, capsys
+) -> None:
+    import httpx
+
+    def timeout(*a: Any, **k: Any) -> Any:
+        raise httpx.ReadTimeout("slow")
+
+    monkeypatch.setattr(cb, "account_problem", timeout)
+    assert _signed_cli(tmp_path, _account_venue(), monkeypatch, rsa_key) == script.EXIT_BREAKER
+    assert (
+        "STARTUP-FAILURE: the --signed account check failed: ReadTimeout" in capsys.readouterr().out
+    )

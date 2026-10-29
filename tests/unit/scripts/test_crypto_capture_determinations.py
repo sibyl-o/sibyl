@@ -965,3 +965,32 @@ def test_signed_with_include_sol_is_refused_before_any_request(
     rc, venue = _signed(tmp_path, monkeypatch, rsa_key, "--include-sol")
     assert rc == cap_mod.EXIT_REFUSED and venue.built == 0 and venue.sent == []
     assert "refuses KXSOL" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("err", [ZeroDivisionError("a code bug"), KeyError("x")])
+def test_a_code_bug_in_the_startup_check_crashes_with_its_traceback(
+    tmp_path, monkeypatch, rsa_key, err
+):
+    """tau, #2752: only a transport failure is recorded as a network error (exit 3)."""
+    from sibyl.research import crypto_backfill as cb
+
+    def bug(*a, **k):
+        raise err
+
+    monkeypatch.setattr(cb, "account_problem", bug)
+    with pytest.raises(type(err)):
+        _signed(tmp_path, monkeypatch, rsa_key)
+    assert _lines(tmp_path / "anomalies.jsonl", event="startup") == []
+
+
+def test_an_httpx_timeout_in_the_startup_check_is_recorded(tmp_path, monkeypatch, rsa_key, capsys):
+    import httpx
+
+    from sibyl.research import crypto_backfill as cb
+
+    def timeout(*a, **k):
+        raise httpx.ConnectTimeout("slow")
+
+    monkeypatch.setattr(cb, "account_problem", timeout)
+    rc, _ = _signed(tmp_path, monkeypatch, rsa_key)
+    assert rc == cap_mod.EXIT_BREAKER and "network error: ConnectTimeout" in capsys.readouterr().out

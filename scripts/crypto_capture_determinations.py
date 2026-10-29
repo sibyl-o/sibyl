@@ -294,6 +294,14 @@ def main(
                     show=systemctl_show, sleep=sleep, floor=floor, clock=clock)  # fmt: skip
 
 
+def _httpx_transport_error() -> type[BaseException]:
+    """httpx's TransportError (its timeouts included): with OSError, the only failures the
+    signed startup check records as a network error; a code bug crashes (tau, #2752)."""
+    import httpx
+
+    return httpx.TransportError
+
+
 def _startup_anomaly(log: cd.AnomalyLog, why: str) -> None:
     """One anomaly-log line for a failed signed startup check (once per reason); a failed
     append is printed, and the run's exit code stands."""
@@ -419,7 +427,7 @@ def _run(
             args.trip_file.write_text(f"{datetime.now(UTC).isoformat()} HTTP 429 from the venue\n")
             print(f"{_TAG} {STARTUP_429_LINE}: {exc}; wrote {args.trip_file}")
             return EXIT_RATE_LIMITED
-        except Exception as exc:  # noqa: BLE001 — a network error: recorded, never a traceback
+        except (OSError, _httpx_transport_error()) as exc:  # a network error, never a code bug
             session.close()
             why = f"--signed startup account check: network error: {type(exc).__name__}"
             _startup_anomaly(anomaly_log, why)

@@ -129,15 +129,17 @@ Exit codes::
        --end before --start, a missing --start/--end, --max-429-retries < 1, the own trip
        file named as a peer's), a missing or broken --split, --start before its train_start
        or --end on or after its forward_start, or THE STARTUP CHECK; nothing asked
-    3  the breaker stopped the run (consecutive network/5xx event failures)
+    3  the breaker stopped the run (consecutive network/5xx event failures), or a --signed
+       run's startup account check met a network error (STARTUP-FAILURE; nothing else asked)
     4  CAP: the request budget stopped the run before every event was done; rerun
     5  LOCKED: another run holds the lock; nothing asked
     6  an event FAILED (HTTP error, schema drift, truncated listing, unkeyed market; not
        stored, asked again next run), a stored event's partition is ANOMALOUS (stored once,
        logged once), or a stored event holds candles of another --period (left untouched;
        pass --replace-period to swap them)
-    7  RATE LIMITED: a 429 after --max-429-retries retries (or a Retry-After over 600 s); the
-       run stopped and wrote --own-trip-file (never the capture's trip file)
+    7  RATE LIMITED: a 429 after --max-429-retries retries (or a Retry-After over 600 s), or
+       at once on a --signed run's startup account read; the run stopped and wrote
+       --own-trip-file (never the capture's trip file)
     8  TRIPWIRE: --own-trip-file or a --peer-trip-file exists, or a recorder is tripped (or
        unreadable); nothing asked. MID-RUN (the live-job watch): the same, or the capture's
        or a recorder's journal shows its own 429 (or is unreadable), or a yield to the
@@ -164,7 +166,9 @@ THE LIVE-JOB WATCH (tau, after 10-29: a 4 GET/s signed run overlapped the unsign
 hourly run, which drew a 429 on its 2nd GET; the trip file then stopped both recorders). Every
 GET, the signed account reads included, waits on ``LiveJobWatch``:
 - YIELD: while ``sibyl-crypto-determinations.service`` is anything but inactive/failed, its
-  single-flight lock is held (a hand-run capture too; read from /proc/locks, never taken), or
+  single-flight lock is held (a hand-run capture too; read from /proc/locks, never taken; on a
+  filesystem whose /proc/locks identity differs from stat's, e.g. btrfs or overlay, this check
+  fails OPEN: gmk's data is on nvme, 103:06), or
   its timer fires within ``CAPTURE_LEAD_S``, no GET is sent; once idle, ``CAPTURE_SETTLE_S`` more.
   An unreadable state or timer counts as busy; a yield over ``MAX_YIELD_S`` stops (exit 8).
 - HEALTH, before the first GET, every ``HEALTH_EVERY`` GETs and after each yield: the startup
@@ -681,6 +685,15 @@ def _default_throttle(*, signed: bool) -> float:
     return cb.SIGNED_DEFAULT_GAP_S if signed else cb.DEFAULT_THROTTLE_S
 
 
+def _transport_errors() -> tuple[type[BaseException], ...]:
+    """What a network failure raises: OSError (ConnectionError, socket errors) and httpx's
+    TransportError (its timeouts included). Anything else is a code bug and crashes with its
+    traceback, never a retried "network error" (tau, #2752)."""
+    import httpx
+
+    return (OSError, httpx.TransportError)
+
+
 def _watch_counts(watch: LiveJobWatch) -> str:
     return (f"health_checks={watch.checks} yields={watch.yields} "
             f"yield_s={watch.yield_s:.0f}")  # fmt: skip
@@ -1098,7 +1111,7 @@ def _run(
             print(f"{_TAG} RATE LIMITED at the --signed startup check: {exc}; wrote {own}; "
                   "remove it after review to resume")  # fmt: skip
             return EXIT_RATE_LIMITED
-        except Exception as exc:  # noqa: BLE001 — a network error: a recorded stop, no traceback
+        except _transport_errors() as exc:  # a network error: a recorded stop, no traceback
             inner.close()
             print(f"{_TAG} STARTUP-FAILURE: the --signed account check failed: "
                   f"{type(exc).__name__}; nothing else asked")  # fmt: skip
