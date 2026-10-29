@@ -908,13 +908,15 @@ def test_a_fee_change_the_card_has_not_seen_refuses(scheduled: Any, drift: bool)
 
 @pytest.mark.parametrize(
     ("retrieved_at", "stale"),
-    [("2026-10-26T00:00:00Z", False), ("2026-10-25T23:59:59Z", True),
-     ("2026-10-28T00:00:00Z", False), ("2026-10-28T00:00:01Z", True),
-     ("2026-10-26T00:00:00+00:00", True), (None, True)],
+    [("2026-10-26T04:00:00Z", False), ("2026-10-26T03:59:59Z", True),
+     ("2026-10-28T04:00:00Z", False), ("2026-10-28T04:00:01Z", True),
+     ("2026-10-26T04:00:00+00:00", True), (None, True)],
 )  # fmt: skip
 def test_a_fee_read_more_than_a_day_from_the_card_is_stale(retrieved_at: Any, stale: bool) -> None:
     """TERMS_FEE_STALE: the read must be within 24 h of the card's as_of (both sides of both
-    bounds); an unreadable stamp is stale, never current."""
+    bounds); an unreadable stamp is stale, never current. The bounds are AS_OF +- 24 h:
+    AS_OF is 2026-10-27T04:00Z here (#2748's as_of rule: the end of train_end's ET day),
+    so #2746's 00:00Z bounds are shifted by the same 4 h."""
     fee = _fee(retrieved_at=retrieved_at)
     problems = hp.crypto_fee_problems(fee, AS_OF)
     assert any(p.startswith("[TERMS_FEE_STALE]") for p in problems) is stale
