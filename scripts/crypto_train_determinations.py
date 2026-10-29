@@ -6,7 +6,8 @@ historical listing; ``<train root>/determinations/``, ``venue_determination``'s 
 ``split_sha256`` and ``role="train"``). This script is the run around it (tau 2026-10-29):
 
 - THE RANGE: ``--train-range START..END`` (ET dates), refused (exit 2, nothing asked) unless
-  ``START >= max(train_start, 2025-04-28)`` and ``END <= train_end``, and on any holdout or
+  ``START >= max(train_start, hunt_crypto.CRYPTO_RULE_REGIME_START)`` (2025-05-09, ET) and
+  ``END <= train_end``, and on any holdout or
   excluded date. The TRAIN directory must not resolve into the holdout root
   (``hunt_crypto.assert_train_only``).
 - ONE BULK JOB AT A TIME: the run takes the backfill's BATCH lock (``<train root>/
@@ -31,8 +32,8 @@ historical listing; ``<train root>/determinations/``, ``venue_determination``'s 
 
 Usage::
 
-    crypto_train_determinations.py --train-range 2025-04-28..2025-05-04 --dry-run
-    crypto_train_determinations.py --train-range 2025-04-28..2025-05-04 --signed
+    crypto_train_determinations.py --train-range 2025-05-09..2025-05-15 --dry-run
+    crypto_train_determinations.py --train-range 2025-05-09..2025-05-15 --signed
 
 Exit codes::
 
@@ -59,6 +60,7 @@ from sibyl.research import crypto_backfill as cb
 from sibyl.research import crypto_determinations as cd
 from sibyl.research import crypto_train_determinations as ctd
 from sibyl.research import hunt_crypto_split as hcs
+from sibyl.research.hunt_crypto import CRYPTO_RULE_REGIME_START
 
 _BACKFILL_PATH = Path(__file__).resolve().parent / "crypto_backfill.py"
 
@@ -88,6 +90,8 @@ EXIT_AUTH, EXIT_ACCOUNT_CHECK = 10, 11
 #: At least this many seconds between GETs, signed or not (a batch job on gmk's IP).
 MIN_GAP_S = 1.0
 DEFAULT_CAP = 2000
+#: The ET date of the crypto rule regime's start (#2756): no TRAIN date before it is asked.
+RULE_REGIME_START = CRYPTO_RULE_REGIME_START.date()
 AUTH_TRIP_LINE = "AUTH REFUSED (HTTP 401/403) on a signed TRAIN determinations run"
 TRIP_429_LINE = "HTTP 429 from the venue (TRAIN determinations)"
 
@@ -156,7 +160,7 @@ def main(
         print(f"{_TAG} REFUSED: the split cannot be loaded: {exc}; nothing asked")
         return EXIT_REFUSED
     start, end = args.train_range
-    why = ctd.train_range_problem(start, end, split)
+    why = ctd.train_range_problem(start, end, split, regime_start=RULE_REGIME_START)
     if why is not None:
         print(f"{_TAG} REFUSED: --train-range {start}..{end}: {why}; nothing asked")
         return EXIT_REFUSED

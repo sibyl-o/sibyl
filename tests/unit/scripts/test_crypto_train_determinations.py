@@ -5,7 +5,7 @@ and ``role``), the shared batch lock, the live-job watch, its own 429 trip file,
 FAKES ONLY: no Kalshi, no gmk, no systemctl.
 
 Market objects are the venue's bytes from the 2026-10-27 probe's ``historical_listing``
-(``fixtures/crypto_backfill_probe_2026-10-27.json``), RE-DATED to a TRAIN day (2025-05-01,
+(``fixtures/crypto_backfill_probe_2026-10-27.json``), RE-DATED to a TRAIN day (2025-05-12,
 event hour 12): the probe's event sits on the split's excluded day, which TRAIN mode refuses.
 """
 
@@ -36,9 +36,9 @@ _PROBE = Path(__file__).parent / "fixtures" / "crypto_backfill_probe_2026-10-27.
 _M076_TEST = Path(__file__).parent / "test_migration_076_research_determination.py"
 
 PROBE_EVENT_PART = "26JUL1517"
-TRAIN_EVENT_PART = "25MAY0112"
+TRAIN_EVENT_PART = "25MAY1212"
 EVENT = f"KXBTC-{TRAIN_EVENT_PART}"
-DAY = "2025-05-01"
+DAY = "2025-05-12"
 PROBE_DAY = "2026-07-15"
 
 
@@ -162,45 +162,56 @@ def _rows(base: Path) -> list[dict]:
 
 
 @pytest.mark.parametrize(("start", "end", "needle"), [
-    ("2025-04-27", "2025-05-01", "precedes 2025-04-28"),  # the rule regime start
-    ("2025-04-28", "2026-06-22", "after train_end 2026-06-21"),
-    ("2025-05-02", "2025-05-01", "is after end"),
+    ("2025-05-08", "2025-05-12", "precedes 2025-05-09"),  # the rule regime start
+    ("2025-05-09", "2026-06-22", "after train_end 2026-06-21"),
+    ("2025-05-13", "2025-05-12", "is after end"),
 ])  # fmt: skip
 def test_the_range_rule(start: str, end: str, needle: str) -> None:
     split = hcs.load_crypto_split()
-    why = ctd.train_range_problem(date.fromisoformat(start), date.fromisoformat(end), split)
+    why = ctd.train_range_problem(date.fromisoformat(start), date.fromisoformat(end), split,
+                                  regime_start=script.RULE_REGIME_START)  # fmt: skip
     assert why is not None and needle in why
 
 
 def test_the_range_bounds_are_inclusive() -> None:
     split = hcs.load_crypto_split()
-    assert ctd.RULE_REGIME_START == date(2025, 4, 28)
-    assert ctd.train_range_problem(date(2025, 4, 28), split.train_end, split) is None
+    # the bound IS hunt_crypto's (#2756), never a second literal
+    from sibyl.research.hunt_crypto import CRYPTO_RULE_REGIME_START
+
+    assert script.RULE_REGIME_START == CRYPTO_RULE_REGIME_START.date() == date(2025, 5, 9)
+    assert (
+        "date(20" not in (_REPO / "src/sibyl/research/crypto_train_determinations.py").read_text()
+    )
+    rs = script.RULE_REGIME_START
+    assert (
+        ctd.train_range_problem(date(2025, 5, 9), split.train_end, split, regime_start=rs) is None
+    )
 
 
 def test_a_holdout_or_excluded_date_is_refused_even_if_train_end_moved() -> None:
     """Defensive: TRAIN ends before the holdout today, but the check never assumes it."""
     split = hcs.load_crypto_split()
     wide = dataclasses.replace(split, train_end=date(2026, 12, 31))
+    rs = script.RULE_REGIME_START
     assert "inside the holdout" in (ctd.train_range_problem(
-        date(2026, 6, 20), date(2026, 6, 23), wide) or "")  # fmt: skip
+        date(2026, 6, 20), date(2026, 6, 23), wide, regime_start=rs) or "")  # fmt: skip
     ex = min(split.excluded_holdout_days)
     odd = dataclasses.replace(wide, holdout_start=date(2027, 1, 1), holdout_end=date(2027, 1, 2))
-    assert "excluded day" in (ctd.train_range_problem(ex, ex, odd) or "")
+    assert "excluded day" in (ctd.train_range_problem(ex, ex, odd, regime_start=rs) or "")
 
 
 def test_the_cli_refuses_a_bad_range_asking_nothing(tmp_path: Path, capsys) -> None:
     v = _Venue()
-    rc = script.main(["--train-range", "2025-04-01..2025-04-02", "--data-base", str(tmp_path)],
+    rc = script.main(["--train-range", "2025-05-07..2025-05-08", "--data-base", str(tmp_path)],
                      client_factory=v)  # fmt: skip
     assert rc == script.EXIT_REFUSED and v.built == 0 and v.sent == []
-    assert "precedes 2025-04-28" in capsys.readouterr().out
+    assert "precedes 2025-05-09" in capsys.readouterr().out
 
 
 def test_a_day_is_its_48_hourly_events() -> None:
-    evs = ctd.range_events(("KXBTC", "KXETH"), date(2025, 5, 1), date(2025, 5, 1))
+    evs = ctd.range_events(("KXBTC", "KXETH"), date(2025, 5, 12), date(2025, 5, 12))
     assert len(evs) == 48 and EVENT in evs
-    assert all(re.fullmatch(r"KX(BTC|ETH)-25MAY01\d\d", e) for e in evs[:24] + evs[24:])
+    assert all(re.fullmatch(r"KX(BTC|ETH)-25MAY12\d\d", e) for e in evs[:24] + evs[24:])
 
 
 # ── the allowlist ──────────────────────────────────────────────────────────────────────────
@@ -456,22 +467,22 @@ def _vd(ticker: str, **kw: Any) -> Any:
     ({}, True),
     ({"venue_status": "determined"}, False),  # a result that can still move
     ({"venue_result": ""}, False),  # no verdict yet
-    ({"venue_ticker": "KXBTC-25MAY0112-T9"}, False),  # the venue echoed another ticker
+    ({"venue_ticker": "KXBTC-25MAY1212-T9"}, False),  # the venue echoed another ticker
     ({"fetch_error": "HTTP 500"}, False),
     ({"venue_status": "FINALIZED"}, True),  # lower(), as the SQL
 ])  # fmt: skip
 def test_only_a_usable_finalized_row_is_final(tmp_path: Path, kw: dict, final: bool) -> None:
     store = ctd.TrainDeterminationStore(tmp_path / "rows.jsonl", split_sha256="s")
-    summary = store.record_many([_vd("KXBTC-25MAY0112-T1", **kw)], domain="crypto")
+    summary = store.record_many([_vd("KXBTC-25MAY1212-T1", **kw)], domain="crypto")
     assert summary.n_recorded == 1
-    assert (store.final_tickers() == {"KXBTC-25MAY0112-T1"}) is final
-    assert (summary.terminal_tickers == {"KXBTC-25MAY0112-T1"}) is final
+    assert (store.final_tickers() == {"KXBTC-25MAY1212-T1"}) is final
+    assert (summary.terminal_tickers == {"KXBTC-25MAY1212-T1"}) is final
 
 
 def test_a_failed_append_counts_every_row_failed_and_none_terminal(tmp_path: Path) -> None:
     (tmp_path / "rows.jsonl").mkdir()  # a directory where the file goes: the append fails
     store = ctd.TrainDeterminationStore(tmp_path / "rows.jsonl", split_sha256="s")
-    s = store.record_many([_vd("KXBTC-25MAY0112-T1"), _vd("KXBTC-25MAY0112-T2")], domain="c")
+    s = store.record_many([_vd("KXBTC-25MAY1212-T1"), _vd("KXBTC-25MAY1212-T2")], domain="c")
     assert (s.n_failed, s.n_recorded, s.terminal_tickers) == (2, 0, set())
 
 
@@ -501,7 +512,7 @@ def _in_range(**kw: Any) -> dict:
     # a ticker naming another (holdout) event under this event_ticker
     _in_range(ticker="KXBTC-26JUL0112-B999", expiration_value="123456.78"),
     # a ticker naming ANOTHER IN-RANGE event (only the ticker prefix check sees it)
-    _in_range(ticker="KXBTC-25MAY0113-T1", expiration_value="123456.78"),
+    _in_range(ticker="KXBTC-25MAY1213-T1", expiration_value="123456.78"),
     "not a market",
 ])  # fmt: skip
 def test_a_stray_leaves_no_outcome_anywhere(tmp_path: Path, capsys, stray: Any) -> None:
@@ -527,8 +538,8 @@ def test_a_stray_leaves_no_outcome_anywhere(tmp_path: Path, capsys, stray: Any) 
 @pytest.mark.parametrize("url", [
     ctd.train_list_url(EVENT).replace("limit=200", "limit=100"),
     ctd.train_list_url(EVENT) + "&event_ticker=" + EVENT,  # a repeated key
-    ctd.train_list_url("KXSOL-25MAY0112"),  # not an allowed series
-    ctd.train_list_url("KXBTC-2025MAY0112"),  # not an event's shape
+    ctd.train_list_url("KXSOL-25MAY1212"),  # not an allowed series
+    ctd.train_list_url("KXBTC-2025MAY1212"),  # not an event's shape
 ])  # fmt: skip
 def test_the_train_allowlist_has_the_backfills_checks(url: str) -> None:
     from sibyl.research import crypto_determinations as cd

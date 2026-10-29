@@ -21,7 +21,8 @@ URL. Transcription is the forward capture's own (``kalshi_determination
 by a different path from the backfill's: the independence R2 needs.
 
 THE RANGE (:func:`train_range_problem`). ``START..END`` ET dates with ``START >=
-max(train_start, RULE_REGIME_START)`` and ``END <= train_end``; any date inside the holdout or
+max(train_start, regime_start)`` (the caller's ``hunt_crypto.CRYPTO_RULE_REGIME_START``) and
+``END <= train_end``; any date inside the holdout or
 on an excluded day is refused (defensive: TRAIN ends before the holdout, but the check never
 assumes it). Read-only GETs; the script (``scripts/crypto_train_determinations.py``) adds the
 batch lock, the live-job watch, signing and the exit codes.
@@ -45,9 +46,6 @@ from sibyl.research import crypto_determinations as cd
 from sibyl.research.hunt_crypto_split import CryptoSplit
 from sibyl.research.hunt_crypto_terms import close_et_date
 
-#: The crypto contract rules' regime start (tau 2026-10-29): TRAIN determinations before it
-#: are not asked.
-RULE_REGIME_START = date(2025, 4, 28)
 ROLE = "train"
 #: Under the split's TRAIN root.
 TRAIN_DET_DIR = "determinations"
@@ -124,9 +122,14 @@ def train_list_url(event: str, cursor: str | None = None) -> str:
     return f"{HIST_MARKETS_URL}?{urlencode(params)}"
 
 
-def train_range_problem(start: date, end: date, split: CryptoSplit) -> str | None:
-    """Why ``START..END`` may not be asked, or None (module docstring, THE RANGE)."""
-    floor = max(split.train_start, RULE_REGIME_START)
+def train_range_problem(
+    start: date, end: date, split: CryptoSplit, *, regime_start: date
+) -> str | None:
+    """Why ``START..END`` may not be asked, or None (module docstring, THE RANGE).
+    ``regime_start`` is the ET date of ``hunt_crypto.CRYPTO_RULE_REGIME_START``, passed in, not
+    imported: ``hunt_crypto`` loads ``sibyl.domains``, which the backfill (importing this
+    module) must never load."""
+    floor = max(split.train_start, regime_start)
     if start > end:
         return f"start {start} is after end {end}"
     if start < floor:
