@@ -192,22 +192,24 @@ SUBPENNY_QUOTE = "subpenny_quote"
 #: * certification, 2024-03-14 (BTC and ETH), Appendix A "Underlying", page 7 of 8: "...
 #:   according to a simple average of the CF Bitcoin Real-Time Index ("BRTI") for the five
 #:   minutes (300 seconds) prior to <time>, excluding the highest and lowest 20% of values."
-#:   https://kalshi-public-docs.s3.amazonaws.com/regulatory/product-certifications/BTC.pdf
-#:   (and .../ETH.pdf) [UNVERIFIED URL: inferred from the local copy's name
-#:   ``regulatory_product-certifications_BTC.pdf``, sha256 f49ea9f1...; ETH f71c22bd...].
+#:   https://assets.kalshi.com/regulatory/product-certifications/BTC.pdf and
+#:   https://assets.kalshi.com/regulatory/product-certifications/ETH.pdf
+#:   (local copies sha256 f49ea9f1... / f71c22bd...).
 #: * Amendment 1, letter 2024-11-12 (BTC), page 1 of 8: "The Underlying has been modified to
 #:   include only the 60 seconds of prices prior to <time>, rather than 300 seconds." and
 #:   "These changes will take effect 10 business days after certification, November 27th.";
 #:   Appendix A page 7 of 8: "... for the minute (60 seconds) prior to <time>, excluding the
 #:   highest and lowest 20% of values."
 #:   https://kalshi-public-docs.s3.amazonaws.com/regulatory/notices/BTC%20Amendment%20for%20posting.pdf
+#:   https://kalshi-public-docs.s3.amazonaws.com/regulatory/notices/ETH%20Amendment%20for%20posting.pdf
 #: * Amendment 2, letter 2025-04-23, posted 2025-04-28 (BTC; ETH identical), page 1 of 8:
 #:   "Clarifying the Underlying has been modified to include only the 60 seconds of prices
 #:   prior to <time>, rather than the 60 seconds excluding the top and bottom 20% of
 #:   values."; Appendix A page 7 of 8: "... for the minute (60 seconds) prior to <time>."
 #:   https://kalshi-public-docs.s3.amazonaws.com/regulatory/notices/BTC%20Amendment%202%20for%20posting.pdf
-#:   (ETH: the same path with ``ETH`` [UNVERIFIED URL: inferred]).
-#: * The current contract terms (``contract_terms_BTC.pdf`` / ``_ETH.pdf``, page 1 of 2):
+#:   https://kalshi-public-docs.s3.amazonaws.com/regulatory/notices/ETH%20Amendment%202%20for%20posting.pdf
+#: * The current contract terms, page 1 of 2 (https://assets.kalshi.com/contract_terms/BTC.pdf,
+#:   https://assets.kalshi.com/contract_terms/ETH.pdf):
 #:   "... for the minute (60 seconds) prior to <time>." and "If no data is available on the
 #:   Expiration Date at the Expiration Time, then the market resolves to No."
 #:
