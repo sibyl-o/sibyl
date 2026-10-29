@@ -1531,10 +1531,19 @@ SIGNED_MIN_READ_TOKENS = 200
 DEFAULT_ENDPOINT_COST = 10
 #: The two account reads a signed run makes, at startup only (never through BackfillClient).
 _ACCOUNT_PATHS = (f"{_PREFIX}/account/limits", f"{_PREFIX}/account/endpoint_costs")
-#: Path prefixes of the venue's cost list KNOWN to be unrelated to market data (the account's
-#: own state). A non-default-cost entry that might be a GET refuses a signed run unless its
-#: path is plainly under one of these (:func:`unrelated_cost_path`); keep the list tiny.
-UNRELATED_COST_PREFIXES = ("/portfolio", "/exchange", "/account")
+#: Path prefixes of the venue's cost list KNOWN to be unrelated to market data (none is a path
+#: this module asks). A non-default-cost entry that might be a GET refuses a signed run unless
+#: its path is plainly under one of these (:func:`unrelated_cost_path`); keep the list tiny.
+#: The last three are from the real list, captured 2026-10-29
+#: (``tests/unit/scripts/fixtures/crypto_backfill_account_check_2026-10-29.json``).
+UNRELATED_COST_PREFIXES = (
+    "/portfolio",  # the account's orders, fills, positions and balance
+    "/exchange",  # exchange status and schedule
+    "/account",  # the account's own API limits and costs
+    "/cfbenchmarks",  # CF Benchmarks reference-rate data (cost 50)
+    "/communications",  # RFQs and quotes, i.e. block trading (cost 2)
+    "/margin",  # margin balance and orders (cost 5)
+)
 
 
 def unrelated_cost_path(path: Any) -> bool:
