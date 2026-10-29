@@ -15,7 +15,7 @@ The holdout is **kept**. Its exposure is **disclosed** here. For crypto, the hol
 
 - **gmk's `alpha_event_ledger`** holds crypto predictions and settlements through 2026-08-29: the live crypto paper loop ran then. The per-day counts are the DB queries below, pending the operator's run.
 - **The repo** carries holdout-dated KXBTC/KXETH tickers in 67 tracked files, among them 3 fixtures. Two of those fixtures carry outcome-bearing keys: `tests/unit/reality/fixtures/kxbtc_26aug2909.json` and `tests/unit/scripts/fixtures/crypto_backfill_probe_2026-10-27.json`, the latter on the excluded day only. The tables are below.
-- **The generator's own prompt.** The worked FORMAT example in `src/sibyl/research/hunt_prompts/generator.md` (a weather spec) declares `inspired_by_data_seen` 2026-09-07..2026-10-11, which is inside the crypto holdout. The prompt is shared by every domain and is not edited here: editing it would move the weather path. The steering ban therefore refuses a crypto generator request until crypto's packet step (step 5) moves those dates or gives crypto its own example. That refusal is pinned exactly by `test_the_committed_generator_prompt_has_exactly_the_known_finding`.
+- **The generator's own prompt.** The worked FORMAT example in `src/sibyl/research/hunt_prompts/generator.md` (a weather spec) declared `inspired_by_data_seen` 2026-09-07..2026-10-11, inside the crypto holdout. The generator saw those dates as illustrative format text, never as data. Per tau's ruling of 2026-10-29, this PR moves them to 2026-10-20..2026-10-26 (forward), and `test_the_committed_generator_prompt_passes_the_checker` pins that the committed prompt passes the steering ban.
 
 ## How this audit was made (outcome-blind)
 

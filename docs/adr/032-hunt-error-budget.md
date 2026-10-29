@@ -311,7 +311,7 @@ The audit is `docs/process/2026-10-29-crypto-holdout-exposure.md`. It is outcome
 
 It reads crypto text only. Weather and NFL packets name their own days inside these dates under their own splits, and a non-crypto generator proposes no crypto spec.
 
-**The committed generator prompt.** It fails the ban today. Its worked format example (a weather spec) declares `inspired_by_data_seen` 2026-09-07..2026-10-11. That prompt is shared by every domain, and editing it here would move the weather path. So a crypto cycle fails closed until crypto's packet step (step 5) moves those dates or gives crypto its own example; a test pins the finding exactly.
+**The committed generator prompt.** Its worked format example (a weather spec) declared `inspired_by_data_seen` 2026-09-07..2026-10-11, which falls inside the crypto holdout, so it failed the ban. Per tau's ruling of 2026-10-29, those dates moved to 2026-10-20..2026-10-26 (forward) and nothing else in the prompt changed. Nothing ties a charge to the prompt text: `generator_fingerprint` does not cover it, and the PLAN-body sha pin covers only §3. The weather path is therefore changed only cosmetically. `test_the_committed_generator_prompt_passes_the_checker` pins that the committed prompt passes.
 
 **Scope.** This amendment adds a text check and a disclosure only. It changes no ledger row, column, constraint or migration, and does not change the statistic, the split or the weather path.
 
