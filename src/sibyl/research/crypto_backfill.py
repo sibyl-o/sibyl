@@ -279,6 +279,44 @@ ignored; a holdout event's reason is :data:`WITHHELD`):
   requests, nothing written, NOT logged per event (its date is printed once per run and the
   run counts it); it is skipped on every run, by date, never by a log record.
 
+ROUTING BY THE CUTOFF (``route_by_cutoff``, the script's default; tau 2026-10-29). The venue
+archives a market once it settles before ``GET /historical/cutoff``'s ``market_settled_ts``
+(timestamps only, never an outcome; read once per chunk, since it advances). An event closing
+at least :data:`CUTOFF_MARGIN` before it is listed ARCHIVE first (:func:`listing_order`),
+saving the empty live listing an archived event used to cost (its prior's too). Only the
+ORDER changes: :func:`list_event` asks the other listing whenever the first lists nothing, so
+a cutoff wrong in either direction costs a request and never an event. An unreadable cutoff
+(any status but 200, not an aware instant, a network error, a non-JSON body) lists live first,
+as before, and is counted per chunk (``cutoff_unreadable``).
+
+LIVE BATCH CANDLES (``live_batch``, the script's default). A live-listed event's band rungs
+are pulled by the venue's batch GET (``/markets/candlesticks``: at most
+:data:`BATCH_MAX_TICKERS` tickers and :data:`BATCH_MAX_CANDLES` candles a call; the archive has
+no batch) when the event's range is one candle window (:func:`pull_live_batch`). Each entry
+goes through :func:`normalize_candles` exactly as a single-market live response, so a stored
+row is the per-market path's row (pinned to a REAL batch response and the same instant's
+single GET, the probe fixture's ``live_batch``). A ticker the batch omits or returns with no
+candle, or a group answered other than 200, is pulled per market (live, then the archive);
+a batch of any other shape pulls the whole event per market and is counted
+(``live_batch_fallback``), never an event failure. The batch GETs join both reserves.
+The guard admits a batch only of ONE event's tickers, so a batch belongs to one root (TRAIN or
+holdout) by construction and goes through that root's writer like any other pull.
+
+SIGNED READ-ONLY RUNS (P1; dro 2026-10-29, "Yes, read-only at 4 req/s"). A signed run's GETs
+carry the account key's headers, from :class:`GetSigner`: built here, apart from every trading
+client, it signs GET ONLY (the method is fixed; there is no method argument) and names neither
+the key nor its ID in a repr or an error. :class:`SignedGetSession` is its only caller: it
+admits a market-data GET :func:`guard_url` admits, or exactly ``/account/limits`` or
+``/account/endpoint_costs``, BEFORE signing. :func:`account_problem` runs at startup and
+refuses unless the read budget is at least :data:`SIGNED_MIN_READ_TOKENS` tokens a second and
+every entry at another cost that might be a GET is under :data:`UNRELATED_COST_PREFIXES`
+(fail closed: it never tries to recognise our paths' spellings). The SESSION spaces every
+signed GET, the account reads included, by :data:`SIGNED_THROTTLE_S` (4 GETs a second, never
+faster); a 401/403 is :class:`AuthRefused`, a hard stop (``BackfillClient(stop_on_auth=True)``).
+A value that may be key text (a line break, over :data:`_KEY_PATH_MAX` bytes, a leading
+``-----``) is never handed to a filesystem call, and a load failure is raised outside its
+``except`` (no cause, no context): an OSError naming the "path" would carry the key.
+
 TRAFFIC. GET only through :class:`BackfillClient`: one request in flight, at least the run's
 gap between the starts of two requests (``throttle_s``, default :data:`DEFAULT_THROTTLE_S`
 = 3 s, never below :data:`MIN_THROTTLE_S`), a hard per-run request budget it refuses to
@@ -316,7 +354,7 @@ import re
 import tempfile
 import time
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as dtime
@@ -411,6 +449,18 @@ _LIVE_CANDLES = re.compile(rf"{_PREFIX}/series/([A-Z0-9]+)/markets/([^/]+)/candl
 _HIST_CANDLES = re.compile(rf"{_PREFIX}/historical/markets/([^/]+)/candlesticks")
 _LISTING_PARAMS = frozenset({"event_ticker", "limit", "cursor"})
 _CANDLE_PARAMS = frozenset({"start_ts", "end_ts", "period_interval"})
+#: THE CUTOFF (module docstring, ROUTING BY THE CUTOFF): the venue's live/archive boundary,
+#: read with no parameters; it carries timestamps only, never an outcome.
+_CUTOFF_PATH = f"{_PREFIX}/historical/cutoff"
+#: LIVE BATCH CANDLES: one event's live-listed band rungs in one GET (the venue's batch
+#: endpoint takes <= 100 tickers and returns <= 10,000 candles in all; archive has none).
+_BATCH_CANDLES = f"{_PREFIX}/markets/candlesticks"
+_BATCH_PARAMS = frozenset({"market_tickers", "start_ts", "end_ts", "period_interval"})
+BATCH_MAX_TICKERS = 100
+BATCH_MAX_CANDLES = 10_000
+#: An event is listed archive-first only when it closed at least this long before the
+#: cutoff (its settlement, minutes after the close, then also precedes it).
+CUTOFF_MARGIN = timedelta(days=1)
 _MONTHS = ("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
 
 LIVE = "live"
@@ -447,6 +497,11 @@ SKIP_UNVERIFIED = "candles_unverified"
 
 class ForbiddenRequest(Exception):
     """A URL outside the allowlist. Raised before the inner client sees it."""
+
+
+class AuthRefused(Exception):
+    """A signed run's GET drew 401 or 403: the key was refused. The run stops at once (a hard
+    stop; module docstring, SIGNED READ-ONLY RUNS). The message never carries the key."""
 
 
 class RateLimited(Exception):
@@ -650,6 +705,13 @@ def guard_url(url: str) -> str:
     ):
         raise ForbiddenRequest(url)
     path = parts.path
+    if path == _CUTOFF_PATH:
+        if keys:
+            raise ForbiddenRequest(url)
+        return url
+    if path == _BATCH_CANDLES:
+        _guard_batch(url, keys, params)
+        return url
     if path in _LISTING_PATHS:
         if (
             not set(keys) <= _LISTING_PARAMS
@@ -674,6 +736,59 @@ def guard_url(url: str) -> str:
     if hi < lo or hi - lo > CANDLE_RANGE_MAX * 60 * period:  # the venue's 400, refused here
         raise ForbiddenRequest(url)
     return url
+
+
+def _guard_batch(url: str, keys: list[str], params: dict[str, str]) -> None:
+    """A batch candles GET: exactly its parameters, 1..:data:`BATCH_MAX_TICKERS` distinct
+    tickers ALL of ONE event of an allowed series (so a batch is one event's, and one root's,
+    by construction), the candle range rules of a single-market GET, and at most
+    :data:`BATCH_MAX_CANDLES` candles in all."""
+    if set(keys) != _BATCH_PARAMS or params["period_interval"] not in {str(p) for p in PERIODS}:
+        raise ForbiddenRequest(url)
+    tickers = params["market_tickers"].split(",")
+    events = {_event_of_ticker(t) for t in tickers}
+    if (
+        not 1 <= len(tickers) <= BATCH_MAX_TICKERS
+        or len(set(tickers)) != len(tickers)
+        or len(events) != 1
+        or None in events
+    ):
+        raise ForbiddenRequest(url)
+    if not (_EPOCH_RE.fullmatch(params["start_ts"]) and _EPOCH_RE.fullmatch(params["end_ts"])):
+        raise ForbiddenRequest(url)
+    lo, hi, period = int(params["start_ts"]), int(params["end_ts"]), int(params["period_interval"])
+    if hi < lo or hi - lo > CANDLE_RANGE_MAX * 60 * period:
+        raise ForbiddenRequest(url)
+    if len(tickers) * batch_candles_per_market(lo, hi, period) > BATCH_MAX_CANDLES:
+        raise ForbiddenRequest(url)
+
+
+def batch_candles_per_market(start_ts: int, end_ts: int, period: int) -> int:
+    """The most candles one market can return over ``[start_ts, end_ts]`` at ``period``."""
+    return (end_ts - start_ts) // (60 * period) + 1
+
+
+def batch_group_size(start_ts: int, end_ts: int, period: int) -> int:
+    """Tickers one batch GET may carry over that range: <= :data:`BATCH_MAX_TICKERS` and
+    within :data:`BATCH_MAX_CANDLES` candles in all."""
+    per = max(1, BATCH_MAX_CANDLES // batch_candles_per_market(start_ts, end_ts, period))
+    return min(BATCH_MAX_TICKERS, per)
+
+
+def batch_groups(n: int, start_ts: int, end_ts: int, period: int) -> int:
+    """The batch GETs ``n`` tickers take over that range (``ceil(n / group)``)."""
+    size = batch_group_size(start_ts, end_ts, period)
+    return -(-n // size)
+
+
+def cutoff_url() -> str:
+    return f"{BASE_URL}/historical/cutoff"
+
+
+def batch_candles_url(tickers: Sequence[str], *, start_ts: int, end_ts: int, period: int) -> str:
+    q = urlencode({"market_tickers": ",".join(tickers), "start_ts": start_ts,
+                   "end_ts": end_ts, "period_interval": period}, safe=",")  # fmt: skip
+    return f"{BASE_URL}/markets/candlesticks?{q}"
 
 
 def listing_url(source: str, event: str, cursor: str | None = None) -> str:
@@ -742,6 +857,10 @@ def _header(resp: Any, name: str) -> Any:
 def path_class(path: str) -> str:
     """The endpoint class of an allowlisted path, for the 429 log and the per-class counts:
     ``{live|historical}-{listing|candles}``."""
+    if path == _CUTOFF_PATH:
+        return "historical-cutoff"
+    if path == _BATCH_CANDLES:
+        return "live-batch-candles"
     where = "historical" if "/historical/" in path else "live"
     what = "candles" if path.endswith("/candlesticks") else "listing"
     return f"{where}-{what}"
@@ -757,8 +876,8 @@ class BackfillClient:
     attribute delegation: no write verb of the inner client is reachable through it."""
 
     __slots__ = ("__inner", "__gap", "__clock", "__sleep", "__wall", "__log", "__last",
-                 "__max_429", "__streak", "max_requests", "requests", "http_429",
-                 "requests_by_class", "http_429_by_class")  # fmt: skip
+                 "__max_429", "__streak", "__stop_on_auth", "max_requests", "requests",
+                 "http_429", "requests_by_class", "http_429_by_class")  # fmt: skip
 
     def __init__(
         self,
@@ -771,6 +890,7 @@ class BackfillClient:
         sleep: Callable[[float], None] = time.sleep,
         wall: Callable[[], datetime] = lambda: datetime.now(UTC),
         log: Callable[[str], None] = lambda _msg: None,
+        stop_on_auth: bool = False,
     ) -> None:
         if throttle_s < MIN_THROTTLE_S:
             raise ValueError(f"throttle_s {throttle_s} is below the {MIN_THROTTLE_S} s floor")
@@ -787,6 +907,8 @@ class BackfillClient:
         self.__last: float | None = None
         self.__max_429 = max_429_retries
         self.__streak = 0
+        #: A signed run: a 401/403 is :class:`AuthRefused` (a hard stop), never an event error.
+        self.__stop_on_auth = stop_on_auth
         self.max_requests = max_requests
         self.requests = 0
         self.http_429 = 0
@@ -828,6 +950,8 @@ class BackfillClient:
             except Exception as exc:  # noqa: BLE001 — a network error is an event outcome
                 raise EventError(f"network error: {type(exc).__name__}", transient=True) from exc
             status = getattr(resp, "status_code", None)
+            if self.__stop_on_auth and status in (401, 403):
+                raise AuthRefused(f"HTTP {status} on {cls}: the key was refused; stopping")
             if status != 429:
                 break
             self.http_429 += 1
@@ -1395,6 +1519,232 @@ def candle_windows(start_ts: int, end_ts: int, period: int) -> list[tuple[int, i
     return out
 
 
+# ── signed read-only runs (P1; dro 2026-10-29: "Yes, read-only at 4 req/s") ──────────────
+
+#: A signed run's gap: 4 GETs a second (20% of the Basic tier's documented 20 reads a second,
+#: the rest left to the live recorders that may share the account's bucket). Never faster.
+SIGNED_THROTTLE_S = 0.25
+#: The read budget a signed run requires (/account/limits ``read.refill_rate``, tokens a
+#: second): the Basic tier's 200, i.e. 20 default-cost reads a second.
+SIGNED_MIN_READ_TOKENS = 200
+#: The venue's default endpoint cost; a signed run refuses unless every path it asks is it.
+DEFAULT_ENDPOINT_COST = 10
+#: The two account reads a signed run makes, at startup only (never through BackfillClient).
+_ACCOUNT_PATHS = (f"{_PREFIX}/account/limits", f"{_PREFIX}/account/endpoint_costs")
+#: Path prefixes of the venue's cost list KNOWN to be unrelated to market data (the account's
+#: own state). A non-default-cost entry that might be a GET refuses a signed run unless its
+#: path is plainly under one of these (:func:`unrelated_cost_path`); keep the list tiny.
+UNRELATED_COST_PREFIXES = ("/portfolio", "/exchange", "/account")
+
+
+def unrelated_cost_path(path: Any) -> bool:
+    """Whether a cost-list ``path`` is plainly under :data:`UNRELATED_COST_PREFIXES`: lowercased,
+    its query dropped, an optional ``/trade-api/v2`` prefix dropped, then one of the prefixes on
+    a segment boundary. A ``..`` or a non-string is never unrelated (fail closed)."""
+    if not isinstance(path, str):
+        return False
+    p = path.strip().lower().split("?", 1)[0]
+    if ".." in p:
+        return False
+    if p.startswith(_PREFIX):
+        p = p[len(_PREFIX) :]
+    return any(p == pre or p.startswith(pre + "/") for pre in UNRELATED_COST_PREFIXES)
+
+
+#: The longest value :class:`GetSigner` will treat as a key FILE path (a POSIX name limit):
+#: a PEM is longer, and stat-ing it puts it in the OSError's message (tau's #2749 review).
+_KEY_PATH_MAX = 255
+
+
+def _may_be_key_path(value: str) -> bool:
+    """Whether ``value`` may be a key FILE path: never one with a line break, longer than
+    :data:`_KEY_PATH_MAX` bytes, or (after leading whitespace or quotes) starting ``-----``,
+    so key text is never handed to a filesystem call."""
+    if "\n" in value or "\r" in value or value.lstrip(" \t'\"").startswith("-----"):
+        return False
+    # surrogatepass: a non-UTF-8 env byte arrives as a lone surrogate, and a plain encode()
+    # would raise an error whose args hold the whole value (tau's #2749 verify pass)
+    return len(value.encode("utf-8", errors="surrogatepass")) <= _KEY_PATH_MAX
+
+
+def _read_key_file(value: str) -> str | None:
+    """The file's text, or None (any OS error, swallowed: its message would name the path)."""
+    text = None
+    try:
+        path = Path(value)
+        if path.is_file():
+            text = path.read_text()
+    except (OSError, ValueError):
+        text = None
+    return text
+
+
+class GetSigner:
+    """Kalshi's RSA-PSS request headers for GET ONLY (module docstring, SIGNED READ-ONLY
+    RUNS). Built here, apart from every trading client: the method is fixed (there is no method
+    argument), so nothing this signs can be an order. The key ID and the key are held in
+    private slots; ``repr`` and every error name neither."""
+
+    __slots__ = ("__key_id", "__key")
+
+    def __init__(self, key_id: str, private_key: Any) -> None:
+        self.__key_id = key_id
+        self.__key = private_key
+
+    def __repr__(self) -> str:
+        return "GetSigner(<redacted>)"
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None) -> GetSigner:
+        """From ``KALSHI_KEY_ID`` and ``KALSHI_PRIVATE_KEY`` (a PEM, inline or a file path),
+        the existing env. Raises ValueError naming the VARIABLE, never its value."""
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+
+        env = os.environ if env is None else env
+        key_id = env.get("KALSHI_KEY_ID", "")
+        data = env.get("KALSHI_PRIVATE_KEY", "")
+        if not key_id:
+            raise ValueError("KALSHI_KEY_ID is not set")
+        if not data:
+            raise ValueError("KALSHI_PRIVATE_KEY is not set")
+        if _may_be_key_path(data):
+            text = _read_key_file(data)
+            if text is None:
+                raise ValueError("KALSHI_PRIVATE_KEY names no readable file")
+            data = text
+        key = None
+        try:
+            key = serialization.load_pem_private_key(data.encode(), password=None)
+        except Exception:  # noqa: BLE001 — re-raised below, OUTSIDE this block (no context)
+            key = None
+        if key is None:  # raised here so neither __cause__ nor __context__ carries the key
+            raise ValueError("KALSHI_PRIVATE_KEY is not a readable PEM private key")
+        if not isinstance(key, rsa.RSAPrivateKey):
+            raise ValueError("KALSHI_PRIVATE_KEY is not an RSA private key")
+        return cls(key_id, key)
+
+    def headers(self, path: str, timestamp_ms: int | None = None) -> dict[str, str]:
+        """The three headers of a GET of ``path`` (no query: the venue signs the path)."""
+        import base64
+
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import padding
+
+        ts = str(int(time.time() * 1000) if timestamp_ms is None else timestamp_ms)
+        message = f"{ts}GET{path.split('?')[0]}".encode()
+        sig = self.__key.sign(
+            message,
+            padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=padding.PSS.DIGEST_LENGTH),
+            hashes.SHA256(),
+        )
+        return {"KALSHI-ACCESS-KEY": self.__key_id, "KALSHI-ACCESS-TIMESTAMP": ts,
+                "KALSHI-ACCESS-SIGNATURE": base64.b64encode(sig).decode()}  # fmt: skip
+
+
+def guard_signed_url(url: str) -> str:
+    """``url`` iff a signed run may ask it: a market-data GET :func:`guard_url` admits, or one
+    of the two account reads exactly (no query). Raises :class:`ForbiddenRequest` otherwise."""
+    parts = urlsplit(url)
+    if parts.path in _ACCOUNT_PATHS:
+        if parts.scheme != "https" or parts.netloc != _HOST or parts.query or parts.fragment:
+            raise ForbiddenRequest(url)
+        return url
+    return guard_url(url)
+
+
+class SignedGetSession:
+    """A signed run's inner client: :meth:`get` ONLY, each URL through
+    :func:`guard_signed_url` BEFORE it is signed, then sent with the signer's GET headers. No
+    attribute delegation: the wrapped client's other verbs are unreachable."""
+
+    __slots__ = ("__inner", "__signer", "__clock", "__sleep", "__last")
+
+    def __init__(
+        self, inner: Any, signer: GetSigner, *, clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:  # fmt: skip
+        self.__inner = inner
+        self.__signer = signer
+        self.__clock = clock
+        self.__sleep = sleep
+        self.__last: float | None = None
+
+    def get(self, url: str) -> Any:
+        """Guard, wait until :data:`SIGNED_THROTTLE_S` after the last signed GET (whoever
+        asked it: the account check or :class:`BackfillClient`), sign, send."""
+        guard_signed_url(url)
+        if self.__last is not None:
+            wait = self.__last + SIGNED_THROTTLE_S - self.__clock()
+            if wait > 0:
+                self.__sleep(wait)
+        self.__last = self.__clock()
+        return self.__inner.get(url, headers=self.__signer.headers(urlsplit(url).path))
+
+    def close(self) -> None:
+        close = getattr(self.__inner, "close", None)
+        if callable(close):
+            close()
+
+
+def account_problem(
+    session: SignedGetSession, *, bodies: dict[str, Any] | None = None
+) -> str | None:
+    """Why a signed run must not start, or None (module docstring, SIGNED READ-ONLY RUNS):
+    ``/account/limits`` must read 200 with ``read.refill_rate`` >= :data:`SIGNED_MIN_READ_TOKENS`
+    and ``/account/endpoint_costs`` must read 200 with ``default_cost`` ==
+    :data:`DEFAULT_ENDPOINT_COST`, and EVERY entry at another cost whose method might be GET
+    (GET in any case, ``*``, empty, missing or not a string) must sit under
+    :data:`UNRELATED_COST_PREFIXES` (:func:`unrelated_cost_path`): the check never tries to
+    recognise our own paths' spellings, it fails closed (tau's #2749 verify pass). A 401/403 is
+    :class:`AuthRefused`. Two GETs, at startup, spaced like every signed GET. ``bodies``, when
+    given, receives both 200 bodies (the first signed run's capture)."""
+
+    def read(path: str) -> tuple[int | None, Any]:
+        resp = session.get(f"{BASE_URL}{path.removeprefix(_PREFIX)}")
+        status = getattr(resp, "status_code", None)
+        if status in (401, 403):
+            raise AuthRefused(f"HTTP {status} on {path}: the key was refused")
+        body = None
+        if status == 200:
+            try:
+                body = resp.json()
+            except ValueError:
+                body = None
+        if bodies is not None and body is not None:
+            bodies[path.removeprefix(_PREFIX)] = body
+        return status, body
+
+    status, limits = read(_ACCOUNT_PATHS[0])
+    if status != 200 or not isinstance(limits, dict):
+        return f"/account/limits answered {status}"
+    bucket = limits.get("read")
+    rate = bucket.get("refill_rate") if isinstance(bucket, dict) else None
+    if type(rate) is not int or rate < SIGNED_MIN_READ_TOKENS:
+        return f"/account/limits read.refill_rate {rate!r} < {SIGNED_MIN_READ_TOKENS} tokens/s"
+    status, costs = read(_ACCOUNT_PATHS[1])
+    if status != 200 or not isinstance(costs, dict):
+        return f"/account/endpoint_costs answered {status}"
+    default = costs.get("default_cost")
+    if type(default) is not int or default != DEFAULT_ENDPOINT_COST:
+        return f"/account/endpoint_costs default_cost {default!r} != {DEFAULT_ENDPOINT_COST}"
+    listed = costs.get("endpoint_costs")
+    if not isinstance(listed, list):
+        return "/account/endpoint_costs has no endpoint_costs list"
+    for e in listed:
+        if not isinstance(e, dict):
+            return f"/account/endpoint_costs lists a non-object {e!r}"
+        cost, method = e.get("cost"), e.get("method")
+        if type(cost) is int and cost == default:
+            continue  # at the default: whatever it is, it costs what we budget
+        maybe_get = not isinstance(method, str) or method.strip().upper() in ("GET", "*", "")
+        if maybe_get and not unrelated_cost_path(e.get("path")):
+            return (f"/account/endpoint_costs lists {method!r} {e.get('path')!r} at cost "
+                    f"{cost!r}, not the default {DEFAULT_ENDPOINT_COST}, outside "
+                    f"{UNRELATED_COST_PREFIXES}: refused (fail closed)")  # fmt: skip
+    return None
+
+
 # ── the store ──────────────────────────────────────────────────────────────────────────────
 
 MARKET_SCHEMA = pa.schema([
@@ -1929,6 +2279,41 @@ def fetch_listing(client: BackfillClient, source: str, event: str) -> list[Any]:
     raise EventError(f"{source} listing truncated: cursor still open after {MAX_PAGES} pages")
 
 
+def fetch_cutoff(client: BackfillClient) -> datetime | None:
+    """The venue's ``market_settled_ts`` (GET /historical/cutoff): markets settled before it
+    are archive-only. None when it cannot be read whole (any status but 200, no such field,
+    not an aware instant): the run then lists live first, as before the cutoff existed."""
+    status, body = client.get(cutoff_url())
+    if status != 200 or not isinstance(body, dict):
+        return None
+    try:
+        return _iso(body.get("market_settled_ts"), "cutoff.market_settled_ts")
+    except SchemaDrift:
+        return None
+
+
+def listing_order(event: str, cutoff: datetime | None) -> tuple[str, str]:
+    """Which listing to ask first: the archive when ``event`` closed at least
+    :data:`CUTOFF_MARGIN` before ``cutoff`` (it settled before it, so live has it no more),
+    else live. Only the ORDER: :func:`list_event` always asks the other on an empty answer,
+    so a cutoff wrong in either direction costs a request, never an event."""
+    if cutoff is not None and event_close_utc(event) + CUTOFF_MARGIN <= cutoff:
+        return HISTORICAL, LIVE
+    return LIVE, HISTORICAL
+
+
+def list_event(
+    client: BackfillClient, event: str, cutoff: datetime | None
+) -> tuple[str, list[Any]]:
+    """``(source, markets)`` of ``event``: the first path :func:`listing_order` names, the
+    other when that one lists nothing. ``(…, [])`` when neither does."""
+    first, second = listing_order(event, cutoff)
+    listed = fetch_listing(client, first, event)
+    if listed:
+        return first, listed
+    return second, fetch_listing(client, second, event)
+
+
 class Stores(Protocol):
     """Where a prior's stored ladder is looked for: a :class:`BackfillStore` (itself) or a
     :class:`Router` (the root the prior's date routes to; None: list it)."""
@@ -1967,10 +2352,14 @@ class PriorResolver:
 
     CACHE = 256
 
-    def __init__(self, client: BackfillClient, store: Stores, *,
-                 terminal: set[str] | None = None) -> None:  # fmt: skip
+    def __init__(
+        self, client: BackfillClient, store: Stores, *, terminal: set[str] | None = None,
+        cutoff: datetime | None = None,
+    ) -> None:  # fmt: skip
         self.client = client
         self.store = store
+        #: the venue's cutoff (:func:`fetch_cutoff`); None lists live first (as before)
+        self.cutoff = cutoff
         self.terminal = terminal if terminal is not None else set()
         self.listings: dict[str, tuple[str, list[Any]]] = {}
         self.unlisted: list[str] = []
@@ -1985,11 +2374,7 @@ class PriorResolver:
     def _listing(self, event: str) -> tuple[str, list[Any]] | None:
         if event in self.listings:
             return self.listings[event]
-        source = LIVE
-        listed = fetch_listing(self.client, LIVE, event)
-        if not listed:
-            source = HISTORICAL
-            listed = fetch_listing(self.client, HISTORICAL, event)
+        source, listed = list_event(self.client, event, self.cutoff)
         if not listed:
             return None
         while len(self.listings) >= self.CACHE:
@@ -2064,24 +2449,27 @@ def event_reserve(
     period: int = DEFAULT_PERIOD,
     prior: int = 0,
     listing: int = LISTING_RESERVE,
+    batch: bool = False,
 ) -> int:
-    """The worst-case GETs to finish an event. A stored new-rule event: its missing candles
-    (:func:`candle_reserve`, the anchor is stored). A LEGACY event being reselected: ``prior``
+    """The worst-case GETs to finish an event (with ``batch``: plus a live batch GET per
+    candidate rung, the bound on :func:`batch_groups` before the listing names the sources).
+    A stored new-rule event: its missing candles (:func:`candle_reserve`, the anchor is
+    stored). A LEGACY event being reselected: ``prior``
     (its anchor's listings) plus two candle requests per window per rung the band can select.
     An unstored event: ``listing`` (every listing page; 0 when this run already holds it),
     ``prior``, and two candle requests per window (an event's life is at most
     :data:`MAX_EVENT_LIFE`) per market the filter can select."""
     if state.stored and not state.legacy:
         rows = state.markets or []
-        return candle_reserve((r for r in rows if r["ticker"] in state.missing),
-                              _windows(rows, period))  # fmt: skip
+        missing = [r for r in rows if r["ticker"] in state.missing]
+        return candle_reserve(missing, _windows(rows, period)) + (len(missing) if batch else 0)
     if state.stored:
         rows = state.markets or []
         n = len(rows) if band is None else min(2 * band + 1, len(rows))
-        return prior + 2 * n * _windows(rows, period)
+        return prior + 2 * n * _windows(rows, period) + (n if batch else 0)
     windows = len(candle_windows(0, int(MAX_EVENT_LIFE.total_seconds()), period))
     candles = 2 * band + 1 if band is not None else MARKETS_PER_EVENT[series]
-    return listing + prior + 2 * candles * windows
+    return listing + prior + 2 * candles * windows + (candles if batch else 0)
 
 
 def _epoch(value: Any, what: str) -> int:
@@ -2147,6 +2535,45 @@ def pull_candles(
     raise EventError(f"{ticker}: no candles on either path (live 404, archive 404)")
 
 
+def pull_live_batch(
+    client: BackfillClient, tickers: Sequence[str], *, event: str, start_ts: int, end_ts: int,
+    period: int,
+) -> dict[str, list[dict[str, Any]]]:  # fmt: skip
+    """Live candles of ``tickers`` (all of ``event``, one window) by the venue's batch GET, in
+    groups of :data:`BATCH_MAX_TICKERS` within :data:`BATCH_MAX_CANDLES`: ``{ticker: rows}``,
+    each ticker's entry through :func:`normalize_candles` exactly as a single-market live
+    response (so a row is the per-market path's row). A ticker the batch did not return, or a
+    group answered other than 200, or an entry with no candle, is ABSENT (the caller pulls it
+    per market). A ticker returned twice, one not asked, or any other shape is
+    :class:`SchemaDrift`; the caller then pulls the whole event per market and counts it.
+    Pinned to a REAL batch response (the probe fixture's ``live_batch``, 2026-10-29)."""
+    size = batch_group_size(start_ts, end_ts, period)
+    out: dict[str, list[dict[str, Any]]] = {}
+    ordered = sorted(tickers)
+    for i in range(0, len(ordered), size):
+        group = ordered[i : i + size]
+        status, body = client.get(
+            batch_candles_url(group, start_ts=start_ts, end_ts=end_ts, period=period)
+        )
+        if status != 200:
+            continue  # the per-market path asks these, live then the archive
+        entries = body.get("markets") if isinstance(body, dict) else None
+        if not isinstance(entries, list) or set(body) != {"markets"}:
+            raise SchemaDrift(f"{event}: batch candle response is not {{markets: [...]}}")
+        for e in entries:
+            if not isinstance(e, dict) or set(e) != {"market_ticker", "candlesticks"}:
+                raise SchemaDrift(f"{event}: a batch entry is not {{market_ticker, candlesticks}}")
+            t = e["market_ticker"]
+            if t not in group or t in out:
+                raise SchemaDrift(f"{event}: batch entry for {t!r}, not asked or repeated")
+            if isinstance(e["candlesticks"], list) and not e["candlesticks"]:
+                # no candle: OMITTED, so the per-market path follows a live 404 to the archive
+                continue
+            body = {"candlesticks": e["candlesticks"], "ticker": t}
+            out[t] = normalize_candles(body, ticker=t, source=LIVE, period=period, event=event)
+    return out
+
+
 def period_mismatch_reason(state: EventState, period: int) -> str:
     stored = sorted({r["candle_period"] for r in state.markets or []
                      if r["ticker"] in state.other_period})  # fmt: skip
@@ -2169,6 +2596,7 @@ class EventResult:
     candles_pulled: int = 0  # markets whose candles this run pulled
     rungs_skipped: int = 0  # markets left without candles by the filter
     no_anchor: str = ""  # stored with no anchor: why (module docstring, NO ANCHOR)
+    live_batch_fallback: int = 0  # 1: the live batch drifted; the event was pulled per market
 
     def withheld(self) -> EventResult:
         """This result with every free-text field replaced by :data:`WITHHELD` (an empty one
@@ -2176,7 +2604,8 @@ class EventResult:
         becomes before anything reads it (module docstring, NO LEAK)."""
         return EventResult(self.event, self.outcome, WITHHELD if self.reason else "",
                            self.candles_pulled, self.rungs_skipped,
-                           WITHHELD if self.no_anchor else "")  # fmt: skip
+                           WITHHELD if self.no_anchor else "",
+                           self.live_batch_fallback)  # fmt: skip
 
 
 _RESET = {"candles_pulled": False, "candle_period": None, "candle_source": None,
@@ -2194,6 +2623,7 @@ def process_event(
     replace_period: bool = False,
     reselect: bool = False,
     resolver: PriorResolver | None = None,
+    live_batch: bool = False,
 ) -> EventResult:
     """Fetch, check and store one event. Raises :class:`EventError` (nothing written),
     :class:`RateLimited` and :class:`BudgetExhausted` to the caller.
@@ -2250,11 +2680,7 @@ def process_event(
         if got is not None:
             source, listed = got
         else:
-            source = LIVE
-            listed = fetch_listing(client, LIVE, event)
-            if not listed:
-                source = HISTORICAL
-                listed = fetch_listing(client, HISTORICAL, event)
+            source, listed = list_event(client, event, resolver.cutoff)
         if not listed:
             return EventResult(event, OUT_UNLISTED, "neither listing has the event")
         for m in listed:
@@ -2294,17 +2720,35 @@ def process_event(
         for r in rows:
             r["candle_skip_reason"] = SKIP_NO_ANCHOR
     start_ts, end_ts = _event_window(rows)
+    source_of = {r["ticker"]: r["source"] for r in rows}
+    live_todo = sorted(t for t in todo if source_of[t] == LIVE)
+    batching = (live_batch and bool(live_todo)
+                and len(candle_windows(start_ts, end_ts, period)) == 1)  # fmt: skip
     if not (state.stored and not state.legacy):
         need = candle_reserve((r for r in rows if r["ticker"] in todo),
                               len(candle_windows(start_ts, end_ts, period)))  # fmt: skip
+        if batching:  # the batch GETs, on top of every per-market fallback
+            need += batch_groups(len(live_todo), start_ts, end_ts, period)
         if need > client.remaining:
             return EventResult(event, OUT_OVER_BUDGET, f"up to {need} candle requests exceed "
                                f"the {client.remaining} left in the budget")  # fmt: skip
     pulled: list[dict[str, Any]] = []
     by_ticker = {r["ticker"]: r for r in rows}
+    batched: dict[str, list[dict[str, Any]]] = {}
+    fallback = 0
+    if batching:
+        try:
+            batched = pull_live_batch(client, live_todo, event=event, start_ts=start_ts,
+                                      end_ts=end_ts, period=period)  # fmt: skip
+        except SchemaDrift:
+            fallback = 1  # the whole event per market (counted; module docstring)
     for ticker in sorted(todo):
         row = by_ticker[ticker]
-        src, candles = pull_candles(client, row, start_ts=start_ts, end_ts=end_ts, period=period)
+        if ticker in batched:  # the live batch's rows ARE the per-market live path's rows
+            src, candles = LIVE, batched[ticker]
+        else:
+            src, candles = pull_candles(client, row, start_ts=start_ts, end_ts=end_ts,
+                                        period=period)  # fmt: skip
         pulled.extend(candles)
         row.update(candles_pulled=True, candle_skip_reason=None, candle_period=period,
                    candle_source=src, candle_count=len(candles))  # fmt: skip
@@ -2332,7 +2776,7 @@ def process_event(
         reason = f"anchor {anchor.source if anchor else RULE_ALL}"
     return EventResult(event, outcome, reason, candles_pulled=len(todo), rungs_skipped=skipped,
                        no_anchor=(anchor.reason or "no anchor") if unanchored and anchor
-                       else "")  # fmt: skip
+                       else "", live_batch_fallback=fallback)  # fmt: skip
 
 
 # ── a run ──────────────────────────────────────────────────────────────────────────────────
@@ -2377,6 +2821,13 @@ class RunResult:
     #: Events on the split's excluded days: never asked, never stored (their ET dates).
     excluded_day: int = 0
     excluded_dates: set[date] = field(default_factory=set)
+    #: The venue cutoff read at each chunk's start (``route_by_cutoff``; None: unreadable).
+    cutoffs: list[datetime | None] = field(default_factory=list)
+    #: Chunks whose cutoff could not be used (any status but 200, a body without an aware
+    #: market_settled_ts, a network error, a non-JSON 200): listed live first, counted.
+    cutoff_unreadable: int = 0
+    #: Stored events whose live batch drifted, so they were pulled per market instead.
+    live_batch_fallback: int = 0
 
     @property
     def failures(self) -> list[EventResult]:
@@ -2417,6 +2868,8 @@ def backfill_chunks(
     replace_period: bool = False,
     reselect: bool = False,
     say: Callable[[str], None] = lambda _msg: None,
+    route_by_cutoff: bool = False,
+    live_batch: bool = False,
 ) -> RunResult:
     """Process each chunk's events in order, chunk by chunk, saying each dated chunk's
     ``CHUNK <start>..<end> complete=<n>/<m>`` when it ends (or the run stops in it). See the
@@ -2447,6 +2900,21 @@ def backfill_chunks(
     for chunk in chunks:
         done = 0
         excluded = sum(router.kind(e) == ROUTE_EXCLUDED for e in chunk.events)
+        if route_by_cutoff and client.remaining > 0:  # re-read per chunk: it advances
+            try:
+                resolver.cutoff = fetch_cutoff(client)
+            except EventError:  # a network error or a non-JSON body: live first
+                resolver.cutoff = None
+            except RateLimited:
+                result.rate_limited = stop = True
+                break
+            except BudgetExhausted:
+                result.cap_reached = stop = True
+                break
+            result.cutoffs.append(resolver.cutoff)
+            # any chunk without a usable cutoff (a status, a format, a network error) is
+            # counted: a format change must show, not quietly cost a request an event
+            result.cutoff_unreadable += resolver.cutoff is None
         for event in chunk.events:
             kind = router.kind(event)
             if kind == ROUTE_EXCLUDED:
@@ -2477,6 +2945,7 @@ def backfill_chunks(
                     series_of(event), state, band, period=period,
                     prior=resolver.cost(event) if needs_anchor else 0,
                     listing=0 if event in resolver.listings else LISTING_RESERVE,
+                    batch=live_batch,
                 )  # fmt: skip
                 if reserve > client.remaining:
                     result.cap_reached = stop = True
@@ -2486,7 +2955,7 @@ def backfill_chunks(
                     gate.withhold = withhold
                 res = process_event(client, ev_store, event, state, band=band, period=period,
                                     replace_period=replace_period, reselect=reselect,
-                                    resolver=resolver)  # fmt: skip
+                                    resolver=resolver, live_batch=live_batch)  # fmt: skip
                 if not refused:
                     consecutive = 0
             except RateLimited:
@@ -2511,6 +2980,7 @@ def backfill_chunks(
                 result.reselected += res.outcome == OUT_RESELECTED
                 result.candles_pulled += res.candles_pulled
                 result.rungs_skipped += res.rungs_skipped
+                result.live_batch_fallback += res.live_batch_fallback
                 if res.outcome == OUT_ANOMALOUS:
                     result.anomalies.append(res)
                 if res.no_anchor:

@@ -597,6 +597,580 @@
    "message": "not found"
   }
  },
+ "live_batch": {
+  "_provenance": "Venue bytes, public unauthenticated GET 2026-10-29T11:50:19Z (26, #2747 review: ADR-031 reality contact), a FORWARD-dated event (2026-10-29 07:00 ET; never the holdout): three rungs of KXBTC-26OCT2907, its 1-h window, period 1, untrimmed.",
+  "body": {
+   "markets": [
+    {
+     "candlesticks": [
+      {
+       "end_period_ts": 1793268060,
+       "open_interest_fp": "0.00",
+       "price": {},
+       "volume_fp": "0.00",
+       "yes_ask": {
+        "close_dollars": "0.9000",
+        "high_dollars": "0.9900",
+        "low_dollars": "0.9000",
+        "open_dollars": "0.9900"
+       },
+       "yes_bid": {
+        "close_dollars": "0.0000",
+        "high_dollars": "0.0000",
+        "low_dollars": "0.0000",
+        "open_dollars": "0.0000"
+       }
+      },
+      {
+       "end_period_ts": 1793268120,
+       "open_interest_fp": "0.00",
+       "price": {},
+       "volume_fp": "0.00",
+       "yes_ask": {
+        "close_dollars": "0.2000",
+        "high_dollars": "0.9000",
+        "low_dollars": "0.2000",
+        "open_dollars": "0.9000"
+       },
+       "yes_bid": {
+        "close_dollars": "0.0000",
+        "high_dollars": "0.0000",
+        "low_dollars": "0.0000",
+        "open_dollars": "0.0000"
+       }
+      },
+      {
+       "end_period_ts": 1793268240,
+       "open_interest_fp": "0.00",
+       "price": {},
+       "volume_fp": "0.00",
+       "yes_ask": {
+        "close_dollars": "0.0800",
+        "high_dollars": "0.2000",
+        "low_dollars": "0.0800",
+        "open_dollars": "0.2000"
+       },
+       "yes_bid": {
+        "close_dollars": "0.0000",
+        "high_dollars": "0.0000",
+        "low_dollars": "0.0000",
+        "open_dollars": "0.0000"
+       }
+      },
+      {
+       "end_period_ts": 1793270760,
+       "open_interest_fp": "0.00",
+       "price": {},
+       "volume_fp": "0.00",
+       "yes_ask": {
+        "close_dollars": "0.0700",
+        "high_dollars": "0.0800",
+        "low_dollars": "0.0700",
+        "open_dollars": "0.0800"
+       },
+       "yes_bid": {
+        "close_dollars": "0.0000",
+        "high_dollars": "0.0000",
+        "low_dollars": "0.0000",
+        "open_dollars": "0.0000"
+       }
+      }
+     ],
+     "market_ticker": "KXBTC-26OCT2907-B81150"
+    },
+    {
+     "candlesticks": [
+      {
+       "end_period_ts": 1793268060,
+       "open_interest_fp": "0.00",
+       "price": {},
+       "volume_fp": "0.00",
+       "yes_ask": {
+        "close_dollars": "0.9000",
+        "high_dollars": "0.9900",
+        "low_dollars": "0.9000",
+        "open_dollars": "0.9900"
+       },
+       "yes_bid": {
+        "close_dollars": "0.0000",
+        "high_dollars": "0.0000",
+        "low_dollars": "0.0000",
+        "open_dollars": "0.0000"
+       }
+      },
+      {
+       "end_period_ts": 1793268120,
+       "open_interest_fp": "0.00",
+       "price": {},
+       "volume_fp": "0.00",
+       "yes_ask": {
+        "close_dollars": "0.1000",
+        "high_dollars": "0.9000",
+        "low_dollars": "0.1000",
+        "open_dollars": "0.9000"
+       },
+       "yes_bid": {
+        "close_dollars": "0.0000",
+        "high_dollars": "0.0000",
+        "low_dollars": "0.0000",
+        "open_dollars": "0.0000"
+       }
+      },
+      {
+       "end_period_ts": 1793268180,
+       "open_interest_fp": "0.00",
+       "price": {},
+       "volume_fp": "0.00",
+       "yes_ask": {
+        "close_dollars": "0.0700",
+        "high_dollars": "0.1000",
+        "low_dollars": "0.0700",
+        "open_dollars": "0.1000"
+       },
+       "yes_bid": {
+        "close_dollars": "0.0000",
+        "high_dollars": "0.0000",
+        "low_dollars": "0.0000",
+        "open_dollars": "0.0000"
+       }
+      },
+      {
+       "end_period_ts": 1793268660,
+       "open_interest_fp": "0.00",
+       "price": {},
+       "volume_fp": "0.00",
+       "yes_ask": {
+        "close_dollars": "0.0600",
+        "high_dollars": "0.0800",
+        "low_dollars": "0.0600",
+        "open_dollars": "0.0700"
+       },
+       "yes_bid": {
+        "close_dollars": "0.0000",
+        "high_dollars": "0.0000",
+        "low_dollars": "0.0000",
+        "open_dollars": "0.0000"
+       }
+      },
+      {
+       "end_period_ts": 1793269560,
+       "open_interest_fp": "0.00",
+       "price": {},
+       "volume_fp": "0.00",
+       "yes_ask": {
+        "close_dollars": "0.0700",
+        "high_dollars": "0.0800",
+        "low_dollars": "0.0600",
+        "open_dollars": "0.0600"
+       },
+       "yes_bid": {
+        "close_dollars": "0.0000",
+        "high_dollars": "0.0000",
+        "low_dollars": "0.0000",
+        "open_dollars": "0.0000"
+       }
+      },
+      {
+       "end_period_ts": 1793270760,
+       "open_interest_fp": "0.00",
+       "price": {},
+       "volume_fp": "0.00",
+       "yes_ask": {
+        "close_dollars": "0.0300",
+        "high_dollars": "0.0700",
+        "low_dollars": "0.0300",
+        "open_dollars": "0.0700"
+       },
+       "yes_bid": {
+        "close_dollars": "0.0000",
+        "high_dollars": "0.0000",
+        "low_dollars": "0.0000",
+        "open_dollars": "0.0000"
+       }
+      },
+      {
+       "end_period_ts": 1793271540,
+       "open_interest_fp": "0.00",
+       "price": {},
+       "volume_fp": "0.00",
+       "yes_ask": {
+        "close_dollars": "0.0300",
+        "high_dollars": "0.0400",
+        "low_dollars": "0.0300",
+        "open_dollars": "0.0300"
+       },
+       "yes_bid": {
+        "close_dollars": "0.0000",
+        "high_dollars": "0.0000",
+        "low_dollars": "0.0000",
+        "open_dollars": "0.0000"
+       }
+      },
+      {
+       "end_period_ts": 1793271600,
+       "open_interest_fp": "0.00",
+       "price": {},
+       "volume_fp": "0.00",
+       "yes_ask": {
+        "close_dollars": "0.0400",
+        "high_dollars": "0.0400",
+        "low_dollars": "0.0300",
+        "open_dollars": "0.0300"
+       },
+       "yes_bid": {
+        "close_dollars": "0.0000",
+        "high_dollars": "0.0000",
+        "low_dollars": "0.0000",
+        "open_dollars": "0.0000"
+       }
+      }
+     ],
+     "market_ticker": "KXBTC-26OCT2907-B81050"
+    },
+    {
+     "candlesticks": [
+      {
+       "end_period_ts": 1793268060,
+       "open_interest_fp": "0.00",
+       "price": {},
+       "volume_fp": "0.00",
+       "yes_ask": {
+        "close_dollars": "0.9000",
+        "high_dollars": "0.9900",
+        "low_dollars": "0.9000",
+        "open_dollars": "0.9900"
+       },
+       "yes_bid": {
+        "close_dollars": "0.0000",
+        "high_dollars": "0.0000",
+        "low_dollars": "0.0000",
+        "open_dollars": "0.0000"
+       }
+      },
+      {
+       "end_period_ts": 1793268120,
+       "open_interest_fp": "0.00",
+       "price": {},
+       "volume_fp": "0.00",
+       "yes_ask": {
+        "close_dollars": "0.2000",
+        "high_dollars": "0.9000",
+        "low_dollars": "0.0900",
+        "open_dollars": "0.9000"
+       },
+       "yes_bid": {
+        "close_dollars": "0.0000",
+        "high_dollars": "0.0000",
+        "low_dollars": "0.0000",
+        "open_dollars": "0.0000"
+       }
+      },
+      {
+       "end_period_ts": 1793268180,
+       "open_interest_fp": "0.00",
+       "price": {},
+       "volume_fp": "0.00",
+       "yes_ask": {
+        "close_dollars": "0.0600",
+        "high_dollars": "0.2000",
+        "low_dollars": "0.0600",
+        "open_dollars": "0.2000"
+       },
+       "yes_bid": {
+        "close_dollars": "0.0000",
+        "high_dollars": "0.0000",
+        "low_dollars": "0.0000",
+        "open_dollars": "0.0000"
+       }
+      },
+      {
+       "end_period_ts": 1793268240,
+       "open_interest_fp": "0.00",
+       "price": {},
+       "volume_fp": "0.00",
+       "yes_ask": {
+        "close_dollars": "0.0800",
+        "high_dollars": "0.0800",
+        "low_dollars": "0.0600",
+        "open_dollars": "0.0600"
+       },
+       "yes_bid": {
+        "close_dollars": "0.0000",
+        "high_dollars": "0.0000",
+        "low_dollars": "0.0000",
+        "open_dollars": "0.0000"
+       }
+      },
+      {
+       "end_period_ts": 1793270160,
+       "open_interest_fp": "0.00",
+       "price": {},
+       "volume_fp": "0.00",
+       "yes_ask": {
+        "close_dollars": "0.0700",
+        "high_dollars": "0.0800",
+        "low_dollars": "0.0700",
+        "open_dollars": "0.0800"
+       },
+       "yes_bid": {
+        "close_dollars": "0.0000",
+        "high_dollars": "0.0000",
+        "low_dollars": "0.0000",
+        "open_dollars": "0.0000"
+       }
+      },
+      {
+       "end_period_ts": 1793270220,
+       "open_interest_fp": "0.00",
+       "price": {},
+       "volume_fp": "0.00",
+       "yes_ask": {
+        "close_dollars": "0.0700",
+        "high_dollars": "0.0800",
+        "low_dollars": "0.0700",
+        "open_dollars": "0.0700"
+       },
+       "yes_bid": {
+        "close_dollars": "0.0000",
+        "high_dollars": "0.0000",
+        "low_dollars": "0.0000",
+        "open_dollars": "0.0000"
+       }
+      },
+      {
+       "end_period_ts": 1793270280,
+       "open_interest_fp": "0.00",
+       "price": {},
+       "volume_fp": "0.00",
+       "yes_ask": {
+        "close_dollars": "0.0700",
+        "high_dollars": "0.0800",
+        "low_dollars": "0.0700",
+        "open_dollars": "0.0700"
+       },
+       "yes_bid": {
+        "close_dollars": "0.0000",
+        "high_dollars": "0.0000",
+        "low_dollars": "0.0000",
+        "open_dollars": "0.0000"
+       }
+      },
+      {
+       "end_period_ts": 1793270340,
+       "open_interest_fp": "0.00",
+       "price": {},
+       "volume_fp": "0.00",
+       "yes_ask": {
+        "close_dollars": "0.0800",
+        "high_dollars": "0.0800",
+        "low_dollars": "0.0700",
+        "open_dollars": "0.0700"
+       },
+       "yes_bid": {
+        "close_dollars": "0.0000",
+        "high_dollars": "0.0000",
+        "low_dollars": "0.0000",
+        "open_dollars": "0.0000"
+       }
+      },
+      {
+       "end_period_ts": 1793270760,
+       "open_interest_fp": "0.00",
+       "price": {},
+       "volume_fp": "0.00",
+       "yes_ask": {
+        "close_dollars": "0.0700",
+        "high_dollars": "0.0800",
+        "low_dollars": "0.0700",
+        "open_dollars": "0.0800"
+       },
+       "yes_bid": {
+        "close_dollars": "0.0000",
+        "high_dollars": "0.0000",
+        "low_dollars": "0.0000",
+        "open_dollars": "0.0000"
+       }
+      }
+     ],
+     "market_ticker": "KXBTC-26OCT2907-B80950"
+    }
+   ]
+  },
+  "captured_at": "2026-10-29T11:50:19Z",
+  "url": "https://api.elections.kalshi.com/trade-api/v2/markets/candlesticks?market_tickers=KXBTC-26OCT2907-B80950,KXBTC-26OCT2907-B81050,KXBTC-26OCT2907-B81150&start_ts=1793268000&end_ts=1793271600&period_interval=1"
+ },
+ "live_batch_single": {
+  "_provenance": "The same instant's single-market live GET for the batch's first asked rung, for the byte-identity pin.",
+  "body": {
+   "candlesticks": [
+    {
+     "end_period_ts": 1793268060,
+     "open_interest_fp": "0.00",
+     "price": {},
+     "volume_fp": "0.00",
+     "yes_ask": {
+      "close_dollars": "0.9000",
+      "high_dollars": "0.9900",
+      "low_dollars": "0.9000",
+      "open_dollars": "0.9900"
+     },
+     "yes_bid": {
+      "close_dollars": "0.0000",
+      "high_dollars": "0.0000",
+      "low_dollars": "0.0000",
+      "open_dollars": "0.0000"
+     }
+    },
+    {
+     "end_period_ts": 1793268120,
+     "open_interest_fp": "0.00",
+     "price": {},
+     "volume_fp": "0.00",
+     "yes_ask": {
+      "close_dollars": "0.2000",
+      "high_dollars": "0.9000",
+      "low_dollars": "0.0900",
+      "open_dollars": "0.9000"
+     },
+     "yes_bid": {
+      "close_dollars": "0.0000",
+      "high_dollars": "0.0000",
+      "low_dollars": "0.0000",
+      "open_dollars": "0.0000"
+     }
+    },
+    {
+     "end_period_ts": 1793268180,
+     "open_interest_fp": "0.00",
+     "price": {},
+     "volume_fp": "0.00",
+     "yes_ask": {
+      "close_dollars": "0.0600",
+      "high_dollars": "0.2000",
+      "low_dollars": "0.0600",
+      "open_dollars": "0.2000"
+     },
+     "yes_bid": {
+      "close_dollars": "0.0000",
+      "high_dollars": "0.0000",
+      "low_dollars": "0.0000",
+      "open_dollars": "0.0000"
+     }
+    },
+    {
+     "end_period_ts": 1793268240,
+     "open_interest_fp": "0.00",
+     "price": {},
+     "volume_fp": "0.00",
+     "yes_ask": {
+      "close_dollars": "0.0800",
+      "high_dollars": "0.0800",
+      "low_dollars": "0.0600",
+      "open_dollars": "0.0600"
+     },
+     "yes_bid": {
+      "close_dollars": "0.0000",
+      "high_dollars": "0.0000",
+      "low_dollars": "0.0000",
+      "open_dollars": "0.0000"
+     }
+    },
+    {
+     "end_period_ts": 1793270160,
+     "open_interest_fp": "0.00",
+     "price": {},
+     "volume_fp": "0.00",
+     "yes_ask": {
+      "close_dollars": "0.0700",
+      "high_dollars": "0.0800",
+      "low_dollars": "0.0700",
+      "open_dollars": "0.0800"
+     },
+     "yes_bid": {
+      "close_dollars": "0.0000",
+      "high_dollars": "0.0000",
+      "low_dollars": "0.0000",
+      "open_dollars": "0.0000"
+     }
+    },
+    {
+     "end_period_ts": 1793270220,
+     "open_interest_fp": "0.00",
+     "price": {},
+     "volume_fp": "0.00",
+     "yes_ask": {
+      "close_dollars": "0.0700",
+      "high_dollars": "0.0800",
+      "low_dollars": "0.0700",
+      "open_dollars": "0.0700"
+     },
+     "yes_bid": {
+      "close_dollars": "0.0000",
+      "high_dollars": "0.0000",
+      "low_dollars": "0.0000",
+      "open_dollars": "0.0000"
+     }
+    },
+    {
+     "end_period_ts": 1793270280,
+     "open_interest_fp": "0.00",
+     "price": {},
+     "volume_fp": "0.00",
+     "yes_ask": {
+      "close_dollars": "0.0700",
+      "high_dollars": "0.0800",
+      "low_dollars": "0.0700",
+      "open_dollars": "0.0700"
+     },
+     "yes_bid": {
+      "close_dollars": "0.0000",
+      "high_dollars": "0.0000",
+      "low_dollars": "0.0000",
+      "open_dollars": "0.0000"
+     }
+    },
+    {
+     "end_period_ts": 1793270340,
+     "open_interest_fp": "0.00",
+     "price": {},
+     "volume_fp": "0.00",
+     "yes_ask": {
+      "close_dollars": "0.0800",
+      "high_dollars": "0.0800",
+      "low_dollars": "0.0700",
+      "open_dollars": "0.0700"
+     },
+     "yes_bid": {
+      "close_dollars": "0.0000",
+      "high_dollars": "0.0000",
+      "low_dollars": "0.0000",
+      "open_dollars": "0.0000"
+     }
+    },
+    {
+     "end_period_ts": 1793270760,
+     "open_interest_fp": "0.00",
+     "price": {},
+     "volume_fp": "0.00",
+     "yes_ask": {
+      "close_dollars": "0.0700",
+      "high_dollars": "0.0800",
+      "low_dollars": "0.0700",
+      "open_dollars": "0.0800"
+     },
+     "yes_bid": {
+      "close_dollars": "0.0000",
+      "high_dollars": "0.0000",
+      "low_dollars": "0.0000",
+      "open_dollars": "0.0000"
+     }
+    }
+   ],
+   "ticker": "KXBTC-26OCT2907-B80950"
+  },
+  "captured_at": "2026-10-29T11:50:19Z",
+  "url": "https://api.elections.kalshi.com/trade-api/v2/series/KXBTC/markets/KXBTC-26OCT2907-B80950/candlesticks?start_ts=1793268000&end_ts=1793271600&period_interval=1"
+ },
  "live_candles": {
   "candlesticks": [
    {
