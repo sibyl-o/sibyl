@@ -47,16 +47,15 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import date, datetime
-from zoneinfo import ZoneInfo
+from datetime import UTC, date, datetime
 
+from sibyl.civil import Basis, civil_day
 from sibyl.research.hunt_crypto_split import CryptoSplit, load_crypto_split
 
 CRYPTO_HOLDOUT_STEERING = "CRYPTO_HOLDOUT_STEERING"
 #: The one domain whose generator-facing text the ban reads (module docstring, THE DOMAIN).
 STEERING_DOMAIN = "crypto"
 
-_ET = ZoneInfo("America/New_York")
 _MON3 = ("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
 _MONTH_NAMES: dict[str, int] = {}
 for _i, _full in enumerate(
@@ -165,7 +164,7 @@ def steering_findings(text: str, holdout_start: date, holdout_end: date) -> list
         if inside(_date(int(m[3]), _MONTH_NAMES[m[2].lower()], int(m[1]))):
             add("month_name", m)
     for m in _EPOCH_RE.finditer(text):
-        if inside(datetime.fromtimestamp(int(m[1]), _ET).date()):
+        if inside(civil_day(datetime.fromtimestamp(int(m[1]), UTC), Basis.KALSHI_ET)):
             add("epoch_s", m)
     for m in _RANGE_RE.finditer(text):
         lo, hi = _date(int(m[1]), int(m[2]), int(m[3])), _date(int(m[4]), int(m[5]), int(m[6]))
