@@ -504,6 +504,12 @@ class AuthRefused(Exception):
     stop; module docstring, SIGNED READ-ONLY RUNS). The message never carries the key."""
 
 
+class PeerUnhealthy(Exception):
+    """A live job the backfill yields to is unhealthy (a trip file, a recorder's tripwire stop,
+    a 429 in its journal, or its state unreadable), raised by ``BackfillClient``'s ``health``
+    hook BEFORE a GET. The run stops at once and never proceeds (tau, the 10-29 incident)."""
+
+
 class RateLimited(Exception):
     """The venue kept answering 429 (once more after ``max_429_retries`` retries, or a
     Retry-After longer
@@ -876,8 +882,8 @@ class BackfillClient:
     attribute delegation: no write verb of the inner client is reachable through it."""
 
     __slots__ = ("__inner", "__gap", "__clock", "__sleep", "__wall", "__log", "__last",
-                 "__max_429", "__streak", "__stop_on_auth", "max_requests", "requests",
-                 "http_429", "requests_by_class", "http_429_by_class")  # fmt: skip
+                 "__max_429", "__streak", "__stop_on_auth", "__health", "max_requests",
+                 "requests", "http_429", "requests_by_class", "http_429_by_class")  # fmt: skip
 
     def __init__(
         self,
@@ -891,6 +897,7 @@ class BackfillClient:
         wall: Callable[[], datetime] = lambda: datetime.now(UTC),
         log: Callable[[str], None] = lambda _msg: None,
         stop_on_auth: bool = False,
+        health: Callable[[], None] | None = None,
     ) -> None:
         if throttle_s < MIN_THROTTLE_S:
             raise ValueError(f"throttle_s {throttle_s} is below the {MIN_THROTTLE_S} s floor")
@@ -909,6 +916,10 @@ class BackfillClient:
         self.__streak = 0
         #: A signed run: a 401/403 is :class:`AuthRefused` (a hard stop), never an event error.
         self.__stop_on_auth = stop_on_auth
+        #: Called before EVERY GET (a 429 retry included), after the throttle wait and
+        #: OUTSIDE the network-error catch: it may wait (yield to a live job) or raise
+        #: :class:`PeerUnhealthy`, which stops the run and is never an event error.
+        self.__health = health
         self.max_requests = max_requests
         self.requests = 0
         self.http_429 = 0
@@ -942,6 +953,8 @@ class BackfillClient:
                 wait = self.__last + self.__gap - self.__clock()
                 if wait > 0:
                     self.__sleep(wait)
+            if self.__health is not None:
+                self.__health()
             self.__last = self.__clock()
             self.requests += 1
             self.requests_by_class[cls] = self.requests_by_class.get(cls, 0) + 1
@@ -1521,9 +1534,14 @@ def candle_windows(start_ts: int, end_ts: int, period: int) -> list[tuple[int, i
 
 # ── signed read-only runs (P1; dro 2026-10-29: "Yes, read-only at 4 req/s") ──────────────
 
-#: A signed run's gap: 4 GETs a second (20% of the Basic tier's documented 20 reads a second,
+#: A signed run's FLOOR: 4 GETs a second (20% of the Basic tier's documented 20 reads a second,
 #: the rest left to the live recorders that may share the account's bucket). Never faster.
 SIGNED_THROTTLE_S = 0.25
+#: A signed run's DEFAULT gap: 1 GET a second. On 2026-10-29 the first signed run at the floor
+#: (9,972 GETs in 41 min) overlapped the unsigned capture's hourly run, which drew a 429 on its
+#: second GET; the venue's docs do not say whether signed traffic counts against a per-IP
+#: limit, so a signed run yields by default (tau).
+SIGNED_DEFAULT_GAP_S = 1.0
 #: The read budget a signed run requires (/account/limits ``read.refill_rate``, tokens a
 #: second): the Basic tier's 200, i.e. 20 default-cost reads a second.
 SIGNED_MIN_READ_TOKENS = 200

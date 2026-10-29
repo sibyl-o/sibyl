@@ -84,6 +84,20 @@ def _hermetic_defaults(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: Any) -
     return base
 
 
+#: The watch's REAL readers, as imported (the autouse fixture below replaces them per test).
+_REAL_READERS = (script.read_unit_state, script.read_timer_next, script.read_journal)
+
+
+@pytest.fixture(autouse=True)
+def _hermetic_live_readers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The live-job watch's real readers run systemctl and journalctl: never in a test. By
+    default the capture is idle, its timer unscheduled, every journal empty; a test of the
+    watch passes its own readers to ``main``."""
+    monkeypatch.setattr(script, "read_unit_state", lambda unit: "inactive")
+    monkeypatch.setattr(script, "read_timer_next", lambda timer: (True, None))
+    monkeypatch.setattr(script, "read_journal", lambda unit, cursor, since: ([], cursor))
+
+
 def write_split(base: Path, *, train_root: str = "root", holdout_root: str | None = None,
                 train_start: str = "2024-10-25", train_end: str = "2026-12-31",
                 holdout_start: str = "2027-01-01", holdout_end: str = "2027-01-31",
@@ -1273,7 +1287,8 @@ OK_UNIT = {"LoadState": "loaded", "ActiveState": "active", "ExecMainStatus": "0"
 
 
 def cli(tmp_path: Path, venue: Venue | None, *extra: str, show: Any = None,
-        built: list | None = None, seed: bool = True) -> int:  # fmt: skip
+        built: list | None = None, seed: bool = True, clock: Clock | None = None,
+        **main_kw: Any) -> int:  # fmt: skip
     """One script run over CLI_EVENT's day; ``seed`` stores CLI_EVENT's prior first, so its
     anchor costs zero GETs."""
     if seed and not cb.BackfillStore(tmp_path / "root").markets_path("KXBTC-26OCT2423").exists():
@@ -1286,13 +1301,13 @@ def cli(tmp_path: Path, venue: Venue | None, *extra: str, show: Any = None,
             built.append(1)
         return venue
 
-    clock = Clock()
+    clock = clock or Clock()
     argv = ["--start", "2026-10-25", "--end", "2026-10-25", "--series", "KXBTC",
             *_root_args(tmp_path / "root"), "--own-trip-file", str(tmp_path / "trip"),
             "--peer-trip-file", str(tmp_path / "capture"), *extra]  # fmt: skip
     return script.main(argv, now=CLI_NOW, client_factory=factory,
                        systemctl_show=show or (lambda unit: dict(OK_UNIT)),
-                       clock=clock.now, sleep=clock.sleep)  # fmt: skip
+                       clock=clock.now, sleep=clock.sleep, **main_kw)  # fmt: skip
 
 
 def test_cli_runs_one_event_then_resumes_with_zero_requests(tmp_path: Path, capsys) -> None:
@@ -1351,9 +1366,11 @@ def test_the_default_trip_files_are_decoupled() -> None:
     assert g["DEFAULT_OWN_TRIP_FILE"] != capture
     assert script.cap.RECORDER_TRIPPED_STATUS == "3"
     args = script._parser().parse_args(["--start", "2026-10-25", "--end", "2026-10-25"])
-    assert args.throttle_s is None  # resolved in main(): 3 s public, 0.25 s signed
+    assert args.throttle_s is None  # resolved in main(): 3 s public, 1 s signed
     assert script._default_throttle(signed=False) == cb.DEFAULT_THROTTLE_S == 3.0
-    assert script._default_throttle(signed=True) == cb.SIGNED_THROTTLE_S == 0.25
+    # the 10-29 incident: the signed DEFAULT yields (1 GET/s); 4 GET/s is only the floor
+    assert script._default_throttle(signed=True) == cb.SIGNED_DEFAULT_GAP_S == 1.0
+    assert cb.SIGNED_THROTTLE_S == 0.25
     assert args.max_429_retries == cb.DEFAULT_MAX_429_RETRIES == 4
     assert args.own_trip_file is None and args.peer_trip_file is None  # resolved in main()
 
@@ -3908,7 +3925,7 @@ def test_a_signed_run_stores_what_a_public_run_stores_and_never_prints_the_key(
     out = capsys.readouterr()
     text = out.out + out.err
     assert rc == script.EXIT_OK, text
-    assert "signed=True" in text and "throttle_s=0.25" in text
+    assert "signed=True" in text and "throttle_s=1.0" in text
     _same_store(tmp_path / "pub" / "hold", tmp_path / "signed" / "hold", HOLD_EV)
     for needle in (KEY_ID, KEY_ID[:8], "BEGIN", "PRIVATE KEY"):  # tau: grep the output
         assert needle not in text, needle
@@ -4271,3 +4288,369 @@ def test_a_non_utf8_key_byte_never_leaks_through_an_encode_error(rsa_key: Any) -
         texts = [str(exc), repr(exc), repr(exc.args)]
         for line in _key_lines(pem):
             assert not any(line in t for t in texts)
+
+
+# ── the live-job watch: the backfill YIELDS (tau, after the 10-29 incident) ─────────────────
+
+WALL0 = 1_793_290_000.0  # an epoch second on 2026-10-29: the watch's wall clock = WALL0 + Clock.t
+#: The capture's REAL 429 line from gmk's journal, 2026-10-29T11:35:25-04:00 (verbatim).
+CAPTURE_429_LINE = "crypto-determinations EVENT-FAILURE event=KXBTC-26OCT2903 reason=HTTP 429"
+
+
+def _watch(tmp_path: Path, *, state: Any = None, timer: Any = None, journal: Any = None,
+           show: Any = None, skip: bool = False) -> tuple[Any, Clock, list[str]]:  # fmt: skip
+    off_gmk = ["--skip-recorder-check"] if skip else []
+    argv = ["--start", "2026-10-25", "--end", "2026-10-25", *off_gmk]
+    args = script._parser().parse_args(argv)
+    args.own_trip_file, args.peer_trip_file = tmp_path / "own", [tmp_path / "capture"]
+    clock, said = Clock(), []
+    w = script.LiveJobWatch(
+        args,
+        show=show or (lambda unit: dict(OK_UNIT)),
+        unit_state=state or (lambda unit: "inactive"),
+        timer_next=timer or (lambda t: (True, None)),
+        journal=journal or (lambda unit, cursor, since: ([], cursor)),
+        wall=lambda: WALL0 + clock.t,
+        clock=clock.now,
+        sleep=clock.sleep,
+        say=said.append,
+    )
+    return w, clock, said
+
+
+def test_an_idle_capture_costs_no_wait_and_health_runs_every_25_gets(tmp_path: Path) -> None:
+    w, clock, _ = _watch(tmp_path)
+    for _ in range(51):
+        w()
+    assert clock.slept == [] and w.yields == 0
+    assert script.HEALTH_EVERY == 25 and w.checks == 3  # before GETs 1, 26 and 51
+
+
+@pytest.mark.parametrize(("state", "busy"), [
+    ("inactive", False), ("failed", False),  # the capture's unit sits 'failed' after an exit 8
+    ("activating", True), ("active", True), ("deactivating", True), ("reloading", True),
+    ("something-new", True), (None, True),  # unknown or unreadable: busy (fail closed)
+])  # fmt: skip
+def test_the_capture_is_busy_unless_inactive_or_failed(
+    tmp_path: Path, state: str | None, busy: bool
+) -> None:
+    w, _, _ = _watch(tmp_path, state=lambda unit: state)
+    assert (w.capture_busy() is not None) is busy
+
+
+@pytest.mark.parametrize(("ahead", "busy"), [
+    (script.CAPTURE_LEAD_S, True), (script.CAPTURE_LEAD_S + 0.001, False), (0.0, True),
+    (-5.0, True),  # a past "next" is not a schedule to trust
+])  # fmt: skip
+def test_the_capture_timer_lead_window_is_pinned_at_its_bound(
+    tmp_path: Path, ahead: float, busy: bool
+) -> None:
+    clock_box: list[Clock] = []
+    w, clock, _ = _watch(tmp_path, timer=lambda t: (True, WALL0 + clock_box[0].t + ahead))
+    clock_box.append(clock)
+    assert (w.capture_busy() is not None) is busy
+    assert script.CAPTURE_LEAD_S == 60.0
+
+
+@pytest.mark.parametrize(("timer", "busy"), [
+    ((False, None), True),  # unreadable: busy
+    ((True, None), False),  # readable, not scheduled
+])  # fmt: skip
+def test_an_unreadable_timer_counts_as_busy(tmp_path: Path, timer: Any, busy: bool) -> None:
+    w, _, _ = _watch(tmp_path, timer=lambda t: timer)
+    assert (w.capture_busy() is not None) is busy
+
+
+def test_a_busy_capture_holds_every_get_until_idle_plus_the_settle(tmp_path: Path) -> None:
+    states = iter(["active", "active", "active", "inactive", "inactive"])
+    checks: list[int] = []
+    w, clock, said = _watch(tmp_path, state=lambda unit: next(states))
+    real_check = w.check
+    w.check = lambda: (checks.append(len(clock.slept)), real_check())[1]
+    w()
+    # busy (seen) -> poll busy, poll busy, poll idle -> settle 60 s -> still idle -> go
+    poll, settle = script.YIELD_POLL_S, script.CAPTURE_SETTLE_S
+    assert clock.slept == [poll, poll, poll, settle]
+    assert (poll, settle) == (5.0, 60.0)
+    assert w.yields == 1 and w.yield_s == 75.0
+    assert checks == [4]  # the health check runs AFTER the yield, before the GET
+    assert said[0].startswith("YIELD: sibyl-crypto-determinations.service is active")
+    assert said[-1] == "YIELD over after 75 s"
+
+
+def test_a_capture_that_restarts_inside_the_settle_is_waited_out_again(tmp_path: Path) -> None:
+    states = iter(["active", "inactive", "activating", "inactive", "inactive"])
+    w, clock, _ = _watch(tmp_path, state=lambda unit: next(states))
+    w()
+    assert clock.slept == [5.0, 60.0, 5.0, 60.0]
+
+
+@pytest.mark.parametrize(("polls", "stops"), [(360, False), (361, True)])
+def test_a_yield_over_the_cap_stops_the_run(tmp_path: Path, polls: int, stops: bool) -> None:
+    """MAX_YIELD_S = 1800 s = 360 polls of 5 s: the 361st busy poll is past it."""
+    n = [0]
+
+    def state(unit: str) -> str:
+        n[0] += 1
+        return "active" if n[0] <= polls + 1 else "inactive"
+
+    w, _, _ = _watch(tmp_path, state=state)
+    if stops:
+        with pytest.raises(cb.PeerUnhealthy, match="yielded over 1800 s"):
+            w()
+    else:
+        w()
+    assert script.MAX_YIELD_S == 1800.0
+
+
+def test_a_trip_file_mid_run_stops_at_the_next_health_check(tmp_path: Path) -> None:
+    w, _, _ = _watch(tmp_path)
+    w()  # GET 1: checked, clean
+    (tmp_path / "capture").write_text("2026-10-29T15:35:25+00:00 HTTP 429 from the venue\n")
+    for _ in range(24):
+        w()  # GETs 2..25: no check between
+    with pytest.raises(cb.PeerUnhealthy, match="a peer job was rate limited"):
+        w()  # GET 26
+
+
+def test_a_recorder_tripwire_stop_mid_run_stops_the_run(tmp_path: Path) -> None:
+    tripped = {"LoadState": "loaded", "ActiveState": "failed", "ExecMainStatus": "3"}
+    w, _, _ = _watch(tmp_path, show=lambda unit: dict(tripped))
+    with pytest.raises(cb.PeerUnhealthy, match="stopped by its tripwire"):
+        w()
+
+
+@pytest.mark.parametrize(("unit", "line", "stops"), [
+    (script.CAPTURE_UNIT, CAPTURE_429_LINE, True),
+    (script.CAPTURE_UNIT, CAPTURE_429_LINE + "0", False),  # HTTP 4290
+    (script.CAPTURE_UNIT, "x " + CAPTURE_429_LINE, False),  # quoted inside another line
+    (script.CAPTURE_UNIT, CAPTURE_429_LINE.replace("EVENT-FAILURE", "ANOMALY"), False),
+    # the SUMMARY a bare "429" grep matched (gmk, 10-29): never a stop
+    (script.CAPTURE_UNIT, "crypto-determinations SUMMARY planned_events=10 asked=2 requests=2 "
+                          "event_errors=2 recorded=0 usable=0 final=0", False),
+    ("sibyl-crypto-kalshi-book-recorder.service",
+     "crypto-forward recorder: STOPPED FOR GOOD: own REST 429 on /trade-api/v2/markets", True),
+    ("sibyl-v4-kalshi-book-recorder.service",
+     "v4-forward recorder: STOPPED FOR GOOD: own WS error code 27: Too many requests", True),
+    ("sibyl-crypto-kalshi-book-recorder.service",  # a 5xx suspension is not a 429
+     "crypto-forward recorder: REST suspend (own REST 503); suspensions today 1", False),
+    ("sibyl-crypto-kalshi-book-recorder.service",  # a PEER stop is not its own
+     "crypto-forward recorder: STOPPED FOR GOOD: peer recorder x logged its own venue 429", False),
+    ("sibyl-crypto-kalshi-book-recorder.service", CAPTURE_429_LINE, False),  # wrong unit
+])  # fmt: skip
+def test_only_a_jobs_own_429_line_in_its_journal_stops_the_run(
+    tmp_path: Path, unit: str, line: str, stops: bool
+) -> None:
+    def journal(u: str, cursor: str | None, since: int) -> Any:
+        return ([(1, line)] if u == unit else []), "c"
+
+    w, _, _ = _watch(tmp_path, journal=journal)
+    if stops:
+        with pytest.raises(cb.PeerUnhealthy, match=f"{unit} logged its own"):
+            w()
+    else:
+        w()
+
+
+def test_the_journal_reads_every_job_from_the_run_start_by_cursor(tmp_path: Path) -> None:
+    calls: list[tuple[str, str | None, int]] = []
+
+    def journal(unit: str, cursor: str | None, since: int) -> Any:
+        calls.append((unit, cursor, since))
+        return [], f"{unit}#{len(calls)}"
+
+    w, _, _ = _watch(tmp_path, journal=journal)
+    for _ in range(26):
+        w()
+    units = [script.CAPTURE_UNIT, *script.cap.DEFAULT_TRIPWIRE_UNITS]
+    assert [c[0] for c in calls] == units * 2
+    assert all(c[1] is None and c[2] == int(WALL0 + 1000.0) for c in calls[:3])  # since start
+    assert [c[1] for c in calls[3:]] == [f"{u}#{i + 1}" for i, u in enumerate(units)]
+
+
+def test_an_unreadable_journal_stops_the_run(tmp_path: Path) -> None:
+    w, _, _ = _watch(tmp_path, journal=lambda unit, cursor, since: None)
+    with pytest.raises(cb.PeerUnhealthy, match="journal \\(fail closed\\)"):
+        w()
+
+
+def test_off_gmk_the_watch_rereads_only_the_trip_files(tmp_path: Path) -> None:
+    def never(*a: Any) -> Any:
+        raise AssertionError("no unit, timer or journal is read off gmk")
+
+    w, _, _ = _watch(tmp_path, state=never, timer=never, journal=never, show=never, skip=True)
+    w()
+    (tmp_path / "capture").write_text("2026-10-29T15:35:25+00:00 HTTP 429 from the venue\n")
+    for _ in range(24):
+        w()
+    with pytest.raises(cb.PeerUnhealthy):
+        w()
+
+
+def test_the_health_hook_runs_before_every_get_and_its_stop_is_never_an_event_error() -> None:
+    v = Venue(live={LIVE_EVENT: live_ladder(LIVE_EVENT)}, status={"/candlesticks": 429})
+    calls: list[int] = []
+
+    def health() -> None:
+        calls.append(len(v.urls))
+        if len(calls) == 3:
+            raise cb.PeerUnhealthy("a peer 429")
+
+    clock = Clock()
+    c = cb.BackfillClient(v, throttle_s=0.2, clock=clock.now, sleep=clock.sleep, health=health)
+    c.get(cb.listing_url(cb.LIVE, LIVE_EVENT))
+    with pytest.raises(cb.PeerUnhealthy):  # a 429 retry asks the hook again
+        c.get(cb.candles_url(cb.LIVE, LIVE_EVENT + "-B85500", start_ts=0, end_ts=60, period=1))
+    assert calls == [0, 1, 2] and len(v.urls) == 2 and c.requests == 2
+
+
+def test_cli_a_journal_429_stops_before_any_get_and_writes_no_trip_file(
+    tmp_path: Path, capsys
+) -> None:
+    v = Venue(live={CLI_EVENT: live_ladder(CLI_EVENT)})
+
+    def journal(unit: str, cursor: str | None, since: int) -> Any:
+        return ([(1, CAPTURE_429_LINE)] if unit == script.CAPTURE_UNIT else []), "c"
+
+    assert cli(tmp_path, v, journal=journal) == script.EXIT_TRIPWIRE
+    out = capsys.readouterr().out
+    assert "TRIPWIRE (mid-run): sibyl-crypto-determinations.service logged its own HTTP 429" in out
+    assert v.urls == [] and not (tmp_path / "trip").exists()
+
+
+def test_cli_a_busy_capture_is_yielded_to_and_the_run_completes(tmp_path: Path, capsys) -> None:
+    v = Venue(live={CLI_EVENT: live_ladder(CLI_EVENT)})
+    clock = Clock()
+    asked_at: list[float] = []
+    real = v.get
+
+    def timed(url: str) -> _Resp:
+        asked_at.append(clock.t)
+        return real(url)
+
+    v.get = timed  # type: ignore[method-assign]
+    states = iter(["active"] * 3 + ["inactive"] * 100)
+    assert cli(tmp_path, v, clock=clock, unit_state=lambda unit: next(states)) == script.EXIT_OK
+    assert min(asked_at) >= 1000.0 + 3 * 5.0 + 60.0  # nothing asked while it was busy
+    # 10 GETs: one check, before GET 1 (its yield and the 25-GET cadence fall on the same GET)
+    assert "health_checks=1 yields=1 yield_s=75" in capsys.readouterr().out
+
+
+def test_cli_signed_the_account_reads_wait_on_the_watch_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rsa_key: Any, capsys
+) -> None:
+    v = _account_venue()
+    monkeypatch.setattr(script, "read_journal", lambda unit, cursor, since: (
+        [(1, CAPTURE_429_LINE)] if unit == script.CAPTURE_UNIT else [], "c"))  # fmt: skip
+    monkeypatch.setenv("KALSHI_KEY_ID", KEY_ID)
+    monkeypatch.setenv("KALSHI_PRIVATE_KEY", _pem(rsa_key))
+    clock = Clock()
+    argv = ["--start", "2026-10-24", "--end", "2026-10-24", "--series", "KXBTC",
+            "--data-base", str(tmp_path), "--split", str(small_split(tmp_path)),
+            "--peer-trip-file", str(tmp_path / "capture"), "--signed"]  # fmt: skip
+    rc = script.main(argv, now=SPLIT_NOW, client_factory=lambda: _Recorder(v), clock=clock.now,
+                     sleep=clock.sleep, systemctl_show=lambda unit: dict(OK_UNIT))  # fmt: skip
+    assert rc == script.EXIT_TRIPWIRE and v.urls == []  # not even /account/limits
+    assert KEY_ID not in capsys.readouterr().out
+
+
+class _Ran:
+    def __init__(self, stdout: str, returncode: int = 0) -> None:
+        self.stdout, self.returncode = stdout, returncode
+
+
+def _fake_run(monkeypatch: pytest.MonkeyPatch, *answers: Any) -> list[list[str]]:
+    cmds: list[list[str]] = []
+    it = iter(answers)
+
+    def run(cmd: list[str], **kw: Any) -> Any:
+        cmds.append(cmd)
+        ans = next(it)
+        if isinstance(ans, BaseException):
+            raise ans
+        return ans
+
+    monkeypatch.setattr(script.subprocess, "run", run)
+    return cmds
+
+
+#: ``systemctl --user list-timers --all --output=json sibyl-crypto-determinations.timer`` on gmk,
+#: 2026-10-29 (verbatim; ``next`` is µs since the epoch: 13:35:03 EDT).
+TIMER_JSON = ('[{"next":1793295303778313,"left":1793295303778313,"last":1793291711966084,'
+              '"passed":1334026895176,"unit":"sibyl-crypto-determinations.timer",'
+              '"activates":"sibyl-crypto-determinations.service"}]')  # fmt: skip
+
+
+@pytest.mark.parametrize(("answer", "expected"), [
+    (_Ran(TIMER_JSON), (True, 1793295303.778313)),
+    (_Ran(TIMER_JSON.replace("1793295303778313,\"left", "null,\"left")), (True, None)),
+    (_Ran(TIMER_JSON, returncode=1), (False, None)),
+    (_Ran("not json"), (False, None)),
+    (_Ran("[]"), (False, None)),  # no row for the timer
+    (_Ran(TIMER_JSON.replace("1793295303778313,\"left", "\"soon\",\"left")), (False, None)),
+    (OSError("no systemctl"), (False, None)),
+])  # fmt: skip
+def test_the_timer_reader_parses_list_timers_json(
+    monkeypatch: pytest.MonkeyPatch, answer: Any, expected: Any
+) -> None:
+    cmds = _fake_run(monkeypatch, answer)
+    assert _REAL_READERS[1](script.CAPTURE_TIMER) == expected
+    assert cmds == [["systemctl", "--user", "list-timers", "--all", "--output=json",
+                     script.CAPTURE_TIMER]]  # fmt: skip
+
+
+def _jline(cursor: str, ts: int, msg: Any) -> str:
+    return json.dumps({"__CURSOR": cursor, "__REALTIME_TIMESTAMP": str(ts), "MESSAGE": msg})
+
+
+def test_the_journal_reader_reads_from_the_start_then_by_cursor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw = list(CAPTURE_429_LINE.encode())  # journald's byte-array form of a message
+    out = "\n".join([_jline("c1", 10, "hello"), "", _jline("c2", 11, raw)])
+    cmds = _fake_run(monkeypatch, _Ran(out), _Ran(""))
+    read = _REAL_READERS[2]
+    assert read(script.CAPTURE_UNIT, None, 1793290000) == (
+        [(10, "hello"), (11, CAPTURE_429_LINE)],
+        "c2",
+    )
+    assert read(script.CAPTURE_UNIT, "c2", 1793290000) == ([], "c2")  # nothing new: same cursor
+    assert cmds[0][:5] == ["journalctl", "--user", "-u", script.CAPTURE_UNIT, "--since"]
+    assert cmds[0][5] == "@1793290000"
+    assert cmds[1][4:6] == ["--after-cursor", "c2"]
+
+
+@pytest.mark.parametrize("answer", [
+    _Ran("", returncode=1), _Ran("{not json"), _Ran(json.dumps({"MESSAGE": "x"})),
+    OSError("no journalctl"), subprocess.TimeoutExpired("journalctl", 20),
+])  # fmt: skip
+def test_an_unreadable_journal_reads_as_none(monkeypatch: pytest.MonkeyPatch, answer: Any) -> None:
+    _fake_run(monkeypatch, answer)
+    assert _REAL_READERS[2](script.CAPTURE_UNIT, None, 0) is None
+
+
+@pytest.mark.parametrize(("props", "state"), [
+    ({"LoadState": "loaded", "ActiveState": "failed", "ExecMainStatus": "8"}, "failed"),
+    ({"LoadState": "loaded", "ActiveState": ""}, None),
+    (None, None),
+])  # fmt: skip
+def test_the_unit_state_reader(
+    monkeypatch: pytest.MonkeyPatch, props: Any, state: str | None
+) -> None:
+    monkeypatch.setattr(script.cap, "systemctl_show", lambda unit: props)
+    assert _REAL_READERS[0](script.CAPTURE_UNIT) == state
+
+
+def test_a_yield_on_a_later_get_is_followed_by_a_health_check(tmp_path: Path) -> None:
+    """The capture can fail while the backfill waits on it: a yield mid-cadence (GET 5)
+    triggers its own check, not only the every-25 one."""
+    states = iter(["inactive"] * 4 + ["active", "inactive", "inactive"] + ["inactive"] * 10)
+    w, _, _ = _watch(tmp_path, state=lambda unit: next(states))
+    for _ in range(6):
+        w()
+    assert w.yields == 1 and w.checks == 2  # before GET 1, and after GET 5's yield
+
+
+def test_an_unreadable_capture_state_is_named_as_unreadable(tmp_path: Path) -> None:
+    w, _, _ = _watch(tmp_path, state=lambda unit: None)
+    assert w.capture_busy() == "sibyl-crypto-determinations.service's state is unreadable"
