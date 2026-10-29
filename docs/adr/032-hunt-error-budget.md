@@ -1,6 +1,6 @@
 # ADR-032: The hunt's error budget: one α per domain-window, charged before the read
 
-**Status:** Accepted (operator, 2026-10-19). Panel repairs from review rounds 1–3 are marked as such (Notes on provenance). Amended 2026-10-24 (operator): forward P&L is stored, hidden from the generator (see the Amendment section). Amended 2026-10-29 (tau, #2748): a crypto validate row's `holdout_read`, and a charge committed before a window's first PASS keeps its look (see Amendment 2026-10-29). Amended 2026-10-29 (tau): the crypto rule regime, a date boundary plus a per-market rules-text check (see Amendment 2026-10-29 (b)).
+**Status:** Accepted (operator, 2026-10-19). Panel repairs from review rounds 1–3 are marked as such (Notes on provenance). Amended 2026-10-24 (operator): forward P&L is stored, hidden from the generator (see the Amendment section). Amended 2026-10-29 (tau, #2748): a crypto validate row's `holdout_read`, and a charge committed before a window's first PASS keeps its look (see Amendment 2026-10-29). Amended 2026-10-29 (tau): the crypto rule regime, a date boundary plus a per-market rules-text check (see Amendment 2026-10-29 (b)). Amended 2026-10-29 (operator): the crypto holdout's exposure is kept, disclosed, and confirmed forward; the generator is barred from naming it (see Amendment 2026-10-29 (c)).
 **Date:** 2026-10-19
 **Supersedes:** nothing. **Related:** ADR-021 (measurement-first), ADR-023 (falsification bar), ADR-026 (v1.1 readiness; the v1.2 amendment in #2600 defines the promotion bar this budget feeds), ADR-031 (assert against reality)
 
@@ -281,6 +281,39 @@ The date check runs either way.
 **The count.** `scripts/hunt/crypto_rule_regime_count.py` is an outcome-blind counter that reads only the market files. Its columns and `raw_json` keys come from allowlists, and it refuses holdout and post-`train_end` paths and rows. It reports, per series, how many events on or after the start still carry old-regime text, as X of N. tau runs it on the TRAIN root and posts the result.
 
 **Scope.** View construction only: no ledger, column, constraint or migration change, and no change to the statistic, the weather path or the split.
+
+## Amendment 2026-10-29 (c): crypto holdout exposure — keep, disclose, require forward
+
+> Operator decision, verbatim: "Keep it, disclose, require forward" (dro, 2026-10-29, relayed by the PM session).
+
+**What was exposed.** The crypto holdout runs 2026-06-22..2026-10-19 America/New_York (`configs/hunt/crypto_split.toml`, unchanged and byte-frozen; 2026-07-15 is excluded from the store). Before the hunt, two places had already seen part of it:
+- **gmk's `alpha_event_ledger`** holds crypto predictions and settlements through 2026-08-29, because the live crypto paper loop ran until then.
+- **The repo** carries holdout-dated KXBTC/KXETH tickers, and fixtures with outcome-bearing keys among them: for example `tests/unit/reality/fixtures/kxbtc_26aug2909.json`.
+
+The audit is `docs/process/2026-10-29-crypto-holdout-exposure.md`. It is outcome-blind: per-file and per-day counts and key names on the repo side (`scripts/hunt/crypto_holdout_exposure_scan.py`), and on the DB side the read-only count queries the operator runs, with their sha256s, pending that run.
+
+**The consequence.**
+- **What the holdout certifies.** For crypto, the holdout certifies **generator non-adaptivity only**: no generator-facing text names it, so no spec was chosen with it in view. It does **not** certify that no human or system saw 2026-06-22..2026-08-29 in aggregate.
+- **What a PASS means.** A crypto validate PASS is therefore **a validate step only**. It must be confirmed by that spec's forward look (§5) before any claim or promotion.
+- **Why no new guard.** In the code, a validate PASS's only consumer is the forward charge (`hunt._promoted`, read at freeze). No registry, shadow or promotion path reads a hunt verdict, so the forward look is already the only road from a crypto PASS, and no guard was added. Any future consumer of a crypto validate PASS must require that spec's forward PASS.
+
+**The steering ban.** This is non-adaptivity made a refusal rather than a convention. `sibyl.research.hunt_crypto_steering.check_generator_text` refuses `CRYPTO_HOLDOUT_STEERING` when crypto generator-facing text names the holdout, in any of these forms:
+- a holdout-dated KXBTC/KXETH ticker or `YYMONDD` event token;
+- a calendar date in the holdout (ISO, compact, US, D/M or month-name form, or an epoch second);
+- an ISO range overlapping the holdout;
+- a month wholly inside it.
+
+**Its window.** The window is read from the split, and both edges are pinned on both sides: 06-21 and 10-20 pass, 06-22 and 10-19 refuse.
+
+**Where it runs.** It is wired at the two chokepoints where generator-visible text is emitted, and a static test pins that set:
+- `hunt_cycle.generator_request`: the system prompt, the rendered prompt, every packet card and the graveyard digest, before the request is recorded;
+- `hunt_packets.write_packet`: every card and `packet.json`, before the directory exists.
+
+It reads crypto text only. Weather and NFL packets name their own days inside these dates under their own splits, and a non-crypto generator proposes no crypto spec.
+
+**The committed generator prompt.** It fails the ban today. Its worked format example (a weather spec) declares `inspired_by_data_seen` 2026-09-07..2026-10-11. That prompt is shared by every domain, and editing it here would move the weather path. So a crypto cycle fails closed until crypto's packet step (step 5) moves those dates or gives crypto its own example; a test pins the finding exactly.
+
+**Scope.** This amendment adds a text check and a disclosure only. It changes no ledger row, column, constraint or migration, and does not change the statistic, the split or the weather path.
 
 ## Notes on provenance
 

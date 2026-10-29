@@ -1810,6 +1810,8 @@ TESTS_NAMING_IT = frozenset({
     "tests/unit/scripts/test_hunt_crypto_rule_regime_count.py",
     # synthetic: a tmp TRAIN determinations dir symlinked into a tmp holdout root is refused
     "tests/unit/scripts/test_crypto_train_determinations.py",
+    # the exposure scan's skip-unread test builds a tmp store under the same name
+    "tests/unit/scripts/test_hunt_crypto_holdout_exposure_scan.py",
 })  # fmt: skip
 
 
