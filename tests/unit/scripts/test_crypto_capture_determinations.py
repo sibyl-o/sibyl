@@ -775,7 +775,7 @@ def _signed(tmp_path, monkeypatch, rsa_key, *extra, venue=None, clock=None, key=
     venue = venue if venue is not None else _SignedVenue(clock)
     rc = cap_mod.main(_args(tmp_path, "--signed", *extra), now=NOW, db=_Db(),
                       client_factory=venue, systemctl_show=_show({}), sleep=clock.sleep,
-                      clock=clock.now)  # fmt: skip
+                      clock=clock.now, floor=_FIXTURE_FLOOR)  # fmt: skip
     return rc, venue
 
 
@@ -790,7 +790,8 @@ def test_a_signed_run_signs_every_get_checks_the_account_first_and_records_the_s
 ):
     pub_db = _Db()
     assert cap_mod.main(_args(tmp_path / "pub"), now=NOW, db=pub_db, client_factory=_Venue(),
-                        systemctl_show=_show({}), sleep=lambda s: None) == 0  # fmt: skip
+                        systemctl_show=_show({}), sleep=lambda s: None,
+                        floor=_FIXTURE_FLOOR) == 0  # fmt: skip
     capsys.readouterr()
     clock = _Clock()
     db = _Db()
@@ -798,7 +799,8 @@ def test_a_signed_run_signs_every_get_checks_the_account_first_and_records_the_s
     monkeypatch.setenv("KALSHI_KEY_ID", KEY_ID)
     monkeypatch.setenv("KALSHI_PRIVATE_KEY", _pem(rsa_key))
     rc = cap_mod.main(_args(tmp_path, "--signed"), now=NOW, db=db, client_factory=venue,
-                      systemctl_show=_show({}), sleep=clock.sleep, clock=clock.now)  # fmt: skip
+                      systemctl_show=_show({}), sleep=clock.sleep, clock=clock.now,
+                      floor=_FIXTURE_FLOOR)  # fmt: skip
     out = capsys.readouterr()
     assert rc == cap_mod.EXIT_OK, out.out
     paths = [urlsplit(u).path for u, _ in venue.sent]
