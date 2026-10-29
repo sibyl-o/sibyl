@@ -523,6 +523,8 @@ def test_a_json_range_spanning_the_window_is_refused(text: str, refused: bool) -
         "26 rows",
         "ratio 0.26 at 7/4",
         "sha 1782100800abc",
+        "ratio 0.1782100800",  # a decimal's fraction digits, not an epoch second
+        "ratio 0.1783137600000",
     ],
 )
 def test_no_fold2_false_positive(text: str) -> None:
@@ -680,3 +682,16 @@ def test_freeze_refuses_before_any_ledger_read_or_row(
                     train_outcomes={}, db=db, cache=None)  # fmt: skip
     assert exc.value.reason.startswith(st.CRYPTO_HOLDOUT_STEERING)
     assert opened == [] and db.rows == before
+
+
+@pytest.mark.parametrize(
+    ("text", "refused"),
+    [
+        ("06/10/2026", True),  # M/D Jun 10 (TRAIN), D/M 6 Oct (holdout): either reading
+        ("10/06/2026", True),  # M/D Oct 6 (holdout)
+        ("05/06/2026", False),  # May 6 or 5 Jun: both TRAIN
+        ("11/12/2026", False),  # Nov 12 or 11 Dec: both forward
+    ],
+)
+def test_an_ambiguous_us_date_refuses_on_either_reading(text: str, refused: bool) -> None:
+    assert _refused(text) is refused, text

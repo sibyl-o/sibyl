@@ -39,7 +39,8 @@ def _reply(specs: list[dict[str, Any]]) -> str:
 def _cycle_dir(
     root: Path, spec: dict[str, Any], *, domain: str = "crypto",
     request: hc.LlmRequest | None = None, reply_specs: list[dict[str, Any]] | None = None,
-    survivor: bool = True, digest: str | None = None,
+    survivor: bool = True, digest: str | None = None, row_domain: str | None = None,
+    row_spec: dict[str, Any] | None = None,
 ) -> Path:  # fmt: skip
     """A run dir as the cycle writes it (its own writer functions), holding ``spec`` as G1."""
     rd = hc.RunDir(root)
@@ -54,6 +55,11 @@ def _cycle_dir(
     rd.write("generate", "generate/reply.text.md", _reply(reply_specs or [spec]))
     rd.write("spec_validate", "generate/specs/G1.spec.json", hc._canon(spec))
     rows = [hc._survivor_row(info, {}, hc._Spec("G1", spec), {}, "pkt")] if survivor else []
+    if row_spec is not None:  # the row points at ANOTHER manifested spec file (G2)
+        rd.write("spec_validate", "generate/specs/G2.spec.json", hc._canon(row_spec))
+        rows[0]["spec_path"] = "generate/specs/G2.spec.json"
+    if row_domain is not None:
+        rows[0]["domain"] = row_domain
     rd.write("report", "survivors.jsonl",
              "".join(json.dumps(r, sort_keys=True, ensure_ascii=False) + "\n" for r in rows))  # fmt: skip
     return root
@@ -130,6 +136,18 @@ def test_a_spec_that_did_not_survive_is_refused(tmp_path: Path) -> None:
     spec = _crypto_spec()
     run = _cycle_dir(tmp_path / "run", spec, survivor=False)
     _refused(lambda: hp.cycle_provenance(run, spec), "0 crypto dry-survivor rows")
+
+
+def test_a_survivor_row_of_another_domain_is_refused(tmp_path: Path) -> None:
+    spec = _crypto_spec()
+    run = _cycle_dir(tmp_path / "run", spec, row_domain="weather")
+    _refused(lambda: hp.cycle_provenance(run, spec), "dry-survivor rows")
+
+
+def test_a_survivor_row_pointing_at_another_spec_file_is_refused(tmp_path: Path) -> None:
+    spec = _crypto_spec()
+    run = _cycle_dir(tmp_path / "run", spec, row_spec={**spec, "name": "other"})
+    _refused(lambda: hp.cycle_provenance(run, spec), "is not this spec's canonical bytes")
 
 
 def test_a_reply_that_does_not_hold_the_spec_is_refused(tmp_path: Path) -> None:
