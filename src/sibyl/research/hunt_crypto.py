@@ -1018,11 +1018,13 @@ def load_holdout(
        (``hunt.current_look``: its stage is ``validate`` and its charge id is
        ``charge_verdict_id``); a direct call, a forward look, another charge's look or
        another ledger session refuses, reading nothing;
-    1. the committed charge row ``charge_verdict_id``, read from the rows the look read
-       under the domain lock, must be a ``validate_charge`` row of window ``window_id``
-       with NO validate result bound to it yet (``reason_detail.charge_verdict_id``: one
-       look per charge), in a window that is not retired (no ``window_retired`` row, no
-       PASS: ``hunt.window_state``), whose ``bar.window`` is the window record's range,
+    1. the committed charge row ``charge_verdict_id``, re-read from the ledger on the
+       look's OWN cursor (never the look's cached rows), must be a ``validate_charge`` row
+       of window ``window_id`` with NO validate result bound to it yet
+       (``reason_detail.charge_verdict_id``: one look per charge), in a window with no
+       ``window_retired`` row (HOLDOUT_EXPOSED or any other code); after the window's
+       first PASS only a charge whose ``verdict_id`` precedes that PASS reads (ADR-032
+       Amendment 2026-10-29), whose ``bar.window`` is the window record's range,
        which is the split's holdout range; the window record must carry a
        ``holdout_manifest_sha``; a
        charge recording a crypto source must have been charged at these ``k_bands`` /

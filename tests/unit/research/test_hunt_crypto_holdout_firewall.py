@@ -1817,8 +1817,30 @@ def look_references(source: str) -> list[tuple[int, str]]:
              and n.value is not None and _is_current_look_call(n.value)
              for t in (n.targets if isinstance(n, ast.Assign) else [n.target])
              if isinstance(t, ast.Name)}  # fmt: skip
+    # names bound to the hunt module itself (``from sibyl.research import hunt as h``,
+    # ``import sibyl.research.hunt as h``): introspecting it (vars / __dict__ / getattr /
+    # setattr) reaches the look without naming it (fold-2 review: ``vars(hunt)``)
+    mods = {"hunt"}
+    for n in ast.walk(tree):
+        if isinstance(n, ast.ImportFrom) and n.module == "sibyl.research":
+            mods |= {a.asname or a.name for a in n.names if a.name == "hunt"}
+        elif isinstance(n, ast.Import):
+            mods |= {a.asname for a in n.names if a.name == "sibyl.research.hunt" and a.asname}
     out: list[tuple[int, str]] = []
     for node in ast.walk(tree):
+        # vars(hunt) always; getattr / setattr / delattr on hunt only with a NON-literal
+        # name (a literal one is judged by its folded text below, so
+        # ``getattr(hunt, "EXPOSURE_SCORING_DOMAINS", ...)`` in look_reader stays clean)
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id in ("vars", "getattr", "setattr", "delattr")
+                and node.args and isinstance(node.args[0], ast.Name)
+                and node.args[0].id in mods
+                and (node.func.id == "vars" or len(node.args) < 2
+                     or _fold(node.args[1]) is None)):  # fmt: skip
+            out.append((node.lineno, f"introspect {node.func.id}({node.args[0].id})"))
+        if (isinstance(node, ast.Attribute) and node.attr == "__dict__"
+                and isinstance(node.value, ast.Name) and node.value.id in mods):  # fmt: skip
+            out.append((node.lineno, f"introspect {node.value.id}.__dict__"))
         names: list[str] = []
         if isinstance(node, ast.Name):
             names = [node.id]
@@ -1828,6 +1850,8 @@ def look_references(source: str) -> list[tuple[int, str]]:
             names = [node.name.rsplit(".", 1)[-1], node.asname or ""]
         elif isinstance(node, ast.keyword):
             names = [node.arg or ""]
+            if node.arg == "current_look":
+                out.append((node.value.lineno, "keyword current_look"))
         elif isinstance(node, ast.arg):
             names = [node.arg]
         elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
@@ -1907,7 +1931,18 @@ LOOK_EVASIONS = {
     "cursor via a name": "lk = current_look(db)\nlk.cursor = c\n",
     "stage via setattr": "lk = hunt.current_look(db)\nsetattr(lk, 'stage', 'validate')\n",
     "tuple target": "lk = hunt.current_look(db)\nlk.rows, x = [], 1\n",
+    # fold-2 review: the module itself introspected, so nothing is named
+    "vars of hunt": "v = [x for x in vars(hunt).values()]\n",
+    "vars of an alias": "from sibyl.research import hunt as h\nv = vars(h)\n",
+    "module dict": "import sibyl.research.hunt as hh\nd = hh.__dict__\n",
+    "dict update": "vars(hunt).update(current_look=lambda db: lk)\n",
+    "getattr of hunt": "g = getattr(hunt, name)\n",
 }
+
+
+def test_introspecting_another_module_is_not_a_look_reference() -> None:
+    """Must-survive control: vars() / getattr() on a module that is not hunt."""
+    assert look_references("import json\nv = vars(json)\ng = getattr(json, name)\n") == []
 
 
 @pytest.mark.parametrize("form", sorted(LOOK_EVASIONS))
