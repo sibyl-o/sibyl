@@ -163,8 +163,9 @@ its ID is printed, logged or put in an error.
 THE LIVE-JOB WATCH (tau, after 10-29: a 4 GET/s signed run overlapped the unsigned capture's
 hourly run, which drew a 429 on its 2nd GET; the trip file then stopped both recorders). Every
 GET, the signed account reads included, waits on ``LiveJobWatch``:
-- YIELD: while ``sibyl-crypto-determinations.service`` is anything but inactive/failed, or its
-  timer fires within ``CAPTURE_LEAD_S``, no GET is sent; once idle, ``CAPTURE_SETTLE_S`` more.
+- YIELD: while ``sibyl-crypto-determinations.service`` is anything but inactive/failed, its
+  single-flight lock is held (a hand-run capture too; read from /proc/locks, never taken), or
+  its timer fires within ``CAPTURE_LEAD_S``, no GET is sent; once idle, ``CAPTURE_SETTLE_S`` more.
   An unreadable state or timer counts as busy; a yield over ``MAX_YIELD_S`` stops (exit 8).
 - HEALTH, before the first GET, every ``HEALTH_EVERY`` GETs and after each yield: the startup
   tripwire again (trip files, recorder tripwire stops), and the capture's and both recorders'
@@ -179,6 +180,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import os
 import re
 import subprocess
 import sys
@@ -436,6 +438,7 @@ def main(
     unit_state: Callable[[str], str | None] | None = None,
     timer_next: Callable[[str], tuple[bool, float | None]] | None = None,
     journal: Callable[[str, str | None, int], JournalRead | None] | None = None,
+    lock_held: Callable[[Path], bool | None] | None = None,
     wall: Callable[[], float] = time.time,
 ) -> int:
     args = _parser().parse_args(argv)
@@ -451,6 +454,7 @@ def main(
             unit_state=unit_state or read_unit_state,
             timer_next=timer_next or read_timer_next,
             journal=journal or read_journal,
+            lock_held=lock_held or read_lock_held,
             wall=wall,
             clock=clock,
             sleep=sleep,
@@ -738,9 +742,13 @@ HEALTH_EVERY = 25
 #: Unit states that are idle; anything else (activating, active, deactivating, reloading, an
 #: unknown state) is busy.
 _IDLE_STATES = frozenset({"inactive", "failed"})
-#: The capture's OWN 429 line (``EVENT-FAILURE event=<e> reason=HTTP 429``), anchored at the
-#: message start, so a 429 quoted inside another line never matches.
-_CAPTURE_429 = re.compile(rf"{re.escape(cap._TAG)} EVENT-FAILURE event=\S+ reason=HTTP 429$")
+#: The capture's OWN 429 lines, anchored at the message start, so a 429 quoted inside another
+#: line never matches: a market GET's (``EVENT-FAILURE event=<e> reason=HTTP 429``) and a
+#: signed run's startup account read's (``cap.STARTUP_429_LINE``; tau, #2752).
+_CAPTURE_429 = re.compile(
+    rf"{re.escape(cap._TAG)} (?:EVENT-FAILURE event=\S+ reason=HTTP 429$"
+    rf"|{re.escape(cap.STARTUP_429_LINE)}: )"
+)
 #: A journal read never blocks a run for long.
 JOURNAL_TIMEOUT_S = 20
 
@@ -752,6 +760,43 @@ def read_unit_state(unit: str) -> str | None:
     """A user unit's ActiveState, or None when it cannot be read."""
     props = cap.systemctl_show(unit)
     return None if props is None else props.get("ActiveState") or None
+
+
+def lock_ident(st: os.stat_result) -> str:
+    """A file's identity as ``/proc/locks`` prints it: ``<MAJ>:<MIN>:<inode>``, major and minor
+    in hex as ``%02x`` (gmk: ``103:06:35673761`` for the capture's lock, 2026-10-29)."""
+    return f"{os.major(st.st_dev):02x}:{os.minor(st.st_dev):02x}:{st.st_ino}"
+
+
+def locks_hold(text: str, ident: str) -> bool:
+    """Whether ``/proc/locks`` text shows a lock HELD on the file ``ident``
+    (:func:`lock_ident`). A holder's line reads ``1: FLOCK  ADVISORY  WRITE <pid> <ident> 0
+    EOF``, its ident the SIXTH field; a blocked waiter's line (``1: -> FLOCK ...``) holds
+    nothing and has its pid there instead, so it never matches."""
+    want = ident.lower()
+    for line in text.splitlines():
+        f = line.split()
+        if len(f) >= 6 and f[5].lower() == want:
+            return True
+    return False
+
+
+def read_lock_held(path: Path) -> bool | None:
+    """Whether some process holds the capture's single-flight lock (a timer run OR a hand-run
+    recovery capture; tau, #2752), read from ``/proc/locks``: NEVER by taking the lock, which
+    would make a capture starting that instant exit LOCKED. False when the file is absent;
+    None when unreadable."""
+    try:
+        st = os.stat(path)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return None
+    try:
+        text = Path("/proc/locks").read_text()
+    except OSError:
+        return None
+    return locks_hold(text, lock_ident(st))
 
 
 def read_timer_next(timer: str) -> tuple[bool, float | None]:
@@ -836,13 +881,14 @@ class LiveJobWatch:
         unit_state: Callable[[str], str | None],
         timer_next: Callable[[str], tuple[bool, float | None]],
         journal: Callable[[str, str | None, int], JournalRead | None],
+        lock_held: Callable[[Path], bool | None],
         wall: Callable[[], float],
         clock: Callable[[], float],
         sleep: Callable[[float], None],
         say: Callable[[str], None],
     ) -> None:
         self.args, self.show, self.unit_state = args, show, unit_state
-        self.timer_next, self.journal = timer_next, journal
+        self.timer_next, self.journal, self.lock_held = timer_next, journal, lock_held
         self.wall, self.clock, self.sleep, self.say = wall, clock, sleep, say
         self.start_s = int(wall())
         self.cursor: dict[str, str | None] = {}
@@ -868,6 +914,11 @@ class LiveJobWatch:
             return f"{CAPTURE_UNIT}'s state is unreadable"
         if state not in _IDLE_STATES:
             return f"{CAPTURE_UNIT} is {state}"
+        held = self.lock_held(cap.DEFAULT_LOCK_PATH)
+        if held is None:
+            return f"{cap.DEFAULT_LOCK_PATH}'s holder is unreadable"
+        if held:
+            return f"{cap.DEFAULT_LOCK_PATH} is held (a capture is running)"
         readable, nxt = self.timer_next(CAPTURE_TIMER)
         if not readable:
             return f"{CAPTURE_TIMER} is unreadable"
@@ -1031,14 +1082,27 @@ def _run(
         )  # the account reads too
         bodies: dict[str, Any] = {}
         try:
-            watch()  # the two account reads are GETs too: yield and check first
-            problem = cb.account_problem(inner, bodies=bodies)
+            # the two account reads are GETs too: the watch runs before EACH of them
+            problem = cb.account_problem(inner, bodies=bodies, before=watch)
         except cb.AuthRefused as exc:
             inner.close()
             return _auth_stop(args, exc)
         except cb.PeerUnhealthy as exc:
             inner.close()
             return _peer_stop(exc, watch)
+        except cb.AccountRateLimited as exc:
+            inner.close()
+            own = args.own_trip_file
+            own.parent.mkdir(parents=True, exist_ok=True)
+            own.write_text(f"{datetime.now(UTC).isoformat()} {TRIP_LINE}\n")
+            print(f"{_TAG} RATE LIMITED at the --signed startup check: {exc}; wrote {own}; "
+                  "remove it after review to resume")  # fmt: skip
+            return EXIT_RATE_LIMITED
+        except Exception as exc:  # noqa: BLE001 — a network error: a recorded stop, no traceback
+            inner.close()
+            print(f"{_TAG} STARTUP-FAILURE: the --signed account check failed: "
+                  f"{type(exc).__name__}; nothing else asked")  # fmt: skip
+            return EXIT_BREAKER
         _capture_account(router.train.root, bodies)
         if problem is not None:
             inner.close()

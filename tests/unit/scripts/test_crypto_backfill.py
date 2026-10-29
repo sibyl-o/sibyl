@@ -85,7 +85,8 @@ def _hermetic_defaults(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: Any) -
 
 
 #: The watch's REAL readers, as imported (the autouse fixture below replaces them per test).
-_REAL_READERS = (script.read_unit_state, script.read_timer_next, script.read_journal)
+_REAL_READERS = (script.read_unit_state, script.read_timer_next, script.read_journal,
+                 script.read_lock_held)  # fmt: skip
 
 
 @pytest.fixture(autouse=True)
@@ -96,6 +97,7 @@ def _hermetic_live_readers(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(script, "read_unit_state", lambda unit: "inactive")
     monkeypatch.setattr(script, "read_timer_next", lambda timer: (True, None))
     monkeypatch.setattr(script, "read_journal", lambda unit, cursor, since: ([], cursor))
+    monkeypatch.setattr(script, "read_lock_held", lambda path: False)
 
 
 def write_split(base: Path, *, train_root: str = "root", holdout_root: str | None = None,
@@ -4298,7 +4300,8 @@ CAPTURE_429_LINE = "crypto-determinations EVENT-FAILURE event=KXBTC-26OCT2903 re
 
 
 def _watch(tmp_path: Path, *, state: Any = None, timer: Any = None, journal: Any = None,
-           show: Any = None, skip: bool = False) -> tuple[Any, Clock, list[str]]:  # fmt: skip
+           show: Any = None, skip: bool = False,
+           lock: Any = None) -> tuple[Any, Clock, list[str]]:  # fmt: skip
     off_gmk = ["--skip-recorder-check"] if skip else []
     argv = ["--start", "2026-10-25", "--end", "2026-10-25", *off_gmk]
     args = script._parser().parse_args(argv)
@@ -4310,6 +4313,7 @@ def _watch(tmp_path: Path, *, state: Any = None, timer: Any = None, journal: Any
         unit_state=state or (lambda unit: "inactive"),
         timer_next=timer or (lambda t: (True, None)),
         journal=journal or (lambda unit, cursor, since: ([], cursor)),
+        lock_held=lock or (lambda path: False),
         wall=lambda: WALL0 + clock.t,
         clock=clock.now,
         sleep=clock.sleep,
@@ -4702,3 +4706,126 @@ def test_a_signed_backfill_spaces_its_account_reads_by_its_throttle(
     (t1, p1), (t2, p2) = asked[:2]
     assert p1.endswith("/account/limits") and p2.endswith("/account/endpoint_costs")
     assert t2 - t1 >= 1.0  # the 1 s signed default, not the 0.25 s floor
+
+
+# ── #2752 review: startup 429, the capture's lock, the account reads' hook ───────────────
+
+#: ``/proc/locks`` on gmk, 2026-10-29 (verbatim head) plus a WRITE lock on the capture's lock
+#: file (dev 103:06, inode 35673761, as gmk's stat reports it) and a blocked waiter.
+PROC_LOCKS = """1: FLOCK  ADVISORY  READ 75909 103:06:37815897 0 EOF
+2: FLOCK  ADVISORY  READ 75909 103:06:37815896 0 EOF
+3: FLOCK  ADVISORY  WRITE 3249727 103:06:35673761 0 EOF
+4: -> FLOCK  ADVISORY  WRITE 3249800 103:06:35673762 0 EOF
+"""
+
+
+@pytest.mark.parametrize(("ino", "held"), [
+    (35673761, True),  # the WRITE lock line
+    (35673762, False),  # only a blocked waiter: held by no one
+    (35673760, False),
+])  # fmt: skip
+def test_the_proc_locks_parser(ino: int, held: bool) -> None:
+    assert script.locks_hold(PROC_LOCKS, f"103:06:{ino}") is held
+    assert script.locks_hold(PROC_LOCKS, "103:07:35673761") is False  # another device
+
+
+@pytest.mark.parametrize(("held", "busy"), [(True, True), (None, True), (False, False)])
+def test_a_held_capture_lock_is_busy(tmp_path: Path, held: Any, busy: bool) -> None:
+    """A hand-run recovery capture holds the lock with its unit inactive (tau, #2752)."""
+    seen: list[Path] = []
+    w, _, _ = _watch(tmp_path, lock=lambda path: (seen.append(path), held)[1])
+    assert (w.capture_busy() is not None) is busy
+    assert seen == [script.cap.DEFAULT_LOCK_PATH]
+
+
+def test_the_lock_reader_never_takes_the_lock_and_reads_absent_as_free(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import fcntl
+
+    monkeypatch.setattr(fcntl, "flock", lambda *a: (_ for _ in ()).throw(AssertionError("taken")))
+    assert _REAL_READERS[3](tmp_path / "absent.lock") is False
+    lock = tmp_path / "c.lock"
+    lock.write_text("")
+    st = os.stat(lock)
+    row = f"9: FLOCK  ADVISORY  WRITE 1 {script.lock_ident(st)} 0 EOF"
+    real_read = Path.read_text
+
+    def proc(self: Path, *a: Any, **k: Any) -> str:
+        if str(self) == "/proc/locks":
+            return row + "\n"
+        return real_read(self, *a, **k)
+
+    monkeypatch.setattr(Path, "read_text", proc)
+    assert _REAL_READERS[3](lock) is True
+
+
+def test_a_lock_ident_is_majmin_hex_and_the_inode() -> None:
+    st = os.stat_result((0o100664, 35673761, 0, 1, 0, 0, 0, 0, 0, 0))
+    ident = script.lock_ident(st)
+    assert ident.endswith(":35673761") and ident.count(":") == 2
+
+
+def test_the_watch_matches_the_captures_startup_429_line() -> None:
+    line = (f"{script.cap._TAG} {script.cap.STARTUP_429_LINE}: /account/limits answered 429; "
+            "wrote /x/crypto_determinations.429-TRIPPED")  # fmt: skip
+    assert script.journal_429(script.CAPTURE_UNIT, line) == "its own HTTP 429"
+    assert script.journal_429(script.CAPTURE_UNIT, "x " + line) is None  # anchored
+
+
+def test_the_account_reads_each_wait_on_the_hook(rsa_key: Any) -> None:
+    v = _account_venue()
+    rec = _Recorder(v)
+    calls: list[int] = []
+    sess = cb.SignedGetSession(rec, cb.GetSigner(KEY_ID, rsa_key))
+    assert cb.account_problem(sess, before=lambda: calls.append(len(rec.sent))) is None
+    assert calls == [0, 1]  # before EACH read, not once before both
+
+
+@pytest.mark.parametrize("which", ["limits", "costs"])
+def test_a_429_on_an_account_read_is_rate_limited_not_a_refusal(rsa_key: Any, which: str) -> None:
+    v = _account_venue(**{which: _Resp(429, None)})
+    sess = cb.SignedGetSession(_Recorder(v), cb.GetSigner(KEY_ID, rsa_key))
+    with pytest.raises(cb.AccountRateLimited, match="answered 429"):
+        cb.account_problem(sess)
+
+
+def test_a_signed_backfill_429_at_startup_writes_its_own_trip_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rsa_key: Any, capsys
+) -> None:
+    rc = _signed_cli(tmp_path, _account_venue(limits=_Resp(429, None)), monkeypatch, rsa_key)
+    out = capsys.readouterr().out
+    assert rc == script.EXIT_RATE_LIMITED and "RATE LIMITED at the --signed startup check" in out
+    assert (
+        (tmp_path / "train" / "backfill.429-TRIPPED").read_text().endswith(f"{script.TRIP_LINE}\n")
+    )
+
+
+def test_a_network_error_in_the_backfills_account_check_is_a_recorded_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rsa_key: Any, capsys
+) -> None:
+    v = _account_venue()
+    real = v.get
+
+    def boom(url: str) -> _Resp:
+        if "/account/" in url:
+            raise ConnectionError("down")
+        return real(url)
+
+    v.get = boom  # type: ignore[method-assign]
+    rc = _signed_cli(tmp_path, v, monkeypatch, rsa_key)
+    out = capsys.readouterr()
+    assert rc == script.EXIT_BREAKER and "STARTUP-FAILURE" in out.out and "Traceback" not in out.err
+
+
+def test_the_signed_allowlist_refusal_is_the_captures_hard_stop() -> None:
+    from sibyl.research import crypto_determinations as cd
+
+    assert issubclass(cb.ForbiddenRequest, cd.ForbiddenRequest)
+
+    class Refusing:
+        def get(self, url: str) -> Any:
+            raise cb.ForbiddenRequest(url)
+
+    with pytest.raises(cb.ForbiddenRequest):  # never a recorded network error
+        cd.fetch_event(Refusing(), "KXBTC-26OCT2903")  # type: ignore[arg-type]

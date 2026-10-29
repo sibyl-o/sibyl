@@ -376,6 +376,7 @@ from sibyl.research.crypto_determinations import (
     partition_verdict,
     planned_events,
 )
+from sibyl.research.crypto_determinations import ForbiddenRequest as _CaptureForbidden
 from sibyl.research.crypto_determinations import event_ticker as _event_ticker
 from sibyl.research.hunt_crypto_split import (
     ROUTE_FORWARD,
@@ -495,13 +496,21 @@ SKIP_UNVERIFIED = "candles_unverified"
 # ── errors ─────────────────────────────────────────────────────────────────────────────────
 
 
-class ForbiddenRequest(Exception):
-    """A URL outside the allowlist. Raised before the inner client sees it."""
+class ForbiddenRequest(_CaptureForbidden):
+    """A URL outside the allowlist. Raised before the inner client sees it. A subclass of the
+    capture's own ``ForbiddenRequest`` (tau, #2752): a signed capture's ``fetch_event``
+    re-raises it as a hard stop, never records it as a network error."""
 
 
 class AuthRefused(Exception):
     """A signed run's GET drew 401 or 403: the key was refused. The run stops at once (a hard
     stop; module docstring, SIGNED READ-ONLY RUNS). The message never carries the key."""
+
+
+class AccountRateLimited(Exception):
+    """A signed run's startup account read drew 429 (:func:`account_problem`): the caller
+    writes its trip file and stops, as for any 429 (tau, #2752: a refusal string here let
+    the capture's 429 go unrecorded, and the backfill's watch resume)."""
 
 
 class PeerUnhealthy(Exception):
@@ -1726,7 +1735,10 @@ class SignedGetSession:
 
 
 def account_problem(
-    session: SignedGetSession, *, bodies: dict[str, Any] | None = None
+    session: SignedGetSession,
+    *,
+    bodies: dict[str, Any] | None = None,
+    before: Callable[[], None] | None = None,
 ) -> str | None:
     """Why a signed run must not start, or None (module docstring, SIGNED READ-ONLY RUNS):
     ``/account/limits`` must read 200 with ``read.refill_rate`` >= :data:`SIGNED_MIN_READ_TOKENS`
@@ -1735,14 +1747,20 @@ def account_problem(
     (GET in any case, ``*``, empty, missing or not a string) must sit under
     :data:`UNRELATED_COST_PREFIXES` (:func:`unrelated_cost_path`): the check never tries to
     recognise our own paths' spellings, it fails closed (tau's #2749 verify pass). A 401/403 is
-    :class:`AuthRefused`. Two GETs, at startup, spaced like every signed GET. ``bodies``, when
-    given, receives both 200 bodies (the first signed run's capture)."""
+    :class:`AuthRefused`; a 429 is :class:`AccountRateLimited`. Two GETs, at startup, spaced
+    like every signed GET. ``bodies``, when given, receives both 200 bodies (the first signed
+    run's capture). ``before`` runs before EACH of the two reads (the backfill's live-job
+    watch: it may wait or raise)."""
 
     def read(path: str) -> tuple[int | None, Any]:
+        if before is not None:
+            before()
         resp = session.get(f"{BASE_URL}{path.removeprefix(_PREFIX)}")
         status = getattr(resp, "status_code", None)
         if status in (401, 403):
             raise AuthRefused(f"HTTP {status} on {path}: the key was refused")
+        if status == 429:
+            raise AccountRateLimited(f"{path.removeprefix(_PREFIX)} answered 429")
         body = None
         if status == 200:
             try:

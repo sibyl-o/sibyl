@@ -851,9 +851,15 @@ def test_a_failed_account_check_refuses_and_asks_no_market(
     venue = _SignedVenue(clock, limits=limits, costs=costs)
     rc, _ = _signed(tmp_path, monkeypatch, rsa_key, venue=venue, clock=clock)
     out = capsys.readouterr().out
-    assert rc == cap_mod.EXIT_REFUSED and needle in out
+    assert rc == cap_mod.EXIT_ACCOUNT_CHECK == 11 and needle in out  # LOUD, distinct
     assert all("/account/" in u for u, _ in venue.sent)
     assert not (tmp_path / "TRIPPED").exists()
+    lines = _lines(tmp_path / "anomalies.jsonl", event="startup")
+    assert [x["kind"] for x in lines] == ["startup"] and needle in lines[0]["reason"]
+    # the next hourly run meets the same refusal: one line, not one per run
+    _signed(tmp_path, monkeypatch, rsa_key, venue=_SignedVenue(_Clock(), limits=limits,
+                                                               costs=costs))  # fmt: skip
+    assert len(_lines(tmp_path / "anomalies.jsonl", event="startup")) == 1
 
 
 def _trip_text(tmp_path) -> str:
@@ -916,3 +922,46 @@ def test_a_signed_dry_run_asks_nothing_and_needs_no_key(tmp_path, monkeypatch, r
 def test_the_unit_runs_signed():
     exec_start = _ini(_SERVICE)["Service"]["ExecStart"]
     assert "--signed" in exec_start and "--throttle-s" not in exec_start
+
+
+@pytest.mark.parametrize("which", ["limits", "costs"])
+def test_a_429_on_a_startup_account_read_trips_like_any_429(
+    tmp_path, monkeypatch, rsa_key, capsys, which
+):
+    """tau, #2752: a 429 there was a refusal (exit 2) with no trip file, so the backfill's
+    watch never saw it."""
+    from sibyl.research.weather_v4 import book_registry as bk
+
+    clock = _Clock()
+    venue = _SignedVenue(clock, **{which: _Resp(429)})
+    rc, _ = _signed(tmp_path, monkeypatch, rsa_key, venue=venue, clock=clock)
+    out = capsys.readouterr().out
+    assert rc == cap_mod.EXIT_RATE_LIMITED
+    assert f"{cap_mod._TAG} {cap_mod.STARTUP_429_LINE}: " in out
+    assert bk.trip_file_429(_trip_text(tmp_path)) is not None  # the recorders DO stop on it
+    assert all("/account/" in u for u, _ in venue.sent)
+    _no_key_in(out, rsa_key)
+
+
+def test_a_network_error_in_the_startup_check_is_recorded_not_a_traceback(
+    tmp_path, monkeypatch, rsa_key, capsys
+):
+    class Down(_SignedVenue):
+        def get(self, url: str, headers: dict | None = None) -> _Resp:
+            raise ConnectionError("down")
+
+    clock = _Clock()
+    rc, _ = _signed(tmp_path, monkeypatch, rsa_key, venue=Down(clock), clock=clock)
+    out = capsys.readouterr()
+    assert rc == cap_mod.EXIT_BREAKER and "STARTUP-FAILURE" in out.out
+    assert "Traceback" not in out.err and not (tmp_path / "TRIPPED").exists()
+    (line,) = _lines(tmp_path / "anomalies.jsonl", event="startup")
+    assert line["reason"].endswith("network error: ConnectionError")
+
+
+def test_signed_with_include_sol_is_refused_before_any_request(
+    tmp_path, monkeypatch, rsa_key, capsys
+):
+    rc, venue = _signed(tmp_path, monkeypatch, rsa_key, "--include-sol")
+    assert rc == cap_mod.EXIT_REFUSED and venue.built == 0 and venue.sent == []
+    assert "refuses KXSOL" in capsys.readouterr().out

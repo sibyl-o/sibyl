@@ -66,6 +66,14 @@ EVENT-FAILURE on every run and do not change the exit code by themselves (the br
 429 and the cap have their own). None is ever a venue_determination row (PM ruling 4).
     7  RATE LIMITED: the venue answered 429; the run stopped and wrote --trip-file
     8  TRIPWIRE: --trip-file exists, or a recorder is tripped (or unreadable); nothing asked
+   11  ACCOUNT CHECK: a --signed run's startup account check refused (the read budget, the
+       default cost, or a GET listed off the default outside the known-unrelated prefixes;
+       the shared fail-closed matcher). Nothing else is asked; one anomaly-log line (kind
+       ``startup``). RECOVERY: every run asks each event closed in the last 48 h
+       (--lookback-hours 48), so once the cost list or the matcher is fixed the next hourly
+       run catches up by itself; after a longer outage, run once by hand with --since.
+       A network error in that check is exit 3 (as a breaker), with its own anomaly line; a
+       429 there is exit 7 and writes --trip-file, as any 429.
    10  AUTH: a --signed run's key was refused (HTTP 401/403, at startup or mid-run); the run
        stopped at once and wrote --trip-file with an AUTH line (no ``HTTP 429`` token, so the
        recorders do not read it as a peer 429; this capture and the backfill still refuse on
@@ -134,6 +142,13 @@ EXIT_ANOMALY = 6
 EXIT_RATE_LIMITED = 7
 EXIT_TRIPWIRE = 8
 EXIT_AUTH = 10
+EXIT_ACCOUNT_CHECK = 11
+
+#: The journal line a signed run's startup account read prints on a 429 (``<tag> <this>:
+#: <why>; wrote <trip file>``); the backfill's live-job watch matches it (tau, #2752).
+STARTUP_429_LINE = "RATE LIMITED at the --signed startup account check"
+#: The anomaly-log ``kind`` of a signed run's failed startup account check (no event).
+KIND_STARTUP = "startup"
 
 #: A signed run's minimum spacing between GETs (tau, after the 10-29 incident), the startup
 #: account reads included; also its default gap.
@@ -279,6 +294,15 @@ def main(
                     show=systemctl_show, sleep=sleep, floor=floor, clock=clock)  # fmt: skip
 
 
+def _startup_anomaly(log: cd.AnomalyLog, why: str) -> None:
+    """One anomaly-log line for a failed signed startup check (once per reason); a failed
+    append is printed, and the run's exit code stands."""
+    try:
+        log.record([cd.Anomaly("startup", why, kind=KIND_STARTUP)])
+    except (OSError, cd.CorruptLog) as exc:
+        print(f"{_TAG} BROKEN: could not append to the anomaly log {log.path}: {exc}")
+
+
 def _auth_stop(args: argparse.Namespace, why: str) -> int:
     """A --signed run's key was refused: write --trip-file (an AUTH line, no ``HTTP 429``
     token), stop (exit 10). ``why`` never carries the key."""
@@ -329,6 +353,10 @@ def _run(
     if args.signed and not args.throttle_s >= SIGNED_MIN_GAP_S:
         print(f"{_TAG} REFUSED: --throttle-s {args.throttle_s} < {SIGNED_MIN_GAP_S}: a --signed "
               "run asks at most 1 GET a second; nothing asked")  # fmt: skip
+        return EXIT_REFUSED
+    if args.signed and args.include_sol:
+        print(f"{_TAG} REFUSED: --signed with --include-sol: the signed session's allowlist "
+              "(the backfill's: KXBTC, KXETH) refuses KXSOL; nothing asked")  # fmt: skip
         return EXIT_REFUSED
     why = _tripwire(args, show)
     if why is not None:
@@ -385,10 +413,26 @@ def _run(
         except cb.AuthRefused as exc:
             session.close()
             return _auth_stop(args, str(exc))
+        except cb.AccountRateLimited as exc:
+            session.close()
+            args.trip_file.parent.mkdir(parents=True, exist_ok=True)
+            args.trip_file.write_text(f"{datetime.now(UTC).isoformat()} HTTP 429 from the venue\n")
+            print(f"{_TAG} {STARTUP_429_LINE}: {exc}; wrote {args.trip_file}")
+            return EXIT_RATE_LIMITED
+        except Exception as exc:  # noqa: BLE001 — a network error: recorded, never a traceback
+            session.close()
+            why = f"--signed startup account check: network error: {type(exc).__name__}"
+            _startup_anomaly(anomaly_log, why)
+            print(f"{_TAG} STARTUP-FAILURE: {why}; nothing else asked")
+            return EXIT_BREAKER
         if problem is not None:
             session.close()
-            print(f"{_TAG} REFUSED: --signed startup check: {problem}; nothing else asked")
-            return EXIT_REFUSED
+            why = f"--signed startup account check refused: {problem}"
+            _startup_anomaly(anomaly_log, why)
+            print(f"{_TAG} ACCOUNT-CHECK REFUSED: {problem}; nothing else asked (exit "
+                  f"{EXIT_ACCOUNT_CHECK}; each run asks the last {DEFAULT_LOOKBACK_HOURS} h "
+                  "of events, so a fix in time loses nothing)")  # fmt: skip
+            return EXIT_ACCOUNT_CHECK
         client_factory = lambda _timeout: session  # noqa: E731 — the signed session, as built
 
     res = cd.capture(
