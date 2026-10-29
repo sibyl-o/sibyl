@@ -3786,9 +3786,9 @@ def test_the_account_check_passes_a_basic_tier_at_default_costs(rsa_key: Any) ->
     (None, {"default_cost": 10}, "no endpoint_costs list"),
     (None, {"default_cost": 10, "endpoint_costs": [
         {"method": "GET", "path": "/historical/markets/{ticker}/candlesticks", "cost": 20}]},
-     "historical/markets/{}/candlesticks costs 20"),
+     "'/historical/markets/{ticker}/candlesticks' at cost 20"),
     (None, {"default_cost": 10, "endpoint_costs": [
-        {"method": "GET", "path": "/trade-api/v2/markets", "cost": 15}]}, "GET /markets costs 15"),
+        {"method": "GET", "path": "/trade-api/v2/markets", "cost": 15}]}, "'/trade-api/v2/markets' at cost 15"),
     (None, _Resp(404, None), "/account/endpoint_costs answered 404"),
 ])  # fmt: skip
 def test_the_account_check_refuses(rsa_key: Any, limits: Any, costs: Any, needle: str) -> None:
@@ -3978,7 +3978,7 @@ def test_every_signed_get_is_a_quarter_second_apart_from_startup(rsa_key: Any) -
     ("/trade-api/v2/markets/", 12, True),
     ("/markets/candlesticks", 30, True),
     ("/historical/cutoff", 11, True),
-    ("/markets/{ticker}/orderbook", 50, False),  # not a path the backfill asks
+    ("/markets/{ticker}/orderbook", 50, True),  # not ours, but not KNOWN unrelated: refused
     ("/portfolio/balance", 5, False),
 ])  # fmt: skip
 def test_the_cost_check_reads_every_spelling(rsa_key: Any, path: str, cost: int,
@@ -3992,8 +3992,10 @@ def test_the_cost_check_reads_every_spelling(rsa_key: Any, path: str, cost: int,
 
 @pytest.mark.parametrize(("entry", "refused"), [
     ({"method": "GET", "path": "/markets", "cost": "20"}, True),  # unreadable cost
-    ({"method": None, "path": "/historical/markets", "cost": 10}, True),  # unreadable method
-    ({"method": "GET", "path": 5, "cost": 10}, True),  # unreadable path
+    ({"method": None, "path": "/historical/markets", "cost": 10}, False),  # at the default
+    ({"method": "GET", "path": 5, "cost": 10}, False),  # at the default
+    ({"method": None, "path": "/historical/markets", "cost": 12}, True),  # method unknown
+    ({"method": "GET", "path": 5, "cost": 12}, True),  # path unreadable
     ("not an object", True),
     ({"method": "GET", "path": "/series/{s}/x", "cost": "?"}, True),
     ({"method": "GET", "path": "/portfolio/orders", "cost": "?"}, False),  # not under ours
@@ -4008,11 +4010,25 @@ def test_an_unreadable_cost_entry_under_our_paths_fails_closed(
     assert (cb.account_problem(sess) is not None) is refused
 
 
-def test_cost_path_normalizes() -> None:
-    assert cb.cost_path("/trade-api/v2/historical/markets/{market_ticker}/candlesticks/") == (
-        "/historical/markets/{}/candlesticks"
-    )
-    assert cb.cost_path("/markets/") == "/markets" and cb.cost_path("/") == "/"
+@pytest.mark.parametrize(("path", "unrelated"), [
+    ("/portfolio/balance", True),
+    ("/trade-api/v2/portfolio/balance", True),
+    ("/PORTFOLIO/balance?compute_available_balance=true", True),
+    ("/exchange/status", True),
+    ("/account/limits", True),
+    ("/portfolio", True),
+    ("/portfolio?subaccount=0", True),  # the query stripped: only then is it "/portfolio"
+    ("/portfolioX/balance", False),  # a segment boundary, not a string prefix
+    ("/portfolio/../markets", False),
+    ("portfolio/balance", False),  # no leading slash: not plainly unrelated
+    ("https://api.elections.kalshi.com/trade-api/v2/portfolio/balance", False),
+    ("/markets", False),
+    (5, False),
+    (None, False),
+])  # fmt: skip
+def test_only_plainly_unrelated_cost_paths_are_exempt(path: Any, unrelated: bool) -> None:
+    assert cb.unrelated_cost_path(path) is unrelated
+    assert cb.UNRELATED_COST_PREFIXES == ("/portfolio", "/exchange", "/account")
 
 
 def test_a_signed_run_captures_the_account_bodies_without_the_key(
@@ -4061,3 +4077,62 @@ def test_a_default_cost_that_is_not_the_int_10_refuses(rsa_key: Any, default: An
         _Recorder(_account_venue(costs=costs)), cb.GetSigner(KEY_ID, rsa_key)
     )
     assert "default_cost" in (cb.account_problem(sess) or "")
+
+
+@pytest.mark.parametrize("entry", [
+    {"method": "GET", "path": "/markets?event_ticker=x", "cost": 30},
+    {"method": "GET", "path": "/MARKETS", "cost": 30},
+    {"method": "GET", "path": "markets", "cost": 30},
+    {"method": "GET", "path": "https://api.elections.kalshi.com/trade-api/v2/markets", "cost": 30},
+    {"method": "GET", "path": "//markets", "cost": 30},
+    {"method": "GET", "path": "/v2/markets", "cost": 30},
+    {"method": "GET", "path": "/historical/markets/:ticker/candlesticks", "cost": 30},
+    {"method": "*", "path": "/anything", "cost": 30},
+    {"method": "get", "path": "/historical/cutoff", "cost": 30},
+    {"path": "/markets/candlesticks", "cost": 30},  # no method
+    {"method": 5, "path": "/x", "cost": 30},
+    {"method": "GET", "path": "/brand-new/endpoint", "cost": 30},
+    {"method": "GET", "path": "/markets", "cost": "30"},  # an unreadable cost
+    {"method": "GET", "path": "/markets", "cost": 10.0},  # not the int default
+    {"method": "GET", "path": "/markets", "cost": "10"},
+])  # fmt: skip
+def test_any_maybe_get_entry_off_the_default_refuses_whatever_its_spelling(
+    rsa_key: Any, entry: dict
+) -> None:
+    """tau's #2749 verify pass: every spelling that slipped the old matcher at cost 30."""
+    costs = {"default_cost": 10, "endpoint_costs": [entry]}
+    sess = cb.SignedGetSession(
+        _Recorder(_account_venue(costs=costs)), cb.GetSigner(KEY_ID, rsa_key)
+    )
+    assert "fail closed" in (cb.account_problem(sess) or "")
+
+
+@pytest.mark.parametrize("entry", [
+    {"method": "GET", "path": "/portfolio/balance", "cost": 5},  # the documented one
+    {"method": "GET", "path": "/trade-api/v2/portfolio/balance", "cost": 50},
+    {"method": "POST", "path": "/portfolio/orders", "cost": 20},  # not a GET
+    {"method": "DELETE", "path": "/markets", "cost": 2},  # not a GET, whatever its path
+    {"method": "GET", "path": "/markets", "cost": 10},  # at the default
+])  # fmt: skip
+def test_unrelated_or_default_or_non_get_entries_pass(rsa_key: Any, entry: dict) -> None:
+    costs = {"default_cost": 10, "endpoint_costs": [entry]}
+    sess = cb.SignedGetSession(
+        _Recorder(_account_venue(costs=costs)), cb.GetSigner(KEY_ID, rsa_key)
+    )
+    assert cb.account_problem(sess) is None
+
+
+def test_a_non_utf8_key_byte_never_leaks_through_an_encode_error(rsa_key: Any) -> None:
+    """os.environ yields a lone surrogate for a non-UTF-8 byte; a plain encode() raised an
+    error whose args held the whole value. The helper never raises, and the load failure is
+    the fixed ValueError, with no cause and no context."""
+    pem = _pem(rsa_key)
+    for bad in ("\udcff" + pem, pem[:40] + "\udcff" + pem[40:], "\udcff" * 10):
+        assert cb._may_be_key_path(bad) in (True, False)  # never raises
+        with pytest.raises(ValueError) as err:
+            cb.GetSigner.from_env({"KALSHI_KEY_ID": KEY_ID, "KALSHI_PRIVATE_KEY": bad})
+        exc = err.value
+        assert exc.__cause__ is None and exc.__context__ is None
+        texts = [str(exc), repr(exc), repr(exc.args)]
+        for line in _key_lines(pem):
+            assert not any(line in t for t in texts)

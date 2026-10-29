@@ -309,8 +309,8 @@ the key nor its ID in a repr or an error. :class:`SignedGetSession` is its only 
 admits a market-data GET :func:`guard_url` admits, or exactly ``/account/limits`` or
 ``/account/endpoint_costs``, BEFORE signing. :func:`account_problem` runs at startup and
 refuses unless the read budget is at least :data:`SIGNED_MIN_READ_TOKENS` tokens a second and
-no market-data GET costs other than :data:`DEFAULT_ENDPOINT_COST` (every spelling of a path,
-:func:`cost_path`; an unreadable entry under our paths refuses too). The SESSION spaces every
+every entry at another cost that might be a GET is under :data:`UNRELATED_COST_PREFIXES`
+(fail closed: it never tries to recognise our paths' spellings). The SESSION spaces every
 signed GET, the account reads included, by :data:`SIGNED_THROTTLE_S` (4 GETs a second, never
 faster); a 401/403 is :class:`AuthRefused`, a hard stop (``BackfillClient(stop_on_auth=True)``).
 A value that may be key text (a line break, over :data:`_KEY_PATH_MAX` bytes, a leading
@@ -1531,24 +1531,24 @@ SIGNED_MIN_READ_TOKENS = 200
 DEFAULT_ENDPOINT_COST = 10
 #: The two account reads a signed run makes, at startup only (never through BackfillClient).
 _ACCOUNT_PATHS = (f"{_PREFIX}/account/limits", f"{_PREFIX}/account/endpoint_costs")
-#: The paths a signed run asks, as the venue's cost list names them (normalized by
-#: :func:`cost_path`: a template's name dropped, no prefix, no trailing slash).
-_MARKET_DATA_PATHS = frozenset({
-    "/markets", "/historical/markets", "/historical/cutoff", "/markets/candlesticks",
-    "/series/{}/markets/{}/candlesticks", "/historical/markets/{}/candlesticks",
-})  # fmt: skip
-#: Path prefixes under which an UNPARSEABLE cost entry refuses (it might be one of ours).
-_MARKET_DATA_PREFIXES = ("/markets", "/historical", "/series")
+#: Path prefixes of the venue's cost list KNOWN to be unrelated to market data (the account's
+#: own state). A non-default-cost entry that might be a GET refuses a signed run unless its
+#: path is plainly under one of these (:func:`unrelated_cost_path`); keep the list tiny.
+UNRELATED_COST_PREFIXES = ("/portfolio", "/exchange", "/account")
 
 
-def cost_path(path: str) -> str:
-    """A cost-list path in one spelling: the ``/trade-api/v2`` prefix and a trailing ``/``
-    dropped, every ``{name}`` template written ``{}``."""
-    p = path.strip()
+def unrelated_cost_path(path: Any) -> bool:
+    """Whether a cost-list ``path`` is plainly under :data:`UNRELATED_COST_PREFIXES`: lowercased,
+    its query dropped, an optional ``/trade-api/v2`` prefix dropped, then one of the prefixes on
+    a segment boundary. A ``..`` or a non-string is never unrelated (fail closed)."""
+    if not isinstance(path, str):
+        return False
+    p = path.strip().lower().split("?", 1)[0]
+    if ".." in p:
+        return False
     if p.startswith(_PREFIX):
         p = p[len(_PREFIX) :]
-    p = re.sub(r"\{[^{}/]*\}", "{}", p).rstrip("/")
-    return p or "/"
+    return any(p == pre or p.startswith(pre + "/") for pre in UNRELATED_COST_PREFIXES)
 
 
 #: The longest value :class:`GetSigner` will treat as a key FILE path (a POSIX name limit):
@@ -1560,12 +1560,11 @@ def _may_be_key_path(value: str) -> bool:
     """Whether ``value`` may be a key FILE path: never one with a line break, longer than
     :data:`_KEY_PATH_MAX` bytes, or (after leading whitespace or quotes) starting ``-----``,
     so key text is never handed to a filesystem call."""
-    return (
-        "\n" not in value
-        and "\r" not in value
-        and len(value.encode()) <= _KEY_PATH_MAX
-        and not value.lstrip(" \t'\"").startswith("-----")
-    )
+    if "\n" in value or "\r" in value or value.lstrip(" \t'\"").startswith("-----"):
+        return False
+    # surrogatepass: a non-UTF-8 env byte arrives as a lone surrogate, and a plain encode()
+    # would raise an error whose args hold the whole value (tau's #2749 verify pass)
+    return len(value.encode("utf-8", errors="surrogatepass")) <= _KEY_PATH_MAX
 
 
 def _read_key_file(value: str) -> str | None:
@@ -1694,9 +1693,10 @@ def account_problem(
     """Why a signed run must not start, or None (module docstring, SIGNED READ-ONLY RUNS):
     ``/account/limits`` must read 200 with ``read.refill_rate`` >= :data:`SIGNED_MIN_READ_TOKENS`
     and ``/account/endpoint_costs`` must read 200 with ``default_cost`` ==
-    :data:`DEFAULT_ENDPOINT_COST` and no GET of :data:`_MARKET_DATA_PATHS` (any spelling,
-    :func:`cost_path`) at another cost; an entry under :data:`_MARKET_DATA_PREFIXES` that
-    cannot be read (method, path or cost) refuses too (it might be ours). A 401/403 is
+    :data:`DEFAULT_ENDPOINT_COST`, and EVERY entry at another cost whose method might be GET
+    (GET in any case, ``*``, empty, missing or not a string) must sit under
+    :data:`UNRELATED_COST_PREFIXES` (:func:`unrelated_cost_path`): the check never tries to
+    recognise our own paths' spellings, it fails closed (tau's #2749 verify pass). A 401/403 is
     :class:`AuthRefused`. Two GETs, at startup, spaced like every signed GET. ``bodies``, when
     given, receives both 200 bodies (the first signed run's capture)."""
 
@@ -1732,18 +1732,16 @@ def account_problem(
     if not isinstance(listed, list):
         return "/account/endpoint_costs has no endpoint_costs list"
     for e in listed:
-        raw = e.get("path") if isinstance(e, dict) else None
-        method = e.get("method") if isinstance(e, dict) else None
-        cost = e.get("cost") if isinstance(e, dict) else None
-        path = cost_path(raw) if isinstance(raw, str) else None
-        ours = path is not None and path.startswith(_MARKET_DATA_PREFIXES)
-        readable = path is not None and isinstance(method, str) and type(cost) is int
-        if not readable:
-            if path is None or ours:  # it might be one of ours: fail closed
-                return f"/account/endpoint_costs has an unreadable entry {e!r}"
-            continue
-        if str(method).upper() == "GET" and path in _MARKET_DATA_PATHS and cost != default:
-            return f"GET {path} costs {cost!r}, not the default {DEFAULT_ENDPOINT_COST}"
+        if not isinstance(e, dict):
+            return f"/account/endpoint_costs lists a non-object {e!r}"
+        cost, method = e.get("cost"), e.get("method")
+        if type(cost) is int and cost == default:
+            continue  # at the default: whatever it is, it costs what we budget
+        maybe_get = not isinstance(method, str) or method.strip().upper() in ("GET", "*", "")
+        if maybe_get and not unrelated_cost_path(e.get("path")):
+            return (f"/account/endpoint_costs lists {method!r} {e.get('path')!r} at cost "
+                    f"{cost!r}, not the default {DEFAULT_ENDPOINT_COST}, outside "
+                    f"{UNRELATED_COST_PREFIXES}: refused (fail closed)")  # fmt: skip
     return None
 
 
