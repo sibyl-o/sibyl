@@ -179,7 +179,8 @@ def _canned_base(domain: str) -> dict[str, list[Any]]:
                     "KXHIGHNY",
                     "2026-10-18",
                     "no",
-                    "68",
+                    68,
+                    None,
                     "between",
                     "If ... between 70-71°",
                 ],
@@ -189,7 +190,8 @@ def _canned_base(domain: str) -> dict[str, list[Any]]:
                     "KXHIGHNY",
                     "2026-10-17",
                     "yes",
-                    "70",
+                    70,
+                    None,
                     "between",
                     "If ... between 70-71°",
                 ],
@@ -510,6 +512,48 @@ def test_a_wrongly_typed_export_value_refuses(tmp_path: Path) -> None:
     row = list(data["wx_export_quotes.sql"][0])
     row[7] = "3"
     data["wx_export_quotes.sql"] = [row]
+    _refused_with(tmp_path, "weather", data)
+
+
+#: KXHIGHLAX-26OCT22's real venue value (finalized 2026-10-27): a bracket label, not a number.
+_LABEL = json.loads(
+    (REPO / "tests/unit/research/weather_v4/fixtures/kxhighlax_26oct22_label.json").read_text(
+        "utf-8"
+    )
+)["venue_determination_rows"][0]["venue_expiration_value"]
+_VALUE_AT = [c for c, _ in bp.EXPORTS["weather"][1].columns].index("venue_expiration_value")
+
+
+def test_the_real_label_reaches_the_sandbox_as_null_plus_the_label_never_70(
+    tmp_path: Path,
+) -> None:
+    """The export emits a non-number as NULL + ``venue_value_label`` (the SQL's split runs on
+    real Postgres: tests/integration/scripts/test_wx20_verdicts_pg.py); SQLite would read the
+    label itself as 70, the floor, with no error."""
+    assert _LABEL == "70° to 71°"
+    data = _canned("weather")
+    row = list(data["wx_export_verdicts.sql"][0])
+    row[_VALUE_AT : _VALUE_AT + 2] = [None, _LABEL]
+    data["wx_export_verdicts.sql"] = [row, *data["wx_export_verdicts.sql"][1:]]
+    assert bp.main(_argv(tmp_path, "weather"), runner=FakeRunner(data)) == 0
+    idx = PacketIndex.load(tmp_path / "2026-W43" / "weather")
+    with TrainSandbox.open(idx.sandbox_paths["weather"]) as sb:
+        _, rows = sb.run(
+            "SELECT venue_expiration_value, venue_expiration_value + 0, "
+            "CAST(venue_expiration_value AS REAL), venue_value_label FROM wx_verdicts "
+            "ORDER BY ticker"
+        )
+        _, coerced = sb.run(f"SELECT '{_LABEL}' + 0")
+    assert [tuple(r) for r in rows] == [(70.0, 70.0, 70.0, None), (None, None, None, _LABEL)]
+    assert [tuple(r) for r in coerced] == [(70,)]  # what the old TEXT column let a reader do
+
+
+@pytest.mark.parametrize("value", [_LABEL, "68"])
+def test_a_text_value_in_the_numeric_column_refuses(tmp_path: Path, value: str) -> None:
+    data = _canned("weather")
+    row = list(data["wx_export_verdicts.sql"][0])
+    row[_VALUE_AT] = value
+    data["wx_export_verdicts.sql"] = [row]
     _refused_with(tmp_path, "weather", data)
 
 

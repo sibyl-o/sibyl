@@ -40,19 +40,19 @@ TE = "2026-10-21"
 RULES = "If the maximum temperature recorded at Chicago (CLIMDW) for Oct 10, 2026, is between 75-76"
 
 
-def _run(rows: list[tuple[str, ...]]) -> dict[str, dict]:
-    """rows: (table, requested_ticker, venue_result, fetched_at[, domain]); returns
-    ticker -> exported row."""
+def _run(rows: list[tuple[str, ...]], sql: str = bp.WX20_VERDICTS_SQL) -> dict[str, dict]:
+    """rows: (table, requested_ticker, venue_result, fetched_at[, domain[, expiration_value]]);
+    returns ticker -> exported row of the committed query ``sql``."""
     if shutil.which("docker") is None:
         pytest.skip("docker not available")
     inserts = "".join(
         f"INSERT INTO {r[0]} (determination_id, requested_ticker, venue_result, fetched_at, "
         f"domain, venue_expiration_value, venue_rules_primary, source_url, venue, attachment, created_at) VALUES ("
         f"gen_random_uuid(), '{r[1]}', '{r[2]}', '{r[3]}', '{r[4] if len(r) > 4 else 'weather'}',"
-        f" '75', '{RULES}', 'test', 'kalshi', 'none', now());\n"
+        f" '{r[5] if len(r) > 5 else '75'}', '{RULES}', 'test', 'kalshi', 'none', now());\n"
         for r in rows
     )
-    body = bp.load_sql(bp.WX20_VERDICTS_SQL)
+    body = bp.load_sql(sql)
     script = (
         "BEGIN;\n"
         "CREATE TEMP TABLE venue_determination (LIKE public.venue_determination);\n"
@@ -94,3 +94,20 @@ def test_a_newer_non_weather_venue_determination_row_never_wins() -> None:
     got = _run([(VD, A, "yes", "2026-10-11T11:00:00Z"),
                 (VD, A, "no", "2026-10-11T12:00:00Z", "crypto")])  # fmt: skip
     assert got[A]["venue_result"] == "yes"
+
+
+LABEL = (
+    "70° to 71°"  # KXHIGHLAX-26OCT22's venue expiration_value (finalized 2026-10-27, all 6 rungs)
+)
+
+
+@pytest.mark.parametrize("sql", [bp.WX20_VERDICTS_SQL, "wx_export_verdicts.sql"])
+def test_a_bracket_label_exports_as_null_plus_the_label_and_a_number_as_a_number(sql: str) -> None:
+    """Both verdict exports: the real label is NULL in venue_expiration_value and kept verbatim in
+    venue_value_label; a number stays a number with no label; an empty value is neither."""
+    got = _run([(VD, A, "yes", "2026-10-11T11:00:00Z", "weather", LABEL),
+                (VD, B, "no", "2026-10-11T11:00:00Z", "weather", "74.00"),
+                (VD, C, "no", "2026-10-11T11:00:00Z", "weather", "")], sql=sql)  # fmt: skip
+    assert (got[A]["venue_expiration_value"], got[A]["venue_value_label"]) == (None, LABEL)
+    assert (got[B]["venue_expiration_value"], got[B]["venue_value_label"]) == (74.00, None)
+    assert (got[C]["venue_expiration_value"], got[C]["venue_value_label"]) == (None, None)

@@ -20,7 +20,8 @@ METHOD.
    never the ticker letter): "between a-b" -> (a + b) / 2, "less than x" -> x - 1.5,
    "greater than x" -> x + 1.5 (the tails' centres are an approximation, stated).
 3. Residual = the venue's ``venue_expiration_value`` (the settled high) - implied mean, in F.
-   Only settled events (a numeric expiration value) count.
+   Only settled events (a numeric expiration value) count; a settled event whose value is a
+   label (``venue_value_label``, e.g. "70° to 71°") is counted ``events_venue_value_not_scalar``.
 4. Pairwise same-date Pearson r over the dates both cities have a residual (pairs with fewer
    than ``--min-n`` common dates are listed but not averaged), the mean r over the pairs, and
    per date an effective cluster count ``k / (1 + (k - 1) * rbar)`` (k = cities with a
@@ -83,6 +84,7 @@ def residuals(
     realized: dict[str, float] = {}
     meta: dict[str, tuple[str, str]] = {}
     broken: set[str] = set()  # an event with an unreadable ticker has no complete ladder
+    not_scalar: set[str] = set()  # settled, but the venue's value is not a number
     for v in verdicts:
         ev = str(v["event_ticker"])
         c = centre(str(v.get("rules_primary") or ""))
@@ -92,10 +94,14 @@ def residuals(
             continue
         ladder[ev][str(v["ticker"])] = c
         meta[ev] = (str(v["series"]), str(v["target_date"]))
+        value, label = v.get("venue_expiration_value"), v.get("venue_value_label")
         try:
-            realized[ev] = float(str(v.get("venue_expiration_value") or ""))
+            realized[ev] = float(str(value if value is not None else ""))
         except ValueError:
-            pass
+            # a settled event whose value is a label ("70° to 71°"), not unsettled: from
+            # venue_value_label, or, in a sandbox built before it, the old TEXT column
+            if label or (isinstance(value, str) and value.strip()):
+                not_scalar.add(ev)
     buckets: dict[tuple[str, str], dict[str, Mapping[str, Any]]] = defaultdict(dict)
     for q in sorted(quotes, key=lambda r: str(r["quote_observed_at"])):
         ev = str(q["event_ticker"])
@@ -115,7 +121,7 @@ def residuals(
             census["events_ladder_rules_unreadable"] += 1
             continue
         if ev not in realized:
-            census["events_unsettled"] += 1
+            census["events_venue_value_not_scalar" if ev in not_scalar else "events_unsettled"] += 1
             continue
         if ev not in best:
             census["events_no_full_ladder_near_ttc"] += 1

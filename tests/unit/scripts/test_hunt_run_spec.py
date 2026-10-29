@@ -1091,7 +1091,7 @@ def test_the_look_runner_is_gmks_read_only_ssh_path(monkeypatch) -> None:
 class _Poisoned(dict):
     """A verdict row whose RESULT cannot be read: any access to a value column raises."""
 
-    VALUES = ("venue_result", "venue_expiration_value")
+    VALUES = ("venue_result", "venue_expiration_value", "venue_value_label")
 
     def __getitem__(self, k: str) -> Any:
         if k in self.VALUES:

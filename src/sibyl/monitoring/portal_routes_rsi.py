@@ -1688,6 +1688,7 @@ _CAPTURE_EXIT = {
     5: "tripwire blind",
     6: "another run holds the lock",
     7: "skipped (NWS timeouts)",
+    8: "refused (a venue label its own YES rung contradicts)",
 }
 #: The recorder's file name (``ParquetSink.write``): ``HHMMSS_<pid>_<n>.parquet``.
 _RECORDER_FILE_RE = re.compile(r"(\d{6})_(\d+)_(\d+)\.parquet")

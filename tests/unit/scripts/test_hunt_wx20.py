@@ -262,6 +262,30 @@ def test_an_event_with_an_unreadable_ticker_or_no_settlement_is_left_out() -> No
     assert census["events_ladder_rules_unreadable"] == 1 and census["events_unsettled"] == 1
 
 
+@pytest.mark.parametrize(
+    ("value", "label", "bucket"),
+    [(None, "70° to 71°", "events_venue_value_not_scalar"),  # the sandbox's columns now
+     ("70° to 71°", None, "events_venue_value_not_scalar"),  # a sandbox built before the split
+     (None, None, "events_unsettled"), ("", None, "events_unsettled")],
+)  # fmt: skip
+def test_a_settled_label_is_counted_not_scalar_never_unsettled(value, label, bucket) -> None:
+    """KXHIGHLAX-26OCT22 settled to the label "70° to 71°": no residual, and named so."""
+    v = {**_v("L-D1", "l1", "between 70-71", ""), "venue_expiration_value": value,
+         "venue_value_label": label}  # fmt: skip
+    res, census = cc.residuals([_q("L-D1", "l1", "2026-10-16T12:00", 49, 51, 24.0)], [v])
+    assert res == {} and census[bucket] == 1 and census["events"] == 1
+    other = {"events_venue_value_not_scalar", "events_unsettled"} - {bucket}
+    assert all(census.get(k, 0) == 0 for k in other)
+
+
+def test_a_real_number_from_the_numeric_column_still_settles() -> None:
+    ev = "A-D1"
+    verdicts = [{**_v(ev, "a1", "between 70-71", ""), "venue_expiration_value": 72.0,
+                 "venue_value_label": None}]  # fmt: skip
+    res, _ = cc.residuals([_q(ev, "a1", "2026-10-16T12:00", 49, 51, 24.0)], verdicts)
+    assert res == {("A", "D1"): pytest.approx(72 - 70.5)}
+
+
 def test_dependence_pearson_and_effective_clusters() -> None:
     res = {("A", f"d{i}"): float(i) for i in range(10)}
     res |= {("B", f"d{i}"): float(i) for i in range(10)}  # r = 1 with A

@@ -200,7 +200,8 @@ def _sandbox(path: Path, quotes=QUOTES, verdicts=VERDICTS) -> Path:
     )
     con.execute(
         "CREATE TABLE wx_verdicts (ticker TEXT, event_ticker TEXT, series TEXT, target_date TEXT,"
-        " venue_result TEXT, venue_expiration_value TEXT, geometry TEXT, rules_primary TEXT) STRICT"
+        " venue_result TEXT, venue_expiration_value REAL, venue_value_label TEXT, geometry TEXT,"
+        " rules_primary TEXT) STRICT"
     )
     cols = hunt_weather.QUOTE_COLUMNS
     con.executemany(f"INSERT INTO wx_quotes ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",

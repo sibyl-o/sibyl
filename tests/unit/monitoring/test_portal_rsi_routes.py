@@ -2621,6 +2621,7 @@ def test_the_legends_are_the_units_own(project_root) -> None:
     listed = script[script.index("Exit codes:") : script.index('"""', script.index("Exit codes:"))]
     assert {int(c) for c in re.findall(r"^- (\d+): ", listed, re.M)} == set(rsi._CAPTURE_EXIT)
     assert re.search(r"^SKIP_EXIT = 7$", script, re.M) and "skipped" in rsi._CAPTURE_EXIT[7]
+    assert re.search(r"^REFUSE_EXIT = 8$", script, re.M) and "refused" in rsi._CAPTURE_EXIT[8]
 
 
 @pytest.mark.parametrize("code", [3, 4, 5, 6, 7])

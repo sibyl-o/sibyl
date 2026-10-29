@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, date, datetime, time, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -219,3 +220,102 @@ def test_the_day_max_and_the_24h_group_round_half_up_at_exactly_point_5():
         37,
         37,
     )  # round() would give 36
+
+
+# ── a decided value that is a bracket LABEL (KXHIGHLAX-26OCT22, real) ─────────────────────
+
+_LABEL = json.loads(
+    (Path(__file__).parent / "fixtures" / "kxhighlax_26oct22_label.json").read_text("utf-8")
+)
+LAX_DAY = date(2026, 10, 22)
+
+
+def _latest_tsv(rows: list[dict]) -> str:
+    """The capture's venue read of these rows: the latest per ticker, 5 fields."""
+    latest: dict[str, dict] = {}
+    for r in sorted(rows, key=lambda r: r["fetched_at"]):
+        latest[r["venue_ticker"]] = r
+    return "".join(
+        f"{t}|{r['venue_status']}|{r['venue_result']}|{r['venue_expiration_value']}|"
+        f"{r['venue_rules_primary']}\n"
+        for t, r in sorted(latest.items())
+    )
+
+
+def test_the_real_label_is_the_yes_rungs_closed_interval_by_the_venues_own_objects():
+    rows, market = _LABEL["venue_determination_rows"], _LABEL["market_KXHIGHLAX-26OCT22-B70.5"]
+    assert len(rows) == 12 and {r["venue_expiration_value"] for r in rows} == {"70° to 71°"}
+    tsv = _latest_tsv(rows)
+    assert fw.venue_values(tsv, LAX_DAY) == {"KXHIGHLAX": ["70° to 71°"]}
+    # the rules text of the one YES rung gives the bounds; the venue's market object agrees
+    assert fw.venue_yes_bounds(tsv, LAX_DAY) == {"KXHIGHLAX": [(70, 71)]}
+    assert (market["floor_strike"], market["cap_strike"]) == (70, 71)
+    assert market["expiration_value"] == market["yes_sub_title"] == "70° to 71°"
+    v = fw.read_venue_value("70° to 71°")
+    assert (v.kind, v.lo, v.hi) == ("interval", 70, 71)
+
+
+@pytest.mark.parametrize(("cli", "ne"), [(69, True), (70, False), (71, False), (72, True)])
+def test_a_label_is_compared_as_the_closed_interval_from_both_sides(cli, ne):
+    got = fw.venue_vs_cli(["70° to 71°"], [[70, 71]], cli)
+    assert got == {"ne_cli": ne, "unparsed": [], "label_bounds_unknown": [], "label_mismatch": []}
+
+
+@pytest.mark.parametrize("bounds", [[[68, 69]], [[70, 71], [72, 73]], [[70, 72]], [[69, 71]]])
+def test_a_label_its_yes_rungs_contradict_is_a_mismatch_never_compared(bounds):
+    got = fw.venue_vs_cli(["70° to 71°"], bounds, 71)
+    assert got == {"ne_cli": False, "unparsed": [], "label_bounds_unknown": [],
+                   "label_mismatch": ["70° to 71°"]}  # fmt: skip
+
+
+@pytest.mark.parametrize("cli", [71, 80, None])
+def test_a_label_with_no_yes_rung_read_is_bounds_unknown_not_a_contradiction(cli):
+    """tau's fold 1: a failed or pre-rules venue read gives no bounds; that is not knowing,
+    never a refusal, and the value is not compared."""
+    got = fw.venue_vs_cli(["70° to 71°"], [], cli)
+    assert got == {"ne_cli": False, "unparsed": [], "label_bounds_unknown": ["70° to 71°"],
+                   "label_mismatch": []}  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "raw", ["71° to 70°", "70° or above", "69° or below", "70°to 71°", "70 to 71", "3.4%",
+            "Fed maintains rate", "", " 70° to 71°", "70° to 71°x", "1e2", "NaN"],
+)  # fmt: skip
+def test_any_other_shape_is_unparsed_never_a_guessed_number(raw):
+    assert fw.read_venue_value(raw).kind == "unparsed"
+    got = fw.venue_vs_cli([raw], [[70, 71]], 71)
+    assert got == {"ne_cli": False, "unparsed": [raw], "label_bounds_unknown": [],
+                   "label_mismatch": []}  # fmt: skip
+
+
+def test_a_number_still_rounds_half_up_against_the_cli():
+    assert fw.venue_vs_cli(["80.50"], [], 81)["ne_cli"] is False
+    assert fw.venue_vs_cli(["80.49"], [], 81)["ne_cli"] is True
+    assert fw.venue_vs_cli(["-3"], [], -3)["ne_cli"] is False
+    assert fw.venue_vs_cli(["80"], [], None) == {"ne_cli": False, "unparsed": [],
+                                                  "label_bounds_unknown": [],
+                                                  "label_mismatch": []}  # fmt: skip
+
+
+def test_yes_bounds_need_a_decided_yes_between_rung_and_old_four_field_files_give_none():
+    d = LAX_DAY
+    rules = "is between 70-71° fahrenheit"
+    assert fw.venue_yes_bounds(
+        f"KXHIGHLAX-26OCT22-B70.5|finalized|yes|70° to 71°|{rules}\n", d
+    ) == {"KXHIGHLAX": [(70, 71)]}
+    # any case, as the exports' ``r ~* 'between'`` (tau's fold 2)
+    for word in ("Between", "BETWEEN"):
+        assert fw.venue_yes_bounds(
+            f"KXHIGHLAX-26OCT22-B70.5|finalized|yes|70° to 71°|is {word} 70-71°\n", d
+        ) == {"KXHIGHLAX": [(70, 71)]}, word
+    for line in (
+        "KXHIGHLAX-26OCT22-B70.5|finalized|yes|70° to 71°\n",  # read before the rules column
+        f"KXHIGHLAX-26OCT22-B70.5|finalized|no|70° to 71°|{rules}\n",  # a NO rung
+        f"KXHIGHLAX-26OCT22-B70.5|closed|yes||{rules}\n",  # not decided
+        "KXHIGHLAX-26OCT22-T71|finalized|yes|72.00|is greater than 71° fahrenheit\n",  # a tail
+    ):
+        assert fw.venue_yes_bounds(line, d) == {"KXHIGHLAX": []}, line
+    # the rules column never changes what venue_values reads
+    assert fw.venue_values(f"KXHIGHLAX-26OCT22-B70.5|finalized|yes|72.00|{rules}\n", d) == {
+        "KXHIGHLAX": ["72.00"]
+    }

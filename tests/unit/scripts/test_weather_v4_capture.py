@@ -193,8 +193,9 @@ def test_a_normal_day_makes_22_paced_iem_requests_and_writes_the_join(tmp_path):
     }
     summary = [ln for ln in lines if ln.startswith("v4-forward SUMMARY day=")]
     assert summary == [
-        "v4-forward SUMMARY day=2026-10-02 acquired=yes missing=[] cli=20/20 metar=20/20 "
-        "label_gaps=[] venue=OK(2: CHI,MIA) venue_ne_cli=['KXHIGHCHI'] "
+        "v4-forward SUMMARY day=2026-10-02 acquired=yes clean=yes missing=[] cli=20/20 "
+        "metar=20/20 label_gaps=[] venue=OK(2: CHI,MIA) venue_ne_cli=['KXHIGHCHI'] "
+        "venue_value_unparsed=[] venue_label_bounds_unknown=[] venue_label_mismatch=[] "
         "cli_morning_issuances_gt1=['KXHIGHMIA'] requests=22 tripwire=clean"
     ]
     assert len((tmp_path / "manifest.jsonl").read_text().splitlines()) == 22
@@ -338,6 +339,114 @@ def test_the_venue_query_is_local_read_only_and_passes_rc_through(monkeypatch):
     assert seen["timeout"] == 60
     seen["rc"] = 1
     assert cap.gmk_venue(date(2026, 10, 2))[0] == 1
+    # the rules text rides along, its separators and line breaks made spaces (5 fields a row)
+    assert "translate(coalesce(venue_rules_primary,''), e'|\\n\\r', '   ')" in sql
+
+
+# ── a venue value that is not a number (KXHIGHLAX-26OCT22, real rows) ───────────────────
+
+_LABEL_ROWS = json.loads(
+    (_REPO / "tests/unit/research/weather_v4/fixtures/kxhighlax_26oct22_label.json").read_text(
+        "utf-8"
+    )
+)["venue_determination_rows"]
+
+
+def _lax_venue(yes_rules: str | None = None) -> str:
+    """The capture's read of the real 12 rows (latest per ticker), moved from 26OCT22 to the
+    harness's day 26OCT02 (the ticker's date token only; every other field verbatim)."""
+    latest: dict[str, dict] = {}
+    for r in sorted(_LABEL_ROWS, key=lambda r: r["fetched_at"]):
+        latest[r["venue_ticker"].replace("-26OCT22-", "-26OCT02-")] = r
+    out = ""
+    for t, r in sorted(latest.items()):
+        rules = r["venue_rules_primary"]
+        if yes_rules is not None and r["venue_result"] == "yes":
+            rules = yes_rules
+        out += (f"{t}|{r['venue_status']}|{r['venue_result']}|"
+                f"{r['venue_expiration_value']}|{rules}\n")  # fmt: skip
+    return out
+
+
+def _summary(lines: list[str]) -> str:
+    (line,) = [ln for ln in lines if ln.startswith("v4-forward SUMMARY day=")]
+    return line
+
+
+@pytest.mark.parametrize(("high", "ne"), [(70, "[]"), (71, "[]"), (72, "['KXHIGHLAX']")])
+def test_the_real_label_no_longer_crashes_and_is_read_as_its_interval(tmp_path, high, ne):
+    f = Fake(cli=_cli(high=high))
+    lines: list[str] = []
+    _, done, _ = _daily(tmp_path, f, lines.append, venue=lambda d: (0, _lax_venue(), ""))
+    assert done == [date(2026, 10, 2)]
+    s = _summary(lines)
+    assert "acquired=yes clean=yes " in s and f"venue_ne_cli={ne} " in s
+    assert "venue_value_unparsed=[] venue_label_bounds_unknown=[] venue_label_mismatch=[] " in s
+    lax = _station(tmp_path, "KXHIGHLAX")
+    assert (lax["venue_values"], lax["venue_yes_bounds"]) == (["70° to 71°"], [[70, 71]])
+
+
+def test_an_unparsed_value_is_recorded_the_run_continues_and_the_day_is_not_clean(tmp_path):
+    f = Fake()
+    lines: list[str] = []
+    venue = VENUE + "KXHIGHNY-26OCT02-T71|finalized|yes|72° or above|is greater than 71°\n"
+    _, done, _ = _daily(tmp_path, f, lines.append, venue=lambda d: (0, venue, ""))
+    assert done == [date(2026, 10, 2)]
+    s = _summary(lines)
+    assert "acquired=yes clean=no " in s
+    assert "venue_value_unparsed=[('KXHIGHNY', '72° or above')] " in s
+    assert "venue_label_bounds_unknown=[] venue_label_mismatch=[] " in s
+    assert "venue_ne_cli=['KXHIGHCHI'] " in s  # the other series are still compared
+    assert not (tmp_path / "STOPPED").exists()
+
+
+def test_a_label_its_own_yes_rung_contradicts_refuses_after_every_days_summary(tmp_path):
+    f = Fake(cli=_cli(high=71))
+    lines: list[str] = []
+    bad = _lax_venue(yes_rules="is between 68-69° fahrenheit")
+    with pytest.raises(cap.Refused) as exc:
+        _daily(tmp_path, f, lines.append, venue=lambda d: (0, bad, ""))
+    assert exc.value.code == cap.REFUSE_EXIT == 8
+    s = _summary(lines)  # the day's line was written before the refusal
+    assert "clean=no " in s and "venue_ne_cli=[] " in s  # a mismatched label is never compared
+    assert "venue_label_mismatch=[('KXHIGHLAX', '70° to 71°', [[68, 69]])] " in s
+    assert "2026-10-02 ('KXHIGHLAX', '70° to 71°', [[68, 69]])" in str(exc.value)
+    assert not (tmp_path / "STOPPED").exists()
+
+
+def test_a_label_with_no_yes_rung_read_is_bounds_unknown_and_the_run_goes_on(tmp_path):
+    """tau's fold 1: the venue read that would carry the YES rung's rules failed (here the only
+    file is from before the rules column, 4 fields), so there is nothing to check the label
+    against. That is not a contradiction: exit 0, the day not clean, the label not compared."""
+    f = Fake(cli=_cli(high=80))
+    lines: list[str] = []
+    old = "".join("|".join(ln.split("|")[:4]) + "\n" for ln in _lax_venue().splitlines())
+    _, done, _ = _daily(tmp_path, f, lines.append, venue=lambda d: (0, old, ""))
+    assert done == [date(2026, 10, 2)]
+    s = _summary(lines)
+    assert "acquired=yes clean=no " in s and "venue_ne_cli=[] " in s  # 80 is not compared
+    assert "venue_label_bounds_unknown=[('KXHIGHLAX', '70° to 71°')] " in s
+    assert "venue_label_mismatch=[] " in s
+    assert _station(tmp_path, "KXHIGHLAX")["venue_yes_bounds"] == []
+    assert not (tmp_path / "STOPPED").exists()
+
+
+def test_a_failed_venue_read_keeps_the_label_unknown_never_refused(tmp_path):
+    """The run's venue query fails (rc 1) and no earlier file exists: no values, no bounds."""
+    f = Fake()
+    lines: list[str] = []
+    _daily(tmp_path, f, lines.append, venue=lambda d: (1, "", "psql: down"))
+    s = _summary(lines)
+    assert "venue=ERR(rc=1: psql: down)" in s and "venue_label_mismatch=[] " in s
+
+
+def test_main_says_refused_and_exits_8_on_a_label_mismatch(tmp_path, monkeypatch, capsys):
+    def refuse(r):
+        raise cap.Refused("venue_label_mismatch ['x']")
+
+    monkeypatch.setattr(cap, "run_daily", refuse)
+    assert cap.main(["--root", str(tmp_path), "daily"]) == 8
+    assert "v4-forward REFUSED (8): venue_label_mismatch ['x']" in capsys.readouterr().out
 
 
 # ── sticky stops ────────────────────────────────────────────────────────────────────────
