@@ -33,6 +33,14 @@ take (each verified at its call sites) and why. Fail-closed checks around the sc
 * every declared name occurs in its function (no stale declaration).
 
 ``rows_sha256`` itself is NOT a reader: it is the binder, and reads exactly the constant.
+
+KNOWN LIMITS (not seen by the scan or by the completeness check; probed at fold 3 of
+#2758): a key read inside a module-level ``lambda`` (only top-level ``def`` and class
+methods are walked); ``x.pop("k")`` and ``x.setdefault("k")`` (only ``.get`` / ``[]`` /
+``in`` / ``not in`` are reads); ``operator.itemgetter("k")``; a ``match`` / ``case``
+mapping pattern ``{"k": v}``; and a key held in a module constant (``_V = "volume"``, then
+``row[_V]``: a non-literal key). A reader written in one of these shapes must be added to
+:data:`READERS` by hand.
 """
 
 from __future__ import annotations

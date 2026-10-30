@@ -73,8 +73,12 @@ dotted run outside THE DOTTED RULE (``1.7.4.2026``); a list of three or more com
 dates (``2026-05-01, 2026-06-01, 2026-11-01``) and ``X and Y`` without ``between``; a
 range joined by any other words (``2026-06-01 up to 2026-11-01``); a mixed-order
 month-name range (``June – 30 November 2026``); a JSON start and end in different
-objects, or under keys other than the pairs above; spelled-out or non-English days and
-months (``July fourth, 2026``, ``July the 4th, 2026``, ``Juli 4 2026``).
+objects, or under keys other than the pairs above; a start/end object that does not
+decode as JSON AND holds a nested object (e.g. a trailing comma plus a nested object,
+``{"start": "2026-06-01", "end": "2026-11-01", "m": {"a": 1},}``: the innermost-object
+regex never sees an object holding another); a Python-dict (single-quoted) spelling of the
+pair (``{'start': '2026-06-01', 'end': '2026-11-01'}``, nested or not); spelled-out or
+non-English days and months (``July fourth, 2026``, ``July the 4th, 2026``, ``Juli 4 2026``).
 
 PRECISION (the edges are pinned both sides in the tests). The window is read from the split
 (:func:`holdout_window`), never hard-coded, so ``2026-06-21`` and ``2026-10-20`` pass and
@@ -468,27 +472,39 @@ def _outermost(exprs: list[_Expr]) -> list[_Expr]:
     return kept
 
 
+def _brace_matches(text: str) -> dict[int, int]:
+    """The index of the ``}`` that balances each ``{`` (plain brace counting, as the
+    :func:`_json_objects` fallback reads it), from ONE forward scan; an unclosed ``{`` has
+    no entry. Linear in ``len(text)``: the fallback no longer rescans to the end per ``{``."""
+    out: dict[int, int] = {}
+    stack: list[int] = []
+    for j, ch in enumerate(text):
+        if ch == "{":
+            stack.append(j)
+        elif ch == "}" and stack:
+            out[stack.pop()] = j
+    return out
+
+
 def _json_objects(text: str) -> list[tuple[int, int, Any]]:
     """``(start, end, object)`` for each JSON object in ``text`` not inside an earlier one:
     ``json.JSONDecoder().raw_decode`` at each ``{``; if that fails, the balanced ``{...}``
     from there with its backslash-escaped quotes unescaped (JSON inside a JSON string)."""
     out: list[tuple[int, int, Any]] = []
+    close = _brace_matches(text)
     i = 0
     while (p := text.find("{", i)) != -1:
         try:
             obj, end = _JSON_DECODER.raw_decode(text, p)
         except ValueError:
             obj, end = None, p
-            depth = 0
-            for j in range(p, len(text)):
-                depth += {"{": 1, "}": -1}.get(text[j], 0)
-                if depth == 0:
-                    try:
-                        obj = json.loads(_ESCAPED_QUOTE_RE.sub('"', text[p : j + 1]))
-                        end = j + 1
-                    except ValueError:
-                        obj = None
-                    break
+            j = close.get(p)
+            if j is not None:
+                try:
+                    obj = json.loads(_ESCAPED_QUOTE_RE.sub('"', text[p : j + 1]))
+                    end = j + 1
+                except ValueError:
+                    obj = None
         if not isinstance(obj, dict):
             i = p + 1
             continue

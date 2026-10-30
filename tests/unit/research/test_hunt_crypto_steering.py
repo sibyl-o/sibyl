@@ -966,3 +966,36 @@ def test_a_day_first_range_never_takes_its_first_day_from_an_iso_date() -> None:
     text = "2026-06-25 - 30 June 2026"
     forms = sorted(f.form for f in st.steering_findings(text, *st.holdout_window()))
     assert forms == ["iso", "month_name", "range"], forms
+
+
+# ── fold 4: the JSON scan is linear ─────────────────────────────────────────────────────
+
+
+def test_the_json_scan_is_linear_on_unclosed_braces() -> None:
+    """Fold 3's fallback rescanned to the end of the text for every ``{`` that did not
+    decode (32,000 chars of ``{ a `` took 6.65 s). One forward scan now pairs every brace
+    (:func:`_brace_matches`), so the same text is well under half a second."""
+    import time
+
+    text = "{ a " * 8000
+    t0 = time.perf_counter()
+    assert st.steering_findings(text, *st.holdout_window()) == []
+    assert time.perf_counter() - t0 < 0.5
+
+
+@pytest.mark.parametrize("text", [
+    "", "{", "}", "{}", "{{}", "{}}", "a{b{c}d}e{", '{"a": "}"}', "}{}{", "{{{}}}{}",
+])  # fmt: skip
+def test_brace_matches_equals_the_naive_count(text: str) -> None:
+    """The one-scan pairing equals fold 3's per-brace depth count, for every ``{``."""
+    naive: dict[int, int] = {}
+    for p, ch in enumerate(text):
+        if ch != "{":
+            continue
+        depth = 0
+        for j in range(p, len(text)):
+            depth += {"{": 1, "}": -1}.get(text[j], 0)
+            if depth == 0:
+                naive[p] = j
+                break
+    assert st._brace_matches(text) == naive
