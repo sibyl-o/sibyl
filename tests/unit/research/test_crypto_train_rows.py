@@ -26,7 +26,7 @@ MAXD = SPLIT.train_end.isoformat()
 
 
 def _rec(ticker: str, result: str = "no", value: str = "103500.25", *,
-         fetched_at: str = "2026-10-30T12:00:00+00:00", did: str = "d-1",
+         fetched_at: Any = "2026-10-30T12:00:00+00:00", did: Any = "d-1",
          **kw: Any) -> dict[str, Any]:  # fmt: skip
     r = {
         "determination_id": did, "venue_ticker": ticker, "venue_result": result,
@@ -83,6 +83,9 @@ def test_the_records_become_the_latest_row_per_ticker() -> None:
     (_rec(f"{EV}-B103500", fetched_at="yesterday"), "FETCHED_AT"),
     (_rec(f"{EV}-B103500", fetched_at="2026-10-30T12:00:00"), "FETCHED_AT"),  # no offset
     (_rec(f"{EV}-B103500", did=7), "FETCHED_AT"),
+    # another offset (or Z) breaks R2's string-ordered reduction (#2760): 16:30Z vs 13:00Z
+    (_rec(f"{EV}-B103500", fetched_at="2026-10-30T12:30:00-04:00"), "FETCHED_AT"),
+    (_rec(f"{EV}-B103500", fetched_at="2026-10-30T12:30:00Z"), "FETCHED_AT"),
     (["not", "a", "record"], "NOT_A_RECORD"),
 ])  # fmt: skip
 def test_a_record_not_written_for_this_split_is_refused_whole(bad: Any, code: str) -> None:
@@ -208,3 +211,53 @@ def test_the_vd_rowset_digest_binds_the_split_stamp() -> None:
     restamped = [{**r, "split_sha256": "f" * 64} for r in rows]
     assert "split_sha256" in hct.VD_ROWSET_FIELDS
     assert hct.rows_sha256(restamped, "requested_ticker", hct.VD_ROWSET_FIELDS) != a.vd_rows_sha256
+
+
+# ── #2760 review: the vd_source label is BOUND to the rows ────────────────────────────────
+
+
+def _pg_rows() -> list[dict[str, Any]]:
+    """venue_determination-shaped rows (no role, no split stamp), as R2's forward callers pass."""
+    return [{k: v for k, v in r.items() if k not in ("role", "split_sha256", "created_at")}
+            for r in _ladder()]  # fmt: skip
+
+
+def test_pg_rows_labelled_train_files_are_refused() -> None:
+    with pytest.raises(hct.RealityRefused) as err:
+        hct.check_r2(_backfill(), _pg_rows(), max_close_date=MAXD, vd_source="train_files",
+                     split=SPLIT)  # fmt: skip
+    assert err.value.code == "COLUMNS"
+
+
+def test_train_rows_labelled_venue_determination_are_refused() -> None:
+    with pytest.raises(hct.RealityRefused) as err:
+        hct.check_r2(_backfill(), _ladder(), max_close_date=MAXD,
+                     vd_source="venue_determination", split=SPLIT)  # fmt: skip
+    assert err.value.code == "VD_SOURCE_MISMATCH"
+
+
+def test_raw_train_records_cannot_skip_the_record_check() -> None:
+    """Records passed straight to check_r2 as train_files get the FULL record check (tau's
+    probe: a fetched_at=None record labelled train_files passed)."""
+    bad = [*_ladder(), _rec(f"{EV}-B103500", "no", fetched_at=None, did="z")]
+    with pytest.raises(hct.RealityRefused) as err:
+        hct.check_r2(_backfill(), bad, max_close_date=MAXD, vd_source="train_files", split=SPLIT)
+    assert err.value.code == "FETCHED_AT"
+    holdout = [*_ladder(), _rec("KXBTC-26JUL0112-T1")]
+    with pytest.raises(hct.RealityRefused) as err:
+        hct.check_r2(_backfill(), holdout, max_close_date=MAXD, vd_source="train_files",
+                     split=SPLIT)  # fmt: skip
+    assert err.value.code == "ROW_NOT_TRAIN"
+
+
+def test_each_source_still_passes_with_its_own_rows() -> None:
+    """The two-sided control: each label with ITS rows passes (raw records included)."""
+    t = hct.check_r2(_backfill(), _ladder(), max_close_date=MAXD, vd_source="train_files",
+                     split=SPLIT)  # fmt: skip
+    v = hct.check_r2(_backfill(), _pg_rows(), max_close_date=MAXD,
+                     vd_source="venue_determination", split=SPLIT)  # fmt: skip
+    assert (
+        t.passed
+        and v.passed
+        and (t.vd_source, v.vd_source) == ("train_files", "venue_determination")
+    )

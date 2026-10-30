@@ -426,6 +426,31 @@ def _latest_vd(rows: Sequence[Mapping[str, Any]]) -> dict[str, Mapping[str, Any]
 VD_SOURCES: tuple[str, ...] = ("train_files", "venue_determination")
 
 
+def _bind_vd_source(
+    vd_rows: Iterable[Mapping[str, Any]], vd_source: str, split: CryptoSplit | None
+) -> Sequence[Mapping[str, Any]]:
+    """The rows must BE what ``vd_source`` says (tau, #2760: a caller-stated label bound to
+    nothing let PG rows pass as ``train_files`` and raw records skip the TRAIN record check):
+    ``train_files`` rows go through ``crypto_train_determinations.train_rows_from_records``
+    here (columns, ``role == "train"``, this split's sha, the fetched_at form, TRAIN dates);
+    ``venue_determination`` rows may carry no ``role`` (a TRAIN file record is never one).
+    Refusals are :class:`RealityRefused`, their codes kept."""
+    rows = list(vd_rows)
+    if vd_source == "venue_determination":
+        if any("role" in r for r in rows):
+            raise RealityRefused("VD_SOURCE_MISMATCH", "a venue_determination row carries role")
+        return rows
+    from sibyl.research import crypto_train_determinations as ctd  # noqa: PLC0415 — it imports us
+    from sibyl.research import hunt_crypto  # noqa: PLC0415 — hunt_crypto imports this module
+
+    try:
+        return ctd.train_rows_from_records(rows, split if split is not None else _committed_split())
+    except ctd.TrainRowsRefused as exc:
+        raise RealityRefused(exc.code, f"R2 train_files: {exc}") from None
+    except hunt_crypto.TrainOnlyRefused as exc:
+        raise RealityRefused(exc.code, f"R2 train_files: {exc.detail}") from None
+
+
 def check_r2(
     backfill_rows: Iterable[Mapping[str, Any]],
     vd_rows: Iterable[Mapping[str, Any]],
@@ -444,6 +469,7 @@ def check_r2(
     recorded on the result."""
     if vd_source not in VD_SOURCES:
         raise RealityRefused("BAD_VD_SOURCE", f"{vd_source!r} is not one of {VD_SOURCES}")
+    vd_rows = _bind_vd_source(vd_rows, vd_source, split)
     bf_rows = guard_rows(backfill_rows, max_close_date, what="R2 backfill", split=split)
     bf = _by_event(bf_rows, "ticker")
     vd_latest = _latest_vd(guard_rows(vd_rows, max_close_date, what="R2 venue_determination",

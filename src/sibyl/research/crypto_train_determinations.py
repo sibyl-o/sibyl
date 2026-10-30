@@ -304,13 +304,16 @@ def train_store_state(
 
 
 def _aware_iso(value: Any) -> bool:
-    """True for an ISO-8601 string with a UTC offset (what ``_row`` writes)."""
-    if not isinstance(value, str):
+    """True for exactly what ``_row`` writes: an ISO-8601 instant IN UTC, spelled ``+00:00``.
+    R2's reduction orders ``fetched_at`` as STRINGS, which is time order only within one
+    offset spelling (tau, #2760: ``12:30-04:00``, i.e. 16:30Z, lost to ``13:00+00:00``)."""
+    if not isinstance(value, str) or not value.endswith("+00:00"):
         return False
     try:
-        return datetime.fromisoformat(value).utcoffset() is not None
+        datetime.fromisoformat(value)  # a "+00:00" suffix that parses IS a zero offset
     except ValueError:
         return False
+    return True
 
 
 class TrainRowsRefused(ValueError):
