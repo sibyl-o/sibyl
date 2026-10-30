@@ -80,7 +80,8 @@ def _store(base: Path) -> Path:
 
 def _run(base: Path, monkeypatch: pytest.MonkeyPatch, series: str = "KXBTC") -> tuple[int, str]:
     """Execute the driver as gmk would (argv: base train_end series)."""
-    monkeypatch.setattr(sys, "argv", ["crypto_train_extract", str(base), TE, series])
+    monkeypatch.setattr(sys, "argv", ["crypto_train_extract", str(base), TE, series,
+                                      tx.determinations_rel()])  # fmt: skip
     out = io.StringIO()
     code = 0
     with contextlib.redirect_stdout(out):
@@ -92,7 +93,7 @@ def _run(base: Path, monkeypatch: pytest.MonkeyPatch, series: str = "KXBTC") -> 
 
 
 def _lines(text: str) -> dict[str, list[dict[str, Any]]]:
-    got: dict[str, list[dict[str, Any]]] = {"M": [], "C": [], "S": []}
+    got: dict[str, list[dict[str, Any]]] = {"M": [], "C": [], "D": [], "S": []}
     for ln in text.splitlines():
         kind, _, body = ln.partition(",")
         got[kind].append(json.loads(body))
@@ -247,7 +248,7 @@ def test_the_remote_command_is_gmks_interpreter_over_batch_ssh_running_the_drive
     assert argv[:4] == ["ssh", "-o", "BatchMode=yes", "gmk"]
     cmd = shlex.split(argv[4])
     assert cmd[:4] == ["nice", "-n", "19", tx._wx20().REMOTE_PYTHON]
-    assert cmd[-3:] == [tx.REMOTE_BASE, TE, "KXBTC,KXETH"]
+    assert cmd[-4:] == [tx.REMOTE_BASE, TE, "KXBTC,KXETH", "determinations/determinations.jsonl"]
     blob = cmd[5].split("b64decode('")[1].split("')")[0]
     assert zlib.decompress(base64.b64decode(blob)).decode() == tx.DRIVER
     assert tx.remote_argv(TE, ("KXBTC",), None)[0] == "nice"
@@ -290,3 +291,98 @@ def test_read_extract_checks_the_root_by_name_and_never_stats_gmks_tree(
     tx.read_extract(p, train_end=TE, series=("KXBTC",))
     assert seen == [(str(SPLIT.train_root), hcs.REPO_ROOT)]
     assert not any(tx.REMOTE_BASE in s for s, _ in seen)
+
+
+def _det(ticker: str, **over: Any) -> dict[str, Any]:
+    """A TRAIN determination record (crypto_train_determinations.TRAIN_COLUMNS' keys)."""
+    from sibyl.research import crypto_train_determinations as ctd
+
+    row: dict[str, Any] = dict.fromkeys(ctd.TRAIN_COLUMNS)
+    row.update(requested_ticker=ticker, venue_ticker=ticker, domain="crypto", role=ctd.ROLE,
+               split_sha256=SPLIT.sha256, venue_result="no")  # fmt: skip
+    row.update(over)
+    return row
+
+
+def _dets(base: Path, text: str) -> Path:
+    p = base / SPLIT.train_root / tx.determinations_rel()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text, encoding="utf-8")
+    return p
+
+
+def test_determinations_ship_verbatim_cut_by_train_end_and_series_through_the_path_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _store(tmp_path)
+    rows = [_det("KXBTC-26JUN1912-B100000"), _det("KXBTC-26JUN2112-B100000"),
+            _det("KXETH-26JUN1912-B3000")]  # fmt: skip
+    det = _dets(tmp_path, "".join(json.dumps(r) + "\n" for r in rows) + '{"torn')
+    checked: list[str] = []
+    real = hcs.holdout_path_problem
+
+    def spy(p: Any, split: Any, *, data_base: Path) -> str | None:
+        checked.append(str(p))
+        return real(p, split, data_base=data_base)
+
+    monkeypatch.setattr(hcs, "holdout_path_problem", spy)
+    code, out = _run(tmp_path, monkeypatch)
+    assert code == 0 and str(det) in checked and len(checked) == 5
+    got = _lines(out)
+    assert got["D"] == [rows[0]]  # 26JUN21 is after TE; KXETH is not a series asked
+    (s,) = got["S"]
+    assert (s["determinations_read"], s["determinations_rows"],
+            s["determinations_after_train_end"]) == (3, 1, 1)  # fmt: skip
+    assert s["determinations_path"] == "determinations/determinations.jsonl"
+
+
+def test_no_determinations_file_is_recorded_as_none_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _store(tmp_path)
+    code, out = _run(tmp_path, monkeypatch)
+    (s,) = _lines(out)["S"]
+    assert code == 0 and s["determinations_read"] is None and s["determinations_rows"] == 0
+
+
+def test_a_damaged_determinations_line_refuses_the_extract(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _store(tmp_path)
+    _dets(tmp_path, json.dumps(_det("KXBTC-26JUN1912-B1")) + "\n{not json\n")
+    code, out = _run(tmp_path, monkeypatch)
+    assert (code, out) == (3, "")
+
+
+def test_a_determinations_path_into_the_forward_root_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _store(tmp_path)
+    target = tmp_path / SPLIT.forward_backfill_root / "d.jsonl"
+    target.parent.mkdir(parents=True)
+    target.write_text(json.dumps(_det("KXBTC-26JUN1912-B1")) + "\n")
+    link = tmp_path / SPLIT.train_root / tx.determinations_rel()
+    link.parent.mkdir(parents=True)
+    link.symlink_to(target)
+    code, out = _run(tmp_path, monkeypatch)
+    assert (code, out) == (3, "")
+
+
+def test_read_extract_returns_the_determination_records_and_counts_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _dets(tmp_path / "base", json.dumps(_det("KXBTC-26JUN1912-B100000")) + "\n")
+    p = _extract(tmp_path, monkeypatch)
+    got = tx.read_extract(p, train_end=TE, series=("KXBTC",))
+    assert [d["requested_ticker"] for d in got.determinations] == ["KXBTC-26JUN1912-B100000"]
+    for edit, code in ((lambda ls: _s(ls, determinations_rows=0), "EXTRACT_UNREADABLE"),
+                       (lambda ls: _s(ls, determinations_path="x/y.jsonl"),
+                        "EXTRACT_ROOT_MISMATCH")):  # fmt: skip
+        with gzip.open(p, "rt") as fh:
+            lines = edit(fh.read().splitlines())
+        q = tmp_path / f"{code}.gz"
+        with gzip.open(q, "wt") as fh:
+            fh.write("".join(f"{ln}\n" for ln in lines))
+        with pytest.raises(tx.ExtractRefused) as exc:
+            tx.read_extract(q, train_end=TE, series=("KXBTC",))
+        assert exc.value.code == code
