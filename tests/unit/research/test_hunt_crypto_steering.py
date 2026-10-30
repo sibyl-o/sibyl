@@ -670,12 +670,15 @@ def test_the_freeze_ban_reads_crypto_only() -> None:
 def test_freeze_refuses_before_any_ledger_read_or_row(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The refusal is the first freeze check: no ledger transaction, no row (no charge, no
-    graveyard row), whatever the spec's other problems."""
+    """The refusal is the first freeze_problems check: no ledger transaction, no row (no
+    charge, no graveyard row), whatever the spec's other problems. Since fold 5 the
+    provenance check runs before it (a hand-written spec refuses CRYPTO_SPEC_NOT_FROM_CYCLE
+    first, test_hunt_crypto_provenance); here the spec is taken as past it."""
     db = _fw._Db()
     before = list(db.rows)
     opened: list[int] = []
     monkeypatch.setattr(db, "transaction", lambda: opened.append(1))
+    monkeypatch.setattr(hunt, "_provenance_detail", lambda *_a: {})
     spec = {**_fw._crypto_spec(), "mechanism": "after 2026-07-04", "detectable_effect": []}
     with pytest.raises(hunt.SpecRefused) as exc:
         hunt.freeze(spec, _fw.CARD, _fw.buy_every_rung, train=hunt.Book([], {}),
@@ -999,3 +1002,418 @@ def test_brace_matches_equals_the_naive_count(text: str) -> None:
                 naive[p] = j
                 break
     assert st._brace_matches(text) == naive
+
+
+# ── fold 5 (2): the scan is BOUNDED (tau 2026-10-29: 512 KB of "{ a " took 15.9 s) ──────
+
+CAP = 256 * 1024
+
+
+def _fill(unit: str, size: int = CAP) -> str:
+    """``unit`` repeated to exactly ``size`` UTF-8 bytes (``unit`` is ASCII)."""
+    return (unit * (size // len(unit) + 1))[:size]
+
+
+def test_the_cap_is_256_kib_of_utf8() -> None:
+    assert st.STEERING_TEXT_MAX_BYTES == CAP == 262_144
+    assert st.CRYPTO_STEERING_TEXT_TOO_LARGE == "CRYPTO_STEERING_TEXT_TOO_LARGE"
+    assert issubclass(st.CryptoSteeringTextTooLarge, st.CryptoHoldoutSteering)
+
+
+def test_a_text_one_byte_over_the_cap_refuses_too_large_before_any_scan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scanned: list[int] = []
+    real = st.steering_findings
+
+    real_norm = st.normalise
+
+    def counted(*a: Any) -> list[st.Finding]:
+        scanned.append(1)
+        return real(*a)
+
+    def norm(text: str) -> str:
+        scanned.append(1)
+        return real_norm(text)
+
+    monkeypatch.setattr(st, "steering_findings", counted)
+    monkeypatch.setattr(st, "normalise", norm)
+    text = "x" * (CAP + 1)
+    with pytest.raises(st.CryptoSteeringTextTooLarge) as exc:
+        st.check_generator_text(text, domain="crypto", where="packets/data_card.json")
+    assert exc.value.code == st.CRYPTO_STEERING_TEXT_TOO_LARGE
+    msg = str(exc.value)
+    assert msg.startswith(st.CRYPTO_STEERING_TEXT_TOO_LARGE), msg
+    assert "packets/data_card.json" in msg and f"{CAP + 1} bytes" in msg and str(CAP) in msg
+    assert scanned == []
+
+
+def test_a_text_at_the_cap_is_scanned() -> None:
+    """Must-survive control: exactly the cap is read (a clean one passes, a holdout date at
+    its very end refuses as the ban)."""
+    st.check_generator_text("x" * CAP, domain="crypto", where="t")
+    text = "x" * (CAP - 11) + " 2026-07-04"
+    assert len(text.encode()) == CAP
+    with pytest.raises(st.CryptoHoldoutSteering) as exc:
+        st.check_generator_text(text, domain="crypto", where="t")
+    assert exc.value.code == st.CRYPTO_HOLDOUT_STEERING
+
+
+def test_the_cap_counts_utf8_bytes_not_characters() -> None:
+    text = "é" * (CAP // 2 + 1)  # under the cap in characters, over it in UTF-8 bytes
+    assert len(text) < CAP < len(text.encode())
+    with pytest.raises(st.CryptoSteeringTextTooLarge):
+        st.check_generator_text(text, domain="crypto", where="t")
+    st.check_generator_text("é" * (CAP // 2), domain="crypto", where="t")  # exactly the cap
+
+
+def test_a_text_that_normalises_past_the_cap_refuses_too_large() -> None:
+    """NFKC can expand (U+FDFA is 18 characters): the normalised text is capped too."""
+    text = "ﷺ" * (CAP // 3)  # 3 bytes each: under the cap raw
+    assert len(text.encode()) <= CAP
+    with pytest.raises(st.CryptoSteeringTextTooLarge) as exc:
+        st.check_generator_text(text, domain="crypto", where="t")
+    assert "normalised" in str(exc.value)
+
+
+def test_a_non_crypto_text_over_the_cap_is_not_read() -> None:
+    st.check_generator_text("x" * (CAP + 1), domain="weather", where="t")
+
+
+@pytest.mark.parametrize("text", [
+    '{"a":' * 40_000,
+    '{"a":[' * 40_000,
+    '[{"a":' * 40_000,
+    "{\\\"a\\\":" * 30_000 + "}" * 30_000,
+])  # fmt: skip
+def test_a_recursion_error_in_the_scan_refuses_never_crashes(text: str) -> None:
+    with pytest.raises(st.CryptoHoldoutSteering) as exc:
+        st.check_generator_text(text, domain="crypto", where="t")
+    assert exc.value.code == st.CRYPTO_STEERING_TEXT_TOO_DEEP
+    assert "t" in str(exc.value) and "nest" in str(exc.value)
+
+
+def test_a_recursion_error_anywhere_in_the_scan_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
+    def deep(_text: str) -> list[Any]:
+        raise RecursionError("maximum recursion depth exceeded")
+
+    monkeypatch.setattr(st, "_expressions", deep)
+    with pytest.raises(st.CryptoHoldoutSteering) as exc:
+        st.check_generator_text("x", domain="crypto", where="t")
+    assert exc.value.code == st.CRYPTO_STEERING_TEXT_TOO_DEEP
+
+
+def test_deep_brackets_with_no_object_pass() -> None:
+    """Must-survive control: ``[`` * 100000 is no JSON object and names no day."""
+    st.check_generator_text("[" * 100_000, domain="crypto", where="t")
+
+
+#: tau's measured shapes, AT the cap (fold 5 budget: each < 2 s on the Mac at -n 2), and
+#: the other worst shapes found while measuring (one object per 9 bytes; escaped quotes;
+#: dates and "and"-joins every 15 bytes; a whitespace run after a month name).
+TIMED_SHAPES = {
+    "{ a": _fill("{ a "),
+    "nested": "{" * (CAP // 2) + "}" * (CAP // 2),
+    '{"a": ': _fill('{"a": '),
+    "flat objects": _fill('{"x": 1} '),
+    "escaped": _fill('{\\"a\\": '),
+    "escaped nested": '{\\"' * (CAP // 6) + "}" * (CAP // 2),
+    "and dates": _fill("2026-05-01 and "),
+    "holdout dates": _fill("2026-07-04 "),
+    "month space": "June" + " " * (CAP - 9) + " 2026",
+    "unclosed strings": _fill('{"'),
+    "unclosed array chain": _fill('{"a":[' + "0," * 47),
+    "unclosed array chain, wide": _fill('{"a":[' + "0," * 497),
+    "one real object": json.dumps(
+        {
+            "rows": [
+                {"id": f"P{i:05d}", "start": "2026-05-01", "end": "2026-06-21", "v": [i, i / 3]}
+                for i in range(2600)
+            ]
+        }
+    )[:CAP],
+}
+
+
+#: Each timed shape's verdict (None: read and passed), pinned so a fast refusal cannot
+#: stand in for a read.
+TIMED_VERDICTS = {
+    "{ a": None, "nested": None, '{"a": ': st.CRYPTO_STEERING_TEXT_TOO_DEEP,
+    "flat objects": None, "escaped": None, "escaped nested": None, "and dates": None,
+    "holdout dates": st.CRYPTO_HOLDOUT_STEERING, "month space": st.CRYPTO_HOLDOUT_STEERING,
+    "unclosed strings": None, "unclosed array chain": st.CRYPTO_STEERING_TEXT_TOO_DEEP,
+    "unclosed array chain, wide": st.CRYPTO_STEERING_TEXT_TOO_DEEP, "one real object": None,
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("name", sorted(TIMED_SHAPES))
+def test_the_scan_at_the_cap_is_fast(name: str) -> None:
+    import time
+
+    text = TIMED_SHAPES[name]
+    assert len(text.encode()) <= CAP
+    verdict: str | None = None
+    t0 = time.perf_counter()
+    try:
+        st.check_generator_text(text, domain="crypto", where="t")
+    except st.CryptoHoldoutSteering as exc:
+        verdict = exc.code
+    elapsed = time.perf_counter() - t0
+    print(f"TIMING {name!r}: {elapsed:.3f}s")
+    assert elapsed < 2.0, (name, elapsed)
+    assert verdict == TIMED_VERDICTS[name], (name, verdict)
+
+
+# ── fold 5 (2c): the bounded JSON scan decodes exactly what fold 4's did ────────────────
+
+
+def _reference_json_objects(text: str) -> list[tuple[int, int, Any]]:
+    """Fold 4's ``_json_objects``, verbatim in behaviour: raw_decode at each ``{``, else the
+    balanced span with its escaped quotes unescaped, through ``json.loads``."""
+    import re
+
+    out: list[tuple[int, int, Any]] = []
+    close = st._brace_matches(text)
+    i = 0
+    while (p := text.find("{", i)) != -1:
+        try:
+            obj, end = json.JSONDecoder().raw_decode(text, p)
+        except ValueError:
+            obj, end = None, p
+            j = close.get(p)
+            if j is not None:
+                try:
+                    obj = json.loads(re.sub(r'\\+"', '"', text[p : j + 1]))
+                    end = j + 1
+                except ValueError:
+                    obj = None
+        if not isinstance(obj, dict):
+            i = p + 1
+            continue
+        out.append((p, end, obj))
+        i = end
+    return out
+
+
+JSON_SAMPLES = [
+    '{"start": "2026-06-01", "end": "2026-11-01"}',
+    'pre {"a": {"b": [1, 2, {"c": "}"}]}, "d": null} post {"e": 1}',
+    json.dumps({"x": json.dumps({"start": "2026-06-01", "end": "2026-11-01"})}),
+    json.dumps(json.dumps({"k": {"start": "a", "end": "b"}, "l": [1, 2.5, -3e4]})),
+    '{"start": "2026-06-01", "end": "2026-11-01", "m": {"a": 1},}',
+    '{ "a" : 1 }{"b":2} {\n"c"\t: [true, false, null]}',
+    '{\\"start\\": \\"2026-06-01\\", \\"end\\": \\"2026-11-01\\"}',
+    '{"a": "\\u2013 \\ud83d\\ude00", "b": "x\\"y"}',
+    '{"a": 1, "b": NaN, "c": -Infinity, "d": Infinity}',
+    '{} {}{ } {{}} {{"a":1}} {"a":{}}',
+    '{"a": 123456789012345678901234567890, "b": 1.5e-300}',
+    hc._canon({"cards": [{"numbers": [{"value": 1, "cite": "P001"}]}], "s": "{x}"}),
+    # the unescaped object closes BEFORE the span's brace-counted "}" (a "{" in a string)
+    '{\\"a\\":\\"{\\"}x}',
+]
+
+
+@pytest.mark.parametrize("window", [None, 1, 2, 7])
+@pytest.mark.parametrize("text", JSON_SAMPLES)
+def test_the_json_scan_equals_fold_4s_on_real_json(
+    monkeypatch: pytest.MonkeyPatch, text: str, window: int | None
+) -> None:
+    """Representative real JSON (canonical, escaped, nested, a JSON string of JSON, a
+    trailing comma), at the committed decode window and at tiny ones that force every
+    escalation path."""
+    if window is not None:
+        monkeypatch.setattr(st, "_DECODE_WINDOW", window)
+    assert st._json_objects(text) == _reference_json_objects(text)
+
+
+def test_the_json_scan_equals_fold_4s_on_random_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A seeded fuzz over JSON's own alphabet (every decode, failure and truncation path)."""
+    import random
+
+    rng = random.Random(20261029)
+    alphabet = ['{', '}', '"', '\\', ':', ',', 'a', '1', ' ', '[', ']', '\\"', '"a":', 'tru',
+                'null', '-', '.', 'e', '\n', 'u', '\\u00', '{"a":1}', '{\\"a\\":1}']  # fmt: skip
+    for window in (1, 3, 16, 1024):
+        monkeypatch.setattr(st, "_DECODE_WINDOW", window)
+        for _ in range(1500):
+            text = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 40)))
+            assert st._json_objects(text) == _reference_json_objects(text), (window, text)
+
+
+def _big_card(n: int) -> str:
+    return hc._canon(
+        {
+            "cards": [
+                {
+                    "id": f"P{i:05d}",
+                    "start": "2026-05-01",
+                    "end": "2026-06-21",
+                    "nested": {"a": [i, {"b": str(i)}]},
+                }
+                for i in range(n)
+            ]
+        }
+    )
+
+
+def test_a_cap_sized_real_document_decodes_as_fold_4s_and_passes() -> None:
+    text = _big_card(1800)
+    assert CAP // 2 < len(text.encode()) <= CAP
+    assert st._json_objects(text) == _reference_json_objects(text)
+    st.check_generator_text(text, domain="crypto", where="t")
+
+
+def test_a_truncated_real_document_is_read_not_refused_as_too_deep() -> None:
+    """Must-survive control on the decode budget: a real document cut short (its outer
+    objects never close, each re-read from its own ``{``) decodes as fold 4's did."""
+    text = _big_card(1800)[: CAP - 1000]
+    assert st._json_objects(text) == _reference_json_objects(text)
+    st.check_generator_text(text, domain="crypto", where="t")
+
+
+def test_unclosed_nesting_past_the_decode_budget_refuses_too_deep() -> None:
+    text = _fill('{"a":[' + "0," * 47)
+    with pytest.raises(st.CryptoHoldoutSteering) as exc:
+        st.check_generator_text(text, domain="crypto", where="t")
+    assert exc.value.code == st.CRYPTO_STEERING_TEXT_TOO_DEEP
+    assert st._DECODE_BUDGET_FACTOR == 16 and st._DECODE_SLACK == 64 * 1024
+
+
+def test_decode_at_equals_raw_decode() -> None:
+    """The windowed decoder's verdict is raw_decode's at every ``{`` of the samples."""
+    for text in JSON_SAMPLES:
+        for p, ch in enumerate(text):
+            if ch != "{":
+                continue
+            try:
+                want: Any = json.JSONDecoder().raw_decode(text, p)
+            except json.JSONDecodeError:
+                want = None
+            assert st._decode_at(text, p) == want, (text, p)
+
+
+def test_the_containment_sweep_equals_the_pairwise_check() -> None:
+    """An expression lying inside a LONGER one is read as part of it: the one-pass sweep
+    equals fold 4's pairwise check on random spans (ties and identical spans included)."""
+    import random
+
+    rng = random.Random(5)
+    for _ in range(400):
+        exprs = []
+        for _ in range(rng.randint(0, 12)):
+            a = rng.randint(0, 20)
+            exprs.append(st._Expr("f", a, a + rng.randint(1, 6), "t", ()))
+        exprs.sort(key=lambda e: (e.start, -(e.end - e.start)))
+        want = [
+            any(o is not e and o.start <= e.start and e.end <= o.end
+                and (o.end - o.start) > (e.end - e.start) for o in exprs)
+            for e in exprs
+        ]  # fmt: skip
+        assert st._inside_longer(exprs) == want, exprs
+
+
+def test_after_between_equals_the_prefix_regex() -> None:
+    import random
+    import re
+
+    rx = re.compile(r"(?i)\bbetween\s*$")
+    rng = random.Random(9)
+    parts = ["between", "Between", "BETWEEN", " ", "\t", "\n", " ", "a", "_", "x between",
+             "1", "-", "é", "betwee", "n"]  # fmt: skip
+    for _ in range(3000):
+        text = "".join(rng.choice(parts) for _ in range(rng.randint(0, 6)))
+        for k in range(len(text) + 1):
+            assert st._after_between(text, k) == bool(rx.search(text[:k])), (text, k)
+
+
+# ── fold 5 (3): Unicode dashes and compatibility digits are normalised first ────────────
+
+
+@pytest.mark.parametrize("text", [
+    "2026‐08‐03",  # U+2010 hyphen
+    "2026‑08‑03",  # U+2011 non-breaking hyphen
+    "2026‒08‒03",  # U+2012 figure dash
+    "2026–08–03",  # U+2013 en dash
+    "2026—08—03",  # U+2014 em dash
+    "2026―08―03",  # U+2015 horizontal bar
+    "2026−08−03",  # U+2212 minus sign
+    "２０２６-０８-０３",  # fullwidth digits
+    "２０２６－０８－０３",  # and fullwidth hyphen
+    "KXBTC-２６AUG０３１７",  # a fullwidth-digit ticker
+])  # fmt: skip
+def test_a_unicode_dash_or_fullwidth_holdout_date_refuses(text: str) -> None:
+    assert _refused(text), text
+
+
+@pytest.mark.parametrize("text", [
+    "2026‐06‐21", "2026−10−20", "2026–06–21",
+    "２０２６-０６-２１",
+    "２０２６-１０-２０",
+])  # fmt: skip
+def test_their_train_and_forward_counterparts_pass(text: str) -> None:
+    """Must-survive controls: the same spellings of 06-21 and 10-20 pass."""
+    assert not _refused(text), text
+
+
+def test_offsets_are_in_the_normalised_text() -> None:
+    text = "２０２６-０８-０３ and ﷺ 2026–07–04"
+    norm = st.normalise(text)
+    found = st.steering_findings(text, *st.holdout_window())
+    assert found and all(norm[f.start : f.start + len(f.text)] == f.text for f in found)
+    with pytest.raises(st.CryptoHoldoutSteering) as exc:
+        st.check_generator_text(text, domain="crypto", where="t")
+    assert "normalised" in str(exc.value)
+
+
+def test_the_space_separated_known_limit_is_documented_and_not_refused() -> None:
+    doc = st.__doc__ or ""
+    limits = doc[doc.index("KNOWN LIMITS") : doc.index("PRECISION")]
+    assert "``2026 08 03``" in limits
+    assert not _refused("2026 08 03")
+
+
+# ── fold 5: each chokepoint carries the variant's own code ───────────────────────────────
+
+
+def test_the_chokepoints_carry_the_too_large_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    big = "x" * (CAP + 1)
+    with pytest.raises(hc.CycleError) as cyc:
+        hc.generator_request("crypto", "m", _cards(big), "{}", system=CLEAN)
+    assert cyc.value.code == st.CRYPTO_STEERING_TEXT_TOO_LARGE
+    monkeypatch.setattr(hp, "PACKET_DOMAINS", (*hp.PACKET_DOMAINS, "crypto"))
+    cards = {name: {"schema": name, "notes": []} for name in hp.CARD_FILES}
+    cards["anomalies"] = {"schema": "a", "notes": [big]}
+    kw: dict[str, Any] = dict(domain="crypto", week="2026-W44", train_end="2026-06-21",
+                              as_of="2026-10-29T12:00:00+00:00", sandbox={}, sql_sha256={},
+                              build_meta={})  # fmt: skip
+    with pytest.raises(hp.PacketRefused) as pkt:
+        hp.write_packet(tmp_path / "bad", cards=cards, **kw)
+    assert pkt.value.code == st.CRYPTO_STEERING_TEXT_TOO_LARGE
+    assert not (tmp_path / "bad").exists()
+    spec = {**_fw._crypto_spec(), "mechanism": big}
+    (problem,) = hunt.freeze_problems(spec, _fw.CARD, _fw.buy_every_rung, None)
+    assert problem.startswith(st.CRYPTO_STEERING_TEXT_TOO_LARGE), problem[:80]
+    deep = {**_fw._crypto_spec(), "mechanism": '{"a":' * 30_000}  # escaped: under the cap
+    (problem,) = hunt.freeze_problems(deep, _fw.CARD, _fw.buy_every_rung, None)
+    assert problem.startswith(st.CRYPTO_STEERING_TEXT_TOO_DEEP), problem[:80]
+
+
+def test_a_decoded_value_with_an_escaped_unicode_dash_is_normalised() -> None:
+    """An ASCII-escaped JSON range (``\\u2010``, as canonical JSON writes a non-ASCII dash)
+    decodes to U+2010 dates: the decoded values are normalised too, so it refuses; its
+    TRAIN counterpart passes."""
+    text = '{"start": "2026\\u201006\\u201001", "end": "2026\\u201011\\u201001"}'
+    assert "\u2010" not in text  # the escape is in the text, not the character
+    assert [f.form for f in st.steering_findings(text, *st.holdout_window())] == ["json_range"]
+    train = '{"start": "2026\\u201005\\u201001", "end": "2026\\u201006\\u201021"}'
+    assert st.steering_findings(train, *st.holdout_window()) == []
+
+
+def test_an_undecodable_object_right_after_a_decoded_one_is_read() -> None:
+    """The innermost-object pass skips only objects INSIDE a decoded one: a trailing-comma
+    range starting at a decoded object's end is still read."""
+    text = '{"a":1}{"start": "2026-06-01", "end": "2026-11-01",}'
+    found = st.steering_findings(text, *st.holdout_window())
+    assert [(f.form, f.start) for f in found] == [("json_range", 7)]

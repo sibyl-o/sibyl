@@ -105,11 +105,7 @@ from typing import Any
 from sibyl.civil import Basis, day_bounds
 from sibyl.research import hunt_crypto_terms as hct
 from sibyl.research.hunt_crypto_split import CryptoSplit
-from sibyl.research.hunt_crypto_steering import (
-    CRYPTO_HOLDOUT_STEERING,
-    CryptoHoldoutSteering,
-    check_generator_text,
-)
+from sibyl.research.hunt_crypto_steering import CryptoHoldoutSteering, check_generator_text
 from sibyl.research.hunt_nfl_props import ANCHOR_HOURS, ANCHOR_MAX_AGE_HOURS
 from sibyl.research.hunt_sandbox import TrainSandbox
 from sibyl.research.hunt_spec import QUOTE_MAX_AGE_S_DEFAULT
@@ -1631,7 +1627,7 @@ def write_packet(
         try:
             check_generator_text(text, domain=domain, where=where)
         except CryptoHoldoutSteering as exc:
-            raise PacketRefused(CRYPTO_HOLDOUT_STEERING, str(exc)) from exc
+            raise PacketRefused(exc.code, str(exc)) from exc
     directory = Path(directory)
     if directory.exists():
         raise FileExistsError(directory)

@@ -26,7 +26,10 @@ append-only manifest):
    survivor, the row freeze is handed).
 
 Anything else refuses :data:`CRYPTO_SPEC_NOT_FROM_CYCLE` before any ledger read (no charge,
-no row). The charge records :func:`cycle_provenance`'s result as ``reason_detail.provenance``
+no row). Since fold 5 it is the FIRST step of ``hunt.freeze`` (before ``freeze_problems``),
+so a hand-written crypto spec writes no row of ANY kind: not even the ABANDONED /
+``UNDECIDABLE_AT_FREEZE`` graveyard row an undecidable spec is recorded with. The charge
+records :func:`cycle_provenance`'s result as ``reason_detail.provenance``
 (``{"source": "cycle", "run_dir", "run_id", "spec_id", "spec_sha256",
 "generator_request_sha256", "generator_reply_sha256", "survivors_sha256"}``), which is NOT
 in ``verdicts.GENERATOR_REASON_DETAIL_FIELDS`` (no generator-facing reader sees it).

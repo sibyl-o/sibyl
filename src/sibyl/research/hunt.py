@@ -4301,8 +4301,10 @@ def freeze(
 
     ``cycle_run_dir`` (crypto; ADR-032 Amendment 2026-10-29 (c), fold 2 M2): the hunt cycle
     run dir the spec came from (``run_spec --from-cycle``). A crypto VALIDATE must name one,
-    verified before any ledger read and recorded as ``reason_detail.provenance``
-    (``hunt_crypto_provenance``); else it refuses ``CRYPTO_SPEC_NOT_FROM_CYCLE``.
+    verified FIRST (fold 5: before :func:`freeze_problems`, so a hand-written crypto spec
+    writes no row of any kind, not even an UNDECIDABLE_AT_FREEZE one) and recorded as
+    ``reason_detail.provenance`` (``hunt_crypto_provenance``); else it refuses
+    ``CRYPTO_SPEC_NOT_FROM_CYCLE``.
 
     Every refusal raises SpecRefused before any charge."""
     if kind not in ("validate", "forward"):
@@ -4312,6 +4314,10 @@ def freeze(
     )):  # fmt: skip
         raise SpecRefused(f"bundle_sha256 {bundle_sha256!r}: a forward charge's sha256 only")
     today = today or hunt_today()
+    # FIRST (fold 5, tau): a crypto spec's cycle (crypto only; it reads no ledger and writes
+    # nothing), so a hand-written crypto spec refuses before any step that writes a row
+    # (freeze_problems' UNDECIDABLE_AT_FREEZE graveyard row, the exposure retirement, ...).
+    provenance = _provenance_detail(spec, kind, cycle_run_dir)
     problems = freeze_problems(spec, card, rule, rule_ref, today=today, kind=kind)
     if problems:
         if _undecidable(problems):
@@ -4329,7 +4335,6 @@ def freeze(
     season = str(card.get("season_id") or "")
     if not season:
         raise SpecRefused("the card names no season_id (an operator-recorded season)")
-    provenance = _provenance_detail(spec, kind, cycle_run_dir)  # its cycle (crypto), first
     clusters = _cluster_detail(domain, card)  # before the ledger read: nothing charged
     clusters.update(_source_detail(domain, card, kind))  # and the sources the look reads from
     clusters.update(provenance)

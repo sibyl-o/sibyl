@@ -322,3 +322,85 @@ def test_run_spec_passes_from_cycle_to_freeze(
     assert rs.main(argv, db_factory=lambda: fw._db(root)) == 2
     assert seen == [tmp_path / "run" if named else None]
     assert json.loads(capsys.readouterr().out)["refused"] == "STOP: stubbed freeze"
+
+
+# ── fold 5 (1): the provenance check runs FIRST in freeze, before any row of any kind ──
+
+
+def _counted(transaction: Any, opened: list[int]) -> Any:
+    """``transaction`` that records each opening in ``opened``."""
+
+    def counted() -> Any:
+        opened.append(1)
+        return transaction()
+
+    return counted
+
+
+def _undecidable_crypto_spec() -> dict[str, Any]:
+    """A crypto spec whose only freeze problem is ADR-032 §6's (below the cluster floor):
+    without the provenance check first, freeze writes its ABANDONED graveyard row."""
+    return {**_crypto_spec(), "detectable_effect": [{"n_clusters": 40, "decidable": True}]}
+
+
+def _freeze_crypto(db: Any, spec: dict[str, Any], run: Path | None) -> hunt.FreezeReceipt:
+    from unit.research import test_hunt_crypto_holdout_firewall as fw
+
+    return hunt.freeze(spec, fw.CARD, fw.buy_every_rung, train=hunt.Book([], {}),
+                       train_outcomes={}, db=db, cache=None,
+                       rule_ref=spec["signal"]["rule_ref"], cycle_run_dir=run)  # fmt: skip
+
+
+def test_the_undecidable_fixture_is_undecidable_and_nothing_else() -> None:
+    """The fixture's premise: its freeze problems are exactly one, the §6 one."""
+    spec = _undecidable_crypto_spec()
+    from unit.research import test_hunt_crypto_holdout_firewall as fw
+
+    problems = hunt.freeze_problems(spec, fw.CARD, fw.buy_every_rung, spec["signal"]["rule_ref"])
+    assert len(problems) == 1 and problems[0].startswith(hunt.UNDECIDABLE_AT_FREEZE), problems
+
+
+def test_a_non_cycle_undecidable_crypto_spec_writes_no_row_of_any_kind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """tau fold 5 (1): a hand-written crypto spec that is undecidable at freeze refuses
+    CRYPTO_SPEC_NOT_FROM_CYCLE and writes NOTHING (no graveyard row, no charge, no ledger
+    transaction at all)."""
+    db = th._Db()
+    before = [dict(r) for r in db.rows]
+    opened: list[int] = []
+    monkeypatch.setattr(db, "transaction", _counted(db.transaction, opened))
+    _refused(lambda: _freeze_crypto(db, _undecidable_crypto_spec(), None), "--from-cycle")
+    assert opened == [] and db.rows == before and db.hunt == []
+
+
+def test_a_cycle_undecidable_crypto_spec_still_writes_its_graveyard_row(tmp_path: Path) -> None:
+    """Must-survive control: the same spec FROM a cycle passes the provenance check and is
+    recorded ABANDONED / UNDECIDABLE_AT_FREEZE as before (no charge)."""
+    spec = _undecidable_crypto_spec()
+    run = _cycle_dir(tmp_path / "run", spec)
+    db = th._Db()
+    with pytest.raises(hunt.SpecRefused) as exc:
+        _freeze_crypto(db, spec, run)
+    assert exc.value.reason.startswith(hunt.UNDECIDABLE_AT_FREEZE), exc.value.reason
+    (row,) = db.hunt
+    assert (row["stage"], row["outcome"], row["reason_code"]) == (
+        "freeze", "ABANDONED", hunt.UNDECIDABLE_AT_FREEZE,
+    )  # fmt: skip
+
+
+def test_a_cycle_spec_naming_the_holdout_still_refuses_steering_writing_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Past the provenance check (the spec IS a cycle survivor), the steering ban still
+    refuses it at freeze_problems, before any ledger transaction."""
+    spec = {**_undecidable_crypto_spec(), "mechanism": "after 2026-07-04"}
+    run = _cycle_dir(tmp_path / "run", spec)
+    db = th._Db()
+    before = [dict(r) for r in db.rows]
+    opened: list[int] = []
+    monkeypatch.setattr(db, "transaction", _counted(db.transaction, opened))
+    with pytest.raises(hunt.SpecRefused) as exc:
+        _freeze_crypto(db, spec, run)
+    assert exc.value.reason.startswith(st.CRYPTO_HOLDOUT_STEERING), exc.value.reason
+    assert opened == [] and db.rows == before

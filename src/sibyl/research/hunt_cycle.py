@@ -1542,7 +1542,7 @@ def generator_request(
         try:
             steering.check_generator_text(text, domain=domain, where=where)
         except steering.CryptoHoldoutSteering as exc:
-            raise CycleError(steering.CRYPTO_HOLDOUT_STEERING, str(exc)) from exc
+            raise CycleError(exc.code, str(exc)) from exc
     return req
 
 
@@ -1705,7 +1705,7 @@ def run_cycle(
     try:
         steering.check_generator_text(state_brief, domain=domain, where="state_brief (red team)")
     except steering.CryptoHoldoutSteering as exc:
-        raise CycleError(steering.CRYPTO_HOLDOUT_STEERING, str(exc)) from exc
+        raise CycleError(exc.code, str(exc)) from exc
     extra = [Path(p) for p in graveyard_extra]
     run_dir = Path(run_dir)
     with run_dir_lock(run_dir):
