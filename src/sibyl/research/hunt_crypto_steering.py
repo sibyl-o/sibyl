@@ -239,17 +239,22 @@ _RANGE_JOIN_RE = re.compile(
 #: array ``["X", "Y"]``) joins a range only when it is a TWO-item list: no date expression
 #: is comma-joined directly before ``X`` or after ``Y``. Three or more comma-joined dates
 #: are a list of days, each read alone.
-_COMMA_JOIN_RE = re.compile(r"\s*(?:\\*[\"'])?\s*,\s*(?:\\*[\"'])?\s*")
+#: Written so no two whitespace runs are adjacent (fold 6): ``\s*(q)?\s*`` backtracked
+#: quadratically over a long whitespace join with no comma; ``\s*(q\s*)?`` reads the same.
+_COMMA_JOIN_RE = re.compile(r"\s*(?:\\*[\"']\s*)?,\s*(?:\\*[\"']\s*)?")
 #: An innermost JSON object (no nested braces), and a ``"key": "value"`` pair in it (the
 #: quotes optionally backslash-escaped: JSON inside a JSON string). Fold 3: every JSON object
 #: is ALSO decoded (:func:`_json_objects`) and its start/end pairs read at any depth; this
 #: innermost-object pass is kept for text that does not decode (a trailing comma).
 _JSON_OBJECT_RE = re.compile(r"\{[^{}]*\}")
-_JSON_PAIR_RE = re.compile(r'\\*"([A-Za-z_]+)\\*"\s*:\s*\\*"([^"\\]*)\\*"')
+_JSON_PAIR_RE = re.compile(r'(?<!\\)\\*"([A-Za-z_]+)\\*"\s*:\s*\\*"([^"\\]*)\\*"')
 _JSON_RANGE_KEYS = (("start", "end"), ("from", "to"), ("start_date", "end_date"),
                     ("begin", "end"), ("lo", "hi"))  # fmt: skip
 _JSON_DECODER = json.JSONDecoder()
-_ESCAPED_QUOTE_RE = re.compile(r'\\+"')
+#: Both start only at the FIRST backslash of a run (fold 6): a match is leftmost and
+#: greedy, so it never starts inside a run anyway, and a try at every position of a long
+#: run of backslashes with no quote after it was quadratic.
+_ESCAPED_QUOTE_RE = re.compile(r'(?<!\\)\\+"')
 #: The first window :func:`_decode_at` decodes in (fold 5), growing 4x on a truncation.
 _DECODE_WINDOW = 1024
 #: A decode failure this close to a window's end may be the window's (a cut literal,

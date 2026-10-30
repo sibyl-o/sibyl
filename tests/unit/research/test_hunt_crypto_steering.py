@@ -1417,3 +1417,61 @@ def test_an_undecodable_object_right_after_a_decoded_one_is_read() -> None:
     text = '{"a":1}{"start": "2026-06-01", "end": "2026-11-01",}'
     found = st.steering_findings(text, *st.holdout_window())
     assert [(f.form, f.start) for f in found] == [("json_range", 7)]
+
+
+# ── fold 6: no regex backtracks over a long run ─────────────────────────────────────────
+
+#: A long run of each character class between two TRAIN dates, at the cap. Fold 5's
+#: reviewer found whitespace (the comma join) and backslash (the escaped-quote and JSON-pair
+#: patterns) runs quadratic: 42-44 s at the cap.
+_RUNS = [" ", "\t", "\n", "\\", '"', "'", ",", "-", ".", "0", "a", "{", "}", "[", ":", "/",
+         "~", "…", '\\"', ", ", "- ", "{ ", '{"', '"a":', "Jun "]  # fmt: skip
+
+
+@pytest.mark.parametrize("run", _RUNS)
+def test_a_long_run_at_the_cap_is_scanned_fast(run: str) -> None:
+    import time
+
+    reps = (st.STEERING_TEXT_MAX_BYTES - 40) // len(run.encode("utf-8"))
+    text = "2026-05-01" + run * reps + "2026-05-02"
+    assert len(text.encode("utf-8")) <= st.STEERING_TEXT_MAX_BYTES
+    t0 = time.perf_counter()
+    try:
+        st.steering_findings(text, *st.holdout_window())
+    except st.CryptoHoldoutSteering:
+        pass  # a refusal is a verdict; only the time is pinned here
+    assert time.perf_counter() - t0 < 2.0
+
+
+def test_the_run_safe_patterns_match_what_fold_5s_matched() -> None:
+    """Fold 6 rewrote three patterns so none starts inside a run; on random texts over
+    their alphabet they match exactly what fold 5's did (fullmatch for the comma join,
+    every span and group for the other two)."""
+    import random
+    import re
+
+    old = {"comma": re.compile(r"\s*(?:\\*[\"'])?\s*,\s*(?:\\*[\"'])?\s*"),
+           "pair": re.compile(r'\\*"([A-Za-z_]+)\\*"\s*:\s*\\*"([^"\\]*)\\*"'),
+           "esc": re.compile(r'\\+"')}  # fmt: skip
+    new = {"comma": st._COMMA_JOIN_RE, "pair": st._JSON_PAIR_RE, "esc": st._ESCAPED_QUOTE_RE}
+    rng = random.Random(7)
+    for _ in range(20000):
+        t = "".join(rng.choice(" \t\n\\\"',:ab_s{}") for _ in range(rng.randint(0, 14)))
+        assert (old["comma"].fullmatch(t) is None) == (new["comma"].fullmatch(t) is None), t
+        for k in ("pair", "esc"):
+            got = [(m.span(), m.groups()) for m in new[k].finditer(t)]
+            assert got == [(m.span(), m.groups()) for m in old[k].finditer(t)], (k, t)
+
+
+def test_a_long_backslash_run_inside_braces_is_scanned_fast() -> None:
+    """The innermost-object pass runs the JSON-pair pattern over ``{...}``: a backslash run
+    inside braces took 42 s at fold 5."""
+    import time
+
+    text = "{" + "\\" * (st.STEERING_TEXT_MAX_BYTES - 2) + "}"
+    t0 = time.perf_counter()
+    try:
+        st.steering_findings(text, *st.holdout_window())
+    except st.CryptoHoldoutSteering:
+        pass
+    assert time.perf_counter() - t0 < 2.0
