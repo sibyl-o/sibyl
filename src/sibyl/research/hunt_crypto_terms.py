@@ -254,6 +254,8 @@ ROWSET_FIELDS: tuple[str, ...] = (
 VD_ROWSET_FIELDS: tuple[str, ...] = (
     "requested_ticker", "ticker", "event_ticker", "close_time", "venue_result",
     "venue_expiration_value", "fetched_at", "determination_id", "split_sha256",
+    # #2760: read by R2's source binding and the TRAIN record check (refuse-or-run)
+    "role", "venue_ticker",
 )  # fmt: skip
 
 
