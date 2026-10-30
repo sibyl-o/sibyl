@@ -319,3 +319,143 @@ def test_yes_bounds_need_a_decided_yes_between_rung_and_old_four_field_files_giv
     assert fw.venue_values(f"KXHIGHLAX-26OCT22-B70.5|finalized|yes|72.00|{rules}\n", d) == {
         "KXHIGHLAX": ["72.00"]
     }
+
+
+# ── venue vs CLI: the standing reality-contact check (fw.venue_cli_check) ─────────────────
+
+_D2 = date(2026, 10, 2)
+
+
+def _rules(phrase: str, code: str = "CLIMIA", city: str = "Miami") -> str:
+    return (
+        f"If the maximum temperature recorded at {city} ({code}) for Oct 2, 2026, is {phrase}° "
+        "fahrenheit according to The Weather Company, then the market resolves to Yes."
+    )
+
+
+def _ladder(series: str = "KXHIGHMIA", lo: int = 88, n: int = 5, venue_high: int = 90,
+            status: str = "finalized", rules: bool = True) -> str:  # fmt: skip
+    """A complete venue ladder for 2026-10-02: 'less than lo', n 'between' rungs of two whole
+    degrees, 'greater than' the last cap; each leg's result from ``venue_high``."""
+    legs = [(f"T{lo}", f"less than {lo}", venue_high < lo)]
+    for i in range(n):
+        a = lo + 2 * i
+        legs.append((f"B{a}.5", f"between {a}-{a + 1}", a <= venue_high <= a + 1))
+    top = lo + 2 * n - 1
+    legs.append((f"T{top}", f"greater than {top}", venue_high > top))
+    return "".join(
+        f"{series}-26OCT02-{sfx}|{status}|{'yes' if y else 'no'}|{venue_high}|"
+        f"{_rules(p) if rules else ''}\n"
+        for sfx, p, y in legs
+    )
+
+
+def _st(series: str = "KXHIGHMIA", high: int | None = 90, history=None) -> dict:
+    hist = history if history is not None else ([] if high is None else [["S1", high, "P"]])
+    return {"series": series, "cli_high": high, "cli_history": hist}
+
+
+def test_strike_yes_is_the_rules_geometry_with_each_bound_pinned_from_both_sides():
+    b = ("between", 90.0, 91.0)
+    assert [fw.strike_yes(b, h) for h in (89, 90, 91, 92)] == [False, True, True, False]
+    assert [fw.strike_yes(("less", None, 88.0), h) for h in (87, 88)] == [True, False]
+    assert [fw.strike_yes(("greater", 95.0, None), h) for h in (95, 96)] == [False, True]
+    with pytest.raises(ValueError):
+        fw.strike_yes(("above", 1.0, None), 2)
+
+
+def test_venue_cli_check_agrees_when_the_cli_implies_the_venues_yes_rung():
+    got = fw.venue_cli_check(_ladder(venue_high=90), _D2, [_st(high=90)])
+    assert got == {"checked": 1, "agree": ["KXHIGHMIA"], "disagree": [], "e4_exempt": [],
+                   "unreadable": []}  # fmt: skip
+
+
+def test_venue_cli_check_records_a_disagreement_with_both_issuances():
+    got = fw.venue_cli_check(_ladder(venue_high=90), _D2, [_st(high=92)])
+    assert got["checked"] == 1 and got["agree"] == [] and got["e4_exempt"] == []
+    assert got["disagree"] == [{
+        "series": "KXHIGHMIA", "date": "2026-10-02",
+        "venue_yes": ["KXHIGHMIA-26OCT02-B90.5"], "cli_yes": ["KXHIGHMIA-26OCT02-B92.5"],
+        "cli_high_latest": 92, "cli_high_first": 92,
+    }]  # fmt: skip
+
+
+def test_the_mia_08_29_shape_is_e4_exempt_issuances_90_then_85_venue_on_the_first():
+    hist = [["S1", 90, "P1"], ["S2", 85, "P2"]]
+    got = fw.venue_cli_check(_ladder(venue_high=90), _D2, [_st(high=85, history=hist)])
+    assert got["disagree"] == [] and got["checked"] == 1
+    assert got["e4_exempt"] == [{
+        "series": "KXHIGHMIA", "date": "2026-10-02",
+        "venue_yes": ["KXHIGHMIA-26OCT02-B90.5"], "cli_yes": ["KXHIGHMIA-26OCT02-T88"],
+        "cli_high_latest": 85, "cli_high_first": 90,
+    }]  # fmt: skip
+
+
+def test_e4_is_not_exempt_when_the_venue_matches_neither_issuance():
+    hist = [["S1", 92, "P1"], ["S2", 85, "P2"]]  # first 92, latest 85, venue on 90
+    got = fw.venue_cli_check(_ladder(venue_high=90), _D2, [_st(high=85, history=hist)])
+    assert got["e4_exempt"] == [] and len(got["disagree"]) == 1
+    assert got["disagree"][0]["cli_high_first"] == 92
+
+
+def test_a_single_issuance_disagreement_is_never_exempt_even_if_history_repeats_it():
+    """first == latest is not E4: a history of one value (or a product-only change) never exempts."""
+    hist = [["S1", 85, "P1"], ["S2", 85, "P1-COR"]]
+    got = fw.venue_cli_check(_ladder(venue_high=90), _D2, [_st(high=85, history=hist)])
+    assert got["e4_exempt"] == [] and len(got["disagree"]) == 1
+
+
+def test_e4_needs_the_first_issuance_to_imply_the_venue_set_exactly():
+    hist = [["S1", 91, "P1"], ["S2", 85, "P2"]]  # 91 is in the venue's B90.5 too: exempt
+    got = fw.venue_cli_check(_ladder(venue_high=90), _D2, [_st(high=85, history=hist)])
+    assert len(got["e4_exempt"]) == 1 and got["disagree"] == []
+
+
+def test_an_unsettled_event_or_no_cli_high_is_not_checked():
+    open_ = _ladder(status="active").replace("|yes|", "||").replace("|no|", "||")
+    assert fw.venue_cli_check(open_, _D2, [_st(high=90)])["checked"] == 0
+    closed = _ladder(status="closed")
+    assert fw.venue_cli_check(closed, _D2, [_st(high=90)])["checked"] == 0
+    one_open = _ladder().replace("-T88|finalized|", "-T88|active|", 1)
+    assert fw.venue_cli_check(one_open, _D2, [_st(high=90)])["checked"] == 0
+    assert fw.venue_cli_check(_ladder(), _D2, [_st(high=None)])["checked"] == 0
+    # decided status but an empty result on one leg (seen on gmk: decided rows with no value)
+    no_result = _ladder().replace("-T88|finalized|no|", "-T88|finalized||", 1)
+    assert fw.venue_cli_check(no_result, _D2, [_st(high=90)])["checked"] == 0
+    assert fw.venue_cli_check("", _D2, [_st(high=90)]) == {
+        "checked": 0, "agree": [], "disagree": [], "e4_exempt": [], "unreadable": []}  # fmt: skip
+    assert fw.venue_cli_check(None, _D2, [_st(high=90)])["checked"] == 0
+
+
+def test_a_leg_whose_rules_the_probe_parser_rejects_is_unreadable_never_compared():
+    bad = _ladder(venue_high=90).replace("between 92-93°", "between 92 and 93°")
+    got = fw.venue_cli_check(bad, _D2, [_st(high=50)])  # 50 would disagree if compared
+    assert got["checked"] == 1 and got["disagree"] == [] and got["agree"] == []
+    assert got["unreadable"] == [
+        {"series": "KXHIGHMIA", "date": "2026-10-02", "tickers": ["KXHIGHMIA-26OCT02-B92.5"]}
+    ]
+    blank = fw.venue_cli_check(_ladder(rules=False), _D2, [_st(high=90)])
+    assert len(blank["unreadable"][0]["tickers"]) == 7  # a read without the rules column
+
+
+def test_a_minimum_or_celsius_rule_is_unreadable_for_a_cli_high():
+    low = _ladder().replace("maximum temperature", "minimum temperature")
+    assert fw.venue_cli_check(low, _D2, [_st(high=90)])["unreadable"]
+    cel = _ladder().replace("° fahrenheit", "° celsius")
+    assert fw.venue_cli_check(cel, _D2, [_st(high=90)])["unreadable"]
+
+
+def test_venue_cli_check_reads_only_its_days_legs_and_known_series():
+    other_day = _ladder().replace("-26OCT02-", "-26OCT03-")
+    assert fw.venue_cli_check(other_day, _D2, [_st(high=90)])["checked"] == 0
+    two = _ladder() + _ladder(series="KXHIGHNY", venue_high=95)
+    got = fw.venue_cli_check(two, _D2, [_st(high=90), _st("KXHIGHNY", high=95)])
+    assert got["checked"] == 2 and got["agree"] == ["KXHIGHMIA", "KXHIGHNY"]
+    unknown = _ladder(series="KXHIGHZZZ")
+    assert fw.venue_cli_check(unknown, _D2, [_st(high=90)])["checked"] == 0
+
+
+def test_the_ticker_legs_reader_keeps_the_old_readers_byte_identical():
+    tsv = _ladder() + "KXHIGHNY-26OCT02-B70.5|finalized|no|80\n"
+    assert fw.venue_values(tsv, _D2) == {"KXHIGHMIA": ["90"], "KXHIGHNY": ["80"]}
+    assert fw.venue_yes_bounds(tsv, _D2) == {"KXHIGHMIA": [(90, 91)], "KXHIGHNY": []}
