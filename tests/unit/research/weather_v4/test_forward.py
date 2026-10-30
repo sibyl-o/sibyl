@@ -499,3 +499,30 @@ def test_a_partial_ladder_holding_only_the_venues_yes_rung_disagrees():
     assert got["incomplete"] == [] and got["agree"] == []
     assert got["disagree"][0]["venue_yes"] == ["KXHIGHMIA-26OCT02-B90.5"]
     assert got["disagree"][0]["cli_yes"] == []
+
+
+def test_an_e4_exemption_never_rests_on_empty_sets():
+    """Fold 2 (tau): a partial read where every leg is NO, with E4 issuances. B84.5 is NO,
+    the CLI's latest 85 implies B84.5, its first 90 implies a rung outside the read. Both the
+    venue's and the first-implied set are empty, and that is no exemption: the venue said NO
+    on the rung the latest implies, so it is a disagreement."""
+    legs = "".join(ln + "\n" for ln in _ladder(lo=80, venue_high=90).splitlines()
+                   if ln.split("|", 1)[0].endswith("-B84.5"))  # fmt: skip
+    hist = [["S1", 90, "P1"], ["S2", 85, "P2"]]
+    got = fw.venue_cli_check(legs, _D2, [_st(high=85, history=hist)])
+    assert got["e4_exempt"] == [] and got["incomplete"] == []
+    assert got["disagree"] == [{
+        "series": "KXHIGHMIA", "date": "2026-10-02", "venue_yes": [],
+        "cli_yes": ["KXHIGHMIA-26OCT02-B84.5"], "cli_high_latest": 85, "cli_high_first": 90,
+    }]  # fmt: skip
+
+
+def test_the_nws_worded_rules_read_through_the_same_check():
+    """Events up to 2026-08-13 name the NWS CLI (0c's audit); the check reads them alike."""
+    nws = _ladder(venue_high=90).replace(
+        "according to The Weather Company",
+        "according to the National Weather Service's Climatological Report (Daily)",
+    )
+    assert "National Weather Service" in nws and "Weather Company" not in nws
+    assert fw.venue_cli_check(nws, _D2, [_st(high=90)])["agree"] == ["KXHIGHMIA"]
+    assert len(fw.venue_cli_check(nws, _D2, [_st(high=92)])["disagree"]) == 1

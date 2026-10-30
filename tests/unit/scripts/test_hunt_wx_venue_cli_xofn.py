@@ -125,3 +125,28 @@ def test_the_query_is_one_read_only_select_per_table():
         assert q.startswith("select ") and f"from {table} " in q
         assert not any(w in q for w in ("insert", "update ", "delete", "create", "drop", "alter"))
         assert "fetch_error is null and attachment = 'confirmed'" in q
+
+
+def test_classify_incomplete_and_no_e4_on_empty_sets():
+    """Fold 2 (tau): both YES sets empty is ``incomplete``, never agree; and an E4 flag
+    never rests on an empty venue YES set (every read leg NO, latest 89 implies B88.5)."""
+    part = x.classify(_legs(90, drop=("T88", "B90.5", "B92.5", "B94.5", "B96.5", "T97")),
+                      "KXHIGHMIA", D, 92, [("S1", 92)])  # fmt: skip
+    assert part["cls"] == "incomplete"
+    no = x.classify(_legs(90, drop=("T88", "B90.5", "B92.5", "B94.5", "B96.5", "T97")),
+                    "KXHIGHMIA", D, 89, [("S1", 90), ("S2", 89)])  # fmt: skip
+    assert no["cls"] == "disagree" and no["venue_yes"] == [] and no["e4"] is False
+
+
+def test_load_cli_merges_every_year_it_is_given(tmp_path):
+    import gzip
+    import json
+
+    snap = tmp_path / "cli" / "20270102T171900Z"
+    snap.mkdir(parents=True)
+    for year, day, high in ((2026, "2026-12-31", 50), (2027, "2027-01-01", 51)):
+        payload = {"results": [{"valid": day, "high": high}]}
+        (snap / f"KMIA_{year}.json.gz").write_bytes(gzip.compress(json.dumps(payload).encode()))
+    got = x.load_cli(tmp_path, ["KMIA"], range(2026, 2028))
+    assert got["KMIA"][0][1] == {"2026-12-31": 50, "2027-01-01": 51}
+    assert x.load_cli(tmp_path, ["KMIA"], [2027])["KMIA"][0][1] == {"2027-01-01": 51}

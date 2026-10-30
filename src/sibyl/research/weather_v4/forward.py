@@ -352,7 +352,8 @@ def venue_cli_check(
     - ``agree``: the venue's YES tickers equal the CLI-implied ones (over the legs read);
     - ``e4_exempt``: they differ, the history's FIRST high differs from the latest (E4, #2445:
       more than one issuance, first != latest) AND the FIRST high implies the venue's set
-      exactly. The venue settles on the first non-preliminary report (Amendment 2,
+      exactly, with the venue's YES set NOT empty (an exemption never rests on two empty
+      sets). The venue settles on the first non-preliminary report (Amendment 2,
       2026-09-02), so this is the documented MIA 2026-08-29 shape (90, then 85, venue on 90);
     - ``incomplete``: the venue's YES set AND the CLI-implied set are BOTH empty over the
       legs read (a partial ladder holding neither the venue's YES rung nor the implied one):
@@ -398,7 +399,14 @@ def venue_cli_check(
         row = {"series": series, "date": day.isoformat(), "venue_yes": venue_yes,
                "cli_yes": cli_yes, "cli_high_latest": latest, "cli_high_first": first}  # fmt: skip
         e4 = first is not None and first != latest  # more than one issuance, first != latest
-        if e4 and venue_yes == sorted(t for t, _, k in strikes if strike_yes(k, first or 0)):
+        # Fold 2 (tau): an exemption never rests on empty sets. With no venue YES leg read,
+        # first-implied == venue == [] proves nothing; the implied rung was read (cli_yes is
+        # not empty, or the event would be incomplete), and the venue said NO on it.
+        if (
+            e4
+            and venue_yes
+            and venue_yes == sorted(t for t, _, k in strikes if strike_yes(k, first or 0))
+        ):
             out["e4_exempt"].append(row)
         else:
             out["disagree"].append(row)

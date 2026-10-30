@@ -163,7 +163,10 @@ def classify(
     history: Sequence[tuple[str, Any]],
 ) -> dict[str, Any]:
     """One in-scope event: ``legs`` are (ticker, status, result, rules). Returns its class
-    (``agree`` / ``disagree`` / ``no_cli`` / ``rules_unreadable``), its wording, and the detail."""
+    (``agree`` / ``disagree`` / ``incomplete`` / ``no_cli`` / ``rules_unreadable``), its
+    wording, and the detail. ``incomplete``: the legs read hold neither the venue's YES rung
+    nor the CLI-implied one (both sets empty), so nothing is compared; ``e4`` needs the
+    venue's YES set non-empty (never two empty sets)."""
     ids = [(t, res, rules_identity(r)) for t, _, res, r in legs]
     srcs = {_SOURCES.get(i.source, "OTHER") for _, _, i in ids if i is not None}
     if not srcs:
@@ -195,26 +198,31 @@ def classify(
         rung_agree=sum((res == "yes") == implied[t] for t, res, _ in legs_k),
         venue_yes=venue_yes, cli_yes=cli_yes,
     )  # fmt: skip
+    if not venue_yes and not cli_yes:
+        return {**out, "cls": "incomplete"}
     if venue_yes == cli_yes:
         return {**out, "cls": "agree"}
-    e4 = first is not None and first != h and venue_yes == first_yes
+    e4 = first is not None and first != h and bool(venue_yes) and venue_yes == first_yes
     return {**out, "cls": "disagree", "cli_first_yes": first_yes, "e4": e4}
 
 
 def load_cli(
-    root: Path, icaos: Iterable[str], year: int
+    root: Path, icaos: Iterable[str], years: Iterable[int]
 ) -> dict[str, list[tuple[datetime, dict[str, Any]]]]:
-    """Per ICAO, [(snapshot instant, {valid: high})] over every snapshot that holds it."""
+    """Per ICAO, [(snapshot instant, {valid: high})] over every snapshot that holds it, the
+    station-year files of every year in ``years`` merged per snapshot."""
     out: dict[str, list[tuple[datetime, dict[str, Any]]]] = defaultdict(list)
     for snap in sorted(p for p in (root / "cli").iterdir() if _SNAP.match(p.name) and p.is_dir()):
         ts = datetime.strptime(snap.name, "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
         for icao in icaos:
-            f = snap / f"{icao}_{year}.json.gz"
-            if f.is_file():
-                payload = json.loads(gzip.decompress(f.read_bytes()))
-                out[icao].append(
-                    (ts, {r["valid"]: r.get("high") for r in payload.get("results", [])})
-                )
+            highs: dict[str, Any] = {}
+            for year in sorted(set(years)):
+                f = snap / f"{icao}_{year}.json.gz"
+                if f.is_file():
+                    payload = json.loads(gzip.decompress(f.read_bytes()))
+                    highs.update({r["valid"]: r.get("high") for r in payload.get("results", [])})
+            if highs:
+                out[icao].append((ts, highs))
     return out
 
 
@@ -278,7 +286,8 @@ def main(argv: list[str] | None = None) -> int:
     query_at = datetime.now(UTC)
     snaps = sorted(s.name for s in (a.capture / "cli").iterdir() if _SNAP.match(s.name))
     icaos = sorted({s.icao for s in BY_SERIES.values()})
-    cli = load_cli(a.capture, icaos, 2026)
+    # the station-year files of every year from --since through the query (tau, fold 2)
+    cli = load_cli(a.capture, icaos, range(a.since.year, query_at.year + 1))
     out: dict[str, Any] = {
         "query_at": query_at.isoformat(), "since": a.since.isoformat(),
         "cli_snapshots": {"n": len(snaps), "first": snaps[0] if snaps else None,
