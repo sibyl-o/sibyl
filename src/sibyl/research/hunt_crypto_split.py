@@ -16,6 +16,14 @@ the CFTC filings quoted there; ADR-032 Amendment 2026-10-29 (b)). The toml is un
 (byte-frozen); this module still routes those days ``"train"``: by the calendar,
 196 of TRAIN's 605 ET days (2024-10-25..2025-05-08) fall before it.
 
+THE EXPOSURE (operator ruling 2026-10-29, verbatim: "Keep it, disclose, require forward";
+ADR-032 Amendment 2026-10-29 (c), ``docs/process/2026-10-29-crypto-holdout-exposure.md``).
+gmk's ``alpha_event_ledger`` holds crypto predictions and settlements through 2026-08-29, and
+repo fixtures carry holdout-dated outcomes. The holdout is kept and the toml is unchanged, but
+for crypto it certifies GENERATOR NON-ADAPTIVITY only (no generator-facing text names it:
+:mod:`sibyl.research.hunt_crypto_steering`). A crypto validate PASS is a validate step only and
+is confirmed by the spec's forward look before any claim.
+
 FAIL CLOSED. :func:`load_crypto_split` raises :class:`CryptoSplitError` (the single error type
 of this module) on a missing file, a missing key, a date that does not parse, a storage root
 that is absolute or contains ``..``, an excluded day outside the holdout, or ranges out of

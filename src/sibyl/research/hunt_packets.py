@@ -105,6 +105,7 @@ from typing import Any
 from sibyl.civil import Basis, day_bounds
 from sibyl.research import hunt_crypto_terms as hct
 from sibyl.research.hunt_crypto_split import CryptoSplit
+from sibyl.research.hunt_crypto_steering import CryptoHoldoutSteering, check_generator_text
 from sibyl.research.hunt_nfl_props import ANCHOR_HOURS, ANCHOR_MAX_AGE_HOURS
 from sibyl.research.hunt_sandbox import TrainSandbox
 from sibyl.research.hunt_spec import QUOTE_MAX_AGE_S_DEFAULT
@@ -1610,10 +1611,23 @@ def write_packet(
     sandbox_file: Path | None = None,
 ) -> str:
     """Write one packet directory atomically (staging dir + rename); return its
-    ``content_sha256``. Refuses an existing directory. Files end up read-only."""
+    ``content_sha256``. Refuses an existing directory. Files end up read-only.
+
+    Every card and ``packet.json``'s own fields pass the crypto holdout steering ban first
+    (``CRYPTO_HOLDOUT_STEERING``, :mod:`sibyl.research.hunt_crypto_steering`; it reads
+    crypto packets only), before the directory exists."""
     _domain_ok(domain)
     if set(cards) != set(CARD_FILES):
         raise PacketRefused("SCHEMA", f"cards must be exactly {CARD_FILES}, got {sorted(cards)}")
+    header = {"domain": domain, "week": week, "train_end": train_end, "as_of": as_of,
+              "sandbox": dict(sandbox), "build_meta": dict(build_meta)}  # fmt: skip
+    texts = {f"{name}.json": canonical_json(cards[name]) for name in CARD_FILES}
+    texts["packet.json"] = canonical_json(header)
+    for where, text in texts.items():
+        try:
+            check_generator_text(text, domain=domain, where=where)
+        except CryptoHoldoutSteering as exc:
+            raise PacketRefused(exc.code, str(exc)) from exc
     directory = Path(directory)
     if directory.exists():
         raise FileExistsError(directory)

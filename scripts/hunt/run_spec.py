@@ -29,6 +29,12 @@ Inputs are files, never the venue (no Kalshi call is possible from here):
   (``reason_detail.holdout_read``).
   ``--holdout-data-base`` is the directory the split's roots live under (default: this
   checkout).
+* ``--from-cycle RUN_DIR`` (crypto; REQUIRED for a crypto ``--validate``): the hunt cycle
+  run dir the spec came from. Freeze verifies, before any ledger read, that the run dir's
+  recorded generator request passes the steering ban and its recorded reply and
+  ``survivors.jsonl`` hold this spec's canonical bytes (``hunt_crypto_provenance``), and
+  records it on the charge (``reason_detail.provenance``); a hand-written crypto spec
+  refuses ``CRYPTO_SPEC_NOT_FROM_CYCLE`` (ADR-032 Amendment 2026-10-29 (c)).
 
 Without ``--validate`` it is a PREFLIGHT: the refusals, controls (a)/(b) and the (c)/(d)
 checks at a prospective slot (``--slot``, default 1), writing nothing. ``--validate``
@@ -577,6 +583,11 @@ def _main(argv: list[str], *, db_factory: Callable[[], Any] | None) -> int:
         default=None,
         help="--holdout-source: the view's cadence_s (when the card declares none)",
     )
+    p.add_argument(
+        "--from-cycle", type=Path, default=None, metavar="RUN_DIR",
+        help="crypto: the hunt cycle run dir the spec came from (REQUIRED with a crypto"
+        " --validate; verified at freeze, recorded on the charge as reason_detail.provenance)",
+    )  # fmt: skip
     p.add_argument("--cache", type=Path, default=DEFAULT_CACHE)
     p.add_argument(
         "--validate", action="store_true", help="freeze and CHARGE alpha_i, then read the holdout"
@@ -666,7 +677,7 @@ def _main(argv: list[str], *, db_factory: Callable[[], Any] | None) -> int:
         try:
             receipt = hunt.freeze(
                 spec, card, rule, train=train, train_outcomes=train_outcomes, db=db,
-                cache=cache, rule_ref=args.rule,
+                cache=cache, rule_ref=args.rule, cycle_run_dir=args.from_cycle,
             )  # fmt: skip
         except hunt.AlreadyCharged:
             # A committed charge with no verdict (the last run died between the two): its
@@ -775,28 +786,18 @@ def _validate_crypto(
     receipt: hunt.FreezeReceipt, *, db: Any, window: str, data_base: Path | None,
     k_bands: int, cadence_s: int,
 ) -> Any:  # fmt: skip
-    """``hunt.validate`` on the crypto holdout store: the book, the outcomes and the read
-    record come from ONE ``hunt_crypto.load_holdout`` call, made by the lazy loaders inside
-    the look (after the committed charge; any failure there is the one non-PASS bit), with
-    the receipt's committed charge id."""
+    """``hunt.validate`` on the crypto holdout store: its holdout is a
+    ``hunt_crypto.holdout_reader`` (the only form ``hunt.validate`` accepts for crypto), so
+    the book, the outcomes and the read record come from ONE ``hunt_crypto.load_holdout``
+    call made inside the look (after the committed charge; any failure there is the one
+    non-PASS bit), with the receipt's committed charge id."""
     from sibyl.research import hunt_crypto
 
-    loaded: list[Any] = []
-
-    def load() -> Any:
-        if not loaded:
-            loaded.append(hunt_crypto.load_holdout(
-                window, receipt.charge_verdict_id, db, k_bands=k_bands, cadence_s=cadence_s,
-                spec=spec, data_base=_data_base(data_base),
-            ))  # fmt: skip
-        return loaded[0]
-
-    return hunt.validate(
-        spec, card, rule, receipt,
-        holdout=lambda: load().view.book,
-        read_holdout_outcomes=lambda: load().view.outcomes,
-        read_source=lambda: load().read, db=db,
+    reader = hunt_crypto.holdout_reader(
+        window, receipt.charge_verdict_id, db, k_bands=k_bands, cadence_s=cadence_s,
+        spec=spec, data_base=_data_base(data_base),
     )  # fmt: skip
+    return hunt.validate(spec, card, rule, receipt, holdout=reader, db=db)
 
 
 def _forward_register(
@@ -834,6 +835,7 @@ def _forward_register(
             receipt = hunt.freeze(
                 spec, card, rule, train=train, train_outcomes=train_outcomes, db=db,
                 cache=cache, kind="forward", rule_ref=args.rule, bundle_sha256=sha,
+                cycle_run_dir=args.from_cycle,
             )  # fmt: skip
         except hunt.SpecRefused as exc:
             try:

@@ -84,7 +84,9 @@ card) plus the PR3 rules below. Each problem is ``"<CODE>:<detail>"``; a code st
   literal ``True`` or a non-empty list of ``T###`` ids that resolve in the spec's domain,
   AND the domain's terms card is not [UNVERIFIED]). Freeze parity (audit #12):
   ``RULE_REF`` (``signal.rule_ref`` is a non-empty string; presence and type only); a
-  non-mapping ``decision_time`` is ``DECISION_TIME``.
+  non-mapping ``decision_time`` is ``DECISION_TIME``; ``CRYPTO_HOLDOUT_STEERING``: a crypto
+  spec's canonical text names the crypto holdout (``hunt_crypto_steering.freeze_problems``,
+  the check freeze runs first).
   ``DECISION_TIME``: whatever ``hunt.decision_time_problems`` returns (the ONE check;
   freeze runs it too).
   ``TRADE_LEGS`` / ``TRADE_EXIT`` / ``TRADE_FEE``: ``trade_rule.legs`` is exactly
@@ -780,6 +782,16 @@ def _freeze_parity_v7_problems(spec: Mapping[str, Any]) -> list[str]:
     return problems
 
 
+def _steering_problems(spec: Mapping[str, Any]) -> list[str]:
+    """V7 freeze parity (PR #2758 fold 2): ``hunt.freeze_problems`` refuses a crypto spec
+    whose canonical text names the crypto holdout (``CRYPTO_HOLDOUT_STEERING``,
+    :mod:`sibyl.research.hunt_crypto_steering`), so the spec is refused here, before any
+    kill query or red team. The spec only: the generator writes no card."""
+    from sibyl.research import hunt_crypto_steering  # noqa: PLC0415 — crypto-side, lazy
+
+    return hunt_crypto_steering.freeze_problems(spec, {}, canonical=hunt._canonical)
+
+
 def _exact_test_domain_problems(spec: Mapping[str, Any]) -> list[str]:
     """V7 freeze parity (#2744's mirror): ``hunt.freeze_problems`` refuses
     ``bar.test == exact_binomial_failure_bound`` in every :data:`hunt.KAPPA_DOMAINS` domain
@@ -1035,6 +1047,7 @@ def spec_problems(
     problems += _identity_problems(spec, domain, packets)  # V7
     problems += _freeze_parity_v7_problems(spec)  # V7 freeze parity (audit #12)
     problems += _exact_test_domain_problems(spec)  # V7 freeze parity (#2744's mirror)
+    problems += _steering_problems(spec)  # V7 freeze parity (fold 2: the crypto steering ban)
     problems += _kill_query_problems(spec, domain, packets)  # V8
     return problems
 

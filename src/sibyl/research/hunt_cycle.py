@@ -152,6 +152,7 @@ from pathlib import Path
 from typing import Any, NamedTuple, Protocol
 
 from sibyl.research import hunt, hunt_rules, hunt_weather
+from sibyl.research import hunt_crypto_steering as steering
 from sibyl.research import hunt_spec as hs
 from sibyl.research.hunt_packets import (
     SEED_PATH,
@@ -1510,6 +1511,41 @@ def _generator_prompt(cards: Mapping[str, str], graveyard_text: str) -> str:
     )
 
 
+def generator_request(
+    domain: str,
+    model: str,
+    cards: Mapping[str, str],
+    graveyard_text: str,
+    *,
+    system: str | None = None,
+) -> LlmRequest:
+    """THE generator request (the only ``LlmRequest`` with ``role="generator"``): the
+    committed generator prompt (``system``: tests only) and :func:`_generator_prompt`. The
+    crypto holdout steering ban (:mod:`sibyl.research.hunt_crypto_steering`; ADR-032
+    Amendment 2026-10-29 (c)) reads the system text, the rendered prompt and every packet
+    card first, so a refusal (``CRYPTO_HOLDOUT_STEERING``) comes before the request is
+    recorded or sent. For a non-crypto domain the ban reads nothing and the request is the
+    one the cycle always built."""
+    req = LlmRequest(
+        role="generator",
+        model=model,
+        system=hs.load_prompt("generator") if system is None else system,
+        prompt=_generator_prompt(cards, graveyard_text),
+    )
+    texts = {
+        "system (hunt_prompts/generator.md)": req.system,
+        "prompt": req.prompt,
+        **{f"packets/{name}.json": cards[name] for name in sorted(cards)},
+        "graveyard digest": graveyard_text,
+    }
+    for where, text in texts.items():
+        try:
+            steering.check_generator_text(text, domain=domain, where=where)
+        except steering.CryptoHoldoutSteering as exc:
+            raise CycleError(exc.code, str(exc)) from exc
+    return req
+
+
 _CITED_ID_RE = re.compile(r"\b[PTA]\d{3,}\b")
 #: card -> the list of citable rows it carries (each with an ``id``).
 _CITED_CARDS = (("data_card", "facts"), ("terms_card", "terms"), ("anomalies", "anomalies"))
@@ -1664,6 +1700,12 @@ def run_cycle(
         raise CycleError("DRY_ONLY", "PR3 runs DRY only: no alpha, no research_verdicts")
     pdir = Path(packet_dir)
     packets, domain, sandbox_path = _open_packet(pdir)
+    # The state brief reaches the red team, and through its objections the graveyard: a
+    # crypto one passes the steering ban before the run dir exists (fold 2, tau m1).
+    try:
+        steering.check_generator_text(state_brief, domain=domain, where="state_brief (red team)")
+    except steering.CryptoHoldoutSteering as exc:
+        raise CycleError(exc.code, str(exc)) from exc
     extra = [Path(p) for p in graveyard_extra]
     run_dir = Path(run_dir)
     with run_dir_lock(run_dir):
@@ -1790,12 +1832,7 @@ def _run_cycle_locked(
     rd.ensure("packets", "packets/graveyard_digest_seen.json", graveyard_text)
 
     # ── generate ──────────────────────────────────────────────────────────────
-    gen_req = LlmRequest(
-        role="generator",
-        model=generator_model,
-        system=hs.load_prompt("generator"),
-        prompt=_generator_prompt(cards, graveyard_text),
-    )
+    gen_req = generator_request(domain, generator_model, cards, graveyard_text)
     rd.ensure(
         "generate",
         "generate/request.json",

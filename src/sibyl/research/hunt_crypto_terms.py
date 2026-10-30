@@ -236,7 +236,10 @@ def _committed_split() -> CryptoSplit:
 #: ``hunt_crypto.assert_train_only``: ``split_sha256``) and :func:`term_items` read,
 #: directly or through :func:`_market` (``raw_json``, else the row itself): what
 #: :func:`rows_sha256` binds. A field outside it is read by none of them (tau 2026-10-29: a
-#: tickers-only digest let a rules-text swap pass the row-set binding).
+#: tickers-only digest let a rules-text swap pass the row-set binding). This constant and
+#: :data:`VD_ROWSET_FIELDS` are checked against the readers' code by an AST scan
+#: (``tests/unit/research/test_hunt_crypto_rowset_scan.py``): a field read and not listed,
+#: or listed and read by none, fails it.
 ROWSET_FIELDS: tuple[str, ...] = (
     "ticker", "event_ticker", "series", "strike_type", "result", "expiration_value",
     "floor_strike", "cap_strike", "close_time", "requested_ticker", "raw_json",
@@ -421,7 +424,9 @@ def check_r2(
 ) -> CheckResult:
     """R2: per event in BOTH the backfill and ``venue_determination`` (latest row per
     ticker), every latest row settled yes/no, one YES ticker on each side, the same ticker,
-    and the same expiration_value.
+    and the same expiration_value. ``r`` names a backfill row and ``v`` a
+    ``venue_determination`` row (the row-set scan, ``test_hunt_crypto_rowset_scan.py``, reads
+    them by name to check :data:`ROWSET_FIELDS` / :data:`VD_ROWSET_FIELDS`).
     Unit: shared events. Events on one side only are counted in ``detail``, not failed."""
     bf_rows = guard_rows(backfill_rows, max_close_date, what="R2 backfill", split=split)
     bf = _by_event(bf_rows, "ticker")
@@ -433,13 +438,13 @@ def check_r2(
     ok = 0
     for ev in shared:
         b_yes = sorted(str(r["ticker"]) for r in bf[ev] if r.get("result") == "yes")
-        v_yes = sorted(str(r["requested_ticker"]) for r in vd[ev] if r.get("venue_result") == "yes")
+        v_yes = sorted(str(v["requested_ticker"]) for v in vd[ev] if v.get("venue_result") == "yes")
         b_val = {_dec(r.get("expiration_value")) for r in bf[ev]}
-        v_val = {_dec(r.get("venue_expiration_value")) for r in vd[ev]
-                 if r.get("venue_result") in ("yes", "no")}  # fmt: skip
+        v_val = {_dec(v.get("venue_expiration_value")) for v in vd[ev]
+                 if v.get("venue_result") in ("yes", "no")}  # fmt: skip
         bad: list[str] = []
-        unsettled = sorted(str(r["requested_ticker"]) for r in vd[ev]
-                           if r.get("venue_result") not in ("yes", "no"))  # fmt: skip
+        unsettled = sorted(str(v["requested_ticker"]) for v in vd[ev]
+                           if v.get("venue_result") not in ("yes", "no"))  # fmt: skip
         if unsettled:
             bad.append(f"{ev}: venue_determination's latest row is not yes/no on "
                        f"{len(unsettled)} rungs (e.g. {unsettled[0]})")  # fmt: skip

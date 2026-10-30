@@ -123,7 +123,8 @@ import hashlib
 import math
 import os
 import re
-from collections.abc import Iterable, Mapping, Sequence
+import weakref
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -1117,14 +1118,156 @@ def holdout_vd_record(split: CryptoSplit) -> dict[str, Any]:
     }
 
 
-@dataclass(frozen=True)
+#: A crypto validate's holdout is not a :func:`holdout_reader` this module minted (raw
+#: rows, a Book, a dict, a lambda, a HoldoutLoad, a copied / replaced / subclassed reader),
+#: or the caller added its own outcomes or read record, or the reader is for another
+#: charge / ledger session / spec: ``hunt.validate`` refuses it BEFORE the look.
+HOLDOUT_LOAD_REQUIRED = "HOLDOUT_LOAD_REQUIRED"
+#: The validate charge records no cycle provenance (``hunt_crypto_provenance``): a spec
+#: freeze did not bind to a recorded generator reply reads nothing (fold 2, tau M2).
+HOLDOUT_NO_PROVENANCE = "HOLDOUT_NO_PROVENANCE"
+#: A :class:`HoldoutLoad` or :class:`HoldoutReader` constructed outside this module's
+#: minting (:func:`load_holdout`, :func:`holdout_reader`).
+HOLDOUT_LOAD_FORGED = "HOLDOUT_LOAD_FORGED"
+
+#: The construction token: only :func:`load_holdout` and :func:`holdout_reader` pass it
+#: (named nowhere else in ``src/`` or ``scripts/``: a static scan,
+#: ``test_hunt_crypto_holdout_load.py``).
+_MINT = object()
+#: Every HoldoutLoad / HoldoutReader those two minted, by identity: a ``dataclasses.replace``
+#: (which carries the token over), a ``copy`` or a subclass instance is not in it.
+_MINTED: weakref.WeakSet[Any] = weakref.WeakSet()
+#: The stamp of the last HoldoutLoad :func:`load_holdout` minted (strictly increasing): a
+#: reader accepts only a product stamped AFTER its own call began (fold 2, tau m4).
+_LOAD_STAMP = [0]
+
+
+def _check_mint(what: str, token: object) -> None:
+    if token is not _MINT:
+        maker = "load_holdout" if what == "HoldoutLoad" else "holdout_reader"
+        raise _refuse(HOLDOUT_LOAD_FORGED, f"a {what} is made only by hunt_crypto ({maker})")
+
+
+def is_minted(obj: Any) -> bool:
+    """True iff ``obj`` is a :class:`HoldoutLoad` minted by :func:`load_holdout` or a
+    :class:`HoldoutReader` minted by :func:`holdout_reader` (that very object: its exact
+    type, and in :data:`_MINTED`)."""
+    return type(obj) in (HoldoutLoad, HoldoutReader) and obj in _MINTED
+
+
+@dataclass(frozen=True, eq=False)
 class HoldoutLoad:
     """What :func:`load_holdout` returns: the holdout view (book and outcomes, built in
     memory) and the read record the validate row stores (``reason_detail.holdout_read``:
-    counts and shas only, no outcome information)."""
+    counts and shas only, no outcome information). Only :func:`load_holdout` constructs
+    one (anything else refuses HOLDOUT_LOAD_FORGED), and only that very object
+    (:func:`is_minted`) is a crypto validate's holdout."""
 
     view: CryptoView
     read: dict[str, Any]
+    _mint: object = field(default=None, repr=False)
+    _stamp: int = field(default=0, repr=False)
+
+    def __post_init__(self) -> None:
+        _check_mint("HoldoutLoad", self._mint)
+
+
+@dataclass(frozen=True, eq=False)
+class HoldoutReader:
+    """A crypto validate's ``holdout`` (``hunt.validate``, ADR-032 A7): the arguments of the
+    ONE :func:`load_holdout` call the look makes. :func:`load_holdout` runs only inside the
+    look of its charge (its step 0), so no :class:`HoldoutLoad` exists before the look;
+    ``hunt.validate`` checks this reader BEFORE the look (:func:`validate_source`) and its
+    product (:meth:`load`, a minted HoldoutLoad) inside it. Only :func:`holdout_reader`
+    constructs one. It holds NO cache (fold 2, tau m4): the look's one load is cached by
+    :func:`validate_source`'s own closure, made for that look, so nothing planted on the
+    reader before the look is ever consulted."""
+
+    window_id: str
+    charge_verdict_id: Any
+    db: Any
+    spec: Mapping[str, Any]
+    k_bands: int
+    cadence_s: int
+    data_base: Path
+    _mint: object = field(default=None, repr=False)
+
+    def __post_init__(self) -> None:
+        _check_mint("HoldoutReader", self._mint)
+
+    def load(self) -> HoldoutLoad:
+        """ONE :func:`load_holdout` call of this reader's arguments (uncached), refused
+        (HOLDOUT_LOAD_FORGED) unless its product is a HoldoutLoad load_holdout minted
+        DURING this call (its stamp is above the one read when the call began) whose read
+        record names this reader's window and charge."""
+        began = _LOAD_STAMP[0]
+        got = load_holdout(
+            self.window_id, self.charge_verdict_id, self.db, k_bands=self.k_bands,
+            cadence_s=self.cadence_s, spec=self.spec, data_base=self.data_base,
+        )  # fmt: skip
+        if not (type(got) is HoldoutLoad and is_minted(got)):
+            raise _refuse(HOLDOUT_LOAD_FORGED, f"the reader's product {type(got).__name__} is"
+                          " not a HoldoutLoad load_holdout minted")  # fmt: skip
+        if got._stamp <= began:
+            raise _refuse(HOLDOUT_LOAD_FORGED, "the reader's product was minted before its"
+                          " call: another look's read")  # fmt: skip
+        read = got.read
+        if read.get("window_id") != self.window_id or str(read.get("charge_verdict_id")) != str(
+            self.charge_verdict_id
+        ):
+            raise _refuse(HOLDOUT_LOAD_FORGED, "the reader's product is the read of another"
+                          " window or charge")  # fmt: skip
+        return got
+
+
+def holdout_reader(
+    window_id: str, charge_verdict_id: Any, db: Any, *, k_bands: int, cadence_s: int,
+    spec: Mapping[str, Any], data_base: Path = REPO_ROOT,
+) -> HoldoutReader:  # fmt: skip
+    """The crypto validate's holdout (``run_spec --holdout-source crypto:<window>``): a
+    minted :class:`HoldoutReader` of :func:`load_holdout`'s arguments. Reads nothing."""
+    reader = HoldoutReader(window_id, charge_verdict_id, db, spec, k_bands, cadence_s,
+                           Path(data_base), _MINT)  # fmt: skip
+    _MINTED.add(reader)
+    return reader
+
+
+def validate_source(
+    holdout: Any, read_holdout_outcomes: Any, read_source: Any, *, receipt: Any, db: Any,
+    spec: Mapping[str, Any],
+) -> tuple[Callable[[], hunt.Book], Callable[[], Mapping[str, str]],
+           Callable[[], Mapping[str, Any]]]:  # fmt: skip
+    """``hunt.validate``'s crypto holdout, checked BEFORE the look (HOLDOUT_LOAD_REQUIRED):
+    ``holdout`` must be a :class:`HoldoutReader` :func:`holdout_reader` minted (that very
+    object), for this validate's committed charge, ledger session and spec, and the caller
+    passes NO outcomes and NO read record of its own (both come from the reader's
+    HoldoutLoad). Returns the look's book, outcomes and read-record loaders, all from the
+    reader's one :meth:`HoldoutReader.load`."""
+    if not (type(holdout) is HoldoutReader and is_minted(holdout)):
+        raise _refuse(HOLDOUT_LOAD_REQUIRED, f"a crypto validate's holdout is a"
+                      f" hunt_crypto.holdout_reader (its product is load_holdout's"
+                      f" HoldoutLoad), not {type(holdout).__name__}")  # fmt: skip
+    if read_holdout_outcomes is not None or read_source is not None:
+        raise _refuse(HOLDOUT_LOAD_REQUIRED, "a crypto validate's outcomes and read record"
+                      " come from its HoldoutLoad only, not the caller")  # fmt: skip
+    if holdout.db is not db:
+        raise _refuse(HOLDOUT_LOAD_REQUIRED, "the reader is for another ledger session")
+    if str(holdout.charge_verdict_id) != str(receipt.charge_verdict_id):
+        raise _refuse(HOLDOUT_LOAD_REQUIRED, f"the reader is for charge"
+                      f" {holdout.charge_verdict_id!r}, the receipt's is"
+                      f" {receipt.charge_verdict_id!r}")  # fmt: skip
+    if dict(holdout.spec) != dict(spec):
+        raise _refuse(HOLDOUT_LOAD_REQUIRED, "the reader is for another spec")
+    # This look's own cache, filled only by this look's one load (tau m4).
+    mine: list[HoldoutLoad] = []
+
+    def product() -> HoldoutLoad:
+        if not mine:
+            mine.append(holdout.load())
+        return mine[0]
+
+    return (lambda: product().view.book, lambda: product().view.outcomes,
+            lambda: product().read)  # fmt: skip
 
 
 def _look_rows(db: Any, charge_verdict_id: Any) -> list[dict[str, Any]]:
@@ -1208,7 +1351,9 @@ def load_holdout(
        which is the split's holdout range; the window record must carry a
        ``holdout_manifest_sha``; a
        charge recording a crypto source must have been charged at these ``k_bands`` /
-       ``cadence_s``; it must record its cluster partition. Then the manifest's bytes are
+       ``cadence_s``; it must record its cluster partition and a cycle provenance
+       (``reason_detail.provenance.source == "cycle"``, written by freeze from
+       ``hunt_crypto_provenance``; else HOLDOUT_NO_PROVENANCE). Then the manifest's bytes are
        read and must hash to the record's sha;
     2. the manifest parses (``hunt_crypto_split.parse_manifest``);
     3. every listed file is re-hashed (a missing file, a changed byte, a path resolving
@@ -1244,6 +1389,11 @@ def load_holdout(
     if detail.get("window") != window_id:
         raise _refuse("HOLDOUT_WINDOW_MISMATCH", f"the charge is window"
                       f" {detail.get('window')!r}, not {window_id!r}")  # fmt: skip
+    # the charge's spec came from a recorded cycle (freeze verified it: fold 2 M2)
+    prov = detail.get("provenance")
+    if not (isinstance(prov, Mapping) and prov.get("source") == "cycle"):
+        raise _refuse(HOLDOUT_NO_PROVENANCE, f"charge {charge_verdict_id} records no cycle"
+                      " provenance (hunt_crypto_provenance, run_spec --from-cycle)")  # fmt: skip
     # one look per charge: a result row bound to it (ADR-032 §8) means its look happened
     bound = [r for r in rows if r.get("stage") == hunt.STAGE_VALIDATE
              and str(hunt._json_field(r.get("reason_detail")).get("charge_verdict_id"))
@@ -1357,7 +1507,10 @@ def load_holdout(
     # (5)
     read = {"manifest_sha256": got_sha, "n_files": len(entries), "window_id": window_id,
             "charge_verdict_id": charge_verdict_id}  # fmt: skip
-    return HoldoutLoad(view, read)
+    _LOAD_STAMP[0] += 1
+    out = HoldoutLoad(view, read, _MINT, _LOAD_STAMP[0])
+    _MINTED.add(out)
+    return out
 
 
 def _holdout_day(event: str, split: CryptoSplit) -> date:

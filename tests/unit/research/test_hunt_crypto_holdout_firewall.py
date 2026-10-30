@@ -51,6 +51,10 @@ EVENT_PARTITION = {"name": "event", "file": None, "sha256": None, "variance_infl
 OPEN0 = datetime(2026, 8, 10, 14, 0, tzinfo=UTC)  # KXBTC-26AUG1011: 10-11 ET (EDT)
 OPEN1 = OPEN0 + timedelta(hours=1)  # KXBTC-26AUG1012: 11-12 ET
 EV0, EV1 = "KXBTC-26AUG1011", "KXBTC-26AUG1012"
+#: A charge's cycle provenance as freeze records it (hunt_crypto_provenance; fold 2 M2).
+PROVENANCE = {"source": "cycle", "run_dir": "reports/hunt/r1", "run_id": "r1", "spec_id": "G1",
+              "spec_sha256": "a" * 64, "generator_request_sha256": "b" * 64,
+              "generator_reply_sha256": "c" * 64, "survivors_sha256": "d" * 64}  # fmt: skip
 _ROOT_NAME = "holdout" + "_root"  # this test names the key; the scan below covers src/ scripts/
 
 
@@ -102,7 +106,8 @@ def _db(root: Path, *, sha: str | None = None, window: str = WINDOW,
     db.add(domain=domain, stage=hunt.STAGE_WINDOW, outcome="ABANDONED",
            reason_code="window_open", reason_detail=json.dumps(detail), verdict_id=7)  # fmt: skip
     charge: dict[str, Any] = {"alpha": 0.05, "n": 1, "window": window, "i": 1,
-                              "cluster_partition": EVENT_PARTITION}  # fmt: skip
+                              "cluster_partition": EVENT_PARTITION,
+                              "provenance": PROVENANCE}  # fmt: skip
     if source is not None:
         charge["crypto_quotes_source"] = source
     db.add(domain=domain, stage=stage, outcome="INSUFFICIENT",
@@ -855,8 +860,10 @@ def test_a_crash_reading_the_holdout_is_the_one_bit_with_no_read_record(tmp_path
 
 def test_a_crypto_validate_without_a_read_source_refuses_before_the_look(tmp_path: Path) -> None:
     """tau 10-29 MAJOR 1: ``hunt.validate`` called directly for crypto with no
-    ``read_source`` (no ``load_holdout``) refuses HOLDOUT_SOURCE_REQUIRED: neither loader is
-    called and no validate row is written; the charge stays as it was."""
+    ``read_source`` (no ``load_holdout``) refuses before the look: neither loader is called
+    and no validate row is written; the charge stays as it was. Since #2758 Part B1 the code
+    is HOLDOUT_LOAD_REQUIRED (crypto takes its holdout only as a ``holdout_reader``;
+    ``test_hunt_crypto_holdout_load.py``)."""
     root = _store(tmp_path)
     spec = _crypto_spec()
     r = _receipt(spec)
@@ -875,7 +882,7 @@ def test_a_crypto_validate_without_a_read_source_refuses_before_the_look(tmp_pat
     before = list(db.rows)
     _refused(lambda: hunt.validate(spec, CARD, buy_every_rung, r, holdout=book,
                                    read_holdout_outcomes=outcomes, db=db),
-             "HOLDOUT_SOURCE_REQUIRED")  # fmt: skip
+             hunt_crypto.HOLDOUT_LOAD_REQUIRED)  # fmt: skip
     assert called == [] and db.rows == before
 
 
@@ -1810,6 +1817,8 @@ TESTS_NAMING_IT = frozenset({
     "tests/unit/scripts/test_hunt_crypto_rule_regime_count.py",
     # synthetic: a tmp TRAIN determinations dir symlinked into a tmp holdout root is refused
     "tests/unit/scripts/test_crypto_train_determinations.py",
+    # the exposure scan's skip-unread test builds a tmp store under the same name
+    "tests/unit/scripts/test_hunt_crypto_holdout_exposure_scan.py",
 })  # fmt: skip
 
 
