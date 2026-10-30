@@ -38,7 +38,6 @@ take (each verified at its call sites) and why. Fail-closed checks around the sc
 from __future__ import annotations
 
 import ast
-import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -388,14 +387,14 @@ def test_a_dynamic_entry_contributes_its_literals_per_side() -> None:
     assert ("_by_event", "r.get(key, '')") in s.dynamic_seen and s.problems == []
 
 
-# ── completeness (PR #2758 fold 2, tau m5): no literal row reader escapes the scan ────────
+# ── completeness (PR #2758 fold 2, tau m5; fold 3: receiver-agnostic) ─────────────────
 
 
-#: A ROW-LIKE name: the readers' own row identifiers, and any name holding "row" / "market".
-_ROW_LIKE = re.compile(r"^(?:r|v|m|ex|have|row|rows|market|markets|rec|record|vd|bf)$|row|market")
-#: Functions of the readers' modules that read a literal key on a row-like name and are NOT
-#: readers of the row-set binding (:data:`READERS`), with why. A new function that reads a
-#: literal key on a row-like name and is in neither fails the test below.
+#: Functions of the readers' modules that do ANY literal-key read (``X.get("k")``,
+#: ``X["k"]``, ``"k" in X``, on ANY receiver: fold 3, e2 reviewer: a row named ``hit``,
+#: ``e`` or ``x`` escaped a row-like-name filter) and are NOT readers of the row-set
+#: binding (:data:`READERS`), with why. A new function with such a read in neither fails
+#: the test below.
 EXEMPT: dict[tuple[str, str], str] = {
     (CRYPTO, "_rung"): "the view builder's rung parse of a STORE market row: the store's"
     " bytes are bound by its manifest sha (TRAIN extract / holdout MANIFEST), not by"
@@ -413,55 +412,125 @@ EXEMPT: dict[tuple[str, str], str] = {
     (CRYPTO, "_first_pass_problem"): "LEDGER rows (research_verdicts), not market rows",
     (CRYPTO, "load_holdout"): "LEDGER rows (the charge, the window record) and the holdout"
     " store's market rows, read inside the look (manifest-bound)",
+    # fold 3: found once the receiver filter was dropped
+    (CRYPTO, "_snapshot"): "a STORE candle's quote (manifest-bound): its literal reads are"
+    " the function's own local ``sides`` dict (yes_bid / yes_ask); the candle keys are"
+    " f-strings and flags of _QUOTE_VALUES",
+    (CRYPTO, "_writer_anchor_problem"): "a store market row's prior_anchor_band writer STAMP"
+    " (manifest-bound), checked against the view's own anchor; never a terms-check input",
+    (CRYPTO, "selection_stamp"): "its literal reads are the function's own ``out`` dict"
+    " (selection_version / selection_rule); the store rows are read by a STAMP_KEYS loop"
+    " variable (manifest-bound)",
+    (CRYPTO, "check_spec"): "the SPEC's domain, not a row",
+    (CRYPTO, "HoldoutReader.load"): "the minted HoldoutLoad's read RECORD (window_id,"
+    " charge_verdict_id): a ledger record, not a market row",
 }
 
 
-def literal_row_reads(source: str) -> dict[str, set[str]]:
-    """Per top-level function (nested defs counted in it): the literal keys it reads with
-    ``X.get("<str>")`` or ``X["<str>"]`` where ``X``'s base name is row-like."""
+def _literal_key(n: ast.AST) -> str | None:
+    """The string-constant key of a literal-key read node, on ANY receiver, else None."""
+    key: ast.expr | None = None
+    if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+            and n.func.attr == "get" and n.args):  # fmt: skip
+        key = n.args[0]
+    elif isinstance(n, ast.Subscript) and isinstance(n.ctx, ast.Load):
+        key = n.slice
+    elif isinstance(n, ast.Compare) and any(isinstance(o, ast.In | ast.NotIn) for o in n.ops):
+        key = n.left
+    if isinstance(key, ast.Constant) and isinstance(key.value, str):
+        return key.value
+    return None
+
+
+def literal_key_reads(source: str) -> dict[str, set[str]]:
+    """Per function (top level, or ``Class.method``; nested defs counted in it): the literal
+    keys it reads with ``X.get("<str>")``, ``X["<str>"]`` or ``"<str>" in X`` / ``not in``,
+    WHATEVER ``X`` is (a name, an attribute, a call, a subscript)."""
+    fns: list[tuple[str, ast.AST]] = []
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            fns.append((node.name, node))
+        elif isinstance(node, ast.ClassDef):
+            fns.extend((f"{node.name}.{m.name}", m) for m in node.body
+                       if isinstance(m, ast.FunctionDef | ast.AsyncFunctionDef))  # fmt: skip
     out: dict[str, set[str]] = {}
-    for fn in ast.parse(source).body:
-        if not isinstance(fn, ast.FunctionDef):
-            continue
+    for name, fn in fns:
         for n in ast.walk(fn):
-            recv: ast.expr | None = None
-            key: ast.expr | None = None
-            if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
-                    and n.func.attr == "get" and n.args):  # fmt: skip
-                recv, key = n.func.value, n.args[0]
-            elif isinstance(n, ast.Subscript) and isinstance(n.ctx, ast.Load):
-                recv, key = n.value, n.slice
-            if recv is None or not (isinstance(key, ast.Constant) and isinstance(key.value, str)):
-                continue
-            base = recv
-            while isinstance(base, ast.Subscript):
-                base = base.value
-            if isinstance(base, ast.Name) and _ROW_LIKE.search(base.id):
-                out.setdefault(fn.name, set()).add(key.value)
+            key = _literal_key(n)
+            if key is not None:
+                out.setdefault(name, set()).add(key)
     return out
 
 
-def test_every_literal_row_reader_is_scanned_or_exempt() -> None:
+def unclassified_readers(sources: dict[str, str]) -> list[tuple[str, str]]:
+    """The functions of ``sources`` (path -> text) with a literal-key read that are neither
+    in :data:`READERS` nor :data:`EXEMPT`."""
     scanned = {(r.path, r.name) for r in READERS}
-    found = {(path, name) for path in (TERMS, CRYPTO)
-             for name in literal_row_reads((REPO / path).read_text())}  # fmt: skip
-    assert sorted(found - scanned - set(EXEMPT)) == []
+    found = {(path, name) for path, src in sources.items() for name in literal_key_reads(src)}
+    return sorted(found - scanned - set(EXEMPT))
+
+
+def _module_sources() -> dict[str, str]:
+    return {path: (REPO / path).read_text() for path in (TERMS, CRYPTO)}
+
+
+def test_every_literal_row_reader_is_scanned_or_exempt() -> None:
+    sources = _module_sources()
+    found = {(path, name) for path, src in sources.items() for name in literal_key_reads(src)}
+    assert unclassified_readers(sources) == []
     assert sorted(set(EXEMPT) - found) == []  # no stale exemption
-    assert set(EXEMPT).isdisjoint(scanned)
+    assert set(EXEMPT).isdisjoint({(r.path, r.name) for r in READERS})
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "    for hit in rows:\n        hit.get('volume')\n",
+        "    for e in rows:\n        e['open_interest']\n",
+        "    return ['volume' in x for x in rows]\n",
+        "    return [1 for x in rows if 'volume' not in x]\n",
+        "    return self.cache.get('volume')\n",
+        "    return load()['volume']\n",
+    ],
+)
+def test_a_new_reader_under_any_receiver_name_fails_the_completeness_check(body: str) -> None:
+    """fold 3 (e2 reviewer): a synthetic ``check_r4`` whose row is named ``hit``, ``e`` or
+    ``x``, or tested with ``in``, or read off an attribute or a call, is unclassified."""
+    sources = _module_sources()
+    sources[TERMS] += f"\n\ndef check_r4(rows):\n{body}"
+    assert unclassified_readers(sources) == [(TERMS, "check_r4")]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "    for hit in rows:\n        hit.get(key)\n",  # a dynamic key: DYNAMIC's business
+        "    return [x for x in rows if x]\n",  # no key read at all
+        "    return 'volume'\n",  # a string constant that is not read with
+    ],
+)
+def test_a_function_without_a_literal_key_read_is_not_found(body: str) -> None:
+    """Must-survive controls: no literal-key read, no finding."""
+    sources = _module_sources()
+    sources[TERMS] += f"\n\ndef check_r4(rows, key=None):\n{body}"
+    assert unclassified_readers(sources) == []
 
 
 def test_the_completeness_scan_finds_a_new_reader() -> None:
-    """A new function reading a literal key on a row-like name is found (so it fails the
-    test above until it is a READER or EXEMPT); one reading a non-row name is not."""
+    """Receiver-agnostic since fold 3: a read on a non-row name (``cfg``) is found too (a
+    function reading only config must then be EXEMPT, with why)."""
     src = ("def new_check(rows):\n    for row in rows:\n        row.get('volume')\n"
-           "def other(cfg):\n    return cfg.get('x'), cfg['y']\n"
-           "def nested(markets):\n    def f():\n        return markets[0]['ticker']\n")  # fmt: skip
-    assert literal_row_reads(src) == {"new_check": {"volume"}, "nested": {"ticker"}}
+           "def other(cfg):\n    return cfg.get('x'), cfg['y'], 'z' in cfg\n"
+           "def nested(markets):\n    def f():\n        return markets[0]['ticker']\n"
+           "class C:\n    def m(self, hit):\n        return hit['k']\n"
+           "def dynamic(r, k):\n    return r.get(k), r[k]\n")  # fmt: skip
+    assert literal_key_reads(src) == {"new_check": {"volume"}, "other": {"x", "y", "z"},
+                                      "nested": {"ticker"}, "C.m": {"k"}}  # fmt: skip
 
 
 def test_the_completeness_scan_sees_the_readers_it_already_scans() -> None:
     """Must-survive control: every hunt_crypto_terms reader in READERS that reads a literal
     key is found by the completeness scan too."""
-    found = literal_row_reads((REPO / TERMS).read_text())
+    found = literal_key_reads((REPO / TERMS).read_text())
     for name in ("check_r1", "check_r2", "check_r3", "term_items", "close_et_date"):
         assert name in found, name

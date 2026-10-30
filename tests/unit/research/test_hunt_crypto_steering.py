@@ -695,3 +695,274 @@ def test_freeze_refuses_before_any_ledger_read_or_row(
 )
 def test_an_ambiguous_us_date_refuses_on_either_reading(text: str, refused: bool) -> None:
     assert _refused(text) is refused, text
+
+
+# ── fold 3 (tau 2026-10-29): the refusal is ACTIONABLE ──────────────────────────────────
+
+#: One representative per form family (the form the finding names, and the text).
+FAMILY_REPS = [
+    ("ticker", "KXBTC-26JUL0417-B64875"),
+    ("token", "26JUL04"),
+    ("iso", "2026-07-04"),
+    ("compact", "20260704"),
+    ("us", "07/04/2026"),
+    ("dotted", "04.07.2026"),
+    ("month_name", "July 4, 2026"),
+    ("epoch_s", "1783137600"),
+    ("epoch_ms", "1783137600000"),
+    ("month", "July 2026"),
+    ("quarter", "Q3 2026"),
+    ("season", "summer 2026"),
+    ("month_range", "June–November 2026"),
+    ("range", "2026-06-01..2026-11-01"),
+    ("json_range", '{"start": "2026-06-01", "end": "2026-11-01"}'),
+]
+
+
+def _message(text: str, split: Any = None, where: str = "packets/data_card.json") -> str:
+    with pytest.raises(st.CryptoHoldoutSteering) as exc:
+        st.check_generator_text(text, domain="crypto", where=where, split=split)
+    return str(exc.value)
+
+
+@pytest.mark.parametrize(("form", "text"), FAMILY_REPS)
+def test_the_refusal_names_form_text_location_and_the_allowed_dates(form: str, text: str) -> None:
+    split = load_crypto_split()
+    prefix = "the facts: "
+    msg = _message(prefix + text)
+    found = st.steering_findings(prefix + text, *st.holdout_window(split))
+    assert form in {f.form for f in found}, found
+    hit = next(f for f in found if f.form == form)
+    assert f"{form} {hit.text[: st.MESSAGE_TEXT_MAX]!r}" in msg, msg
+    assert f" at offset {hit.start}" in msg, msg
+    assert "packets/data_card.json" in msg
+    assert f"forms matched: {', '.join(sorted({f.form for f in found}))}" in msg, msg
+    assert (
+        "use explicit ISO dates/ranges within TRAIN (<= 2026-06-21) or forward (>= 2026-10-20)"
+        in msg
+    ), msg
+
+
+def test_the_allowed_dates_in_the_refusal_come_from_the_split() -> None:
+    """The TRAIN end and forward start are read from the split passed (not literals)."""
+    import dataclasses
+    from datetime import date
+
+    split = dataclasses.replace(
+        load_crypto_split(), train_end=date(2026, 6, 20), forward_start=date(2026, 10, 21)
+    )
+    msg = _message("2026-07-04", split=split)
+    assert "within TRAIN (<= 2026-06-20) or forward (>= 2026-10-21)" in msg, msg
+    assert "2026-06-21" not in msg and "2026-10-20" not in msg
+
+
+def test_a_long_matched_text_is_truncated_in_the_refusal() -> None:
+    blob = '{"start": "2026-06-01", "what": "' + "x" * 300 + '", "end": "2026-11-01"}'
+    msg = _message(blob)
+    assert f"json_range {blob[: st.MESSAGE_TEXT_MAX]!r}… at offset 0" in msg, msg
+    assert blob[: st.MESSAGE_TEXT_MAX + 1] not in msg
+    short = _message("2026-07-04")
+    assert "iso '2026-07-04' at offset 0" in short and "…" not in short, short
+
+
+# ── fold 3 (e2 reviewer at 78f8d78c5): more spellings ───────────────────────────────────
+
+FOLD3_EDGES = [
+    ("ymd_name", "2026-Jun-21", "2026-Jun-22", "2026-Oct-19", "2026-Oct-20"),
+    ("ymd_name_space", "2026 June 21", "2026 June 22", "2026 October 19", "2026 October 20"),
+    ("ymd_name_slash", "2026/Jun/21", "2026/Jun/22", "2026/Oct/19", "2026/Oct/20"),
+    ("dotted_dmy", "21.06.2026", "22.06.2026", "19.10.2026", "20.10.2026"),
+    ("dotted_mdy", "6.21.2026", "6.22.2026", "10.19.2026", "10.20.2026"),
+    ("month_range_days", "Jun 1–21, 2026", "Jun 1–22, 2026", "Oct 19–26, 2026",
+     "Oct 20–26, 2026"),
+    ("month_range_names_days", "Jan 1 – Jun 21 2026", "Jan 1 – Jun 22 2026",
+     "Oct 19 to Nov 30 2026", "Oct 20 to Nov 30 2026"),
+    ("month_range_months", "Jan–May 2026", "Jan-Jun 2026", "Oct–Dec 2026", "Nov–Dec 2026"),
+    ("month_range_dmy", "1–21 June 2026", "1–22 June 2026", "19–31 October 2026",
+     "20–31 October 2026"),
+    ("month_range_dmy_names", "1 Jan – 21 June 2026", "1 Jan – 22 June 2026",
+     "19 Oct to 30 Nov 2026", "20 Oct to 30 Nov 2026"),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(("form", "before", "first", "last", "after"), FOLD3_EDGES)
+def test_each_fold3_form_is_refused_inside_and_passes_outside_at_both_edges(
+    form: str, before: str, first: str, last: str, after: str
+) -> None:
+    for text in (before, after):
+        assert not _refused(f"the facts end {text} here"), (form, text)
+    for text in (first, last):
+        assert _refused(f"the facts end {text} here"), (form, text)
+
+
+def test_the_e2_fold3_spellings_verbatim_are_refused() -> None:
+    for text in ("2026-Jul-04", "2026 July 4", "04.07.2026", "7.4.2026", "June–November 2026",
+                 "Jun-Nov 2026", "June to November 2026", "2026-06-01…2026-11-01",
+                 "2026-06-01 ~ 2026-11-01", "2026-06-01, 2026-11-01",
+                 '{"start": "2026-06-01", "meta": {"x": 1}, "end": "2026-11-01"}'):  # fmt: skip
+        assert _refused(text), text
+
+
+@pytest.mark.parametrize(
+    ("text", "refused"),
+    [
+        # THE DOTTED RULE: D.M.YYYY or M.D.YYYY (1-2 digit fields, a 4-digit 20YY year, not
+        # inside a longer dotted run), read both ways like ``us``; anything else is a version
+        ("04.07.2026", True),  # 4 July (D/M)
+        ("7.4.2026", True),  # July 4 (M/D)
+        ("4.7.2026", True),  # either way: 4 July
+        ("05.06.2026", False),  # 5 June or May 6: both TRAIN
+        ("11.12.2026", False),  # both forward
+        ("1.26.4", False),  # a version
+        ("2026.1", False),  # a version (calendar-versioned)
+        ("7.4.26", False),  # a two-digit year: a version
+        ("1.7.4.2026", False),  # a four-part dotted run: a version
+        ("7.4.2026.1", False),  # likewise
+        ("numpy 1.26.4 and python 3.13.1", False),
+    ],
+)
+def test_the_dotted_date_rule(text: str, refused: bool) -> None:
+    assert _refused(f"pinned {text} here") is refused, text
+
+
+@pytest.mark.parametrize(
+    ("text", "refused"),
+    [
+        ("June–November 2026", True),
+        ("Jun-Nov 2026", True),
+        ("June to November 2026", True),
+        ("June through Oct. 2026", True),
+        ("between June and November 2026", True),
+        ("May to June 2026", True),  # June holds 06-22..06-30
+        ("Oct 1-19, 2026", True),
+        ("Jun 1 - Nov 1 2026", True),
+        ("June 1 to November 1, 2026", True),
+        ("Jan–May 2026", False),
+        ("Nov–Dec 2026", False),
+        ("Nov–Feb 2026", False),  # Nov 2025..Feb 2026 or Nov 2026..Feb 2027: neither overlaps
+        ("June and November 2026", False),  # no "between": a month and a month-year
+        ("Jun-Nov 2025", False),
+    ],
+)
+def test_a_month_name_range_sharing_one_year(text: str, refused: bool) -> None:
+    assert _refused(f"the {text} rows") is refused, text
+
+
+@pytest.mark.parametrize(
+    ("text", "is_range"),
+    [
+        ("2026-06-01…2026-11-01", True),
+        ("2026-06-01 … 2026-11-01", True),
+        ("2026-06-01 ~ 2026-11-01", True),
+        ("2026-06-01~2026-11-01", True),
+        ("2026-06-01…2026-06-21", False),  # ends the day before
+        ("2026-10-20 ~ 2026-12-31", False),  # starts the day after
+        # THE COMMA RULE: "X, Y" (optionally quoted, as a JSON array) is a range when it is a
+        # TWO-item list: no date expression comma-joined directly before X or after Y
+        ("2026-06-01, 2026-11-01", True),
+        ("2026-06-01,2026-11-01", True),
+        ('["2026-06-01", "2026-11-01"]', True),
+        ("May 2026, November 2026", True),
+        ("2026-06-21, 2026-10-20", True),  # brackets the window, as "06-21 – 10-20" does
+        ("2026-05-01, 2026-06-01, 2026-11-01", False),  # a three-item list: each day alone
+        ('["2026-05-01", "2026-06-01", "2026-11-01"]', False),
+        ("2026-06-01; 2026-11-01", False),  # a semicolon joins nothing
+        ("2026-06-01, then 2026-11-01", False),  # words between: two dates
+        ("2024-10-25, 2026-06-21", False),
+        ("2026-10-20, 2026-10-26", False),
+    ],
+)
+def test_the_ellipsis_tilde_and_comma_joiners(text: str, is_range: bool) -> None:
+    forms = {f.form for f in st.steering_findings(text, *st.holdout_window())}
+    assert ("range" in forms) is is_range, (text, forms)
+    assert _refused(text) is is_range, text
+
+
+@pytest.mark.parametrize(
+    ("text", "refused"),
+    [
+        ('{"start": "2026-06-01", "meta": {"x": 1}, "end": "2026-11-01"}', True),
+        ('{"meta": {"start": "2026-06-01", "end": "2026-11-01"}}', True),
+        ('{"a": [{"b": {"end": "2026-11-01", "c": {}, "start": "2026-06-01"}}], "z": {}}', True),
+        ('{"start": "2026-06-01", "x": {"start": "2026-10-20"}, "end": "2026-11-01"}', True),
+        ('{\\"start\\": \\"2026-06-01\\", \\"m\\": {\\"x\\": 1}, \\"end\\": \\"2026-11-01\\"}',
+         True),
+        (json.dumps({"note": json.dumps({"start": "2026-06-01", "m": {"x": 1},
+                                         "end": "2026-11-01"})}), True),
+        ('{"start": 1780000000, "m": {}, "end": 1795000000}', True),  # epoch values
+        # pass: TRAIN / forward spans, and a start and an end in DIFFERENT objects
+        ('{"start": "2024-10-25", "meta": {"x": 1}, "end": "2026-06-21"}', False),
+        ('{"start": "2026-10-20", "meta": {"x": [1, {}]}, "end": "2026-10-26"}', False),
+        ('{"start": "2026-06-01", "x": {"end": "2026-11-01"}}', False),
+        ('{"a": {"start": "2026-06-01"}, "b": {"end": "2026-11-01"}}', False),
+        ('{"start": "2026-06-01", broken', False),
+    ],
+)  # fmt: skip
+def test_a_json_range_is_paired_at_any_depth(text: str, refused: bool) -> None:
+    assert _refused(text) is refused, text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # 2026-06-21, 2026-10-20, 2024-10-25..2026-06-21, 2026-10-20..2026-10-26 in each
+        # fold-3 spelling
+        "2026-Jun-21", "2026 June 21", "2026-Oct-20", "2026 October 20",
+        "2024-Oct-25..2026-Jun-21", "2026-Oct-20..2026-Oct-26", "2024 Oct 25 to 2026 Jun 21",
+        "21.06.2026", "6.21.2026", "20.10.2026", "10.20.2026",
+        "25.10.2024..21.06.2026", "20.10.2026–26.10.2026", "10.25.2024 to 6.21.2026",
+        "Jun 1–21, 2026", "Oct 20–26, 2026", "Jan 1–Jun 21, 2026", "Oct 20 to Oct 26 2026",
+        "Oct 25 2024 – Jun 21 2026",
+        "2024-10-25…2026-06-21", "2026-10-20…2026-10-26", "2024-10-25 ~ 2026-06-21",
+        "2026-10-20 ~ 2026-10-26", "2024-10-25, 2026-06-21", "2026-10-20, 2026-10-26",
+        '["2024-10-25", "2026-06-21"]', '["2026-10-20", "2026-10-26"]',
+        '{"start": "2024-10-25", "m": {"x": 1}, "end": "2026-06-21"}',
+        '{"start": "2026-10-20", "m": {"x": 1}, "end": "2026-10-26"}',
+        "TRAIN ends 2026-06-21, forward from 2026-10-20",
+    ],
+)  # fmt: skip
+def test_no_fold3_false_positive(text: str) -> None:
+    assert not _refused(text), text
+
+
+@pytest.mark.parametrize(
+    ("text", "starts"),
+    [
+        # a decoded object is ONE finding at its start, its nested objects not again
+        ('{"m": {"start": "2026-06-01", "end": "2026-11-01"}}', [0]),
+        (json.dumps({"note": json.dumps({"start": "2026-06-01", "end": "2026-11-01"})}), [0]),
+        # an object that does not decode (a trailing comma) is still read by its pairs
+        ('x {"start": "2026-06-01", "end": "2026-11-01",}', [2]),
+    ],
+)
+def test_a_json_range_is_reported_once_per_object(text: str, starts: list[int]) -> None:
+    found = st.steering_findings(text, *st.holdout_window())
+    assert [f.start for f in found if f.form == "json_range"] == starts, found
+
+
+@pytest.mark.parametrize(
+    ("text", "refused"),
+    [
+        # a month-day date written with a dash is a DAY, never the range "Oct 1 - 20"
+        ("Oct-20, 2026", False),
+        ("Jun-21, 2026", False),
+        ("Oct-19, 2026", True),
+        # a one-day range, and a wrap whose PREVIOUS-year reading overlaps
+        ("Oct 19–19, 2026", True),
+        ("Oct 20–20, 2026", False),
+        ("Jul–Feb 2027", True),  # Jul 2026..Feb 2027 overlaps (Jul 2027..Feb 2028 does not)
+        ("Nov–Feb 2027", False),
+        # the comma rule at a three-item list whose FIRST pair would overlap
+        ("2026-06-01, 2026-11-01, 2026-12-01", False),
+    ],
+)
+def test_fold3_rule_edges(text: str, refused: bool) -> None:
+    assert _refused(f"the {text} rows") is refused, text
+
+
+def test_a_day_first_range_never_takes_its_first_day_from_an_iso_date() -> None:
+    """``2026-06-25 - 30 June 2026``: the ``25`` ends an ISO date, so it is not a day-first
+    month range ``25 - 30 June 2026`` (the ISO date, the day and their range are read)."""
+    text = "2026-06-25 - 30 June 2026"
+    forms = sorted(f.form for f in st.steering_findings(text, *st.holdout_window()))
+    assert forms == ["iso", "month_name", "range"], forms

@@ -24,7 +24,12 @@ EXPRESSION (any form below) that can be read as a day range overlapping the hold
 * ``us``: ``07/04/2026``, ``7/4/2026``, ``07-04-2026``, ``07/04/26``; an ambiguous one is
   read BOTH ways (M/D and D/M) and refuses if either is a holdout day;
 * ``month_name``: ``Jul 4 2026``, ``July 4, 2026``, ``Jul 4,2026``, ``Oct. 19th 2026``,
-  ``4 July 2026``, ``4 Jul 26``, ``04-Jul-26``, ``Jul 4 '26``, ``04JUL2026``;
+  ``4 July 2026``, ``4 Jul 26``, ``04-Jul-26``, ``Jul 4 '26``, ``04JUL2026``, and year first
+  (fold 3) ``2026-Jul-04``, ``2026 July 4``, ``2026/Jul/4th``;
+* ``dotted`` (fold 3): ``04.07.2026``, ``7.4.2026``. THE DOTTED RULE: ``D.M.YYYY`` or
+  ``M.D.YYYY`` (1-2 digit fields, a four-digit ``20YY`` year), not inside a longer dotted
+  run, read BOTH ways like ``us``; any other dotted run is a version and passes (``1.26.4``,
+  ``2026.1``, ``7.4.26``, ``1.7.4.2026``); ``2026.07.04`` is ``iso``;
 * ``epoch_s`` / ``epoch_ms``: a 10-digit epoch second or 13-digit millisecond, fractional
   or not (``1783137600.5``), on its ET day;
 * ``month``: a month that OVERLAPS the holdout (``July 2026``, ``Aug-2026``, ``Jul '26``,
@@ -35,18 +40,41 @@ EXPRESSION (any form below) that can be read as a day range overlapping the hold
 * ``season``: ``summer 2026``, ``fall 2026``, ``autumn 2026``, ``2026 autumn`` (northern
   hemisphere at the widest reading: spring Mar 1..Jun 21, summer Jun 1..Sep 22, fall Sep
   1..Dec 21, winter either Dec..Mar; ``spring 2026`` and ``winter 2026`` overlap nothing);
-* ``range``: two date expressions of ANY form above joined by ``..``, ``/``, a dash or
-  ``--``, an arrow, ``to`` / ``through`` / ``thru`` / ``until`` / ``till``, or
-  ``between X and Y``, whose span overlaps the holdout although neither endpoint is in it
-  (``2026-06-01..2026-11-01``, ``June 2026 through October 2026``, ``2026-05..2026-11``,
-  ``20260601..20261101``); ``json_range``: a JSON object with ``start``/``end`` (or
+* ``month_range`` (fold 3): a month-name range sharing ONE year, whose span overlaps:
+  ``June–November 2026``, ``Jun-Nov 2026``, ``June to November 2026``, ``between June and
+  November 2026``, ``Oct 1-19, 2026``, ``Jun 1 - Nov 1 2026``, ``1–30 June 2026``, ``1 June
+  – 30 November 2026`` (an end before its start wraps the year, read both ways:
+  ``Nov–Feb 2026``);
+* ``range``: two date expressions of ANY form above joined by ``..``, ``...``, ``…``,
+  ``~``, ``/``, a dash or ``--``, an arrow, ``to`` / ``through`` / ``thru`` / ``until`` /
+  ``till``, ``between X and Y``, or a comma under THE COMMA RULE (fold 3: ``X, Y``, the
+  comma optionally between quotes as in a JSON array ``["X", "Y"]``, is a range only as a
+  TWO-item list: no date expression comma-joined directly before ``X`` or after ``Y``;
+  three or more comma-joined dates are a list of days, each read alone), whose span
+  overlaps the holdout although neither endpoint is in it (``2026-06-01..2026-11-01``,
+  ``June 2026 through October 2026``, ``2026-05..2026-11``, ``20260601..20261101``,
+  ``2026-06-01, 2026-11-01``); ``json_range``: a JSON object with ``start``/``end`` (or
   ``from``/``to``, ``start_date``/``end_date``, ``begin``/``end``, ``lo``/``hi``) date
-  values in any key order, quotes escaped or not (the repo's ``inspired_by_data_seen``
-  shape, as canonical JSON serializes it), whose span overlaps.
+  (or epoch) values in any key order, quotes escaped or not (the repo's
+  ``inspired_by_data_seen`` shape, as canonical JSON serializes it), whose span overlaps.
+  Since fold 3 every JSON object is DECODED (``json.JSONDecoder().raw_decode`` at each
+  ``{``, escaped quotes unescaped as a fallback, a string holding JSON decoded again) and
+  the pair is read within each object AT ANY DEPTH, so an object that also holds a nested
+  object is read; a start and an end in DIFFERENT objects are not a pair.
 
 An expression inside a longer one is read as part of it (``June 2026`` inside
-``21 June 2026`` is that day). Known limits (not refused): an open-ended phrase (``since
-2026-06-01``, ``after 2026-06-21``), a year alone (``2026``), a date with no year.
+``21 June 2026`` is that day).
+
+KNOWN LIMITS (not refused; each probed at fold 3): an open-ended or relative phrase
+(``since 2026-06-01``, ``after 2026-06-21``, ``the 120 days before 2026-10-20``); a year
+alone (``2026``); a date or a month-day range with no year (``July 4``, ``Jun 1 - Nov 1``,
+``Jul 26``: TRAIN has 2025's); an ISO week (``2026-W30``) or ordinal day (``2026-185``); a
+dotted run outside THE DOTTED RULE (``1.7.4.2026``); a list of three or more comma-joined
+dates (``2026-05-01, 2026-06-01, 2026-11-01``) and ``X and Y`` without ``between``; a
+range joined by any other words (``2026-06-01 up to 2026-11-01``); a mixed-order
+month-name range (``June – 30 November 2026``); a JSON start and end in different
+objects, or under keys other than the pairs above; spelled-out or non-English days and
+months (``July fourth, 2026``, ``July the 4th, 2026``, ``Juli 4 2026``).
 
 PRECISION (the edges are pinned both sides in the tests). The window is read from the split
 (:func:`holdout_window`), never hard-coded, so ``2026-06-21`` and ``2026-10-20`` pass and
@@ -69,6 +97,10 @@ team's state brief, before the run dir exists), ``hunt_packets.write_packet`` (e
 spec and card as the receipt serializes them, so a hand-written spec or card that never
 passed a cycle is read too). The checker reports a
 match's FORM, offset and matched text only: the text is a date or ticker, never an outcome.
+The refusal is ACTIONABLE (fold 3, tau 2026-10-29): it names ``where``, the forms matched,
+each match's text (cut at :data:`MESSAGE_TEXT_MAX`) and offset, and says to use explicit
+ISO dates/ranges within TRAIN (``<=`` the split's ``train_end``) or forward (``>=`` its
+``forward_start``), both read from the split and rendered ISO.
 """
 
 from __future__ import annotations
@@ -133,6 +165,36 @@ _DMY_RE = re.compile(
     r"(?:(20[0-9]{2})|['’]?([0-9]{2}))(?![0-9])"
 )
 _DMY_COMPACT_RE = re.compile(rf"(?i){_NB}([0-9]{{1,2}})({_MON_ALT}){_Y4}{_NA}")
+#: Year first with a month name (fold 3): ``2026-Jul-04``, ``2026 July 4``, ``2026/Jul/4th``.
+_YMD_NAME_RE = re.compile(
+    rf"(?i){_NB}{_Y4}[-/._\s]+({_MON_ALT})\.?[-/._\s]+([0-9]{{1,2}}){_ORD}{_NA}"
+)
+#: THE DOTTED RULE (fold 3): ``D.M.YYYY`` or ``M.D.YYYY`` (1-2 digit fields, a four-digit
+#: ``20YY`` year), not inside a longer dotted run, read both ways like ``us``. Any other
+#: dotted run is a version and passes (``1.26.4``, ``2026.1``, ``7.4.26``, ``1.7.4.2026``).
+_DOTTED_RE = re.compile(
+    r"(?<![0-9A-Za-z])(?<![0-9]\.)([0-9]{1,2})\.([0-9]{1,2})\.(20[0-9]{2})"
+    r"(?![0-9A-Za-z]|\.[0-9])"
+)
+#: What joins the two ends of a month-name range sharing one year (fold 3).
+_MR_JOIN = (
+    r"\s*(?:\.\.\.?|…|~|～|/|–|—|-{1,2}|→|->|\bto\b|\bthrough\b|\bthru\b|\buntil\b"
+    r"|\btill\b|\band\b)\s*"
+)
+_MR_SEP = r"(?:\s*,\s*|[\s-]+|\s*(?=['’]))"
+_MR_YEAR = r"(?:(?P<y4>20[0-9]{2})|['’](?P<y2>[0-9]{2}))"
+#: A month-name range sharing ONE year, month first (fold 3): ``June–November 2026``,
+#: ``Jun-Nov 2026``, ``June to November 2026``, ``Oct 1-19, 2026``, ``Jun 1 - Nov 1 2026``.
+_MONTH_RANGE_RE = re.compile(
+    rf"(?i)\b(?P<m1>{_MON_ALT})\.?(?:[\s-]*(?P<d1>[0-9]{{1,2}}){_ORD})?(?P<join>{_MR_JOIN})"
+    rf"(?:(?P<m2>{_MON_ALT})\.?)?(?:[\s-]*(?P<d2>[0-9]{{1,2}}){_ORD})?{_MR_SEP}{_MR_YEAR}(?![0-9])"
+)
+#: The same, day first: ``1–30 June 2026``, ``1 June – 30 November 2026``.
+_MONTH_RANGE_DMY_RE = re.compile(
+    rf"(?i)(?<![0-9A-Za-z])(?<![0-9][-/._])(?P<d1>[0-9]{{1,2}}){_ORD}"
+    rf"(?:[\s-]+(?P<m1>{_MON_ALT})\.?)?(?P<join>{_MR_JOIN})"
+    rf"(?P<d2>[0-9]{{1,2}}){_ORD}[\s-]+(?P<m2>{_MON_ALT})\.?{_MR_SEP}{_MR_YEAR}(?![0-9])"
+)
 _MONTH_YEAR_RE = re.compile(rf"(?i)\b({_MON_ALT})\.?(?:\s*,\s*|[\s-]+|\s*(?=['’])){_YEAR}(?![0-9])")
 _ISO_MONTH_RE = re.compile(
     r"(?<![0-9A-Za-z/])(?<![0-9]\.)(20[0-9]{2})-([0-9]{2})(?![0-9A-Za-z]|-[0-9])"
@@ -155,15 +217,28 @@ _EPOCH_RE = re.compile(
 )
 #: What joins two date expressions into a range (``between X and Y`` takes "and").
 _RANGE_JOIN_RE = re.compile(
-    r"(?i)\s*(?:\.\.\.?|/|–|—|-{1,2}|→|->|to|through|thru|until|till|and)\s*"
+    r"(?i)\s*(?:\.\.\.?|…|~|～|/|–|—|-{1,2}|→|->|to|through|thru|until|till|and)\s*"
 )
+#: THE COMMA RULE (fold 3): ``X, Y`` (the comma optionally between quotes, as in a JSON
+#: array ``["X", "Y"]``) joins a range only when it is a TWO-item list: no date expression
+#: is comma-joined directly before ``X`` or after ``Y``. Three or more comma-joined dates
+#: are a list of days, each read alone.
+_COMMA_JOIN_RE = re.compile(r"\s*(?:\\*[\"'])?\s*,\s*(?:\\*[\"'])?\s*")
 _BETWEEN_RE = re.compile(r"(?i)\bbetween\s*$")
 #: An innermost JSON object (no nested braces), and a ``"key": "value"`` pair in it (the
-#: quotes optionally backslash-escaped: JSON inside a JSON string).
+#: quotes optionally backslash-escaped: JSON inside a JSON string). Fold 3: every JSON object
+#: is ALSO decoded (:func:`_json_objects`) and its start/end pairs read at any depth; this
+#: innermost-object pass is kept for text that does not decode (a trailing comma).
 _JSON_OBJECT_RE = re.compile(r"\{[^{}]*\}")
 _JSON_PAIR_RE = re.compile(r'\\*"([A-Za-z_]+)\\*"\s*:\s*\\*"([^"\\]*)\\*"')
 _JSON_RANGE_KEYS = (("start", "end"), ("from", "to"), ("start_date", "end_date"),
                     ("begin", "end"), ("lo", "hi"))  # fmt: skip
+_JSON_DECODER = json.JSONDecoder()
+_ESCAPED_QUOTE_RE = re.compile(r'\\+"')
+#: How deep a JSON string holding JSON is decoded again (``json.dumps`` of a ``json.dumps``).
+_JSON_STRING_DEPTH = 4
+#: The longest matched text the refusal message quotes (the rest is cut, marked ``…``).
+MESSAGE_TEXT_MAX = 80
 #: Northern-hemisphere seasons at their WIDEST (meteorological start, astronomical end):
 #: (start month, start day, end month, end day, end-year offset). Winter Y is read both
 #: ways (Dec Y-1..Mar Y and Dec Y..Mar Y+1); a season refuses when EITHER reading overlaps.
@@ -181,14 +256,23 @@ class CryptoHoldoutSteering(ValueError):
 
     code = CRYPTO_HOLDOUT_STEERING
 
-    def __init__(self, where: str, findings: list[Finding]) -> None:
+    def __init__(
+        self, where: str, findings: list[Finding], *, train_end: date, forward_start: date
+    ) -> None:
         self.where = where
         self.findings = findings
-        shown = "; ".join(f"{f.form} {f.text!r} at {f.start}" for f in findings[:5])
+        forms = ", ".join(sorted({f.form for f in findings}))
+        shown = "; ".join(
+            f"{f.form} {f.text[:MESSAGE_TEXT_MAX]!r}"
+            f"{'…' if len(f.text) > MESSAGE_TEXT_MAX else ''} at offset {f.start}"
+            for f in findings[:5]
+        )
         more = f" (+{len(findings) - 5} more)" if len(findings) > 5 else ""
         super().__init__(
             f"{CRYPTO_HOLDOUT_STEERING}: {where} names the crypto holdout"
-            f" (ADR-032 Amendment 2026-10-29 (c)): {shown}{more}"
+            f" (ADR-032 Amendment 2026-10-29 (c)); forms matched: {forms}; {shown}{more}."
+            f" To fix: use explicit ISO dates/ranges within TRAIN (<= {train_end.isoformat()})"
+            f" or forward (>= {forward_start.isoformat()})"
         )
 
 
@@ -269,6 +353,34 @@ def _instant_day(d: date, time_text: str | None) -> date:
     return civil_day(instant, Basis.KALSHI_ET)
 
 
+def _month_range_spans(m: re.Match[str]) -> tuple[tuple[date, date], ...]:
+    """The day ranges a month-name range sharing one year can be read as (fold 3). A side
+    with no month takes the other's; with no day, its month's first (start) or last (end)
+    day. An end before its start wraps the year (``Nov–Feb 2026``), read both ways."""
+    if m["m1"] is None and m["m2"] is None:
+        return ()
+    if m["m2"] is None and (m["d1"] is None or m["d2"] is None):
+        return ()  # "Jun-21, 2026" is a day (month_name), not a range
+    y = _year(m["y4"], m["y2"])
+    m1 = _MONTH_NAMES[(m["m1"] or m["m2"]).lower()]
+    m2 = _MONTH_NAMES[(m["m2"] or m["m1"]).lower()]
+
+    def ends(y1: int, y2: int) -> tuple[date, date] | None:
+        lo = _date(y1, m1, int(m["d1"])) if m["d1"] else _month_span(y1, m1)[0]
+        hi = _date(y2, m2, int(m["d2"])) if m["d2"] else _month_span(y2, m2)[1]
+        return None if lo is None or hi is None else (lo, hi)
+
+    same = ends(y, y)
+    if same is None:
+        return ()
+    if same[0] <= same[1]:
+        return (same,)
+    if m["m2"] is None or m1 == m2:
+        return ()  # "Oct 19-5, 2026": no such range
+    wraps = (ends(y - 1, y), ends(y, y + 1))
+    return tuple(w for w in wraps if w is not None)
+
+
 def _day(d: date | None) -> tuple[tuple[date, date], ...]:
     return () if d is None else ((d, d),)
 
@@ -302,6 +414,16 @@ def _expressions(text: str) -> list[_Expr]:
         add("month_name", m, _day(_date(_year(m[3], m[4]), _MONTH_NAMES[m[2].lower()], int(m[1]))))
     for m in _DMY_COMPACT_RE.finditer(text):
         add("month_name", m, _day(_date(int(m[3]), _MONTH_NAMES[m[2].lower()], int(m[1]))))
+    for m in _YMD_NAME_RE.finditer(text):
+        add("month_name", m, _day(_date(int(m[1]), _MONTH_NAMES[m[2].lower()], int(m[3]))))
+    for m in _DOTTED_RE.finditer(text):
+        a, b, y = int(m[1]), int(m[2]), int(m[3])
+        add("dotted", m, tuple(dict.fromkeys(_day(_date(y, a, b)) + _day(_date(y, b, a)))))
+    for rx in (_MONTH_RANGE_RE, _MONTH_RANGE_DMY_RE):
+        for m in rx.finditer(text):
+            if m["join"].strip().lower() == "and" and not _BETWEEN_RE.search(text[: m.start()]):
+                continue  # "June and November 2026" is a month and a month-year
+            add("month_range", m, _month_range_spans(m))
     for m in _EPOCH_RE.finditer(text):
         secs = int(m[1]) // (1000 if len(m[1]) == 13 else 1)
         form = "epoch_ms" if len(m[1]) == 13 else "epoch_s"
@@ -346,6 +468,56 @@ def _outermost(exprs: list[_Expr]) -> list[_Expr]:
     return kept
 
 
+def _json_objects(text: str) -> list[tuple[int, int, Any]]:
+    """``(start, end, object)`` for each JSON object in ``text`` not inside an earlier one:
+    ``json.JSONDecoder().raw_decode`` at each ``{``; if that fails, the balanced ``{...}``
+    from there with its backslash-escaped quotes unescaped (JSON inside a JSON string)."""
+    out: list[tuple[int, int, Any]] = []
+    i = 0
+    while (p := text.find("{", i)) != -1:
+        try:
+            obj, end = _JSON_DECODER.raw_decode(text, p)
+        except ValueError:
+            obj, end = None, p
+            depth = 0
+            for j in range(p, len(text)):
+                depth += {"{": 1, "}": -1}.get(text[j], 0)
+                if depth == 0:
+                    try:
+                        obj = json.loads(_ESCAPED_QUOTE_RE.sub('"', text[p : j + 1]))
+                        end = j + 1
+                    except ValueError:
+                        obj = None
+                    break
+        if not isinstance(obj, dict):
+            i = p + 1
+            continue
+        out.append((p, end, obj))
+        i = end
+    return out
+
+
+def _json_dicts(obj: Any, depth: int) -> list[dict[str, str]]:
+    """Every object in a decoded JSON value, at any depth, as ``{lower-cased key: scalar
+    value as text}`` (a start/end pair is read within ONE object); a string holding JSON is
+    decoded again, :data:`_JSON_STRING_DEPTH` levels deep."""
+    out: list[dict[str, str]] = []
+    if isinstance(obj, dict):
+        out.append({
+            str(k).lower(): str(v) for k, v in obj.items()
+            if isinstance(v, str | int | float) and not isinstance(v, bool)
+        })  # fmt: skip
+        for v in obj.values():
+            out.extend(_json_dicts(v, depth))
+    elif isinstance(obj, list):
+        for v in obj:
+            out.extend(_json_dicts(v, depth))
+    elif isinstance(obj, str) and "{" in obj and depth < _JSON_STRING_DEPTH:
+        for _, _, inner in _json_objects(obj):
+            out.extend(_json_dicts(inner, depth + 1))
+    return out
+
+
 def steering_findings(text: str, holdout_start: date, holdout_end: date) -> list[Finding]:
     """Every holdout-naming match in ``text`` (any domain: the caller gates), in text order."""
 
@@ -363,28 +535,48 @@ def steering_findings(text: str, holdout_start: date, holdout_end: date) -> list
         )
     ]  # fmt: skip
     seq = _outermost(exprs)
-    for a, b in zip(seq, seq[1:], strict=False):
-        join = text[a.end : b.start]
-        if not _RANGE_JOIN_RE.fullmatch(join):
+    pairs = list(zip(seq, seq[1:], strict=False))
+    joins = [text[a.end : b.start] for a, b in pairs]
+    comma = [_COMMA_JOIN_RE.fullmatch(j) is not None for j in joins]
+    for i, (a, b) in enumerate(pairs):
+        if comma[i]:
+            # THE COMMA RULE: a two-item list only (a third comma-joined date on either side
+            # makes it a list of days, each read alone)
+            if (i > 0 and comma[i - 1]) or (i + 1 < len(pairs) and comma[i + 1]):
+                continue
+        elif not _RANGE_JOIN_RE.fullmatch(joins[i]):
             continue
-        if join.strip().lower() == "and" and not _BETWEEN_RE.search(text[: a.start]):
+        elif joins[i].strip().lower() == "and" and not _BETWEEN_RE.search(text[: a.start]):
             continue  # "X and Y" is two dates; "between X and Y" is a range
         lo = min(s[0] for s in a.spans + b.spans)
         hi = max(s[1] for s in a.spans + b.spans)
         if overlaps(lo, hi):
             out.append(Finding("range", a.start, text[a.start : b.end]))
-    for obj in _JSON_OBJECT_RE.finditer(text):
-        pairs: dict[str, str] = {}
-        for p in _JSON_PAIR_RE.finditer(obj.group(0)):
-            pairs.setdefault(p[1].lower(), p[2])
+
+    def json_overlaps(values: Mapping[str, str]) -> bool:
         for k_lo, k_hi in _JSON_RANGE_KEYS:
-            lo_e, hi_e = _expressions(pairs.get(k_lo, "")), _expressions(pairs.get(k_hi, ""))
+            lo_e, hi_e = _expressions(values.get(k_lo, "")), _expressions(values.get(k_hi, ""))
             if lo_e and hi_e:
                 lo = min(s[0] for s in lo_e[0].spans)
                 hi = max(s[1] for s in hi_e[0].spans)
                 if overlaps(lo, hi):
-                    out.append(Finding("json_range", obj.start(), obj.group(0)[:160]))
-                    break
+                    return True
+        return False
+
+    decoded = _json_objects(text)
+    # every decodable JSON object, its start/end pairs read in EACH object at any depth
+    for start, end, obj in decoded:
+        if any(json_overlaps(d) for d in _json_dicts(obj, 0)):
+            out.append(Finding("json_range", start, text[start:end][:160]))
+    # and every innermost object outside them (one that does not decode: a trailing comma)
+    for m in _JSON_OBJECT_RE.finditer(text):
+        if any(start <= m.start() < end for start, end, _ in decoded):
+            continue
+        found: dict[str, str] = {}
+        for p in _JSON_PAIR_RE.finditer(m.group(0)):
+            found.setdefault(p[1].lower(), p[2])
+        if json_overlaps(found):
+            out.append(Finding("json_range", m.start(), m.group(0)[:160]))
     out.sort(key=lambda f: (f.start, f.form))
     return out
 
@@ -430,6 +622,8 @@ def check_generator_text(
     docstring). A non-crypto ``domain`` returns without reading ``text``."""
     if domain != STEERING_DOMAIN:
         return
-    found = steering_findings(text, *holdout_window(split))
+    s = split if split is not None else load_crypto_split()
+    found = steering_findings(text, *holdout_window(s))
     if found:
-        raise CryptoHoldoutSteering(where, found)
+        raise CryptoHoldoutSteering(where, found, train_end=s.train_end,
+                                    forward_start=s.forward_start)  # fmt: skip
