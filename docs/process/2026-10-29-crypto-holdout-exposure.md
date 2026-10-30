@@ -9,7 +9,7 @@
 
 The crypto holdout is **2026-06-22..2026-10-19** America/New_York (H = 120 days; 2026-07-15 is excluded from the store), from `configs/hunt/crypto_split.toml` (byte-frozen, sha256 `64c30318323eb84a66e4d5176397a93fcb6e6e058b6525a8a8e950a4fc259f64`). TRAIN is 2024-10-25..2026-06-21; for a crypto spec it effectively starts at `hunt_crypto.CRYPTO_RULE_REGIME_START`, 2025-05-09 00:00 ET (Amendment (b)). Forward is 2026-10-20 on.
 
-The holdout is **kept**. Its exposure is **disclosed** here. For crypto, the holdout certifies **generator non-adaptivity only**: the generator never sees it (the steering ban below makes that a refusal, not a convention). It does **not** certify that no human or system ever saw 2026-06-22..2026-08-29 in aggregate. So a crypto validate PASS is a validate step only, and a **forward** confirmation is required before any claim or promotion.
+The holdout is **kept**. Its exposure is **disclosed** here. For crypto, the holdout certifies **generator non-adaptivity only**: the generator is barred from seeing it (the steering ban below makes that a refusal, not a convention). It does **not** certify that no human or system ever saw 2026-06-22..2026-08-29 in aggregate. So a crypto validate PASS is a validate step only, and a **forward** confirmation is required before any claim or promotion.
 
 ## What was exposed
 
@@ -69,16 +69,30 @@ The operator (dro) ran these against gmk's `sibyl-db-1` on 2026-10-30, about 17:
 
 **Totals** (tau's follow-up COUNTs, disclosed above, run 2026-10-30):
 - **Q1's window:** 1,875,551 crypto `alpha_event_ledger` rows, of which 1,875,297 settled, on 63 distinct ET days from 2026-06-28 to 2026-08-29.
-- **The whole crypto ledger, unbounded:** `SELECT COUNT(*), MIN/MAX(predicted_at ET date) FROM alpha_event_ledger WHERE domain='crypto'` gives `1875551|2026-06-28|2026-08-29`. So every crypto row in the ledger, as of this run, falls inside the holdout window.
-- **Crypto `venue_determination`, unbounded:** `COUNT(*), MIN(fetched_at ET date), MIN(ticker date)` over KXBTC/KXETH gives `81340|2026-10-25|26OCT23`. Its earliest fetch is 10-25 and its earliest event is dated 10-23.
+- **The whole crypto ledger, unbounded.** Exact query text, run through `psql -At` under `default_transaction_read_only`:
+
+  ```sql
+  SELECT COUNT(*), MIN((predicted_at AT TIME ZONE 'America/New_York')::date), MAX((predicted_at AT TIME ZONE 'America/New_York')::date) FROM alpha_event_ledger WHERE domain='crypto';
+  ```
+
+  It returned `1875551|2026-06-28|2026-08-29`. So every crypto row in the ledger, as of this run, falls inside the holdout window.
+- **Crypto `venue_determination`, unbounded.** Exact query text, run the same way:
+
+  ```sql
+  SELECT COUNT(*), MIN((fetched_at AT TIME ZONE 'America/New_York')::date), MIN(substring(requested_ticker FROM '^KX(?:BTC|ETH)[A-Z]*-([0-9]{2}[A-Z]{3}[0-9]{2})')) FROM venue_determination WHERE requested_ticker ~ '^KX(BTC|ETH)';
+  ```
+
+  It returned `81340|2026-10-25|26OCT23`.
+  - The earliest fetch is 2026-10-25.
+  - The third column is a TEXT minimum over the ticker's date token, so it cannot by itself rule out a `26SEP…` ticker; Q4's 0 holdout-dated tickers does. Together they put the earliest event at 2026-10-23.
 
 **Reading.**
 - **Exposed in the DB:** holdout days **2026-06-28..2026-08-29**, 63 of the window's 120 ET days, the excluded 2026-07-15 among them. These counts show that the rows exist; they do not show who saw them. The disclosure that humans and agents saw these days in aggregate (dashboards, sessions) is the operator ruling's premise, not a measurement. Keeping it from the generator is enforced by the steering ban and crypto provenance (#2758), not shown by these counts.
 - **No DB exposure:**
   - 2026-06-22..06-27 (6 days);
-  - 2026-08-30..2026-10-19 (51 days), apart from the repo files that name tail-dated tickers (see the per-day repo table below; mostly docs and synthetic test tickers). The two outcome-bearing fixtures are NOT in the tail: `kxbtc_26aug2909.json` is dated 08-29, inside the DB-exposed range, and the 10-27 probe's keys are on the excluded day.
+  - 2026-08-30..2026-10-19 (51 days), apart from the repo files that name tail-dated tickers (see the per-day repo table below; mostly docs and test files; the scan cannot certify which tickers are synthetic). The two outcome-bearing fixtures are NOT in the tail: `kxbtc_26aug2909.json` is dated 08-29, inside the DB-exposed range, and the 10-27 probe's keys are on the excluded day.
 - **The venue-determination capture never touched the holdout.** Q4 and Q5 both return 0 rows. Its earliest crypto fetch is 2026-10-25 and its earliest event is dated 2026-10-23 (Totals above), both in forward.
-- This supports Amendment 2026-10-29 (c) as recorded: the holdout certifies generator non-adaptivity only, and a holdout PASS is a validate step that forward must confirm. The 08-30..10-19 tail has the least human exposure. No re-split is proposed, and the toml stays byte-frozen.
+- This supports Amendment 2026-10-29 (c) as recorded: the holdout certifies generator non-adaptivity only, and a holdout PASS is a validate step that forward must confirm. The 08-30..10-19 tail has no DB rows, so it offers the least opportunity for exposure. No re-split is proposed, and the toml stays byte-frozen.
 
 ## Repo side (computed at `03a88c21d`)
 
