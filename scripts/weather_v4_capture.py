@@ -160,7 +160,7 @@ VENUE VS CLI, THE STANDING REALITY CONTACT (``fw.venue_cli_check``; ADR-031, 202
 each series of the day's NEWEST eligible venue read whose legs are ALL decided yes/no and whose
 CLI high is a number, the venue's YES tickers are compared with the YES tickers the LATEST CLI
 issuance implies through each leg's OWN rules text (the R4 probe parser ``rules_identity``).
-Four fields are appended to the SUMMARY, after ``tripwire=``, as compact JSON:
+Five fields are appended to the SUMMARY, after ``tripwire=``, as compact JSON:
 - ``venue_cli_checked=<N>``: events checked; 0 is a visible empty check, never ``clean=no``.
 - ``venue_cli_disagree=[{series,date,venue_yes,cli_yes,cli_high_latest,cli_high_first}]``:
   ``clean=no``.
@@ -170,6 +170,10 @@ Four fields are appended to the SUMMARY, after ``tripwire=``, as compact JSON:
 - ``venue_cli_unreadable=[{series,date,tickers}]``: a leg's rules unreadable, not the max or
   not °F (a blank rules column included); never compared; ``clean=no``. A crash inside the
   check is recorded here as ``{"error": <class>}``.
+- ``venue_cli_incomplete=[{series,date,tickers}]``: a checked event whose legs read hold
+  neither the venue's YES rung nor the CLI-implied one (a partial ladder); nothing to compare,
+  so it is listed, never counted as agree, and, like ``venue_cli_checked=0``, it does not by
+  itself make ``clean=no``.
 The check NEVER changes the exit code. LIMIT: the capture snapshots the CLI once a day after
 the morning issuances, so two issuances on one morning show as one, and that E4 shape reads
 as a disagreement (fail-loud, clean=no).
@@ -919,7 +923,7 @@ def venue_cli(j: dict, venue_tsv: str | None) -> dict:
         return fw.venue_cli_check(venue_tsv, date.fromisoformat(j["day"]), j["stations"])
     except Exception as exc:  # noqa: BLE001 - recorded in the SUMMARY; the run's exit stands
         return {"checked": 0, "agree": [], "disagree": [], "e4_exempt": [],
-                "unreadable": [{"error": type(exc).__name__}]}  # fmt: skip
+                "unreadable": [{"error": type(exc).__name__}], "incomplete": []}  # fmt: skip
 
 
 def _compact(rows: list) -> str:
@@ -964,7 +968,8 @@ def summary_line(
         f"cli_morning_issuances_gt1={multi} requests={made} tripwire={trip} "
         f"venue_cli_checked={vc['checked']} venue_cli_disagree={_compact(vc['disagree'])} "
         f"venue_cli_e4_exempt={_compact(vc['e4_exempt'])} "
-        f"venue_cli_unreadable={_compact(vc['unreadable'])}"
+        f"venue_cli_unreadable={_compact(vc['unreadable'])} "
+        f"venue_cli_incomplete={_compact(vc['incomplete'])}"
     )
 
 

@@ -203,7 +203,7 @@ def test_a_normal_day_makes_22_paced_iem_requests_and_writes_the_join(tmp_path):
         "venue_cli_checked=2 venue_cli_disagree=[] venue_cli_e4_exempt=[] "
         'venue_cli_unreadable=[{"date":"2026-10-02","series":"KXHIGHCHI",'
         '"tickers":["KXHIGHCHI-26OCT02-B79.5"]},{"date":"2026-10-02","series":"KXHIGHMIA",'
-        '"tickers":["KXHIGHMIA-26OCT02-B79.5"]}]'
+        '"tickers":["KXHIGHMIA-26OCT02-B79.5"]}] venue_cli_incomplete=[]'
     ]
     assert len((tmp_path / "manifest.jsonl").read_text().splitlines()) == 22
     assert json.loads((tmp_path / "state.json").read_text())["last_end"] == NOW.isoformat()
@@ -2059,7 +2059,7 @@ def _mia_ladder(venue_high=90, rules=True, status="finalized"):
 
 
 _NO_VC = (" venue_cli_checked=0 venue_cli_disagree=[] venue_cli_e4_exempt=[] "
-          "venue_cli_unreadable=[]")  # fmt: skip
+          "venue_cli_unreadable=[] venue_cli_incomplete=[]")  # fmt: skip
 
 
 def _cli2(high_d2, high_d3=75):
@@ -2100,6 +2100,7 @@ def test_a_venue_that_agrees_with_the_cli_is_checked_and_clean(tmp_path):
     assert done == [date(2026, 10, 2)] and " clean=yes " in s
     assert s.endswith(
         " venue_cli_checked=1 venue_cli_disagree=[] venue_cli_e4_exempt=[] venue_cli_unreadable=[]"
+        " venue_cli_incomplete=[]"
     )
 
 
@@ -2121,6 +2122,7 @@ def test_a_disagreement_makes_the_day_not_clean_and_never_changes_the_exit_code(
         ' venue_cli_disagree=[{"cli_high_first":92,"cli_high_latest":92,'
         '"cli_yes":["KXHIGHMIA-26OCT02-B92.5"],"date":"2026-10-02","series":"KXHIGHMIA",'
         '"venue_yes":["KXHIGHMIA-26OCT02-B90.5"]}] venue_cli_e4_exempt=[] venue_cli_unreadable=[]'
+        " venue_cli_incomplete=[]"
     )
     assert "done: 1 day(s) worked" in out and not (tmp_path / "STOPPED").exists()
 
@@ -2132,6 +2134,7 @@ def test_the_mia_08_29_shape_90_then_85_venue_on_90_is_e4_exempt_and_clean(tmp_p
         ' venue_cli_checked=1 venue_cli_disagree=[] venue_cli_e4_exempt=[{"cli_high_first":90,'
         '"cli_high_latest":85,"cli_yes":["KXHIGHMIA-26OCT02-T88"],"date":"2026-10-02",'
         '"series":"KXHIGHMIA","venue_yes":["KXHIGHMIA-26OCT02-B90.5"]}] venue_cli_unreadable=[]'
+        " venue_cli_incomplete=[]"
     )
     assert [h[1] for h in _station(tmp_path, "KXHIGHMIA")["cli_history"]] == [90, 85]
 
@@ -2159,7 +2162,7 @@ def test_unreadable_rules_are_recorded_and_the_day_is_not_clean(tmp_path):
     assert done == [date(2026, 10, 2)] and " clean=no " in s and "venue_cli_disagree=[] " in s
     assert s.endswith(
         ' venue_cli_unreadable=[{"date":"2026-10-02","series":"KXHIGHMIA",'
-        '"tickers":["KXHIGHMIA-26OCT02-B92.5"]}]'
+        '"tickers":["KXHIGHMIA-26OCT02-B92.5"]}] venue_cli_incomplete=[]'
     )
 
 
@@ -2174,4 +2177,4 @@ def test_a_crash_inside_the_check_is_recorded_never_raised(tmp_path, monkeypatch
     s = _summary(lines)
     assert done == [date(2026, 10, 2)] and " clean=no " in s
     assert s.endswith('venue_cli_checked=0 venue_cli_disagree=[] venue_cli_e4_exempt=[] '
-                      'venue_cli_unreadable=[{"error":"KeyError"}]')  # fmt: skip
+                      'venue_cli_unreadable=[{"error":"KeyError"}] venue_cli_incomplete=[]')  # fmt: skip

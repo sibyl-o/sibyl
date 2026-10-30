@@ -367,7 +367,7 @@ def test_strike_yes_is_the_rules_geometry_with_each_bound_pinned_from_both_sides
 def test_venue_cli_check_agrees_when_the_cli_implies_the_venues_yes_rung():
     got = fw.venue_cli_check(_ladder(venue_high=90), _D2, [_st(high=90)])
     assert got == {"checked": 1, "agree": ["KXHIGHMIA"], "disagree": [], "e4_exempt": [],
-                   "unreadable": []}  # fmt: skip
+                   "unreadable": [], "incomplete": []}  # fmt: skip
 
 
 def test_venue_cli_check_records_a_disagreement_with_both_issuances():
@@ -423,7 +423,8 @@ def test_an_unsettled_event_or_no_cli_high_is_not_checked():
     no_result = _ladder().replace("-T88|finalized|no|", "-T88|finalized||", 1)
     assert fw.venue_cli_check(no_result, _D2, [_st(high=90)])["checked"] == 0
     assert fw.venue_cli_check("", _D2, [_st(high=90)]) == {
-        "checked": 0, "agree": [], "disagree": [], "e4_exempt": [], "unreadable": []}  # fmt: skip
+        "checked": 0, "agree": [], "disagree": [], "e4_exempt": [], "unreadable": [],
+        "incomplete": []}  # fmt: skip
     assert fw.venue_cli_check(None, _D2, [_st(high=90)])["checked"] == 0
 
 
@@ -459,3 +460,42 @@ def test_the_ticker_legs_reader_keeps_the_old_readers_byte_identical():
     tsv = _ladder() + "KXHIGHNY-26OCT02-B70.5|finalized|no|80\n"
     assert fw.venue_values(tsv, _D2) == {"KXHIGHMIA": ["90"], "KXHIGHNY": ["80"]}
     assert fw.venue_yes_bounds(tsv, _D2) == {"KXHIGHMIA": [(90, 91)], "KXHIGHNY": []}
+
+
+def _partial(keep: tuple[str, ...], venue_high: int = 90) -> str:
+    """The complete ladder's legs whose ticker suffix is in ``keep`` (a partial venue read)."""
+    return "".join(ln + "\n" for ln in _ladder(venue_high=venue_high).splitlines()
+                   if ln.split("|", 1)[0].rsplit("-", 1)[1] in keep)  # fmt: skip
+
+
+def test_a_partial_ladder_with_neither_yes_rung_is_incomplete_never_agree():
+    """Fold 1 (review, 2026-10-30): with the venue's YES rung and the CLI-implied rung both
+    absent from the read, the two YES sets are both empty, and that is NOT an agreement."""
+    got = fw.venue_cli_check(_partial(("B88.5", "B94.5")), _D2, [_st(high=92)])
+    assert got["agree"] == [] and got["disagree"] == [] and got["checked"] == 1
+    assert got["incomplete"] == [{"series": "KXHIGHMIA", "date": "2026-10-02",
+                                  "tickers": ["KXHIGHMIA-26OCT02-B88.5",
+                                              "KXHIGHMIA-26OCT02-B94.5"]}]  # fmt: skip
+
+
+def test_a_partial_ladder_where_the_venue_says_no_on_the_implied_rung_disagrees():
+    """The CLI-implied rung is read and the venue settled it NO (its YES rung is outside
+    the read): a disagreement, not incomplete."""
+    got = fw.venue_cli_check(_partial(("B88.5", "B92.5")), _D2, [_st(high=92)])
+    assert got["incomplete"] == [] and got["agree"] == []
+    assert got["disagree"][0]["venue_yes"] == []
+    assert got["disagree"][0]["cli_yes"] == ["KXHIGHMIA-26OCT02-B92.5"]
+
+
+def test_a_partial_ladder_holding_the_agreed_yes_rung_agrees():
+    got = fw.venue_cli_check(_partial(("B88.5", "B90.5")), _D2, [_st(high=90)])
+    assert got["agree"] == ["KXHIGHMIA"] and got["incomplete"] == []
+
+
+def test_a_partial_ladder_holding_only_the_venues_yes_rung_disagrees():
+    """The venue's YES rung is read and the CLI implies a rung outside the read: the venue
+    says YES where the CLI says no, a disagreement, not incomplete."""
+    got = fw.venue_cli_check(_partial(("B88.5", "B90.5")), _D2, [_st(high=92)])
+    assert got["incomplete"] == [] and got["agree"] == []
+    assert got["disagree"][0]["venue_yes"] == ["KXHIGHMIA-26OCT02-B90.5"]
+    assert got["disagree"][0]["cli_yes"] == []

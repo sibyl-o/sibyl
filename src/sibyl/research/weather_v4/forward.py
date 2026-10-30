@@ -354,7 +354,11 @@ def venue_cli_check(
       more than one issuance, first != latest) AND the FIRST high implies the venue's set
       exactly. The venue settles on the first non-preliminary report (Amendment 2,
       2026-09-02), so this is the documented MIA 2026-08-29 shape (90, then 85, venue on 90);
-    - ``disagree``: any other difference;
+    - ``incomplete``: the venue's YES set AND the CLI-implied set are BOTH empty over the
+      legs read (a partial ladder holding neither the venue's YES rung nor the implied one):
+      nothing can be compared, so it is listed, never called agree;
+    - ``disagree``: any other difference (an empty venue YES set with a non-empty implied
+      set included: the venue said NO on the rung the CLI implies);
     - ``unreadable``: a leg whose rules text the R4 probe parser (``rules_identity``) rejects,
       or whose metric is not the max or unit not °F (a blank rules column included). Never
       compared.
@@ -362,7 +366,7 @@ def venue_cli_check(
     ``disagree`` / ``e4_exempt`` rows carry series, date, venue_yes, cli_yes, cli_high_latest
     and cli_high_first (the history's first high; the latest when there is no history)."""
     out: dict[str, Any] = {"checked": 0, "agree": [], "disagree": [], "e4_exempt": [],
-                           "unreadable": []}  # fmt: skip
+                           "unreadable": [], "incomplete": []}  # fmt: skip
     by_series = {s["series"]: s for s in stations}
     for series, legs in sorted(_venue_ticker_legs(tsv or "", day).items()):
         st = by_series.get(series)
@@ -382,6 +386,10 @@ def venue_cli_check(
         strikes = [(t, res, i.strike) for t, res, i in ids if i is not None]
         venue_yes = sorted(t for t, res, _ in strikes if res == "yes")
         cli_yes = sorted(t for t, _, k in strikes if strike_yes(k, latest))
+        if not venue_yes and not cli_yes:
+            out["incomplete"].append({"series": series, "date": day.isoformat(),
+                                      "tickers": sorted(t for t, _, _ in strikes)})  # fmt: skip
+            continue
         if venue_yes == cli_yes:
             out["agree"].append(series)
             continue
