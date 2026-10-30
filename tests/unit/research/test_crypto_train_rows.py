@@ -55,6 +55,11 @@ def _backfill(yes: str = "B103500", value: str = "103500.25") -> list[dict[str, 
 # ── the row form ───────────────────────────────────────────────────────────────────────────
 
 
+def test_a_record_naming_no_venue_ticker_is_accepted() -> None:
+    """The writer's one other shape: the venue named no ticker (venue_ticker None)."""
+    assert len(ctd.train_rows_from_records([_rec(f"{EV}-T1", venue_ticker=None)], SPLIT)) == 1
+
+
 def test_the_records_become_the_latest_row_per_ticker() -> None:
     t = f"{EV}-B103500"
     old = _rec(t, "no", fetched_at="2026-10-30T11:00:00+00:00", did="a")
@@ -71,6 +76,13 @@ def test_the_records_become_the_latest_row_per_ticker() -> None:
     (_rec(f"{EV}-T1", role="forward"), "ROLE"),
     (_rec(f"{EV}-T1", split_sha256="0" * 64), "SPLIT_SHA_MISMATCH"),
     (_rec(f"{EV}-T1", requested_ticker=5), "TICKER"),
+    # the outcome fields describe another (holdout) market than the one the row is dated by
+    (_rec(f"{EV}-T1", venue_ticker="KXBTC-26JUL0112-B1"), "VENUE_TICKER"),
+    # a null or non-ISO fetched_at would sort after every real one in R2's reduction (#2759)
+    (_rec(f"{EV}-B103500", fetched_at=None), "FETCHED_AT"),
+    (_rec(f"{EV}-B103500", fetched_at="yesterday"), "FETCHED_AT"),
+    (_rec(f"{EV}-B103500", fetched_at="2026-10-30T12:00:00"), "FETCHED_AT"),  # no offset
+    (_rec(f"{EV}-B103500", did=7), "FETCHED_AT"),
     (["not", "a", "record"], "NOT_A_RECORD"),
 ])  # fmt: skip
 def test_a_record_not_written_for_this_split_is_refused_whole(bad: Any, code: str) -> None:

@@ -303,6 +303,16 @@ def train_store_state(
 # ── the reader: R2's TRAIN determinations (0c and 26, 2026-10-30) ──────────────────────────
 
 
+def _aware_iso(value: Any) -> bool:
+    """True for an ISO-8601 string with a UTC offset (what ``_row`` writes)."""
+    if not isinstance(value, str):
+        return False
+    try:
+        return datetime.fromisoformat(value).utcoffset() is not None
+    except ValueError:
+        return False
+
+
 class TrainRowsRefused(ValueError):
     """A TRAIN determination record is not one this capture wrote for THIS split: the R2 input
     is refused whole, never filtered. The message names the record's index and the field,
@@ -344,6 +354,15 @@ def train_rows_from_records(
             raise TrainRowsRefused("SPLIT_SHA_MISMATCH", f"record {i}: not split {split.sha256}")
         if not isinstance(rec["requested_ticker"], str):
             raise TrainRowsRefused("TICKER", f"record {i}: requested_ticker is not a string")
+        # the outcome fields describe venue_ticker: the writer sets it to requested_ticker (or
+        # None when the venue named none), so any other value is refused, never dated around
+        if rec["venue_ticker"] not in (None, rec["requested_ticker"]):
+            raise TrainRowsRefused("VENUE_TICKER", f"record {i}: venue_ticker != requested_ticker")
+        # R2 keeps the latest row per ticker by (fetched_at, determination_id) as STRINGS: a
+        # null or non-ISO fetched_at would sort after every real one and displace it (#2759
+        # review), so both must be what the writer writes
+        if not isinstance(rec["determination_id"], str) or not _aware_iso(rec["fetched_at"]):
+            raise TrainRowsRefused("FETCHED_AT", f"record {i}: fetched_at or determination_id")
         rows.append(dict(rec))
     hunt_crypto.assert_train_only((), rows, split)
     latest = _latest_vd(rows)
@@ -355,17 +374,19 @@ def read_train_rows(
 ) -> list[dict[str, Any]]:
     """:func:`train_rows_from_records` over ``<train_root>/determinations/determinations.jsonl``,
     for a caller on gmk: the paths through ``hunt_crypto.assert_train_only`` (none may resolve
-    into the holdout) BEFORE the file is opened, then read by the capture logs' torn-tail rule
-    (a torn last line ignored; any other bad line ``crypto_determinations.CorruptLog``). An
+    into the holdout) BEFORE the file is opened, then read by the capture logs' torn-tail rule:
+    the LAST line is ignored when it is not a complete record (no newline yet, unparsable, or
+    not a JSON object), exactly what the writer's append can leave; any other bad line is
+    ``crypto_determinations.CorruptLog``. An
     absent file is no rows. A well-formed record that is not a valid TRAIN row, even the last,
     is refused (:func:`train_rows_from_records`), never skipped."""
     from sibyl.research import hunt_crypto  # noqa: PLC0415 — loads sibyl.domains (never at import)
 
     paths = train_paths(train_root)
     hunt_crypto.assert_train_only([paths.root, paths.rows], (), split, data_base=data_base)
-    # ANY JSON object passes the read: a well-formed record with a wrong role, split or column
-    # set is REFUSED by train_rows_from_records, never dropped as a "torn tail"; only an
-    # unparsable LAST line is (the logs' tail rule)
+    # ANY JSON object passes the read: a complete record with a wrong role, split or column
+    # set is REFUSED by train_rows_from_records, never dropped as a "torn tail"; only a last
+    # line that is not a complete JSON object is (the logs' tail rule)
     return train_rows_from_records(_AnyRecordLog(paths.rows)._records(), split)
 
 
