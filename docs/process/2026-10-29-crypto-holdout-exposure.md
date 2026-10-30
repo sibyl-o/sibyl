@@ -19,7 +19,7 @@ The holdout is **kept**. Its exposure is **disclosed** here. For crypto, the hol
 
 ## How this audit was made (outcome-blind)
 
-No agent ran SQL, opened gmk, or read crypto venue data dated on or before 2026-10-19. Counting holdout-dated rows is itself a holdout read, so the DB side is written here as queries for the operator to run. (Disclosure, 2026-10-30: after the operator's run, the PM session (tau) ran one extra read-only COUNT on gmk to total Q1's window. It returned counts only: rows, settled rows, and the min/max/distinct ET day. No outcome column was read. The totals are in the Result section.) The repo side was computed by `scripts/hunt/crypto_holdout_exposure_scan.py`, which prints paths, counts and key NAMES only, never a ticker, a strike or a value. A test feeds it a synthetic fixture with secret outcome values and asserts that none of them appears in its output (`tests/unit/scripts/test_hunt_crypto_holdout_exposure_scan.py`).
+By design, the agents that built this audit ran no SQL, opened no gmk, and read no crypto venue data dated on or before 2026-10-19 (the post-run exception is disclosed at the end of this paragraph). Counting holdout-dated rows is itself a holdout read, so the DB side is written here as queries for the operator to run. (Disclosure, 2026-10-30: after the operator's run, the PM session (tau) ran three extra read-only COUNTs on gmk: Q1's window totalled, the whole crypto `alpha_event_ledger`, and the earliest crypto `venue_determination` row. They returned counts and day bounds only; no outcome column was read. The results are in the Result section.) The repo side was computed by `scripts/hunt/crypto_holdout_exposure_scan.py`, which prints paths, counts and key NAMES only, never a ticker, a strike or a value. A test feeds it a synthetic fixture with secret outcome values and asserts that none of them appears in its output (`tests/unit/scripts/test_hunt_crypto_holdout_exposure_scan.py`).
 
 ## DB side: queries (run by the operator 2026-10-30)
 
@@ -67,14 +67,17 @@ The operator (dro) ran these against gmk's `sibyl-db-1` on 2026-10-30, about 17:
 | Q4 | `27914ce13748e6fc…` | 2026-10-30 | dro | **0 rows.** venue_determination holds no KXBTC/KXETH ticker dated in the holdout. |
 | Q5 | `3eae60bca871dd22…` | 2026-10-30 | dro | **0 rows.** venue_determination fetched no KXBTC/KXETH row during the holdout. |
 
-**Totals.** tau ran one follow-up read-only COUNT over Q1's window (see the disclosure above). It found 1,875,551 crypto alpha_event_ledger rows, of which 1,875,297 settled, on 63 distinct ET days from 2026-06-28 to 2026-08-29. That equals the entire crypto ledger in the session-start snapshot: every crypto paper prediction ever recorded falls inside the holdout window.
+**Totals** (tau's follow-up COUNTs, disclosed above, run 2026-10-30):
+- **Q1's window:** 1,875,551 crypto `alpha_event_ledger` rows, of which 1,875,297 settled, on 63 distinct ET days from 2026-06-28 to 2026-08-29.
+- **The whole crypto ledger, unbounded:** `SELECT COUNT(*), MIN/MAX(predicted_at ET date) FROM alpha_event_ledger WHERE domain='crypto'` gives `1875551|2026-06-28|2026-08-29`. So every crypto row in the ledger, as of this run, falls inside the holdout window.
+- **Crypto `venue_determination`, unbounded:** `COUNT(*), MIN(fetched_at ET date), MIN(ticker date)` over KXBTC/KXETH gives `81340|2026-10-25|26OCT23`. Its earliest fetch is 10-25 and its earliest event is dated 10-23.
 
 **Reading.**
-- **Exposed in the DB:** holdout days **2026-06-28..2026-08-29**, 63 of the window's 120 ET days, the excluded 2026-07-15 among them. They were seen in aggregate on dashboards and in sessions, never by the generator.
+- **Exposed in the DB:** holdout days **2026-06-28..2026-08-29**, 63 of the window's 120 ET days, the excluded 2026-07-15 among them. These counts show that the rows exist; they do not show who saw them. The disclosure that humans and agents saw these days in aggregate (dashboards, sessions) is the operator ruling's premise, not a measurement. Keeping it from the generator is enforced by the steering ban and crypto provenance (#2758), not shown by these counts.
 - **No DB exposure:**
   - 2026-06-22..06-27 (6 days);
-  - 2026-08-30..2026-10-19 (51 days), apart from the repo fixtures listed below (e.g. `kxbtc_26aug2909.json`).
-- **The venue-determination capture never touched the holdout.** Q4 and Q5 both return 0 rows; its crypto rows begin 10-23, in forward.
+  - 2026-08-30..2026-10-19 (51 days), apart from the repo files that name tail-dated tickers (see the per-day repo table below; mostly docs and synthetic test tickers). The two outcome-bearing fixtures are NOT in the tail: `kxbtc_26aug2909.json` is dated 08-29, inside the DB-exposed range, and the 10-27 probe's keys are on the excluded day.
+- **The venue-determination capture never touched the holdout.** Q4 and Q5 both return 0 rows. Its earliest crypto fetch is 2026-10-25 and its earliest event is dated 2026-10-23 (Totals above), both in forward.
 - This supports Amendment 2026-10-29 (c) as recorded: the holdout certifies generator non-adaptivity only, and a holdout PASS is a validate step that forward must confirm. The 08-30..10-19 tail has the least human exposure. No re-split is proposed, and the toml stays byte-frozen.
 
 ## Repo side (computed at `03a88c21d`)
