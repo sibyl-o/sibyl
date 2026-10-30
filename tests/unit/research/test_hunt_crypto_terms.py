@@ -482,7 +482,7 @@ def test_the_crypto_card_lifts_the_fee_gate_when_r1_to_r3_pass_and_the_fee_read_
     (note,) = [n for n in card["notes"] if n.startswith("Fee type and multiplier: VERIFIED")]
     assert FEE["retrieved_at"] in note and "KXBTC quadratic x 1 (0 fee changes" in note
     (coeff,) = [n for n in card["notes"] if n.startswith("Base taker coefficient 0.07: VERIFIED")]
-    assert "VERIFIED from 2024-11-07" in coeff and hp.CRYPTO_FEE_SCHEDULE_SHA256 in coeff
+    assert "VERIFIED from 2024-11-07" in coeff and hp.CRYPTO_FEE_HISTORY_SHA256 in coeff
     (gap,) = [n for n in card["notes"] if n.startswith("Disclosed: TRAIN's first 13 days")]
     assert "2024-10-25..2024-11-06" in gap
     assert card["fee_read"] == {k: FEE[k] for k in ("retrieved_at", "series", "fee_changes")}
@@ -551,9 +551,33 @@ def test_the_coefficient_note_quotes_the_fee_schedules_verbatim() -> None:
         "fees = round up(0.0025 x C)",
     ):
         assert f'"{quote}"' in note, quote
-    for c, e, s in hp.CRYPTO_FEE_SCHEDULES:
-        assert f"{c}, {e or 'undated'}, {s}" in note
+    # cited by REFERENCE: the manifest and its sha, never a capture's date (tau, #2758)
+    assert "configs/hunt/kalshi_fee_schedule_history.json" in note
+    assert hp.CRYPTO_FEE_HISTORY_SHA256 in note and "16 readable captures" in note
+    for c, e, _ in hp.CRYPTO_FEE_SCHEDULES:
+        assert c not in note and (e is None or e not in note), (c, e)
     assert hp.CRYPTO_FEE_BASE_COEFFICIENT == Fraction(7, 100)
+
+
+def test_the_fee_history_sha_on_the_card_is_the_committed_manifests() -> None:
+    raw = Path(__file__).resolve().parents[3] / "configs/hunt/kalshi_fee_schedule_history.json"
+    assert hashlib.sha256(raw.read_bytes()).hexdigest() == hp.CRYPTO_FEE_HISTORY_SHA256
+
+
+def test_the_full_crypto_terms_card_names_no_holdout_date() -> None:
+    """CRYPTO_HOLDOUT_STEERING (#2758) refuses a generator-visible text naming a holdout date:
+    the whole card, every note and term included, is scanned as the generator would read it."""
+    from sibyl.research import hunt_crypto_steering as st
+    from sibyl.research.hunt_crypto_split import load_crypto_split
+
+    split = load_crypto_split()
+    rows = _all_rows()
+    terms = hp.build_crypto_terms("w", rows, train_end=TE)
+    card = hp.terms_card("crypto", "w", TE, AS_OF, terms, reality=_passing_reality(rows), fee=FEE)
+    found = st.steering_findings(json.dumps(card), split.holdout_start, split.holdout_end)
+    assert found == []
+    assert any(n.startswith("Base taker coefficient 0.07") for n in card["notes"])
+    assert any("1,206 of 1,206 events" in n for n in card["notes"])  # the provenance is there
 
 
 @pytest.mark.parametrize(

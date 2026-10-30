@@ -293,33 +293,38 @@ CRYPTO_FEE_TERMS_SEEN_THROUGH = datetime(2026, 10, 22, tzinfo=UTC)
 #: A card's fee read is current only within this of the card's ``as_of`` (TERMS_FEE_STALE).
 CRYPTO_FEE_MAX_AGE = timedelta(hours=24)
 #: The one-time checks of 2026-10-29 that a card build does not repeat (cited in the note).
+#: Generator-visible, so it names no holdout date (CRYPTO_HOLDOUT_STEERING, #2758): the event
+#: overrides were read on the open events and 600 settled per series, 26OCT0316..26OCT3017
+#: (this comment, not the card, keeps the range).
 _CRYPTO_FEE_PROVENANCE = (
     "first verified 2026-10-29: GET https://api.elections.kalshi.com/trade-api/v2/series/<S> "
     "(11:04:56Z, 11:04:58Z), /series/fee_changes (11:05:18Z, 11:05:21Z) and event fee overrides "
     "(fee_type_override / fee_multiplier_override, /events?series_ticker=<S>&status=open|settled, "
-    "11:07:02-11:07:10Z: none on 1,206 of 1,206 events, 3 open + 600 settled per series, "
-    "26OCT0316..26OCT3017); definitions https://docs.kalshi.com/api-reference/market/get-series"
+    "11:07:02-11:07:10Z: none on 1,206 of 1,206 events, 3 open + 600 settled per series); "
+    "definitions https://docs.kalshi.com/api-reference/market/get-series"
 )
-#: The base coefficient, from the primary sources (tau 2026-10-29): quoted verbatim.
+#: sha256 of ``configs/hunt/kalshi_fee_schedule_history.json`` (pinned to the file by a test).
+CRYPTO_FEE_HISTORY_SHA256 = "eff3a5309fd637cbe868948a3aba21518d0478d08017aa07780f3cd4865ff244"
+#: The base coefficient, from the primary sources (tau 2026-10-29). Generator-visible, so it
+#: cites the schedule history BY REFERENCE (tau, #2758 review): the captures' dates, effective
+#: dates and sha256s are in the manifest, never on the card (several are holdout-dated).
 _CRYPTO_FEE_COEFF_NOTE = (
     "Base taker coefficient 0.07: VERIFIED from 2024-11-07 by every readable capture of the "
-    "venue's fee schedule https://kalshi.com/docs/kalshi-fee-schedule.pdf (capture, effective, "
-    "sha256[:12]: "
-    + "; ".join(f"{c}, {e or 'undated'}, {s}" for c, e, s in CRYPTO_FEE_SCHEDULES)
-    + f"; the last is the operator's download, sha256 {CRYPTO_FEE_SCHEDULE_SHA256}). Each one "
-    'before it reads "fees = round up(0.07 x C x P x (1-P))"; it reads "fees = round up(M x '
-    '0.07 x C x P x (1-P))" with "M = the multiplier for each contract (default is 1 unless '
-    'otherwise indicated)", and its maker formula "fees = round up(M x 0.0175 x C x P x (1-P))" '
-    'has "M = the multiplier for each contract (default is 0 unless otherwise indicated)". '
-    'Rounding: "round up = rounds to the next cent" through the Feb 5, 2026 version, then '
-    '"round up = rounds up such that the fee + positionCost is rounded to a centicent"; '
-    "kalshi_fee_cents rounds up to a whole cent, exact for the former and conservative (under "
-    "1c per order) for the latter. No capture names the KXBTC or KXETH hourlies among its "
-    "exceptions or maker lists (only KXBTCMAX/MIN/MAX125/MAX150/MAXY/MINY and "
-    "KXETHMAX/MIN/MAXY/MINY in the 2025-09 versions; KXBTCY 0/0, KXETHY 0/0, KXBTCMAX150 "
-    "1/1 in July 7, 2026's); the "
-    'maker fee "fees = round up(0.0025 x C)" of the 2025-05-14 to 2025-06-20 captures applies '
-    "to a named econ and sports list (KXGDP, KXCPI, KXNBA, ...), and the hunt only takes."
+    "venue's fee schedule https://kalshi.com/docs/kalshi-fee-schedule.pdf (the record: "
+    f"configs/hunt/kalshi_fee_schedule_history.json, sha256 {CRYPTO_FEE_HISTORY_SHA256}; "
+    f"{len(CRYPTO_FEE_SCHEDULES)} readable captures, the newest the operator's download). The "
+    'coefficient is 0.07 in all of them: "fees = round up(0.07 x C x P x (1-P))", and in the '
+    'newest "fees = round up(M x 0.07 x C x P x (1-P))" with "M = the multiplier for each '
+    'contract (default is 1 unless otherwise indicated)"; its maker formula "fees = round up(M '
+    'x 0.0175 x C x P x (1-P))" has "M = the multiplier for each contract (default is 0 unless '
+    'otherwise indicated)". Rounding: "round up = rounds to the next cent" in every capture '
+    'but the newest, which reads "round up = rounds up such that the fee + positionCost is '
+    'rounded to a centicent"; kalshi_fee_cents rounds up to a whole cent, exact for the former '
+    "and conservative (under 1c per order) for the latter. No capture names the KXBTC or KXETH "
+    "hourlies among its exceptions or maker lists (only KXBTCMAX/MIN/MAX125/MAX150/MAXY/MINY, "
+    "KXETHMAX/MIN/MAXY/MINY, KXBTCY and KXETHY); a capped maker fee "
+    '"fees = round up(0.0025 x C)" in some captures applies to a named econ and sports list '
+    "(KXGDP, KXCPI, KXNBA, ...), and the hunt only takes."
 )
 #: TRAIN days no readable schedule covers (disclosed, not depended on: tau 2026-10-29).
 _CRYPTO_FEE_COEFF_GAP_NOTE = (
