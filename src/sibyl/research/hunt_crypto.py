@@ -271,6 +271,10 @@ class CryptoView:
     census: dict[str, int] = field(default_factory=dict)
     #: ticker -> event_ticker for every listed market (the exposure unit).
     event_of: dict[str, str] = field(default_factory=dict)
+    #: ticker -> its ladder offset from its event's anchor rung (:func:`population_offsets`),
+    #: for every in-population ticker of every KEPT event: the crypto structure the TRAIN
+    #: packet's facts roll up by (tau 2026-10-29).
+    offset_of: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -452,17 +456,29 @@ def _ladder(rungs: Sequence[Rung]) -> list[Rung]:
     return sorted(rungs, key=key)
 
 
-def population(rungs: Sequence[Rung], anchor: Decimal, k_bands: int) -> frozenset[str] | str:
-    """The tickers in population: the rung containing the anchor (the first in strike order
-    when several do) and the ``k_bands`` rungs on each side of it in ladder order (a tail
-    only when within ``k_bands`` positions), or ``anchor_in_no_rung``. A function of the
-    strike geometry and the PRIOR event's anchor only."""
+def population_offsets(
+    rungs: Sequence[Rung], anchor: Decimal, k_bands: int
+) -> dict[str, int] | str:
+    """:func:`population`'s slice, each ticker with its ladder offset from the anchor rung
+    (``-k_bands .. +k_bands``; 0 the rung containing the anchor, the first in strike order
+    when several do), or ``anchor_in_no_rung``. The ONE place the slice is taken, so the
+    population and the offsets cannot disagree."""
     order = _ladder(rungs)
     inside = [i for i, r in enumerate(order) if _contains(r, anchor)]
     if not inside:
         return "anchor_in_no_rung"
     at = inside[0]
-    return frozenset(r.ticker for r in order[max(0, at - k_bands) : at + k_bands + 1])
+    lo = max(0, at - k_bands)
+    return {r.ticker: i - at for i, r in enumerate(order[lo : at + k_bands + 1], start=lo)}
+
+
+def population(rungs: Sequence[Rung], anchor: Decimal, k_bands: int) -> frozenset[str] | str:
+    """The tickers in population: the rung containing the anchor (the first in strike order
+    when several do) and the ``k_bands`` rungs on each side of it in ladder order (a tail
+    only when within ``k_bands`` positions), or ``anchor_in_no_rung``. A function of the
+    strike geometry and the PRIOR event's anchor only (:func:`population_offsets`' keys)."""
+    got = population_offsets(rungs, anchor, k_bands)
+    return got if isinstance(got, str) else frozenset(got)
 
 
 def selection_stamp(markets: Sequence[Mapping[str, Any]]) -> dict[str, Any] | str:
@@ -695,6 +711,7 @@ def build_view(
             closing.setdefault((e.series, e.close_ts), []).append(e)
 
     kept: dict[str, tuple[_Event, frozenset[str], datetime]] = {}
+    offset_of: dict[str, int] = {}
     for name in sorted(hourly):
         e, stamp = hourly[name], stamps[name]
         priors = closing.get((e.series, e.open_ts), [])
@@ -716,10 +733,11 @@ def build_view(
         if anchor_settled_late(anchor, priors[0].close_ts):
             _count(census, "dropped_event:anchor_settled_late")
             continue
-        pop = population(e.rungs, anchor.value, k)
-        if isinstance(pop, str):
-            _count(census, f"dropped_event:{pop}")
+        offsets = population_offsets(e.rungs, anchor.value, k)
+        if isinstance(offsets, str):
+            _count(census, f"dropped_event:{offsets}")
             continue
+        pop = frozenset(offsets)
         pulled = {str(m["ticker"]) for m in e.markets if m.get("candles_pulled") is True}
         if not pop <= pulled:
             _count(census, "dropped_event:candles_not_pulled")
@@ -728,6 +746,7 @@ def build_view(
             _count(census, "dropped_event:pulled_set_mismatch")
             continue
         kept[name] = (e, pop, priors[0].close_ts)
+        offset_of.update(offsets)
     census["events"] = len(kept)
 
     grid: dict[tuple[str, datetime], hunt.Snapshot] = {}
@@ -813,7 +832,7 @@ def build_view(
             continue
         if outcomes.setdefault(ticker, side) != side:
             raise hunt.SpecRefused(f"ticker {ticker} has two venue results")
-    return CryptoView(hunt.Book.build(decisions, used), outcomes, census, event_of)
+    return CryptoView(hunt.Book.build(decisions, used), outcomes, census, event_of, offset_of)
 
 
 # ── one exposure unit per event ─────────────────────────────────────────────────

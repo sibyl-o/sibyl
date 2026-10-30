@@ -1098,3 +1098,44 @@ def test_the_written_view_is_what_run_spec_loads(tmp_path) -> None:
     assert run_spec.load_outcomes(paths["outcomes"]) == v.outcomes
     blind = hunt_crypto.write_view(v, tmp_path / "blind")
     assert "outcomes" not in blind and not (tmp_path / "blind" / "outcomes.jsonl").exists()
+
+
+def _ladder5() -> list[hunt_crypto.Rung]:
+    from decimal import Decimal as D
+
+    out = [hunt_crypto.Rung("T-L", "less", None, D("100"))]
+    out += [hunt_crypto.Rung(f"T-B{lo}", "between", D(lo), D(lo) + D("99.99"))
+            for lo in ("100", "200", "300")]  # fmt: skip
+    return [*out, hunt_crypto.Rung("T-G", "greater", D("399.99"), None)]
+
+
+@pytest.mark.parametrize(
+    ("anchor", "k", "want"),
+    [("250", 1, {"T-B100": -1, "T-B200": 0, "T-B300": 1}),
+     ("250", 2, {"T-L": -2, "T-B100": -1, "T-B200": 0, "T-B300": 1, "T-G": 2}),
+     ("50", 1, {"T-L": 0, "T-B100": 1}),  # clamped at the bottom of the ladder
+     ("450", 1, {"T-B300": -1, "T-G": 0}),  # and at the top
+     ("200", 0, {"T-B200": 0})],
+)  # fmt: skip
+def test_population_offsets_are_the_ladder_positions_from_the_anchor_rung(anchor, k, want) -> None:
+    from decimal import Decimal
+
+    rungs = list(reversed(_ladder5()))  # the input order does not matter
+    got = hunt_crypto.population_offsets(rungs, Decimal(anchor), k)
+    assert got == want
+    assert hunt_crypto.population(rungs, Decimal(anchor), k) == frozenset(want)
+
+
+def test_an_anchor_in_no_rung_has_no_offsets() -> None:
+    from decimal import Decimal
+
+    gap = [r for r in _ladder5() if r.ticker != "T-B200"]
+    assert hunt_crypto.population_offsets(gap, Decimal("250"), 1) == "anchor_in_no_rung"
+    assert hunt_crypto.population(gap, Decimal("250"), 1) == "anchor_in_no_rung"
+
+
+def test_the_views_offsets_are_its_kept_populations() -> None:
+    """offset_of has exactly the kept events' in-population tickers, 0 at the anchor rung."""
+    view = _view()
+    assert view.offset_of == {f"{EV1}-B80350": -1, f"{EV1}-B80450": 0, f"{EV1}-B80550": 1}
+    assert set(view.offset_of) == {f"{EV1}-{s}" for s in POP}
