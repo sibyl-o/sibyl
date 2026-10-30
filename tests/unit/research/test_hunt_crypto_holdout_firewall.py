@@ -1819,6 +1819,8 @@ TESTS_NAMING_IT = frozenset({
     "tests/unit/scripts/test_crypto_train_determinations.py",
     # the exposure scan's skip-unread test builds a tmp store under the same name
     "tests/unit/scripts/test_hunt_crypto_holdout_exposure_scan.py",
+    # synthetic: read_train_rows refuses a tmp determinations dir symlinked into a tmp holdout
+    "tests/unit/research/test_crypto_train_rows.py",
 })  # fmt: skip
 
 

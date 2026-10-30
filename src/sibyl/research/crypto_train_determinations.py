@@ -31,7 +31,7 @@ batch lock, the live-job watch, signing and the exit codes.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -298,3 +298,78 @@ def train_store_state(
     except (OSError, cd.CorruptLog):
         return None
     return cd.StoreState(done={e for e in events if e in marked}, final=final)
+
+
+# ── the reader: R2's TRAIN determinations (0c and 26, 2026-10-30) ──────────────────────────
+
+
+class TrainRowsRefused(ValueError):
+    """A TRAIN determination record is not one this capture wrote for THIS split: the R2 input
+    is refused whole, never filtered. The message names the record's index and the field,
+    never a value."""
+
+    def __init__(self, code: str, detail: str) -> None:
+        super().__init__(f"{code}: {detail}")
+        self.code = code
+
+
+def train_rows_from_records(
+    records: Iterable[Mapping[str, Any]], split: CryptoSplit
+) -> list[dict[str, Any]]:
+    """R2's determination rows (``check_r2(..., vd_source="train_files")``) from the TRAIN
+    determination records, with no I/O: the ONE validation of them, for both the gmk path form
+    (:func:`read_train_rows`) and the packet builder, which gets the records shipped as lines.
+
+    Every record must have exactly :data:`TRAIN_COLUMNS`, ``role`` :data:`ROLE` and this
+    split's ``split_sha256``; then ``hunt_crypto.assert_train_only`` (every row dated inside
+    TRAIN by its ticker). Else :class:`TrainRowsRefused` (or ``TrainOnlyRefused``). Returns the
+    latest row per ``requested_ticker`` (fetched_at, then determination_id: R2's own
+    reduction), sorted by ticker."""
+    from sibyl.research import hunt_crypto  # noqa: PLC0415 — loads sibyl.domains (never at import)
+    from sibyl.research.hunt_crypto_terms import _latest_vd  # noqa: PLC0415 — R2's reduction
+
+    rows: list[dict[str, Any]] = []
+    for i, rec in enumerate(records):
+        if not isinstance(rec, Mapping):
+            raise TrainRowsRefused("NOT_A_RECORD", f"record {i}")
+        if set(rec) != set(TRAIN_COLUMNS):
+            missing, extra = (
+                sorted(set(TRAIN_COLUMNS) - set(rec)),
+                sorted(set(rec) - set(TRAIN_COLUMNS)),
+            )
+            raise TrainRowsRefused("COLUMNS", f"record {i}: missing {missing}, extra {extra}")
+        if rec["role"] != ROLE:
+            raise TrainRowsRefused("ROLE", f"record {i}: role is not {ROLE!r}")
+        if rec["split_sha256"] != split.sha256:
+            raise TrainRowsRefused("SPLIT_SHA_MISMATCH", f"record {i}: not split {split.sha256}")
+        if not isinstance(rec["requested_ticker"], str):
+            raise TrainRowsRefused("TICKER", f"record {i}: requested_ticker is not a string")
+        rows.append(dict(rec))
+    hunt_crypto.assert_train_only((), rows, split)
+    latest = _latest_vd(rows)
+    return [dict(latest[t]) for t in sorted(latest)]
+
+
+def read_train_rows(
+    train_root: Path, split: CryptoSplit, *, data_base: Path
+) -> list[dict[str, Any]]:
+    """:func:`train_rows_from_records` over ``<train_root>/determinations/determinations.jsonl``,
+    for a caller on gmk: the paths through ``hunt_crypto.assert_train_only`` (none may resolve
+    into the holdout) BEFORE the file is opened, then read by the capture logs' torn-tail rule
+    (a torn last line ignored; any other bad line ``crypto_determinations.CorruptLog``). An
+    absent file is no rows. A well-formed record that is not a valid TRAIN row, even the last,
+    is refused (:func:`train_rows_from_records`), never skipped."""
+    from sibyl.research import hunt_crypto  # noqa: PLC0415 — loads sibyl.domains (never at import)
+
+    paths = train_paths(train_root)
+    hunt_crypto.assert_train_only([paths.root, paths.rows], (), split, data_base=data_base)
+    # ANY JSON object passes the read: a well-formed record with a wrong role, split or column
+    # set is REFUSED by train_rows_from_records, never dropped as a "torn tail"; only an
+    # unparsable LAST line is (the logs' tail rule)
+    return train_rows_from_records(_AnyRecordLog(paths.rows)._records(), split)
+
+
+class _AnyRecordLog(cd._JsonlLog):
+    @staticmethod
+    def _valid(rec: dict[str, Any]) -> bool:
+        return isinstance(rec, dict)
