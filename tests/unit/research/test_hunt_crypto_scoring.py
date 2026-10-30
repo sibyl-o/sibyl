@@ -364,11 +364,15 @@ def test_validate_scores_one_exposure_unit(fills_seen, monkeypatch: pytest.Monke
     db = _crypto_db(hunt.STAGE_CHARGE, r.fingerprint, {"window": "c-1"},
                     {"window": {"start": DAY, "end": DAY}})  # fmt: skip
     # crypto takes its holdout only as a minted hunt_crypto.holdout_reader (#2758 B1): its
-    # load_holdout is stubbed to mint this test's view (the test names the private mint)
+    # load_holdout is stubbed to mint this test's view (the test names the private mint) as
+    # load_holdout does since fold 2 (tau m4): stamped during the call, its read record
+    # naming the reader's window and charge
     view = hunt_crypto.CryptoView(_book(), dict(TRUTH))
 
     def minted(*_a: Any, **_k: Any) -> hunt_crypto.HoldoutLoad:
-        out = hunt_crypto.HoldoutLoad(view, {}, hunt_crypto._MINT)
+        hunt_crypto._LOAD_STAMP[0] += 1
+        read = {"window_id": "c-1", "charge_verdict_id": r.charge_verdict_id}
+        out = hunt_crypto.HoldoutLoad(view, read, hunt_crypto._MINT, hunt_crypto._LOAD_STAMP[0])
         hunt_crypto._MINTED.add(out)
         return out
 
