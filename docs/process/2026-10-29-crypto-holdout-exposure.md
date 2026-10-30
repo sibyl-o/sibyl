@@ -1,6 +1,6 @@
 # Crypto holdout exposure audit (2026-10-29)
 
-**Status:** repo side recomputed at `03a88c21d` (PR #2758 fold 2, rebased onto `51c7b83b8`); DB side **pending operator run**.
+**Status:** repo side recomputed at `03a88c21d` (PR #2758 fold 2, rebased onto `51c7b83b8`); DB side **run by the operator 2026-10-30** (results below).
 **Ruling:** ADR-032 Amendment 2026-10-29 (c) (`docs/adr/032-hunt-error-budget.md`).
 
 > Operator decision, verbatim: "Keep it, disclose, require forward" (dro, 2026-10-29, on the crypto holdout's exposure; relayed by the PM session).
@@ -9,21 +9,21 @@
 
 The crypto holdout is **2026-06-22..2026-10-19** America/New_York (H = 120 days; 2026-07-15 is excluded from the store), from `configs/hunt/crypto_split.toml` (byte-frozen, sha256 `64c30318323eb84a66e4d5176397a93fcb6e6e058b6525a8a8e950a4fc259f64`). TRAIN is 2024-10-25..2026-06-21; for a crypto spec it effectively starts at `hunt_crypto.CRYPTO_RULE_REGIME_START`, 2025-05-09 00:00 ET (Amendment (b)). Forward is 2026-10-20 on.
 
-The holdout is **kept**. Its exposure is **disclosed** here. For crypto, the holdout certifies **generator non-adaptivity only**: the generator never sees it (the steering ban below makes that a refusal, not a convention). It does **not** certify that no human or system ever saw 2026-06-22..2026-08-29 in aggregate. So a crypto validate PASS is a validate step only, and a **forward** confirmation is required before any claim or promotion.
+The holdout is **kept**. Its exposure is **disclosed** here. For crypto, the holdout certifies **generator non-adaptivity only**: the generator is barred from seeing it (the steering ban below makes that a refusal, not a convention). It does **not** certify that no human or system ever saw 2026-06-22..2026-08-29 in aggregate. So a crypto validate PASS is a validate step only, and a **forward** confirmation is required before any claim or promotion.
 
 ## What was exposed
 
-- **gmk's `alpha_event_ledger`** holds crypto predictions and settlements through 2026-08-29: the live crypto paper loop ran then. The per-day counts are the DB queries below, pending the operator's run.
+- **gmk's `alpha_event_ledger`** holds crypto predictions and settlements through 2026-08-29: the live crypto paper loop ran then. The operator's run (below) puts the exposed days at **2026-06-28..2026-08-29**: 63 of the window's 120 ET days, 1,875,551 rows.
 - **The repo** carries holdout-dated KXBTC/KXETH tickers in 75 tracked files at `03a88c21d`, among them 3 fixtures. (Correction, fold 2: this said 67, computed at `ab91b1b37`, before this PR's own files existed. tau counted 74 at the PR head `2db4fa3f3`; the scanner gives 74 there too, the 67 plus this PR's 7 files that name a holdout ticker. The rebase onto `51c7b83b8` adds `tests/unit/scripts/test_crypto_train_determinations.py` from #2757, which makes 75.) Two of those fixtures carry outcome-bearing keys: `tests/unit/reality/fixtures/kxbtc_26aug2909.json` and `tests/unit/scripts/fixtures/crypto_backfill_probe_2026-10-27.json`, the latter on the excluded day only. The tables are below.
 - **The generator's own prompt.** The worked FORMAT example in `src/sibyl/research/hunt_prompts/generator.md` (a weather spec) declared `inspired_by_data_seen` 2026-09-07..2026-10-11, inside the crypto holdout. The generator saw those dates as illustrative format text, never as data. Per tau's ruling of 2026-10-29, this PR first moved them to 2026-10-20..2026-10-26 (forward). That postdated the example's own `train_end` (2026-10-11), and the spec validator refused the example (`SEEN_NOT_A_RANGE`, 9 tests in `test_hunt_prompt_class.py`), so fold 2 moves them to 2026-05-11..2026-06-14, before both. `test_the_committed_generator_prompt_passes_the_checker` pins that the committed prompt passes the steering ban.
 
 ## How this audit was made (outcome-blind)
 
-No agent ran SQL, opened gmk, or read crypto venue data dated on or before 2026-10-19. Counting holdout-dated rows is itself a holdout read, so the DB side is written here as queries for the operator to run. The repo side was computed by `scripts/hunt/crypto_holdout_exposure_scan.py`, which prints paths, counts and key NAMES only, never a ticker, a strike or a value. A test feeds it a synthetic fixture with secret outcome values and asserts that none of them appears in its output (`tests/unit/scripts/test_hunt_crypto_holdout_exposure_scan.py`).
+By design, the agents that built this audit ran no SQL, opened no gmk, and read no crypto venue data dated on or before 2026-10-19 (the post-run exception is disclosed at the end of this paragraph). Counting holdout-dated rows is itself a holdout read, so the DB side is written here as queries for the operator to run. (Disclosure, 2026-10-30: after the operator's run, the PM session (tau) ran three extra read-only COUNTs on gmk: Q1's window totalled, the whole crypto `alpha_event_ledger`, and the earliest crypto `venue_determination` row. They returned counts and day bounds only; no outcome column was read. The results are in the Result section.) The repo side was computed by `scripts/hunt/crypto_holdout_exposure_scan.py`, which prints paths, counts and key NAMES only, never a ticker, a strike or a value. A test feeds it a synthetic fixture with secret outcome values and asserts that none of them appears in its output (`tests/unit/scripts/test_hunt_crypto_holdout_exposure_scan.py`).
 
-## DB side: queries (pending operator run)
+## DB side: queries (run by the operator 2026-10-30)
 
-The queries live in `docs/process/2026-10-29-crypto-holdout-exposure.sql`, one per line, file sha256 `1483526829806d8c41f011ed3ee6960e307d252d6a05e261a2eec8037e3d2d27`. Each command below is that line inside `-c '...'`. Run them on gmk, which is in group `sibyl`. They are read-only by construction (a single `SELECT`, no outcome column selected) and enforced by `default_transaction_read_only`. String literals are dollar-quoted so each fits in the shell's single quotes. Column names come from the migrations: `039_alpha_event_ledger.py` (`domain`, `contract_id`, `predicted_at`, `settled_at`, `is_backtest`) and `069_venue_determination.py` (`requested_ticker`, `venue_result`, `fetched_at`). The SQL has not been executed against Postgres [UNVERIFIED].
+The queries live in `docs/process/2026-10-29-crypto-holdout-exposure.sql`, one per line, file sha256 `1483526829806d8c41f011ed3ee6960e307d252d6a05e261a2eec8037e3d2d27`. Each command below is that line inside `-c '...'`. Run them on gmk, which is in group `sibyl`. They are read-only by construction (a single `SELECT`, no outcome column selected) and enforced by `default_transaction_read_only`. String literals are dollar-quoted so each fits in the shell's single quotes. Column names come from the migrations: `039_alpha_event_ledger.py` (`domain`, `contract_id`, `predicted_at`, `settled_at`, `is_backtest`) and `069_venue_determination.py` (`requested_ticker`, `venue_result`, `fetched_at`). All five ran without error against gmk's Postgres on 2026-10-30.
 
 **Q1** alpha_event_ledger, crypto domain, per ET day of `predicted_at`: rows predicted, of which settled (and backtest). sha256 of the query text: `ebc7a8e7815b5dd0c187e9fb47b4a8f4c0effd1b016c57c1d6bafc3227280d2b`
 
@@ -55,17 +55,44 @@ docker exec -e PGOPTIONS='-c default_transaction_read_only=on' sibyl-db-1 psql -
 docker exec -e PGOPTIONS='-c default_transaction_read_only=on' sibyl-db-1 psql -U sibyl -d sibyl -c 'SELECT (fetched_at AT TIME ZONE $$America/New_York$$)::date AS et_day, COUNT(*) AS n_rows FROM venue_determination WHERE requested_ticker ~ $$^KX(BTC|ETH)$$ AND fetched_at >= $$2026-06-22 00:00 America/New_York$$::timestamptz AND fetched_at < $$2026-10-20 00:00 America/New_York$$::timestamptz GROUP BY 1 ORDER BY 1;'
 ```
 
-### Result (pending operator run)
+### Result (operator run, 2026-10-30)
+
+The operator (dro) ran these against gmk's `sibyl-db-1` on 2026-10-30, about 17:45 UTC, with `bash ~/tau-exposure.sh`. That script is the five query lines above, verbatim, each under `PGOPTIONS='-c default_transaction_read_only=on'`. The output is counts only. The full per-day output is in the session record and summarized here.
 
 | query | sha256 | run at (UTC) | by | result |
 |---|---|---|---|---|
-| Q1 | `ebc7a8e7815b5dd0…` | pending | pending | pending operator run |
-| Q2 | `7fea33cd29135845…` | pending | pending | pending operator run |
-| Q3 | `102ca2ba57212062…` | pending | pending | pending operator run |
-| Q4 | `27914ce13748e6fc…` | pending | pending | pending operator run |
-| Q5 | `3eae60bca871dd22…` | pending | pending | pending operator run |
+| Q1 | `ebc7a8e7815b5dd0…` | 2026-10-30 | dro | 63 holdout ET days carry crypto predictions, **2026-06-28..2026-08-29**. n_backtest = 0 on every day. Peak day 2026-08-01: 101,112 predicted, 101,112 settled. |
+| Q2 | `7fea33cd29135845…` | 2026-10-30 | dro | 62 ET days carry crypto settlements, 2026-06-29..2026-08-29. n_backtest = 0. |
+| Q3 | `102ca2ba57212062…` | 2026-10-30 | dro | 62 holdout ET days carry KXBTC*/KXETH* contract_ids, dated by the ticker, 2026-06-29..2026-08-29. Almost all are settled; the largest gaps are 07-01 (8,720 rows, 8,638 settled) and 07-05 (1,731 rows, 1,560 settled). |
+| Q4 | `27914ce13748e6fc…` | 2026-10-30 | dro | **0 rows.** venue_determination holds no KXBTC/KXETH ticker dated in the holdout. |
+| Q5 | `3eae60bca871dd22…` | 2026-10-30 | dro | **0 rows.** venue_determination fetched no KXBTC/KXETH row during the holdout. |
 
-Paste each query's output verbatim, with its run timestamp, as a reply comment on the PR, or append it here in a follow-up. The output holds counts only.
+**Totals** (tau's follow-up COUNTs, disclosed above, run 2026-10-30):
+- **Q1's window:** 1,875,551 crypto `alpha_event_ledger` rows, of which 1,875,297 settled, on 63 distinct ET days from 2026-06-28 to 2026-08-29.
+- **The whole crypto ledger, unbounded.** Exact query text, run through `psql -At` under `default_transaction_read_only`:
+
+  ```sql
+  SELECT COUNT(*), MIN((predicted_at AT TIME ZONE 'America/New_York')::date), MAX((predicted_at AT TIME ZONE 'America/New_York')::date) FROM alpha_event_ledger WHERE domain='crypto';
+  ```
+
+  It returned `1875551|2026-06-28|2026-08-29`. So every crypto row in the ledger, as of this run, falls inside the holdout window.
+- **Crypto `venue_determination`, unbounded.** Exact query text, run the same way:
+
+  ```sql
+  SELECT COUNT(*), MIN((fetched_at AT TIME ZONE 'America/New_York')::date), MIN(substring(requested_ticker FROM '^KX(?:BTC|ETH)[A-Z]*-([0-9]{2}[A-Z]{3}[0-9]{2})')) FROM venue_determination WHERE requested_ticker ~ '^KX(BTC|ETH)';
+  ```
+
+  It returned `81340|2026-10-25|26OCT23`.
+  - The earliest fetch is 2026-10-25.
+  - The third column is a TEXT minimum over the ticker's date token, so it cannot by itself rule out a `26SEP…` ticker; Q4's 0 holdout-dated tickers does. Together they put the earliest event at 2026-10-23.
+
+**Reading.**
+- **Exposed in the DB:** holdout days **2026-06-28..2026-08-29**, 63 of the window's 120 ET days, the excluded 2026-07-15 among them. These counts show that the rows exist; they do not show who saw them. The disclosure that humans and agents saw these days in aggregate (dashboards, sessions) is the operator ruling's premise, not a measurement. Keeping it from the generator is enforced by the steering ban and crypto provenance (#2758), not shown by these counts.
+- **No DB exposure:**
+  - 2026-06-22..06-27 (6 days);
+  - 2026-08-30..2026-10-19 (51 days), apart from the repo files that name tail-dated tickers (see the per-day repo table below; mostly docs and test files; the scan cannot certify which tickers are synthetic). The two outcome-bearing fixtures are NOT in the tail: `kxbtc_26aug2909.json` is dated 08-29, inside the DB-exposed range, and the 10-27 probe's keys are on the excluded day.
+- **The venue-determination capture never touched the holdout.** Q4 and Q5 both return 0 rows. Its earliest crypto fetch is 2026-10-25 and its earliest event is dated 2026-10-23 (Totals above), both in forward.
+- This supports Amendment 2026-10-29 (c) as recorded: the holdout certifies generator non-adaptivity only, and a holdout PASS is a validate step that forward must confirm. The 08-30..10-19 tail has no DB rows, so it offers the least opportunity for exposure. No re-split is proposed, and the toml stays byte-frozen.
 
 ## Repo side (computed at `03a88c21d`)
 
