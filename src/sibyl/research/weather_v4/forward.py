@@ -42,6 +42,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
 
+from sibyl.doctor.probes.venue_rules import rules_identity  # the one rules-text parser (R4)
 from sibyl.research.weather_v4 import metar
 from sibyl.research.weather_v4.climate_day import climate_day_utc
 from sibyl.research.weather_v4.stations import STATIONS, Station
@@ -229,10 +230,10 @@ def read_venue_value(raw: str) -> VenueValue:
     return VenueValue(raw, "unparsed")
 
 
-def _venue_legs(tsv: str, day: date) -> dict[str, list[tuple[str, str, str, str]]]:
-    """Per series, the (status, result, value, rules_primary) of each of ``day``'s legs. A
-    file written before the rules column (4 fields) has rules ``""``."""
-    out: dict[str, list[tuple[str, str, str, str]]] = {}
+def _venue_ticker_legs(tsv: str, day: date) -> dict[str, list[tuple[str, str, str, str, str]]]:
+    """Per series, the (ticker, status, result, value, rules_primary) of each of ``day``'s
+    legs. A file written before the rules column (4 fields) has rules ``""``."""
+    out: dict[str, list[tuple[str, str, str, str, str]]] = {}
     tok = f"-{event_suffix(day)}-"
     for line in tsv.splitlines():
         parts = line.split("|")
@@ -240,9 +241,14 @@ def _venue_legs(tsv: str, day: date) -> dict[str, list[tuple[str, str, str, str]
             continue
         rules = parts[4].strip() if len(parts) > 4 else ""
         out.setdefault(parts[0].split("-", 1)[0], []).append(
-            (parts[1].strip(), parts[2].strip(), parts[3].strip(), rules)
+            (parts[0].strip(), parts[1].strip(), parts[2].strip(), parts[3].strip(), rules)
         )
     return out
+
+
+def _venue_legs(tsv: str, day: date) -> dict[str, list[tuple[str, str, str, str]]]:
+    """Per series, the (status, result, value, rules_primary) of each of ``day``'s legs."""
+    return {s: [leg[1:] for leg in legs] for s, legs in _venue_ticker_legs(tsv, day).items()}
 
 
 def _venue_rows(tsv: str, day: date) -> dict[str, list[tuple[str, str]]]:
@@ -309,6 +315,102 @@ def venue_decided(tsv: str, day: date) -> bool:
     run either way (#2472 round 3)."""
     values = venue_values(tsv, day)
     return bool(values) and all(values.values())
+
+
+def strike_yes(strike: tuple[str, float | None, float | None], high: float) -> bool:
+    """Does a leg settle YES at ``high``, by its rules' geometry? ``strike`` is the R4 probe
+    parser's ``RulesIdentity.strike``: "between a-b" YES iff a <= high <= b (whole °F, both
+    ends inclusive), "less than c" iff high < c, "greater than f" iff high > f (ADR-031: the
+    direction is the TEXT's, never the ticker letter)."""
+    kind, floor, cap = strike
+    if kind == "between" and floor is not None and cap is not None:
+        return floor <= high <= cap
+    if kind == "less" and cap is not None:
+        return high < cap
+    if kind == "greater" and floor is not None:
+        return high > floor
+    raise ValueError(f"not a strike: {strike!r}")
+
+
+def _num(x: object) -> float | None:
+    return x if isinstance(x, int | float) and not isinstance(x, bool) else None
+
+
+def venue_cli_check(
+    tsv: str | None, day: date, stations: Sequence[Mapping[str, Any]]
+) -> dict[str, Any]:
+    """THE STANDING REALITY CONTACT (ADR-031): the venue's own YES set for each settled event
+    of ``day`` against the YES set the NWS CLI high implies, read through each leg's OWN rules.
+
+    ``tsv`` is the capture's venue read (``gmk_venue``'s rows); ``stations`` the day's join
+    stations (``series``, ``cli_high`` = the LATEST issuance, ``cli_history`` = one
+    ``[stamp, high, product]`` per change over the post-readiness snapshots). An event (one
+    series of ``day`` that has a station) is CHECKED when every leg is decided
+    (``finalized``/``determined``) with result yes/no and its CLI high is a number; each
+    checked event is exactly one of:
+
+    - ``agree``: the venue's YES tickers equal the CLI-implied ones (over the legs read);
+    - ``e4_exempt``: they differ, the history's FIRST high differs from the latest (E4, #2445:
+      more than one issuance, first != latest) AND the FIRST high implies the venue's set
+      exactly, with the venue's YES set NOT empty (an exemption never rests on two empty
+      sets). The venue settles on the first non-preliminary report (Amendment 2,
+      2026-09-02), so this is the documented MIA 2026-08-29 shape (90, then 85, venue on 90);
+    - ``incomplete``: the venue's YES set AND the CLI-implied set are BOTH empty over the
+      legs read (a partial ladder holding neither the venue's YES rung nor the implied one):
+      nothing can be compared, so it is listed, never called agree;
+    - ``disagree``: any other difference (an empty venue YES set with a non-empty implied
+      set included: the venue said NO on the rung the CLI implies);
+    - ``unreadable``: a leg whose rules text the R4 probe parser (``rules_identity``) rejects,
+      or whose metric is not the max or unit not °F (a blank rules column included). Never
+      compared.
+
+    ``disagree`` / ``e4_exempt`` rows carry series, date, venue_yes, cli_yes, cli_high_latest
+    and cli_high_first (the history's first high; the latest when there is no history)."""
+    out: dict[str, Any] = {"checked": 0, "agree": [], "disagree": [], "e4_exempt": [],
+                           "unreadable": [], "incomplete": []}  # fmt: skip
+    by_series = {s["series"]: s for s in stations}
+    for series, legs in sorted(_venue_ticker_legs(tsv or "", day).items()):
+        st = by_series.get(series)
+        if st is None or not all(
+            status in VENUE_DECIDED and result in ("yes", "no") for _, status, result, _, _ in legs
+        ):
+            continue
+        latest = _num(st.get("cli_high"))
+        if latest is None:
+            continue
+        out["checked"] += 1
+        ids = [(t, res, rules_identity(rules)) for t, _, res, _, rules in legs]
+        bad = sorted(t for t, _, i in ids if i is None or i.metric != "max" or i.unit != "F")
+        if bad:
+            out["unreadable"].append({"series": series, "date": day.isoformat(), "tickers": bad})
+            continue
+        strikes = [(t, res, i.strike) for t, res, i in ids if i is not None]
+        venue_yes = sorted(t for t, res, _ in strikes if res == "yes")
+        cli_yes = sorted(t for t, _, k in strikes if strike_yes(k, latest))
+        if not venue_yes and not cli_yes:
+            out["incomplete"].append({"series": series, "date": day.isoformat(),
+                                      "tickers": sorted(t for t, _, _ in strikes)})  # fmt: skip
+            continue
+        if venue_yes == cli_yes:
+            out["agree"].append(series)
+            continue
+        history = st.get("cli_history") or []
+        first = _num(history[0][1]) if history else latest
+        row = {"series": series, "date": day.isoformat(), "venue_yes": venue_yes,
+               "cli_yes": cli_yes, "cli_high_latest": latest, "cli_high_first": first}  # fmt: skip
+        e4 = first is not None and first != latest  # more than one issuance, first != latest
+        # Fold 2 (tau): an exemption never rests on empty sets. With no venue YES leg read,
+        # first-implied == venue == [] proves nothing; the implied rung was read (cli_yes is
+        # not empty, or the event would be incomplete), and the venue said NO on it.
+        if (
+            e4
+            and venue_yes
+            and venue_yes == sorted(t for t, _, k in strikes if strike_yes(k, first or 0))
+        ):
+            out["e4_exempt"].append(row)
+        else:
+            out["disagree"].append(row)
+    return out
 
 
 def join_day(

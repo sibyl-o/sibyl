@@ -153,7 +153,30 @@ interval does not contain it. Any other value is ``venue_value_unparsed`` (serie
 label with NO YES 'between' rung read (a failed or pre-rules venue read) is
 ``venue_label_bounds_unknown`` (series, raw). Neither is compared; the run goes on (exit 0)
 and the day's ``clean=no``. ``clean=yes`` needs every part acquired and no unparsed,
-bounds-unknown or mismatched venue value.
+bounds-unknown or mismatched venue value, and no venue-vs-CLI disagreement or unreadable rules
+(below).
+
+VENUE VS CLI, THE STANDING REALITY CONTACT (``fw.venue_cli_check``; ADR-031, 2026-10-30). For
+each series of the day's NEWEST eligible venue read whose legs are ALL decided yes/no and whose
+CLI high is a number, the venue's YES tickers are compared with the YES tickers the LATEST CLI
+issuance implies through each leg's OWN rules text (the R4 probe parser ``rules_identity``).
+Five fields are appended to the SUMMARY, after ``tripwire=``, as compact JSON:
+- ``venue_cli_checked=<N>``: events checked; 0 is a visible empty check, never ``clean=no``.
+- ``venue_cli_disagree=[{series,date,venue_yes,cli_yes,cli_high_latest,cli_high_first}]``:
+  ``clean=no``.
+- ``venue_cli_e4_exempt=[...]`` (same keys): unequal, but the day's ``cli_history`` shows
+  first != latest AND the FIRST high implies the venue's set exactly (E4, #2445: the venue
+  settles on the first report, as for MIA 2026-08-29, 90 then 85). The day stays clean.
+- ``venue_cli_unreadable=[{series,date,tickers}]``: a leg's rules unreadable, not the max or
+  not °F (a blank rules column included); never compared; ``clean=no``. A crash inside the
+  check is recorded here as ``{"error": <class>}``.
+- ``venue_cli_incomplete=[{series,date,tickers}]``: a checked event whose legs read hold
+  neither the venue's YES rung nor the CLI-implied one (a partial ladder); nothing to compare,
+  so it is listed, never counted as agree, and, like ``venue_cli_checked=0``, it does not by
+  itself make ``clean=no``.
+The check NEVER changes the exit code. LIMIT: the capture snapshots the CLI once a day after
+the morning issuances, so two issuances on one morning show as one, and that E4 shape reads
+as a disagreement (fail-loud, clean=no).
 """
 
 from __future__ import annotations
@@ -892,7 +915,29 @@ def venue_findings(j: dict) -> dict[str, list]:
     return out
 
 
-def summary_line(j: dict, parts: dict[str, bool], venue_state: str, made: int, trip: str) -> str:
+def venue_cli(j: dict, venue_tsv: str | None) -> dict:
+    """``fw.venue_cli_check`` on the day's newest venue read and join, ISOLATED: an exception
+    in the check is recorded as ``unreadable`` ({"error": its class}) and never propagates, so
+    this check can never change the run's exit code (only the day's ``clean``)."""
+    try:
+        return fw.venue_cli_check(venue_tsv, date.fromisoformat(j["day"]), j["stations"])
+    except Exception as exc:  # noqa: BLE001 - recorded in the SUMMARY; the run's exit stands
+        return {"checked": 0, "agree": [], "disagree": [], "e4_exempt": [],
+                "unreadable": [{"error": type(exc).__name__}], "incomplete": []}  # fmt: skip
+
+
+def _compact(rows: list) -> str:
+    return json.dumps(rows, separators=(",", ":"), sort_keys=True)
+
+
+def summary_line(
+    j: dict,
+    parts: dict[str, bool],
+    venue_state: str,
+    made: int,
+    trip: str,
+    venue_tsv: str | None = None,
+) -> str:
     """The one journal line per worked day that tau reads health from."""
     st = j["stations"]
     gaps = [s["series"] for s in st if s["cli_high"] is None or s["metar_n"] == 0]
@@ -904,7 +949,13 @@ def summary_line(j: dict, parts: dict[str, bool], venue_state: str, made: int, t
         if s["cli_morning_issuances"] and s["cli_morning_issuances"]["count"] > 1
     ]
     missing = [k for k in PARTS if not parts[k]]
-    clean = not missing and not any(found[k] for k in ("unparsed", "bounds_unknown", "mismatch"))
+    vc = venue_cli(j, venue_tsv)
+    clean = (
+        not missing
+        and not any(found[k] for k in ("unparsed", "bounds_unknown", "mismatch"))
+        and not vc["disagree"]
+        and not vc["unreadable"]
+    )
     return (
         f"v4-forward SUMMARY day={j['day']} acquired={'yes' if not missing else 'no'} "
         f"clean={'yes' if clean else 'no'} "
@@ -914,7 +965,11 @@ def summary_line(j: dict, parts: dict[str, bool], venue_state: str, made: int, t
         f"venue_value_unparsed={found['unparsed']} "
         f"venue_label_bounds_unknown={found['bounds_unknown']} "
         f"venue_label_mismatch={found['mismatch']} "
-        f"cli_morning_issuances_gt1={multi} requests={made} tripwire={trip}"
+        f"cli_morning_issuances_gt1={multi} requests={made} tripwire={trip} "
+        f"venue_cli_checked={vc['checked']} venue_cli_disagree={_compact(vc['disagree'])} "
+        f"venue_cli_e4_exempt={_compact(vc['e4_exempt'])} "
+        f"venue_cli_unreadable={_compact(vc['unreadable'])} "
+        f"venue_cli_incomplete={_compact(vc['incomplete'])}"
     )
 
 
@@ -1005,8 +1060,9 @@ def run_daily(
         refused: list[str] = []
         for d in win:
             newest = raw.newest_venue(d)
-            vs = venue_state(newest.read_text() if newest else None, d, errs.get(d))
-            r.out(summary_line(joins[d], raw.parts(d), vs, r.made, r.trip_state))
+            tsv = newest.read_text() if newest else None
+            vs = venue_state(tsv, d, errs.get(d))
+            r.out(summary_line(joins[d], raw.parts(d), vs, r.made, r.trip_state, tsv))
             refused += [f"{d.isoformat()} {m}" for m in venue_findings(joins[d])["mismatch"]]
         if refused:  # after EVERY day's line: one bad label never hides the other days
             raise Refused(f"venue_label_mismatch {refused}")

@@ -192,11 +192,18 @@ def test_a_normal_day_makes_22_paced_iem_requests_and_writes_the_join(tmp_path):
         "ids": ["M1", "M2"],
     }
     summary = [ln for ln in lines if ln.startswith("v4-forward SUMMARY day=")]
+    # VENUE is a read from before the rules column (4 fields): the venue-vs-CLI check cannot
+    # read either settled event's geometry, so it records both as unreadable and the day is
+    # not clean (every other field as before).
     assert summary == [
-        "v4-forward SUMMARY day=2026-10-02 acquired=yes clean=yes missing=[] cli=20/20 "
+        "v4-forward SUMMARY day=2026-10-02 acquired=yes clean=no missing=[] cli=20/20 "
         "metar=20/20 label_gaps=[] venue=OK(2: CHI,MIA) venue_ne_cli=['KXHIGHCHI'] "
         "venue_value_unparsed=[] venue_label_bounds_unknown=[] venue_label_mismatch=[] "
-        "cli_morning_issuances_gt1=['KXHIGHMIA'] requests=22 tripwire=clean"
+        "cli_morning_issuances_gt1=['KXHIGHMIA'] requests=22 tripwire=clean "
+        "venue_cli_checked=2 venue_cli_disagree=[] venue_cli_e4_exempt=[] "
+        'venue_cli_unreadable=[{"date":"2026-10-02","series":"KXHIGHCHI",'
+        '"tickers":["KXHIGHCHI-26OCT02-B79.5"]},{"date":"2026-10-02","series":"KXHIGHMIA",'
+        '"tickers":["KXHIGHMIA-26OCT02-B79.5"]}] venue_cli_incomplete=[]'
     ]
     assert len((tmp_path / "manifest.jsonl").read_text().splitlines()) == 22
     assert json.loads((tmp_path / "state.json").read_text())["last_end"] == NOW.isoformat()
@@ -373,14 +380,18 @@ def _summary(lines: list[str]) -> str:
     return line
 
 
-@pytest.mark.parametrize(("high", "ne"), [(70, "[]"), (71, "[]"), (72, "['KXHIGHLAX']")])
-def test_the_real_label_no_longer_crashes_and_is_read_as_its_interval(tmp_path, high, ne):
+@pytest.mark.parametrize(
+    ("high", "ne", "clean"),
+    [(70, "[]", "yes"), (71, "[]", "yes"), (72, "['KXHIGHLAX']", "no")],  # 72: venue != CLI
+)
+def test_the_real_label_no_longer_crashes_and_is_read_as_its_interval(tmp_path, high, ne, clean):
     f = Fake(cli=_cli(high=high))
     lines: list[str] = []
     _, done, _ = _daily(tmp_path, f, lines.append, venue=lambda d: (0, _lax_venue(), ""))
     assert done == [date(2026, 10, 2)]
     s = _summary(lines)
-    assert "acquired=yes clean=yes " in s and f"venue_ne_cli={ne} " in s
+    assert f"acquired=yes clean={clean} " in s and f"venue_ne_cli={ne} " in s
+    assert ("venue_cli_disagree=[] " in s) is (clean == "yes") and "venue_cli_checked=1 " in s
     assert "venue_value_unparsed=[] venue_label_bounds_unknown=[] venue_label_mismatch=[] " in s
     lax = _station(tmp_path, "KXHIGHLAX")
     assert (lax["venue_values"], lax["venue_yes_bounds"]) == (["70° to 71°"], [[70, 71]])
@@ -2020,3 +2031,150 @@ def test_a_sticky_line_still_counts_over_the_whole_window(monkeypatch):
     monkeypatch.setattr(cap, "journal_json", lambda unit, since: entries)
     row = cap.gmk_tripwire(NOW - timedelta(hours=26), NOW - cap.CONTROL_LOOKBACK)
     assert all(v[1] == 1 and v[2] == 0 for v in row.values()), row
+
+
+# ── venue vs CLI: the standing reality-contact check in the SUMMARY (ADR-031) ──────────
+
+
+def _mia_rules(phrase):
+    return (
+        f"If the maximum temperature recorded at Miami (CLIMIA) for Oct 2, 2026, is {phrase}° "
+        "fahrenheit according to The Weather Company, then the market resolves to Yes."
+    )
+
+
+def _mia_ladder(venue_high=90, rules=True, status="finalized"):
+    """KXHIGHMIA 2026-10-02 as the venue lists it: less than 88, 88-89 .. 96-97, greater than
+    97; each leg's result from ``venue_high`` (the MIA 2026-08-29 strikes, moved to 26OCT02)."""
+    legs = [("T88", "less than 88", venue_high < 88)]
+    legs += [
+        (f"B{a}.5", f"between {a}-{a + 1}", a <= venue_high <= a + 1) for a in range(88, 98, 2)
+    ]
+    legs += [("T97", "greater than 97", venue_high > 97)]
+    return "".join(
+        f"KXHIGHMIA-26OCT02-{sfx}|{status}|{'yes' if y else 'no'}|{venue_high}|"
+        f"{_mia_rules(p) if rules else ''}\n"
+        for sfx, p, y in legs
+    )
+
+
+_NO_VC = (" venue_cli_checked=0 venue_cli_disagree=[] venue_cli_e4_exempt=[] "
+          "venue_cli_unreadable=[] venue_cli_incomplete=[]")  # fmt: skip
+
+
+def _cli2(high_d2, high_d3=75):
+    return json.dumps({"results": [
+        {"valid": "2026-10-02", "high": high_d2, "high_time": "3 PM", "product": f"P{high_d2}"},
+        {"valid": "2026-10-03", "high": high_d3, "high_time": "1 PM", "product": "Q"},
+    ]}).encode()  # fmt: skip
+
+
+def _two_runs(tmp_path, first, latest, venue):
+    """Run 1 at NOW sees ``first`` for 10-02; run 2 a day later (10-03 still to acquire, so it
+    re-fetches the CLI year) sees ``latest``: the day's cli_history holds both issuances."""
+    _daily(tmp_path, Fake(cli=_cli(high=first)), venue=lambda d: (0, venue, ""))
+    g = Fake(cli=_cli2(latest))
+    g.clock.t = NOW + timedelta(days=1)
+    lines: list[str] = []
+    _, done, _ = _daily(tmp_path, g, lines.append, venue=lambda d: (0, venue, ""))
+    return done, next(ln for ln in lines if ln.startswith("v4-forward SUMMARY day=2026-10-02 "))
+
+
+def test_the_summary_keeps_every_old_field_and_appends_the_venue_cli_fields_last():
+    j = {"day": "2026-10-02", "stations": [{"series": "S", "cli_high": 81, "metar_n": 3,
+         "venue_values": ["81"], "cli_morning_issuances": None}]}  # fmt: skip
+    line = cap.summary_line(j, dict.fromkeys(cap.PARTS, True), "OK(1)", 4, "clean")
+    assert line == (
+        "v4-forward SUMMARY day=2026-10-02 acquired=yes clean=yes missing=[] cli=1/1 "
+        "metar=1/1 label_gaps=[] venue=OK(1) venue_ne_cli=[] venue_value_unparsed=[] "
+        "venue_label_bounds_unknown=[] venue_label_mismatch=[] cli_morning_issuances_gt1=[] "
+        "requests=4 tripwire=clean" + _NO_VC
+    )
+
+
+def test_a_venue_that_agrees_with_the_cli_is_checked_and_clean(tmp_path):
+    lines: list[str] = []
+    _, done, _ = _daily(tmp_path, Fake(cli=_cli(high=90)), lines.append,
+                        venue=lambda d: (0, _mia_ladder(90), ""))  # fmt: skip
+    s = _summary(lines)
+    assert done == [date(2026, 10, 2)] and " clean=yes " in s
+    assert s.endswith(
+        " venue_cli_checked=1 venue_cli_disagree=[] venue_cli_e4_exempt=[] venue_cli_unreadable=[]"
+        " venue_cli_incomplete=[]"
+    )
+
+
+def test_a_disagreement_makes_the_day_not_clean_and_never_changes_the_exit_code(
+    tmp_path, monkeypatch, capsys
+):
+    f = Fake(cli=_cli(high=92))
+    real = cap.run_daily
+    monkeypatch.setattr(
+        cap,
+        "run_daily",
+        lambda r: real(_runner(tmp_path, f, r.out), lambda d: (0, _mia_ladder(90), "")),
+    )
+    assert cap.main(["--root", str(tmp_path), "daily"]) == 0
+    out = capsys.readouterr().out
+    s = next(ln for ln in out.splitlines() if ln.startswith("v4-forward SUMMARY day="))
+    assert " acquired=yes clean=no " in s and "venue_cli_checked=1 " in s
+    assert s.endswith(
+        ' venue_cli_disagree=[{"cli_high_first":92,"cli_high_latest":92,'
+        '"cli_yes":["KXHIGHMIA-26OCT02-B92.5"],"date":"2026-10-02","series":"KXHIGHMIA",'
+        '"venue_yes":["KXHIGHMIA-26OCT02-B90.5"]}] venue_cli_e4_exempt=[] venue_cli_unreadable=[]'
+        " venue_cli_incomplete=[]"
+    )
+    assert "done: 1 day(s) worked" in out and not (tmp_path / "STOPPED").exists()
+
+
+def test_the_mia_08_29_shape_90_then_85_venue_on_90_is_e4_exempt_and_clean(tmp_path):
+    done, s = _two_runs(tmp_path, 90, 85, _mia_ladder(90))
+    assert done == [date(2026, 10, 3)] and " clean=yes " in s
+    assert s.endswith(
+        ' venue_cli_checked=1 venue_cli_disagree=[] venue_cli_e4_exempt=[{"cli_high_first":90,'
+        '"cli_high_latest":85,"cli_yes":["KXHIGHMIA-26OCT02-T88"],"date":"2026-10-02",'
+        '"series":"KXHIGHMIA","venue_yes":["KXHIGHMIA-26OCT02-B90.5"]}] venue_cli_unreadable=[]'
+        " venue_cli_incomplete=[]"
+    )
+    assert [h[1] for h in _station(tmp_path, "KXHIGHMIA")["cli_history"]] == [90, 85]
+
+
+def test_e4_with_the_venue_on_neither_issuance_is_a_disagreement(tmp_path):
+    done, s = _two_runs(tmp_path, 92, 85, _mia_ladder(90))
+    assert " clean=no " in s and "venue_cli_e4_exempt=[] " in s
+    assert '"cli_high_first":92,"cli_high_latest":85' in s
+
+
+def test_no_checkable_event_is_checked_0_and_stays_clean(tmp_path):
+    lines: list[str] = []
+    open_ = _mia_ladder(90, status="active").replace("|yes|", "||").replace("|no|", "||")
+    _daily(tmp_path, Fake(cli=_cli(high=90)), lines.append, venue=lambda d: (0, open_, ""))
+    s = _summary(lines)
+    assert " clean=yes " in s and s.endswith(_NO_VC)
+
+
+def test_unreadable_rules_are_recorded_and_the_day_is_not_clean(tmp_path):
+    lines: list[str] = []
+    bad = _mia_ladder(90).replace("between 92-93°", "between 92 and 93°")
+    _, done, _ = _daily(tmp_path, Fake(cli=_cli(high=50)), lines.append,
+                        venue=lambda d: (0, bad, ""))  # fmt: skip
+    s = _summary(lines)
+    assert done == [date(2026, 10, 2)] and " clean=no " in s and "venue_cli_disagree=[] " in s
+    assert s.endswith(
+        ' venue_cli_unreadable=[{"date":"2026-10-02","series":"KXHIGHMIA",'
+        '"tickers":["KXHIGHMIA-26OCT02-B92.5"]}] venue_cli_incomplete=[]'
+    )
+
+
+def test_a_crash_inside_the_check_is_recorded_never_raised(tmp_path, monkeypatch):
+    def boom(*a, **k):
+        raise KeyError("x")
+
+    monkeypatch.setattr(cap.fw, "venue_cli_check", boom)
+    lines: list[str] = []
+    _, done, _ = _daily(tmp_path, Fake(cli=_cli(high=90)), lines.append,
+                        venue=lambda d: (0, _mia_ladder(90), ""))  # fmt: skip
+    s = _summary(lines)
+    assert done == [date(2026, 10, 2)] and " clean=no " in s
+    assert s.endswith('venue_cli_checked=0 venue_cli_disagree=[] venue_cli_e4_exempt=[] '
+                      'venue_cli_unreadable=[{"error":"KeyError"}] venue_cli_incomplete=[]')  # fmt: skip
