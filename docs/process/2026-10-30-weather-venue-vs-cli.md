@@ -132,7 +132,7 @@ and KXHIGHNY for 07-01..07-11, where every leg is an HTTP 404 `unverifiable` row
 | KXHIGHNY | TWC | 77 | 77 | 77 | 0 | 0 | 0 | 410 of 410 | 28 |
 | **TWC total** | | **385** | 385 | **384 of 385** | 1 | 0 | 0 | 2,161 of 2,163 | 249 |
 
-All core-5 events: **534 of 535** agree; 2,969 of 2,971 rungs agree.
+All core-5 events: **534 of 535** agree; 2,969 of 2,971 rungs agree. (Corrected in the 2026-10-31 addendum below: 533 of 534 compared, plus 1 incomplete.)
 
 Compared with 0c's run of 2026-10-29 (snapshot `20261029T171900Z`): NWS was 150 of 150 then
 and is unchanged. TWC was 379 of 380 and is now 384 of 385. The 5 new events are the 5 series'
@@ -158,6 +158,20 @@ E4 list, events where the capture history shows first ≠ latest and the venue =
 (MIA 08-29) predates the capture.
 
 Weather-20: **0 disagreements**, so no E4 rows.
+
+## Addendum 2026-10-31: re-run after PR #2761 fold 2
+
+Fold 2 adds the class `incomplete` to the script: an event whose legs read hold neither the venue's YES rung nor the CLI-implied rung, so both YES sets are empty. It used to be counted as agree. Fold 2 also stops an E4 flag from resting on an empty venue YES set, and loads the CLI file of every year from `--since` through the query.
+
+I re-ran the committed script, read-only, at 2026-10-31T01:59:52Z. CLI snapshots: 19, the first 20261003T171820Z and the newest 20261030T171845Z.
+
+| table | in scope | compared | agree | disagree | incomplete | E4 | no_cli | rules_unreadable | rungs agree |
+|---|---|---|---|---|---|---|---|---|---|
+| core 5 (`venue_determination`) | 535 | 534 | **533 of 534** | 1 | **1** | 0 | 0 | 0 | 2,966 of 2,968 |
+| 20 series (`weather_research_determination`) | 445 | 445 | **445 of 445** | 0 | 0 | 0 | 0 | 0 | 2,670 of 2,670 |
+
+- **Core 5.** The one incomplete event is KXHIGHDEN, NWS-worded, which the earlier run counted as agree. The one disagreement is still KXHIGHMIA 2026-08-29. The core-5 headline is therefore **533 of 534 compared events agree, plus 1 incomplete**, not 534 of 535.
+- **20 series.** 445 events are in scope, up from 425, because more event days have settled since the first run. All 445 agree.
 
 ## Caveats (what these numbers do not show)
 
