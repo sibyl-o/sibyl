@@ -183,6 +183,9 @@ _ALLOWED_NAMERS = {
     "src/sibyl/reality/determination_store.py",
     "src/sibyl/research/weather_v4/determinations.py",
     "scripts/weather_v4_capture_determinations.py",
+    # a read-only X-of-N reader (#2761): its one SELECT runs inside BEGIN READ ONLY ...
+    # ROLLBACK under default_transaction_read_only=on; it never writes the table
+    "scripts/hunt/wx_venue_cli_xofn.py",
 }
 
 
