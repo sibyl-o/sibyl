@@ -214,7 +214,7 @@ def _vd(
 
 
 def _r2(bf: list[dict[str, Any]], vd: list[dict[str, Any]]) -> hct.CheckResult:
-    return hct.check_r2(bf, vd, max_close_date=MAXD)
+    return hct.check_r2(bf, vd, max_close_date=MAXD, vd_source="venue_determination")
 
 
 def test_r2_passes_matching_sources_and_counts_one_sided_events() -> None:
@@ -349,10 +349,10 @@ def test_every_check_refuses_a_row_after_max_close_date_and_accepts_one_on_it() 
     vd = _vd(rows)
     for fn in (
         lambda d: hct.check_r1(rows, max_close_date=d),
-        lambda d: hct.check_r2(rows, vd, max_close_date=d),
+        lambda d: hct.check_r2(rows, vd, max_close_date=d, vd_source="venue_determination"),
         lambda d: hct.check_r3(rows, max_close_date=d),
         lambda d: hct.term_items(rows, max_close_date=d),
-        lambda d: hct.reality_contact(rows, vd, max_close_date=d),
+        lambda d: hct.reality_contact(rows, vd, max_close_date=d, vd_source="venue_determination"),
     ):
         assert fn("2026-10-25") is not None  # closes ON the bound: accepted
         with pytest.raises(hct.RealityRefused) as exc:
@@ -370,11 +370,11 @@ def test_a_venue_determination_row_is_dated_by_its_ticker() -> None:
     bf = _ladder("80532.45")
     late = _vd(_ladder("80532.45", event="KXBTC-26OCT2912", close="2026-10-29T16:00:00Z"))
     with pytest.raises(hct.RealityRefused) as exc:
-        hct.check_r2(bf, late, max_close_date=MAXD)
+        hct.check_r2(bf, late, max_close_date=MAXD, vd_source="venue_determination")
     assert exc.value.code == "ROW_AFTER_MAX_CLOSE_DATE"
     with pytest.raises(hct.RealityRefused) as exc:
         hct.check_r2(bf, [{**late[0], "requested_ticker": "KXBTC-NOTADATE-B1"}],
-                     max_close_date=MAXD)  # fmt: skip
+                     max_close_date=MAXD, vd_source="venue_determination")  # fmt: skip
     assert exc.value.code == "ROW_UNDATED"
 
 
@@ -411,7 +411,7 @@ def _all_rows() -> list[dict[str, Any]]:
 
 
 def _passing_reality(rows: list[dict[str, Any]]) -> list[hct.CheckResult]:
-    out = hct.reality_contact(rows, _vd(rows), max_close_date=TE)
+    out = hct.reality_contact(rows, _vd(rows), max_close_date=TE, vd_source="venue_determination")
     assert all(r.passed for r in out), [r.to_json() for r in out]
     return out
 
@@ -577,7 +577,9 @@ def test_the_crypto_card_names_a_failing_or_missing_reality_check() -> None:
     terms = hp.build_crypto_terms("w", rows, train_end=TE)
     bad = _all_rows()
     bad[1]["result"] = "yes"  # two YES rungs in the KXBTC 12:00 event
-    reality = hct.reality_contact(bad, _vd(rows), max_close_date=TE)
+    reality = hct.reality_contact(
+        bad, _vd(rows), max_close_date=TE, vd_source="venue_determination"
+    )
     problems = hp.crypto_terms_problems(terms, reality, FEE, AS_OF)
     assert any(
         p.startswith("[UNVERIFIED] reality contact R1 failed: 2 of 3 events") for p in problems
@@ -611,7 +613,9 @@ def _refused(fn: Any, code: str) -> str:
 
 
 def test_check_results_record_their_max_close_date_and_n() -> None:
-    out = hct.reality_contact(_all_rows(), _vd(_all_rows()), max_close_date=TE)
+    out = hct.reality_contact(
+        _all_rows(), _vd(_all_rows()), max_close_date=TE, vd_source="venue_determination"
+    )
     assert [(r.check, r.max_close_date, r.n) for r in out] == [
         ("R1", TE, 3), ("R2", TE, 3), ("R3", TE, 27)
     ]  # fmt: skip
@@ -628,7 +632,9 @@ def test_the_reviewers_probe_a_card_refuses_reality_run_past_its_train_end() -> 
                     results={"KXBTC-26OCT2712-B80650": "no",
                              "KXBTC-26OCT2712-B80550": "yes"})  # fmt: skip
     terms = hp.build_crypto_terms("w", rows, train_end=TE)
-    reality = hct.reality_contact(rows + later, _vd(rows + later), max_close_date=MAXD)
+    reality = hct.reality_contact(
+        rows + later, _vd(rows + later), max_close_date=MAXD, vd_source="venue_determination"
+    )
     assert any("KXBTC-26OCT2712" in f for f in reality[0].failures)
     msg = _refused(lambda: hp.terms_card("crypto", "w", TE, AS_OF, terms, reality=reality),
                    "REALITY_AFTER_TRAIN_END")  # fmt: skip
@@ -638,12 +644,14 @@ def test_the_reviewers_probe_a_card_refuses_reality_run_past_its_train_end() -> 
 def test_a_card_accepts_reality_at_train_end_and_refuses_train_end_plus_one_day() -> None:
     rows = _all_rows()
     terms = hp.build_crypto_terms("w", rows, train_end=TE)
-    at_te = hct.reality_contact(rows, _vd(rows), max_close_date=TE)
+    at_te = hct.reality_contact(rows, _vd(rows), max_close_date=TE, vd_source="venue_determination")
     card = hp.terms_card("crypto", "w", TE, AS_OF, terms, reality=at_te)
     assert [r["max_close_date"] for r in card["reality"]] == [TE, TE, TE]
     _scan(card)
     # Same rows (none closes after TE), cap one day later: the cap is what the card can see.
-    plus1 = hct.reality_contact(rows, _vd(rows), max_close_date=_TE_PLUS_1)
+    plus1 = hct.reality_contact(
+        rows, _vd(rows), max_close_date=_TE_PLUS_1, vd_source="venue_determination"
+    )
     assert all(r.passed for r in plus1)
     for i in range(3):
         mixed = [*at_te[:i], plus1[i], *at_te[i + 1 :]]
@@ -784,7 +792,9 @@ def test_the_weather_card_keeps_its_utc_as_of_rule() -> None:
 def test_each_check_records_the_sha_of_the_rows_it_checked() -> None:
     rows = _all_rows()
     want = hct.rows_sha256(rows)
-    r1, r2, r3 = hct.reality_contact(rows, _vd(rows), max_close_date=TE)
+    r1, r2, r3 = hct.reality_contact(
+        rows, _vd(rows), max_close_date=TE, vd_source="venue_determination"
+    )
     assert r1.rows_sha256 == r2.rows_sha256 == r3.rows_sha256 == want
     assert r2.vd_rows_sha256 == hct.rows_sha256(_vd(rows), "requested_ticker",
                                                 hct.VD_ROWSET_FIELDS)  # fmt: skip
@@ -807,7 +817,9 @@ def test_the_card_refuses_a_check_over_another_row_set(which: int) -> None:
     rows = _all_rows()
     terms = hp.build_crypto_terms("w", rows, train_end=TE)
     ok = _passing_reality(rows)
-    other = hct.reality_contact(rows[:-3], _vd(rows[:-3]), max_close_date=TE)  # passes too
+    other = hct.reality_contact(
+        rows[:-3], _vd(rows[:-3]), max_close_date=TE, vd_source="venue_determination"
+    )  # passes too
     assert all(r.passed for r in other)
     mixed = [*ok[:which], other[which], *ok[which + 1 :]]
     _refused(lambda: hp.terms_card("crypto", "w", TE, AS_OF, terms, reality=mixed),

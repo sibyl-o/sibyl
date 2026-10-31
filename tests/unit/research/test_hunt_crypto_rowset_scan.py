@@ -56,6 +56,7 @@ from sibyl.research import hunt_crypto_terms as hct
 REPO = Path(__file__).resolve().parents[3]
 TERMS = "src/sibyl/research/hunt_crypto_terms.py"
 CRYPTO = "src/sibyl/research/hunt_crypto.py"
+CTD = "src/sibyl/research/crypto_train_determinations.py"
 ROW, VD = "row", "vd"
 
 
@@ -94,6 +95,10 @@ READERS: tuple[Reader, ...] = (
     _r(TERMS, "is_daily_slot", {ROW: {"row"}}),
     _r(TERMS, "term_items", {ROW: {"r", "ex", "m"}}, {ROW: {"members", "hit"}}),
     _r(CRYPTO, "assert_train_only", {ROW: {"row"}, VD: {"row"}}),
+    # #2760: R2 binds its vd_source label to the rows; train_files go through the TRAIN
+    # determination records' one validation (its reads decide refuse-or-run, so they are bound)
+    _r(TERMS, "_bind_vd_source", {VD: {"r"}}),
+    _r(CTD, "train_rows_from_records", {VD: {"rec"}}),
 )
 
 #: (function, receiver source) -> (side -> the literals it reads, why). Verified below.
@@ -116,7 +121,11 @@ NOT_ROW_READS: dict[tuple[str, str, str], str] = {
 
 #: Callees a row or row list may be passed to without escaping the scan: builtins that
 #: neither read a key nor keep the row past the call, the binder, and list/dict growth.
-SINKS = frozenset({"sorted", "list", "len", "enumerate", "rows_sha256", "append"})
+SINKS = frozenset({"sorted", "list", "len", "enumerate", "rows_sha256", "append",
+                   # train_rows_from_records (#2760): isinstance reads no key; set(rec) is the
+                   # COLUMN-SET check against the TRAIN_COLUMNS constant (key names, never a
+                   # value); dict(rec) is the returned copy, read downstream only by READERS
+                   "isinstance", "set", "dict"})  # fmt: skip
 
 _READER_NAMES = frozenset(r.name for r in READERS)
 
@@ -275,6 +284,8 @@ _ROW_LISTS: dict[str, frozenset[str]] = {
     "reality_contact": frozenset({"backfill_rows", "vd_rows"}),
     "term_items": frozenset({"rows", "got", "members", "hit"}),
     "assert_train_only": frozenset({"rows"}),
+    "_bind_vd_source": frozenset({"vd_rows", "rows"}),
+    "train_rows_from_records": frozenset({"records", "rows"}),
 }
 
 

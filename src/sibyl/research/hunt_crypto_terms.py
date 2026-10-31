@@ -165,6 +165,9 @@ class CheckResult:
     #: R2 only: :func:`rows_sha256` of the ``venue_determination`` rows it compared against
     #: (the latest row per ticker).
     vd_rows_sha256: str | None = None
+    #: R2 only: WHICH determinations it compared against (:data:`VD_SOURCES`): the TRAIN
+    #: determination files (``crypto_train_determinations``) or ``venue_determination``.
+    vd_source: str | None = None
 
     @property
     def passed(self) -> bool:
@@ -183,6 +186,7 @@ class CheckResult:
             "max_close_date": self.max_close_date,
             "rows_sha256": self.rows_sha256,
             "vd_rows_sha256": self.vd_rows_sha256,
+            "vd_source": self.vd_source,
             "unit": self.unit,
             "failures": list(self.failures),
             "detail": dict(self.detail),
@@ -250,6 +254,8 @@ ROWSET_FIELDS: tuple[str, ...] = (
 VD_ROWSET_FIELDS: tuple[str, ...] = (
     "requested_ticker", "ticker", "event_ticker", "close_time", "venue_result",
     "venue_expiration_value", "fetched_at", "determination_id", "split_sha256",
+    # #2760: read by R2's source binding and the TRAIN record check (refuse-or-run)
+    "role", "venue_ticker",
 )  # fmt: skip
 
 
@@ -415,11 +421,44 @@ def _latest_vd(rows: Sequence[Mapping[str, Any]]) -> dict[str, Mapping[str, Any]
     return latest
 
 
+#: Where R2's determinations come from, named by the caller (0c and 26, 2026-10-30): the TRAIN
+#: determination files (``crypto_train_determinations.train_rows_from_records``; a packet's R2,
+#: capped at ``train_end``) or ``venue_determination`` (the forward rows). One source per check:
+#: mixing them would hide which source carried which event.
+VD_SOURCES: tuple[str, ...] = ("train_files", "venue_determination")
+
+
+def _bind_vd_source(
+    vd_rows: Iterable[Mapping[str, Any]], vd_source: str, split: CryptoSplit | None
+) -> Sequence[Mapping[str, Any]]:
+    """The rows must BE what ``vd_source`` says (tau, #2760: a caller-stated label bound to
+    nothing let PG rows pass as ``train_files`` and raw records skip the TRAIN record check):
+    ``train_files`` rows go through ``crypto_train_determinations.train_rows_from_records``
+    here (columns, ``role == "train"``, this split's sha, the fetched_at form, TRAIN dates);
+    ``venue_determination`` rows may carry no ``role`` (a TRAIN file record is never one).
+    Refusals are :class:`RealityRefused`, their codes kept."""
+    rows = list(vd_rows)
+    if vd_source == "venue_determination":
+        if any("role" in r for r in rows):
+            raise RealityRefused("VD_SOURCE_MISMATCH", "a venue_determination row carries role")
+        return rows
+    from sibyl.research import crypto_train_determinations as ctd  # noqa: PLC0415 — it imports us
+    from sibyl.research import hunt_crypto  # noqa: PLC0415 — hunt_crypto imports this module
+
+    try:
+        return ctd.train_rows_from_records(rows, split if split is not None else _committed_split())
+    except ctd.TrainRowsRefused as exc:
+        raise RealityRefused(exc.code, f"R2 train_files: {exc}") from None
+    except hunt_crypto.TrainOnlyRefused as exc:
+        raise RealityRefused(exc.code, f"R2 train_files: {exc.detail}") from None
+
+
 def check_r2(
     backfill_rows: Iterable[Mapping[str, Any]],
     vd_rows: Iterable[Mapping[str, Any]],
     *,
     max_close_date: str,
+    vd_source: str,
     split: CryptoSplit | None = None,
 ) -> CheckResult:
     """R2: per event in BOTH the backfill and ``venue_determination`` (latest row per
@@ -427,7 +466,12 @@ def check_r2(
     and the same expiration_value. ``r`` names a backfill row and ``v`` a
     ``venue_determination`` row (the row-set scan, ``test_hunt_crypto_rowset_scan.py``, reads
     them by name to check :data:`ROWSET_FIELDS` / :data:`VD_ROWSET_FIELDS`).
-    Unit: shared events. Events on one side only are counted in ``detail``, not failed."""
+    Unit: shared events. Events on one side only are counted in ``detail``, not failed.
+    ``vd_source`` (:data:`VD_SOURCES`, required) names where ``vd_rows`` came from; it is
+    recorded on the result."""
+    if vd_source not in VD_SOURCES:
+        raise RealityRefused("BAD_VD_SOURCE", f"{vd_source!r} is not one of {VD_SOURCES}")
+    vd_rows = _bind_vd_source(vd_rows, vd_source, split)
     bf_rows = guard_rows(backfill_rows, max_close_date, what="R2 backfill", split=split)
     bf = _by_event(bf_rows, "ticker")
     vd_latest = _latest_vd(guard_rows(vd_rows, max_close_date, what="R2 venue_determination",
@@ -466,7 +510,8 @@ def check_r2(
     return CheckResult("R2", ok, len(shared), "shared events", tuple(failures), detail,
                        max_close_date=max_close_date, rows_sha256=rows_sha256(bf_rows),
                        vd_rows_sha256=rows_sha256(vd_latest.values(), "requested_ticker",
-                                                  VD_ROWSET_FIELDS))  # fmt: skip
+                                                  VD_ROWSET_FIELDS),
+                       vd_source=vd_source)  # fmt: skip
 
 
 # ---- R3 ------------------------------------------------------------------------------------
@@ -549,12 +594,15 @@ def reality_contact(
     vd_rows: Sequence[Mapping[str, Any]],
     *,
     max_close_date: str,
+    vd_source: str,
     split: CryptoSplit | None = None,
 ) -> list[CheckResult]:
-    """R1, R2, R3 over one set of rows (the card's ``reality`` input)."""
+    """R1, R2, R3 over one set of rows (the card's ``reality`` input); ``vd_source`` is R2's."""
     return [
         check_r1(backfill_rows, max_close_date=max_close_date, split=split),
-        check_r2(backfill_rows, vd_rows, max_close_date=max_close_date, split=split),
+        check_r2(
+            backfill_rows, vd_rows, max_close_date=max_close_date, vd_source=vd_source, split=split
+        ),  # fmt: skip
         check_r3(backfill_rows, max_close_date=max_close_date, split=split),
     ]
 
