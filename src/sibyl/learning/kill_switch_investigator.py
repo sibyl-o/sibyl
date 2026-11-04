@@ -881,7 +881,7 @@ class KillSwitchInvestigatorSubscriber:
                 continue
             if domain is not None:
                 rec_domain = rec.get("domain") or (rec.get("data") or {}).get("domain") or ""
-                if rec_domain and str(rec_domain).lower() != domain:
+                if str(rec_domain).lower() != domain:
                     continue
             out.append(rec)
             if len(out) >= _RECENT_FILLS_MAX:
