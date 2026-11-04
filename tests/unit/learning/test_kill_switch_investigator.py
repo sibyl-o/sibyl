@@ -1375,3 +1375,50 @@ class TestPrUrlWriteback:
         # simulates the underlying write failing — handle() must still succeed.
         result = sub.handle(trip_id=442, payload=_trip_payload(), domain="crypto")
         assert result.status == "pr_opened"
+
+
+class TestTailTradeLogDomainFilter:
+    """_tail_trade_log must exclude domain-less and foreign-domain records (equity-snapshot contamination fix)."""
+
+    def _make_sub(self, tmp_path: Path, trade_log: Path) -> KillSwitchInvestigatorSubscriber:
+        repo = tmp_path / "repo"
+        repo.mkdir(exist_ok=True)
+        artifact = tmp_path / "artifacts"
+        artifact.mkdir(exist_ok=True)
+        sub, _, _ = _make_subscriber(repo=repo, artifact_dir=artifact, trade_log=trade_log)
+        return sub
+
+    def test_domainless_record_excluded(self, tmp_path: Path) -> None:
+        """equity_snapshot records carry no domain field — they must be filtered out."""
+        trade_log = tmp_path / "trades.jsonl"
+        trade_log.write_text(
+            json.dumps({"event": "equity_snapshot", "data": {"equity_cents": 5, "trade_count": 711}}) + "\n"
+            + json.dumps({"event": "ORDER_FILL", "domain": "nhl", "contract_id": "KXNHLGAME-X"}) + "\n"
+        )
+        sub = self._make_sub(tmp_path, trade_log)
+        result = sub._tail_trade_log("nhl")
+        assert len(result) == 1
+        assert result[0].get("domain") == "nhl"
+
+    def test_foreign_domain_excluded(self, tmp_path: Path) -> None:
+        """Records from a different domain (e.g. NFL signals written to the same log) are excluded."""
+        trade_log = tmp_path / "trades.jsonl"
+        trade_log.write_text(
+            json.dumps({"event": "SIGNAL", "domain": "nfl", "contract_id": "KXNFLGAME-Y"}) + "\n"
+            + json.dumps({"event": "SIGNAL", "domain": "nhl", "contract_id": "KXNHLGAME-X"}) + "\n"
+        )
+        sub = self._make_sub(tmp_path, trade_log)
+        result = sub._tail_trade_log("nhl")
+        assert len(result) == 1
+        assert result[0]["domain"] == "nhl"
+
+    def test_none_domain_returns_all_records(self, tmp_path: Path) -> None:
+        """When domain=None filtering is disabled; all records are returned."""
+        trade_log = tmp_path / "trades.jsonl"
+        trade_log.write_text(
+            json.dumps({"event": "equity_snapshot", "data": {}}) + "\n"
+            + json.dumps({"event": "SIGNAL", "domain": "nhl"}) + "\n"
+        )
+        sub = self._make_sub(tmp_path, trade_log)
+        result = sub._tail_trade_log(None)
+        assert len(result) == 2
