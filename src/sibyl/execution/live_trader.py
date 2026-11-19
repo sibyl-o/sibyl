@@ -5018,7 +5018,7 @@ class LiveTrader:
                 self._config.contract_ids.remove(contract_id)
 
             if pnl is not None:
-                outcome = "WIN" if favorable else "LOSS"
+                outcome = "WIN" if pnl >= 0 else "LOSS"
                 logger.info(
                     "Settled expired %s: %s (%+d¢)",
                     contract_id,
