@@ -279,7 +279,10 @@ def _assess(row: Row, shadow: Any) -> Assessed:
     # The excess's exit bar is the first session on or after T + H, and T is on
     # or before entry_date; the old path's is the first on or after
     # entry_date + H. They differ exactly when the former falls before that date.
-    a.other_bar = legs.exit_bar.date() < row.entry_date + timedelta(days=row.horizon_days)
+    old_target = datetime.combine(
+        row.entry_date + timedelta(days=row.horizon_days), datetime.min.time(), tzinfo=UTC
+    )
+    a.other_bar = legs.exit_bar < old_target  # both UTC-midnight bar keys
     if drift > EXCESS_TOLERANCE_PCT or econ.hypothetical_pnl_cents != row.hypothetical_pnl_cents:
         a.cls = "revised" if drift <= REVISION_MAX_PCT else "bars_changed"
     elif row.exit_price_cents == econ.exit_price_cents:
