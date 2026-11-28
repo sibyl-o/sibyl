@@ -130,7 +130,10 @@ _RECOVERY_HINTS: dict[str, list[str]] = {
     "ruin": [
         "the book has lost max_ruin_loss_pct of its [risk] bankroll_cents: not a daily limit",
         "the daily paper reset will not clear it, and a rebase refuses it",
-        "recapitalize (operator re-seed) or retire the book; a clear alone re-trips",
+        "stop the unit, `sibyl kill-switches clear <book> --ruin`, start it: the boot "
+        "re-checks equity, so a clear alone re-trips below the floor",
+        "or recapitalize or retire the book; a weather book is never cleared by the CLI and "
+        "re-seeds only through scripts/restate_paper_books_from_venue.py",
     ],
     "reconciliation_escalation": [
         # Fired by LiveTrader after N (default 3) consecutive reconciliation

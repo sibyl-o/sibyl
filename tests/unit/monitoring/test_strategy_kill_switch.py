@@ -444,3 +444,95 @@ class TestKillSwitchAlertRouting:
 
         notifier.notify_sync.assert_not_called()
         assert any("reached no one" in r.message for r in caplog.records)
+
+
+class TestRuinLatchClear:
+    """A ``ruin`` latch is cleared only with the operator's explicit acknowledgment
+    (``sibyl kill-switches clear <book> --ruin``). Every other caller of ``clear_halt``
+    (the dashboard, Slack, the stale-halt scrubber) is refused before any file moves."""
+
+    def _patch_paths(self, tmp_path: Path, monkeypatch):
+        monkeypatch.setattr(
+            "sibyl.monitoring.strategy_kill_switch._halt_dir", lambda: tmp_path / "ks"
+        )
+        monkeypatch.setattr("sibyl.monitoring.strategy_kill_switch._data_dir", lambda: tmp_path)
+
+    def _write(self, tmp_path: Path, name: str, reason: str) -> Path:
+        import json
+
+        p = tmp_path / f"paper_{name}_state.json"
+        # The MLB checkpoint's shape on gmk (2026-11-28), latched as the boot would.
+        p.write_text(
+            json.dumps(
+                {
+                    "kill_switch": {
+                        "triggered": True,
+                        "trigger_reason": reason,
+                        "peak_equity_cents": 5,
+                        "current_equity_cents": 5,
+                        "day_start_equity_cents": 5,
+                    },
+                    "kill_switch_active": True,
+                }
+            )
+        )
+        return p
+
+    def test_a_ruin_latch_is_refused_without_the_acknowledgment(self, tmp_path, monkeypatch):
+        from sibyl.monitoring.strategy_kill_switch import RuinClearRefused
+
+        self._patch_paths(tmp_path, monkeypatch)
+        ps = self._write(tmp_path, "mlb", "ruin")
+        halt_file("mlb", "manual halt")
+        before = ps.read_bytes()
+        with pytest.raises(RuinClearRefused, match="--ruin"):
+            clear_halt("mlb", reason="dashboard")
+        # Refused before ANY file moved: the checkpoint and the halt file are untouched.
+        assert ps.read_bytes() == before
+        assert is_halted("mlb")
+
+    def test_the_acknowledgment_clears_it_and_says_so(self, tmp_path, monkeypatch, caplog):
+        import json
+        import logging
+
+        self._patch_paths(tmp_path, monkeypatch)
+        ps = self._write(tmp_path, "mlb", "ruin")
+        caplog.set_level(logging.WARNING, logger="sibyl.monitoring.strategy_kill_switch")
+        assert clear_halt("mlb", reason="recapitalized", acknowledge_ruin=True) is True
+        ks = json.loads(ps.read_text())["kill_switch"]
+        assert ks["triggered"] is False
+        assert ks["cleared_reason"] == "recapitalized"
+        assert any("RUIN latch cleared" in r.getMessage() for r in caplog.records)
+
+    def test_any_other_trip_clears_as_before(self, tmp_path, monkeypatch):
+        self._patch_paths(tmp_path, monkeypatch)
+        self._write(tmp_path, "nhl", "daily_loss")
+        assert clear_halt("nhl") is True
+
+    def test_a_weather_book_is_refused_even_with_the_acknowledgment(self, tmp_path, monkeypatch):
+        from sibyl.monitoring.strategy_kill_switch import WeatherClearRefused
+
+        self._patch_paths(tmp_path, monkeypatch)
+        ps = self._write(tmp_path, "weather_ensemble", "ruin")
+        before = ps.read_bytes()
+        with pytest.raises(WeatherClearRefused):
+            clear_halt("weather_ensemble", acknowledge_ruin=True)
+        assert ps.read_bytes() == before
+
+    def test_the_cli_refuses_without_ruin_and_clears_with_it(self, tmp_path, monkeypatch):
+        import json
+
+        from typer.testing import CliRunner
+
+        from sibyl.cli.kill_switch_cli import kill_switch_app
+
+        self._patch_paths(tmp_path, monkeypatch)
+        ps = self._write(tmp_path, "mlb", "ruin")
+        runner = CliRunner()
+        refused = runner.invoke(kill_switch_app, ["clear", "mlb"])
+        assert refused.exit_code == 1
+        assert "ruin" in refused.output
+        assert json.loads(ps.read_text())["kill_switch"]["triggered"] is True
+        ok = runner.invoke(kill_switch_app, ["clear", "mlb", "--ruin", "--reason", "recap"])
+        assert ok.exit_code == 0, ok.output
+        assert json.loads(ps.read_text())["kill_switch"]["triggered"] is False

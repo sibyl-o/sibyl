@@ -622,13 +622,14 @@ def render_halt_post(result: dict[str, Any], *, actor: str) -> str:
 def resume_strategy(strategy: str, *, actor: str) -> dict[str, Any]:
     """Clear the per-strategy halt + write audit.
 
-    A weather book is refused by ``clear_halt`` itself (PR-S): the refusal is audited
-    and returned as ``error``, and nothing is cleared."""
+    A weather book is refused by ``clear_halt`` itself (PR-S), and so is a ``ruin``
+    latch (only the CLI's ``--ruin`` acknowledges one): the refusal is audited and
+    returned as ``error``, and nothing is cleared."""
     from sibyl.monitoring import strategy_kill_switch as sks
 
     try:
         cleared = sks.clear_halt(strategy, reason=f"manual via slack actor={actor}")
-    except sks.WeatherClearRefused as exc:
+    except (sks.WeatherClearRefused, sks.RuinClearRefused) as exc:
         write_audit(actor=actor, action="resume", target=strategy, extra={"refused": str(exc)})
         return {"ok": False, "strategy": strategy, "error": str(exc)}
     write_audit(

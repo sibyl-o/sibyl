@@ -169,7 +169,11 @@ def scrub(
         dry_run: If True, log what would be cleared but make no changes.
     """
     from sibyl.monitoring.decision_support import list_active_halts
-    from sibyl.monitoring.strategy_kill_switch import WeatherClearRefused, clear_halt
+    from sibyl.monitoring.strategy_kill_switch import (
+        RuinClearRefused,
+        WeatherClearRefused,
+        clear_halt,
+    )
 
     min_age_s = int(min_age_hours * 3600)
     paper_states = _load_paper_states()
@@ -241,6 +245,15 @@ def scrub(
             decision["skip_reason"] = "weather_book"
             n_skipped += 1
             logger.info("stale halt kept (weather book): %s — %s", halt.strategy, exc)
+            decisions.append(decision)
+            continue
+        except RuinClearRefused as exc:
+            # A ruin latch is an operator's acknowledgment (`--ruin`), never an
+            # automatic clear, however old it is.
+            decision["action"] = "skip"
+            decision["skip_reason"] = "ruin_latch"
+            n_skipped += 1
+            logger.info("stale halt kept (ruin latch): %s — %s", halt.strategy, exc)
             decisions.append(decision)
             continue
         if cleared:

@@ -8,7 +8,7 @@ Layer 1 in the risk hierarchy — the nuclear option. When triggered:
 4. Log the event with full context
 
 Trigger conditions:
-- Ruin: equity at or below half the book's bankroll (``max_ruin_loss_pct``)
+- Ruin: equity at or below (1 - ``max_ruin_loss_pct``) x the bankroll (half, by default)
 - Daily loss exceeds threshold (default 10% of bankroll)
 - Peak-to-trough drawdown exceeds threshold (default 20%)
 - Too many consecutive API errors (default 10)
@@ -140,14 +140,19 @@ class KillSwitchConfig:
 
 
 #: The ruin trip's reason. Not cleared by any rebase or by the daily paper reset
-#: (``scripts/paper_killswitch_daily_reset.ELIGIBLE_REASONS`` does not list it);
-#: only :meth:`KillSwitch.reset`, the explicit operator clear, re-arms it, and the
-#: condition is re-checked on the next equity update.
+#: (``scripts/paper_killswitch_daily_reset.ELIGIBLE_REASONS`` does not list it), nor by
+#: the dashboard, Slack or the stale-halt scrubber (``clear_halt`` refuses it). The
+#: operator's path for a paper book is stop the unit, ``sibyl kill-switches clear <book>
+#: --ruin``, start it: the boot's :meth:`KillSwitch.check_ruin` re-checks the equity
+#: against the bankroll and trips again unless it is back above the floor. A weather
+#: book is never cleared that way (``WeatherClearRefused``): its operator re-seeds it
+#: through ``scripts/restate_paper_books_from_venue.py``. In memory,
+#: :meth:`KillSwitch.reset` re-arms it, and the next update re-checks it.
 RUIN_REASON = "ruin"
 
 
 class RuinLatchedError(RuntimeError):
-    """A rebase was asked to clear a ruin trip. Only an operator reset may."""
+    """A rebase was asked to clear a ruin trip. Only an operator may (see RUIN_REASON)."""
 
 
 # ── trigger-metric rendering ──────────────────────────────────────────────
@@ -216,10 +221,11 @@ class KillSwitchEvent:
 class KillSwitch:
     """Emergency shutdown system for trading operations.
 
-    Monitors three conditions:
-    1. Daily P&L exceeds loss threshold
-    2. Drawdown from peak equity exceeds threshold
-    3. Consecutive API/exchange errors exceed threshold
+    Monitors, among others (velocity and rolling-realized loss are opt-in):
+    1. Ruin: equity at or below the ruin floor of the bankroll it was built with
+    2. Daily P&L exceeds loss threshold
+    3. Drawdown from peak equity exceeds threshold
+    4. Consecutive API/exchange errors exceed threshold
 
     Thread-safe: can be checked from multiple coroutines.
     """
@@ -745,13 +751,13 @@ class KillSwitch:
                 if ``basis_day`` is not a key on this book's basis.
             RuinLatchedError: If the switch is latched for ``ruin``. A rebase
                 re-anchors the very baselines ruin exists to look past, so it
-                may not clear one; :meth:`reset` is the operator's path.
+                may not clear one. The operator's path is in ``RUIN_REASON``'s note.
         """
         if self._triggered and self.last_trigger_reason == RUIN_REASON:
             raise RuinLatchedError(
-                "Refusing to rebase a kill switch latched for 'ruin': only an explicit "
-                "operator reset clears it, and the next equity update re-checks it "
-                "against the bankroll."
+                "Refusing to rebase a kill switch latched for 'ruin': only an operator "
+                "clears it (`sibyl kill-switches clear <book> --ruin`, then a restart), "
+                "and the boot re-checks it against the bankroll."
             )
         if current_equity_cents <= 0:
             raise ValueError(
