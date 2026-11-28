@@ -655,8 +655,6 @@ class TestOneBookSet:
 #: each unit's ExecStart names and the state file that config sets, measured on gmk at
 #: books.MEASURED. A later change on gmk reads as history; re-measure, then edit both.
 ETC_SIBYL_MEASURED: dict[str, tuple[str, str | None]] = {
-    "mlb": ("/etc/sibyl/paper-mlb.toml", "data/paper_mlb_state.json"),
-    "nhl": ("/etc/sibyl/paper_nhl.toml", "data/paper_nhl_state.json"),
     "nfl": ("/etc/sibyl/paper_nfl.toml", None),  # checkpoint_path ''
     "weather_v2": ("/etc/sibyl/paper_weather.toml", "data/paper_state_weather_v2.json"),
     "weather_ensemble": (
@@ -691,7 +689,8 @@ def _exec_start(unit: str) -> str:
 class TestTheTableAgainstReality:
     def test_measured_stamp(self):
         assert MEASURED == "2026-10-09T19:19Z, gmk HEAD d89b15056"
-        assert len(BOOKS) == 20  # the plan said 16; measured 20
+        # the plan said 16; measured 20; 18 since mlb and nhl retired (2026-11-28)
+        assert len(BOOKS) == 18
 
     @pytest.mark.parametrize("book", [b for b in BOOKS], ids=lambda b: b.key)
     def test_each_unit_runs_the_config_the_table_names(self, book: Any):
@@ -736,7 +735,11 @@ class TestTheTableAgainstReality:
         retired_units = set(wd.RETIRED_UNITS)
         assert "sibyl-paper-crypto" in retired_units
         assert not {b.unit for b in BOOKS} & retired_units
-        assert {b.key for b in RETIRED_BOOKS if b.unit in retired_units} == {"crypto"}
+        assert {b.key for b in RETIRED_BOOKS if b.unit in retired_units} == {
+            "crypto",
+            "mlb",
+            "nhl",
+        }
 
     def test_the_script_books_write_the_files_the_table_names(self):
         mm = (REPO / "scripts" / "paper_mm_kalshi.py").read_text()
@@ -1055,7 +1058,7 @@ class TestHalt:
         ("strategy", "reader", "note"),
         [
             ("paper_economics", HALT_READER_DQ, HALT_WRITTEN_NO_EFFECT),
-            ("nhl", HALT_READER_DQ, HALT_WRITTEN_NO_EFFECT),
+            ("futures", HALT_READER_DQ, HALT_WRITTEN_NO_EFFECT),
             ("paper_vrp", HALT_READER_NONE, HALT_WRITTEN_NO_EFFECT),
             ("paper_dx", HALT_READER_IPC, HALT_WRITTEN_IPC_NO_EFFECT),
         ],
@@ -1272,7 +1275,7 @@ class TestReaderRules:
         (gmk_root / "data" / "paper_economics_state.json").write_text(json.dumps(state))
         rows = {r["strategy"]: r for r in client.get("/api/strategies").json()["strategies"]}
         assert rows["paper_economics"]["halted"] is True
-        assert rows["paper_nhl"]["halted"] is False  # a CONTROL: an untripped book
+        assert rows["paper_futures"]["halted"] is False  # a CONTROL: an untripped book
 
     def test_the_risk_report_pools_each_ledgers_nav_once(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1525,7 +1528,7 @@ class TestFold:
         switch), never only the cutout's label."""
         from sibyl.monitoring.books import DAILY_LOSS_CUTOUT_LABEL, KS_HALTED, kill_switch_status
 
-        book = next(b for b in BOOKS if b.key == "nhl")
+        book = next(b for b in BOOKS if b.key == "economics")
         assert kill_switch_status(book, True, True) == KS_HALTED
         assert kill_switch_status(book, False, True) == DAILY_LOSS_CUTOUT_LABEL  # the control
 
@@ -1552,13 +1555,13 @@ class TestFold:
         from sibyl.monitoring.books import DQ_ENFORCED, DQ_LOGGED_ONLY, dq_halt_mode
 
         etc = _dq_root(tmp_path, monkeypatch)
-        (etc / "paper_nhl.toml").write_text("[risk]\nenforce_data_quality_halt = true\n")
-        (etc / "paper-mlb.toml").write_text("[risk]\nmax_drawdown_pct = 0.1\n")
+        (etc / "paper_nfl.toml").write_text("[risk]\nenforce_data_quality_halt = true\n")
+        (etc / "paper_weather_ensemble.toml").write_text("[risk]\nmax_drawdown_pct = 0.1\n")
         (etc / "paper_copy_trader.toml").write_text("[risk]\nenforce_data_quality_halt = true\n")
         (etc / "paper_weather.toml").write_text("not [toml")
         book = {b.key: b for b in BOOKS}
-        assert dq_halt_mode(book["nhl"], tmp_path) == DQ_ENFORCED
-        assert dq_halt_mode(book["mlb"], tmp_path) == DQ_LOGGED_ONLY
+        assert dq_halt_mode(book["nfl"], tmp_path) == DQ_ENFORCED
+        assert dq_halt_mode(book["weather_ensemble"], tmp_path) == DQ_LOGGED_ONLY
         assert dq_halt_mode(book["copy_trader"], tmp_path) == DQ_LOGGED_ONLY
         assert dq_halt_mode(book["weather_v2"], tmp_path) == "unknown"  # unreadable
         # A headless ledger and DX read no DQ halt, even with a readable [risk].
@@ -1582,8 +1585,8 @@ class TestFold:
         from sibyl.monitoring.books import DQ_ENFORCED, DQ_LOGGED_ONLY, dq_halt_mode
 
         etc = _dq_root(tmp_path, monkeypatch)
-        mlb = next(b for b in BOOKS if b.key == "mlb")
-        (etc / "paper-mlb.toml").write_text("[risk]\nmax_drawdown_pct = 0.1\n")
+        mlb = next(b for b in BOOKS if b.key == "weather_ensemble")  # mlb retired 11-28
+        (etc / "paper_weather_ensemble.toml").write_text("[risk]\nmax_drawdown_pct = 0.1\n")
         assert dq_halt_mode(mlb, tmp_path) == DQ_LOGGED_ONLY
         # A system-config flag flips the row (the book's own file never sets it).
         (etc / "config.toml").write_text("[risk]\nenforce_data_quality_halt = true\n")
@@ -1719,11 +1722,11 @@ class TestFold:
         from sibyl.monitoring.books import DQ_BASIS, dq_halt_detail
 
         etc = _dq_root(tmp_path, monkeypatch)
-        nhl = next(b for b in BOOKS if b.key == "nhl")
+        nhl = next(b for b in BOOKS if b.key == "nfl")  # nhl retired 11-28
         assert dq_halt_detail(nhl, tmp_path) == ("unknown", "config missing")
         with pytest.raises(FileNotFoundError):
-            loader.load_config(etc / "paper_nhl.toml")
-        (etc / "paper_nhl.toml").write_text("[risk]\n")
+            loader.load_config(etc / "paper_nfl.toml")
+        (etc / "paper_nfl.toml").write_text("[risk]\n")
         assert dq_halt_detail(nhl, tmp_path) == ("logged only", DQ_BASIS)
         assert DQ_BASIS == "per the committed unit"
 
@@ -1736,8 +1739,8 @@ class TestFold:
         from sibyl.monitoring.books import dq_halt_mode
 
         etc = _dq_root(tmp_path, monkeypatch)
-        (etc / "paper_nhl.toml").write_text("[risk]\n")
-        nhl = next(b for b in BOOKS if b.key == "nhl")
+        (etc / "paper_nfl.toml").write_text("[risk]\n")
+        nhl = next(b for b in BOOKS if b.key == "nfl")  # nhl retired 11-28
         assert dq_halt_mode(nhl, tmp_path) == "logged only"
         (tmp_path / "sibyl.toml").write_text("[risk]\nenforce_data_quality_halt = true\n")
         assert dq_halt_mode(nhl, tmp_path) == "enforced"
@@ -1778,7 +1781,7 @@ class TestFold:
 
         flag(etc / "config.toml", system)
         flag(tmp_path / "sibyl.toml", project)
-        flag(etc / "paper_nhl.toml", explicit)
+        flag(etc / "paper_nfl.toml", explicit)
         if override is not None:
             flag(etc / "override.toml", override)
             (etc / "env").write_text("SIBYL_CONFIG=/etc/sibyl/override.toml\n")
@@ -1787,8 +1790,8 @@ class TestFold:
             monkeypatch.delenv("SIBYL_CONFIG", raising=False)
         monkeypatch.setattr(loader, "_SYSTEM_CONFIG", etc / "config.toml")
         monkeypatch.chdir(tmp_path)
-        nhl = next(b for b in BOOKS if b.key == "nhl")
-        want = loader.load_config(etc / "paper_nhl.toml").risk.enforce_data_quality_halt
+        nhl = next(b for b in BOOKS if b.key == "nfl")  # nhl retired 11-28
+        want = loader.load_config(etc / "paper_nfl.toml").risk.enforce_data_quality_halt
         assert (dq_halt_mode(nhl, tmp_path) == DQ_ENFORCED) is want
 
     def test_every_dq_book_s_unit_resolves_on_the_deploy_checkout(
@@ -1871,12 +1874,12 @@ class TestFold:
         etc = tmp_path / "etc_dq"
         etc.mkdir()
         (etc / "env").write_text("")
-        (etc / "paper_nhl.toml").write_text("[risk]\nenforce_data_quality_halt = true\n")
-        (etc / "paper-mlb.toml").write_text("[risk]\n")
+        (etc / "paper_nfl.toml").write_text("[risk]\nenforce_data_quality_halt = true\n")
+        (etc / "paper_weather_ensemble.toml").write_text("[risk]\n")
         monkeypatch.setattr(books_mod, "ETC_SIBYL", etc)
         rows = {r["strategy"]: r for r in client.get("/api/strategies").json()["strategies"]}
-        assert rows["paper_nhl"]["dq_halt"] == "enforced"
-        assert rows["paper_mlb"]["dq_halt"] == "logged only"
+        assert rows["paper_nfl"]["dq_halt"] == "enforced"
+        assert rows["paper_weather_ensemble"]["dq_halt"] == "logged only"
         assert rows["paper_vrp"]["dq_halt"] is None
 
     def test_a_book_with_no_equity_and_no_base_has_no_nav_series(self, client: Any, gmk_root: Path):
@@ -2182,14 +2185,17 @@ class TestFold3:
         etc = tmp_path / "etc_dq"
         etc.mkdir()
         (etc / "env").write_text("")
-        (etc / "paper_nhl.toml").write_text("[risk]\nenforce_data_quality_halt = true\n")
+        (etc / "paper_nfl.toml").write_text("[risk]\nenforce_data_quality_halt = true\n")
         monkeypatch.setattr(books_mod, "ETC_SIBYL", etc)
         rows = {r["strategy"]: r for r in client.get("/api/strategies").json()["strategies"]}
-        assert (rows["paper_nhl"]["dq_halt"], rows["paper_nhl"]["dq_halt_note"]) == (
+        assert (rows["paper_nfl"]["dq_halt"], rows["paper_nfl"]["dq_halt_note"]) == (
             "enforced",
             "per the committed unit",
         )
-        assert (rows["paper_mlb"]["dq_halt"], rows["paper_mlb"]["dq_halt_note"]) == (
+        assert (
+            rows["paper_weather_ensemble"]["dq_halt"],
+            rows["paper_weather_ensemble"]["dq_halt_note"],
+        ) == (
             "unknown",
             "config missing",
         )

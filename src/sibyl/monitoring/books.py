@@ -331,7 +331,7 @@ def _ledger(horizon: str, unit: str, config: str, ledger: str, *, kill_switch: s
     )
 
 
-#: The 20 live books, in display order.
+#: The 18 live books, in display order (20 until mlb and nhl retired, 2026-11-28).
 BOOKS: tuple[Book, ...] = (
     Book("economics", "economics", "Economics", "data/paper_economics_state.json",
          "sibyl-paper-economics", "configs/paper_economics.toml"),
@@ -344,10 +344,6 @@ BOOKS: tuple[Book, ...] = (
     Book("futures_commodity", "futures", "Futures (Commodity/FX)",
          "data/paper_futures_commodity_state.json", "sibyl-paper-futures-commodity",
          "configs/paper_futures_commodity.toml"),
-    Book("mlb", "mlb", "MLB", "data/paper_mlb_state.json",
-         "sibyl-paper-mlb", "/etc/sibyl/paper-mlb.toml"),
-    Book("nhl", "nhl", "NHL", "data/paper_nhl_state.json",
-         "sibyl-paper-nhl", "/etc/sibyl/paper_nhl.toml"),
     # A RUNNING book whose config sets checkpoint_path '': its kill switch and P&L are
     # not persisted (a finding of its own; the config is not changed here).
     Book("nfl", "nfl", "NFL", None, "sibyl-paper-nfl", "/etc/sibyl/paper_nfl.toml"),
@@ -432,7 +428,10 @@ BOOKS: tuple[Book, ...] = (
 #: Books whose writer no longer runs. Never counted, never ARMED. Measured on gmk
 #: 2026-10-09T20:00:03Z: sibyl-paper-crypto and sibyl-paper-weather-fx are loaded,
 #: disabled and inactive in both scopes (their unit files remain under deploy/);
-#: sibyl-paper-harvester is not found in either scope.
+#: sibyl-paper-harvester is not found in either scope. mlb and nhl: RETIRED by operator
+#: decision 2026-11-28 with their retrains (scripts/paper_daemon_watchdog.py
+#: RETIRED_UNITS); their unit files remain under deploy/, and on gmk the operator stops
+#: and disables them (user scope) after this change merges.
 RETIRED_BOOKS: tuple[Book, ...] = (
     Book("crypto", "crypto", "Crypto", "data/paper_crypto_state.json",
          "sibyl-paper-crypto", None, retired=True),
@@ -440,6 +439,10 @@ RETIRED_BOOKS: tuple[Book, ...] = (
          "sibyl-paper-harvester", None, retired=True),
     Book("weather_fx", "weather", "Weather FX", "data/paper_weather_fx_state.json",
          "sibyl-paper-weather-fx", None, retired=True),
+    Book("mlb", "mlb", "MLB", "data/paper_mlb_state.json",
+         "sibyl-paper-mlb", None, retired=True),
+    Book("nhl", "nhl", "NHL", "data/paper_nhl_state.json",
+         "sibyl-paper-nhl", None, retired=True),
 )  # fmt: skip
 
 #: Strategy-attribution rows (the recommendations queue) of the retired crypto book's

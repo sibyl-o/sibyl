@@ -1625,10 +1625,10 @@ class TestRiskSeriesEndpoint:
             {"ts": (now - timedelta(hours=10 - i)).isoformat(), "equity_cents": eq}
             for i, eq in enumerate(equities)
         ]
-        self._seed_paper_state(project_root, "nhl", history)
+        self._seed_paper_state(project_root, "futures", history)
         r = client.get("/api/portal/risk/series?days=30")
         body = r.json()
-        s = next(s for s in body["strategies"] if s["strategy"] == "nhl")
+        s = next(s for s in body["strategies"] if s["strategy"] == "futures")
         # Peak 1.0M → trough 0.8M = 20% drawdown.
         assert abs(s["dd_pct"] - 20.0) < 0.01
 
@@ -1647,10 +1647,10 @@ class TestRiskSeriesEndpoint:
             }
             for i in range(10)
         ]
-        self._seed_paper_state(project_root, "mlb", history)
+        self._seed_paper_state(project_root, "economics", history)
         r = client.get("/api/portal/risk/series?days=30")
         body = r.json()
-        s = next(s for s in body["strategies"] if s["strategy"] == "mlb")
+        s = next(s for s in body["strategies"] if s["strategy"] == "economics")
         assert s["sortino_30d"] is None
 
     def test_unauthenticated_returns_401(self, unauth_client):

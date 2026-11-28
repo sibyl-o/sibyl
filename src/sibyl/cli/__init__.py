@@ -1754,15 +1754,22 @@ def book_dormancy(
         assess_book_health,
         book_name_from_state_path,
     )
+    from sibyl.monitoring.books import RETIRED_BOOKS
 
     try:
         root = Path(data_dir) if data_dir else Path(os.environ.get("SIBYL_DATA_DIR", "") or "data")
         suppressed = [s.strip() for s in suppress.split(",") if s.strip()]
+        # A retired book's writer no longer runs, so its state file is flat BY DESIGN:
+        # judging it frozen would page on the retirement itself (mlb, nhl: 2026-11-28).
+        retired = {Path(b.state_file).name for b in RETIRED_BOOKS if b.state_file}
         now = datetime.now(UTC)
         frozen: list[BookHealth] = []
         checked = 0
         for path in sorted(root.glob("paper_*_state.json")):
             book = book_name_from_state_path(path.name)
+            if path.name in retired:
+                console.print(f"book-dormancy: skip {book} (retired)", markup=False)
+                continue
             if any(s in book for s in suppressed):
                 continue
             try:

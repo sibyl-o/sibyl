@@ -74,6 +74,19 @@ RETIRED_UNITS: dict[str, str] = {
         "OPEN — settle it in the 07-15 postmortem before deleting unit files or "
         "rows. This entry only stops the alarm."
     ),
+    # The MLB and NHL books were retired together (operator decision 2026-11-28), with
+    # their weekly and on-completion retrains. Their -cohort shadow runners were never
+    # in DEFAULT_UNITS, so there is nothing of theirs to retire here.
+    "sibyl-paper-mlb": (
+        "retired 2026-11-28 (operator decision): the MLB paper book is retired with its "
+        "retrains (sibyl-retrain-mlb, sibyl-mlb-on-completion, removed from deploy/); "
+        "monitoring.books lists it under RETIRED_BOOKS. Re-arm by removing this entry."
+    ),
+    "sibyl-paper-nhl": (
+        "retired 2026-11-28 (operator decision): the NHL paper book is retired with its "
+        "retrains (sibyl-retrain-nhl, sibyl-nhl-on-completion, removed from deploy/); "
+        "monitoring.books lists it under RETIRED_BOOKS. Re-arm by removing this entry."
+    ),
 }
 
 # data/ (persistent), NOT /tmp: pending_recovery must survive a reboot — a

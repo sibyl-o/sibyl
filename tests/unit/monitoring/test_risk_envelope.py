@@ -318,7 +318,7 @@ class TestGates:
     def test_a_kill_switch_rejection_is_the_latch(self, root: Path, monkeypatch):
         ts = (NOW - timedelta(minutes=1)).isoformat()
         row = {"timestamp": ts, "layer": "kill_switch", "approved": False,
-               "book_config": "/etc/sibyl/paper_nhl.toml"}  # fmt: skip
+               "book_config": "/etc/sibyl/paper_nfl.toml"}  # fmt: skip
         _seed_risk_checks(root, [row])
         g = _gates(root, monkeypatch)
         ks = {x["name"]: x for x in g["layers"]}["KillSwitch"]
@@ -372,7 +372,7 @@ class TestLatchPerBook:
     the BOOK its writer stamped (book_config), so one book's all_passed never clears
     another book's KillSwitch trip."""
 
-    NHL = "/etc/sibyl/paper_nhl.toml"
+    NFL = "/etc/sibyl/paper_nfl.toml"  # NHL's until it retired, 2026-11-28
     WX = "/etc/sibyl/paper_weather_ensemble.toml"
 
     def _ks(self, t: datetime, **extra: str) -> dict:
@@ -386,15 +386,15 @@ class TestLatchPerBook:
     def test_two_books_one_class_never_clear_each_other(self, root: Path, monkeypatch):
         old, new = NOW - timedelta(minutes=5), NOW - timedelta(minutes=1)
         _seed_risk_checks(
-            root, [self._ks(old, book_config=self.NHL), self._pass(new, book_config=self.WX)]
+            root, [self._ks(old, book_config=self.NFL), self._pass(new, book_config=self.WX)]
         )
         ks = {x["name"]: x for x in _gates(root, monkeypatch)["layers"]}["KillSwitch"]
-        assert ks["latched"] is True and ks["tripped_sources"] == ["nhl"]
+        assert ks["latched"] is True and ks["tripped_sources"] == ["nfl"]
 
     def test_the_same_books_pass_clears_its_latch(self, root: Path, monkeypatch):
         old, new = NOW - timedelta(minutes=5), NOW - timedelta(minutes=1)
         _seed_risk_checks(
-            root, [self._ks(old, book_config=self.NHL), self._pass(new, book_config=self.NHL)]
+            root, [self._ks(old, book_config=self.NFL), self._pass(new, book_config=self.NFL)]
         )
         ks = {x["name"]: x for x in _gates(root, monkeypatch)["layers"]}["KillSwitch"]
         assert ks["latched"] is False and ks["tripped_sources"] == []
@@ -424,12 +424,12 @@ class TestLatchPerBook:
         old, new = NOW - timedelta(minutes=5), NOW - timedelta(minutes=1)
         rows = [
             {"timestamp": old.isoformat(), "layer": "liquidity", "approved": False,
-             "strategy": "directional", "book_config": self.NHL},
+             "strategy": "directional", "book_config": self.NFL},
             self._pass(new, book_config=self.WX),
         ]  # fmt: skip
         _seed_risk_checks(root, rows)
         liq = {x["name"]: x for x in _gates(root, monkeypatch)["layers"]}["LiquidityGate"]
-        assert liq["filtering"] is True and liq["tripped_sources"] == ["nhl"]
+        assert liq["filtering"] is True and liq["tripped_sources"] == ["nfl"]
 
     def test_the_writer_stamps_its_book(self, tmp_path: Path):
         """The stamp is written by the trader's own AuditTrail (set_book), and
@@ -439,18 +439,18 @@ class TestLatchPerBook:
 
         trail = AuditTrail(log_path=tmp_path / "a.jsonl")
         trail.log_kill_switch(reason="drawdown", equity_cents=1, trigger_value=0.2)
-        trail.set_book(self.NHL)
+        trail.set_book(self.NFL)
         trail.log_kill_switch(reason="drawdown", equity_cents=1, trigger_value=0.2)
         trail.close()
         rows = [json.loads(x) for x in (tmp_path / "a.jsonl").read_text().splitlines()]
-        assert [r.get("book_config") for r in rows] == [None, None, self.NHL, self.NHL]
+        assert [r.get("book_config") for r in rows] == [None, None, self.NFL, self.NFL]
         factory = (REPO / "src" / "sibyl" / "cli" / "factory.py").read_text()
         assert "_kill_switch_audit.set_book(config_path)" in factory
         assert "trader._audit.set_book(config_path)" in factory
 
     def test_book_for_config_maps_each_traders_config(self):
         for_config = books_mod.book_for_config
-        assert for_config(self.NHL).key == "nhl"
+        assert for_config(self.NFL).key == "nfl"
         assert for_config("/etc/sibyl/paper-equities-alpaca.toml").key == "equities"
         assert for_config("configs/paper_economics.toml").key == "economics"
         assert for_config("/etc/sibyl/unknown.toml") is None
@@ -466,7 +466,9 @@ class TestAggregate:
         aggregate is flat once both books exist."""
         start = NOW - timedelta(minutes=20)
         _state(root, "economics", _tracker(_points([1_000_000] * 10, start=start)))
-        _state(root, "nhl", _tracker(_points([100_000] * 10, start=start + timedelta(seconds=30))))
+        _state(
+            root, "futures", _tracker(_points([100_000] * 10, start=start + timedelta(seconds=30)))
+        )
         s = _series(root)
         # CONTROL: the fixture does hold the old chart's hazard.
         exact: dict[str, int] = {}
@@ -487,7 +489,9 @@ class TestAggregate:
         start = NOW - timedelta(minutes=20)
         _state(root, "economics", _tracker(_points([1_000_000, 900_000], start=start)))
         _state(
-            root, "nhl", _tracker(_points([100_000, 100_000], start=start + timedelta(seconds=30)))
+            root,
+            "futures",
+            _tracker(_points([100_000, 100_000], start=start + timedelta(seconds=30))),
         )
         dd = [p["dd"] for p in _series(root)["aggregate"][PAPER]]
         # After both books exist: 1.1M peak -> 1.0M = -9.0909%.
@@ -992,13 +996,13 @@ class TestAssessed:
         monkeypatch.setattr(
             books_mod,
             "enumerate_books",
-            lambda **_: (books["weather_ensemble"], books["vrp"], books["nhl"]),
+            lambda **_: (books["weather_ensemble"], books["vrp"], books["futures"]),
         )
-        _config(root, "nhl", "[risk]\nmax_drawdown_pct = 0.1\n")
+        _config(root, "futures", "[risk]\nmax_drawdown_pct = 0.1\n")
         s = _series(root)
         assert s["summary"]["envelope_status"] == "partial"
         assert s["summary"]["unassessed"] == [
-            {"strategy": "nhl", "envelope": "no-data", "reason": "state file missing"}
+            {"strategy": "futures", "envelope": "no-data", "reason": "state file missing"}
         ]
 
     def test_a_breach_still_wins_over_unassessed_books(self, root: Path):

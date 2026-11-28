@@ -817,21 +817,21 @@ class TestPortalDataEndpoints:
                     "layer": "kill_switch",
                     "approved": False,
                     # K1+K2 fold-2: a latch is a BOOK's; the writer stamps it.
-                    "book_config": "/etc/sibyl/paper_nhl.toml",
+                    "book_config": "/etc/sibyl/paper_nfl.toml",
                 },
                 {
                     "timestamp": "2026-06-09T10:01:00.000000+00:00",
                     "layer": "KillSwitch",
                     "approved": False,
                     # K1+K2 fold-2: a latch is a BOOK's; the writer stamps it.
-                    "book_config": "/etc/sibyl/paper_nhl.toml",
+                    "book_config": "/etc/sibyl/paper_nfl.toml",
                 },
                 {
                     "timestamp": "2026-06-09T10:02:00.000000+00:00",
                     "layer": "kill_switch",
                     "approved": False,
                     # K1+K2 fold-2: a latch is a BOOK's; the writer stamps it.
-                    "book_config": "/etc/sibyl/paper_nhl.toml",
+                    "book_config": "/etc/sibyl/paper_nfl.toml",
                 },
             ],
         )

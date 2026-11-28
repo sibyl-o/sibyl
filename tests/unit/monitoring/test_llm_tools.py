@@ -366,7 +366,7 @@ class TestListActiveStrategies:
     def test_aggregates_paper_states(self, llm_tools_module, tmp_path, monkeypatch):
         # Book files: one with positions, one retired (B1: never listed), the rest
         # absent (listed with their state, never silently dropped).
-        (tmp_path / "paper_nhl_state.json").write_text(
+        (tmp_path / "paper_futures_state.json").write_text(
             json.dumps(
                 {
                     "cash_cents": 50_000,
@@ -387,14 +387,15 @@ class TestListActiveStrategies:
         out = llm_tools_module.list_active_strategies()
 
         names = {r["name"] for r in out}
-        assert "nhl" in names
+        assert "futures" in names
         assert "crypto" not in names  # retired book
+        assert "nhl" not in names and "mlb" not in names  # retired 2026-11-28
         nfl = next(r for r in out if r["name"] == "nfl")
         assert nfl["state"] == "no checkpoint configured"
         assert nfl["day_pnl_usd"] is None
 
-        nhl = next(r for r in out if r["name"] == "nhl")
-        assert nhl["domain"] == "nhl"
+        nhl = next(r for r in out if r["name"] == "futures")
+        assert nhl["domain"] == "futures"
         # day_start=50000, equity_now=cash+realized+unrealized = 52000 → +20.0 USD
         assert nhl["day_pnl_usd"] == pytest.approx(20.0)
         # one position with quantity > 0
@@ -403,13 +404,13 @@ class TestListActiveStrategies:
     def test_armed_follows_the_books_own_kill_switch(self, llm_tools_module, tmp_path, monkeypatch):
         """B1 fold: "armed" is the book's OWN latch; the portal halt file has no effect
         on any book's trader, so it is reported as present, never as a halt."""
-        (tmp_path / "paper_nhl_state.json").write_text(
+        (tmp_path / "paper_futures_state.json").write_text(
             json.dumps(
                 {"cash_cents": 100, "realized_pnl_cents": 0, "positions": {},
                  "kill_switch": {"triggered": True}}
             )
         )  # fmt: skip
-        (tmp_path / "paper_mlb_state.json").write_text(
+        (tmp_path / "paper_economics_state.json").write_text(
             json.dumps(
                 {"cash_cents": 100, "realized_pnl_cents": 0, "positions": {},
                  "kill_switch": {"triggered": False}}
@@ -417,14 +418,14 @@ class TestListActiveStrategies:
         )  # fmt: skip
         with patch(
             "sibyl.monitoring.strategy_kill_switch.is_halted",
-            side_effect=lambda name: name == "mlb",
+            side_effect=lambda name: name == "economics",
         ):
             out = llm_tools_module.list_active_strategies()
 
         rows = {r["name"]: r for r in out}
-        assert rows["nhl"]["armed"] is False  # its own latch
-        assert rows["mlb"]["armed"] is True  # a portal file, but its latch is clear
-        assert rows["mlb"]["portal_halt_file"] is True
+        assert rows["futures"]["armed"] is False  # its own latch
+        assert rows["economics"]["armed"] is True  # a portal file, but its latch is clear
+        assert rows["economics"]["portal_halt_file"] is True
 
     def test_includes_tournament_variants(self, llm_tools_module, tmp_path):
         (tmp_path / "tournament").mkdir()
