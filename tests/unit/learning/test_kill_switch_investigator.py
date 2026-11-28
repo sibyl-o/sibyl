@@ -1377,7 +1377,6 @@ class TestPrUrlWriteback:
         assert result.status == "pr_opened"
 
 
-
 class TestTailTradeLogDomainFilter:
     """_tail_trade_log on the shared log, in TradeLogger's own record shape (#2763)."""
 
@@ -1397,7 +1396,9 @@ class TestTailTradeLogDomainFilter:
         for d in domains:
             tl = TradeLogger(TradeLoggerConfig(log_dir=str(log_dir), domain=d))
             keep.append(tl)
-            tl.log_equity_snapshot(equity_cents=5, realized_pnl_cents=-99_995, unrealized_pnl_cents=0, trade_count=711)
+            tl.log_equity_snapshot(
+                equity_cents=5, realized_pnl_cents=-99_995, unrealized_pnl_cents=0, trade_count=711
+            )
             for h in tl._logger.handlers:
                 h.flush()
                 h.close()
