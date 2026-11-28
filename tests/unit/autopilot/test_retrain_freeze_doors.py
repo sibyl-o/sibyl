@@ -522,6 +522,7 @@ def test_run_once_freezes_any_domain_its_config_freezes_and_a_third_trains(
         backtest_runner=backtest,
         audit_path=tmp_path / "audit.jsonl",
         now=now,
+        season_check=lambda _d, _now: None,  # the seasonality gate is not under test here
     )
     assert out.decision == "train_failed" and len(trains) == 1
 

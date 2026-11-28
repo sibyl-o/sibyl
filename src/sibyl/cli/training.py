@@ -13,8 +13,30 @@ from rich.table import Table
 console = Console()
 
 
+def _season_gate(domain: str, what: str) -> None:
+    """The seasonality gate (:mod:`sibyl.autopilot.season_gate`) at a training or
+    registration boundary: a sports domain with nothing settled in the last 14 days and
+    nothing scheduled in the next 7, or a schedule that cannot be read, exits 1. A domain
+    with no season passes."""
+    from sibyl.autopilot.season_gate import OutOfSeason, guard_in_season
+
+    try:
+        guard_in_season(domain)
+    except OutOfSeason as exc:
+        console.print(f"Refusing to {what} {domain}: {exc}", style="red", markup=False)
+        raise typer.Exit(1) from exc
+
+
 def _auto_register_model(output_dir: str, domain: str, metrics: dict) -> None:
-    """Register a newly trained model in the registry as experimental."""
+    """Register a newly trained model in the registry as experimental, under ``domain``.
+
+    ``domain`` is the caller's, and it is the row's: the caller ran that trainer. The
+    scanner can only infer one from the artifact, and before 2026-11-28 it filed every
+    model whose metadata named none and whose dir began with no domain under nfl (27 of
+    50 ``sibyl_autopilot_*`` rows on gmk were mlb or nhl). Out of season a sports model
+    is not registered at all (:func:`_season_gate`, before anything is scanned).
+    """
+    _season_gate(domain, "register a model for")
     try:
         from sibyl.models.registry import ModelRegistry, _scan_model_dir
 
@@ -26,6 +48,14 @@ def _auto_register_model(output_dir: str, domain: str, metrics: dict) -> None:
         # experimental default (ADR-011 Phase 1). One dir → no such race.
         entry = _scan_model_dir(Path(output_dir))
         if entry is not None:
+            if entry.domain != domain:
+                console.print(
+                    f"registry: {entry.model_id} scanned as domain {entry.domain!r}; "
+                    f"registering it under {domain!r}, the domain its trainer ran for",
+                    style="yellow",
+                    markup=False,
+                )
+                entry.domain = domain
             existing = registry.get(entry.model_id)
             if existing is None:
                 entry.status = "experimental"
@@ -561,6 +591,7 @@ def _train_mlb(
     tune: bool = False,
 ) -> None:
     """Train MLB XGBoost model."""
+    _season_gate("mlb", "train")
     from sibyl.domains.mlb.db import MLBDatabase
     from sibyl.domains.mlb.trainer import MLBModelTrainer
 
@@ -661,6 +692,7 @@ def _train_nhl(
     tune: bool = False,
 ) -> None:
     """Train NHL XGBoost model."""
+    _season_gate("nhl", "train")
     from sibyl.domains.nhl.db import NHLDatabase
     from sibyl.domains.nhl.trainer import NHLModelTrainer
 
@@ -1440,6 +1472,9 @@ def train_impl(
         valid = "nfl, crypto, mlb, nhl, weather, equities, economics"
         console.print(f"[red]Unknown domain: {domain}. Valid: {valid}[/]")
         raise typer.Exit(1)
+
+    # THE NFL TRAINING BOUNDARY (no _train_nfl: the path is inline here).
+    _season_gate("nfl", "train")
 
     season_list = [int(s.strip()) for s in seasons.split(",")]
 

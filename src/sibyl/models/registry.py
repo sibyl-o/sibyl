@@ -13,6 +13,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
@@ -1013,6 +1014,39 @@ class ModelRegistry:
         return registry
 
 
+#: The domains a model artifact can name, as a token of its model_id or a part of its path.
+ARTIFACT_DOMAINS: tuple[str, ...] = (
+    "crypto",
+    "economics",
+    "equities",
+    "mlb",
+    "nfl",
+    "nhl",
+    "weather",
+)
+_LEGACY_NFL_ID_PREFIX = "game_outcome"
+_ID_TOKEN_SPLIT = re.compile(r"[^a-z0-9]+")
+
+
+def infer_artifact_domain(model_id: str, path: str | Path | None = None) -> str | None:
+    """The ONE domain a model_id names as a token (``sibyl_autopilot_mlb_1788063809`` ->
+    ``mlb``), else the one a directory of ``path`` is named (``domains/nfl/models/...``),
+    else ``None``. Two domains named at the same level is ambiguous: ``None``.
+
+    Tokens, not a prefix: the autopilot's ``sibyl_autopilot_<domain>_<ts>`` ids START with
+    no domain, so the scanner's old ``startswith`` match missed every one of them and its
+    "nfl" default filed 27 of the 50 such rows under nfl on gmk (9 mlb, 18 nhl, registry
+    read 2026-11-28).
+    """
+    named = {t for t in _ID_TOKEN_SPLIT.split(model_id.lower()) if t in ARTIFACT_DOMAINS}
+    if len(named) == 1:
+        return named.pop()
+    if named or path is None:
+        return None
+    parts = {part.lower() for part in Path(path).parts if part.lower() in ARTIFACT_DOMAINS}
+    return parts.pop() if len(parts) == 1 else None
+
+
 def _scan_model_dir(path: Path) -> ModelEntry | None:
     """Scan a single model directory and build a ModelEntry."""
     model_id = path.name
@@ -1153,14 +1187,14 @@ def _scan_nfl_model(path: Path, model_id: str) -> ModelEntry:
     if "training_time_seconds" in metadata:
         raw_metrics["training_time_seconds"] = metadata["training_time_seconds"]
 
-    # Prefer domain from metadata, fall back to model_id prefix inference
-    domain = metadata.get("domain", "")
+    # The trainer's own record first, then the one domain the model_id or path names.
+    domain = metadata.get("domain") or infer_artifact_domain(model_id, path)
     if not domain:
-        domain = "nfl"
-        for prefix in ("crypto", "mlb", "nhl", "weather", "economics", "equities"):
-            if model_id.startswith(prefix):
-                domain = prefix
-                break
+        # NFL's own artifact family (the trainer's default dir is game_outcome_v2) is the
+        # only id that names no domain and is still filed as nfl. Anything else is
+        # "unknown", as _scan_bayesian_model files it: a guessed domain is how 27 of 50
+        # sibyl_autopilot_* rows landed under nfl (fix 2026-11-28).
+        domain = "nfl" if model_id.startswith(_LEGACY_NFL_ID_PREFIX) else "unknown"
 
     return ModelEntry(
         model_id=model_id,

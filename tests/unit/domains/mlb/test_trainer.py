@@ -354,6 +354,7 @@ class TestTrainEndToEnd:
 
         # Validate metadata
         meta = json.loads((output_dir / "metadata.json").read_text())
+        assert meta["domain"] == "mlb"
         assert meta["train_seasons"] == [2023, 2024]
         assert meta["val_season"] == 2024
         assert "training_time_seconds" in meta
