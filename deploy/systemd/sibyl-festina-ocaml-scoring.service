@@ -42,7 +42,7 @@ ExecStart=/bin/bash -c '\
   if [[ -z "$MODE" ]]; then \
     echo "[festina-ocaml-scoring] FESTINA_OCAML_MODE unset — skipping (fail-closed per ADR-002)."; \
     if [[ -n "${SLACK_WEBHOOK_URL:-}" ]]; then \
-      PAYLOAD=$(printf "{\"text\":\":information_source: Festina OCaml scoring SKIPPED on %s — FESTINA_OCAML_MODE unset in /etc/sibyl/env. OCaml sources at 0.0 weight in DEFAULT_WEIGHTS so composite still fires, but no OCaml signal contribution.\"}" "$(hostname)"); \
+      PAYLOAD=$(printf "{\"text\":\":information_source: Festina OCaml scoring SKIPPED on %%s — FESTINA_OCAML_MODE unset in /etc/sibyl/env. OCaml sources at 0.0 weight in DEFAULT_WEIGHTS so composite still fires, but no OCaml signal contribution.\"}" "$(hostname)"); \
       curl -sS -o /dev/null -X POST -H "Content-type: application/json" --data "$PAYLOAD" "$SLACK_WEBHOOK_URL" 2>/dev/null || true; \
     fi; \
     exit 0; \
