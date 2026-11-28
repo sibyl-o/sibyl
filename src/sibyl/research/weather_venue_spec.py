@@ -131,7 +131,10 @@ VENUE_PNL_GATE_V1 = VenuePnlGateSpec(
     edge_tol_cents=1e-9,
     fill_yes="ask",
     fill_no="100 - bid",
-    fee="kalshi_fee_cents(price, 1) = ceil(7*P*(100-P)/10000), whole cent, taker, on the traded price",
+    fee=(
+        "kalshi_fee_cents(price, 1) = ceil(7*P*(100-P)/10000), whole cent, taker, on the "
+        "traded price"
+    ),
     fee_schedule_sha256=None,
     position_rule=(
         "one position per event: the tradable candidate with the largest net edge >= margin, "
@@ -228,6 +231,4 @@ def require_registrable(spec: VenuePnlGateSpec) -> None:
     """Raise :class:`RegistrationRefused` unless every blocker is cleared."""
     blockers = registration_blockers(spec)
     if blockers:
-        raise RegistrationRefused(
-            f"{spec.version} is not registrable: " + "; ".join(blockers)
-        )
+        raise RegistrationRefused(f"{spec.version} is not registrable: " + "; ".join(blockers))

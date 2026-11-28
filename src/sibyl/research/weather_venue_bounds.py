@@ -181,7 +181,9 @@ def date_set_sha256(dates: Sequence[str]) -> str:
     return hashlib.sha256("\n".join(sorted(dates)).encode()).hexdigest()
 
 
-def cluster_seed(matrix_tag: str, look_at: str, dates: Sequence[str], spec: VenuePnlGateSpec) -> int:
+def cluster_seed(
+    matrix_tag: str, look_at: str, dates: Sequence[str], spec: VenuePnlGateSpec
+) -> int:
     """The look's ONE seed, from the matrix, the look, its date set and the spec, never from
     a θ, so every θ of a matrix is judged on the same resample."""
     text = f"{matrix_tag}|{look_at}|{date_set_sha256(dates)}|{spec.digest()}"

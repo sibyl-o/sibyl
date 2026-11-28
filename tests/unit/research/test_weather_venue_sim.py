@@ -43,10 +43,12 @@ def test_draw_places_one_event_per_city_per_date(dependence):
 
 
 def test_the_marginal_win_rate_is_the_break_even_under_ar1():
-    d = sim.SimDesign(200, 1000, 1000, "longshot", "ar1", within_corr=0.9, ar1=0.9)
+    """The copula keeps the marginal at the break-even (zero EV) under dependence. A
+    moderate design, so the check's own sampling error is small (about 0.002 here)."""
+    d = sim.SimDesign(2000, 10_000, 10_000, "longshot", "ar1", within_corr=0.3, ar1=0.5)
     rng = np.random.default_rng(5)
     wins = n = 0
-    for _ in range(20):
+    for _ in range(5):
         _, _, g, _ = sim.draw(d, rng)
         wins += int((g > 0).sum())
         n += g.shape[0]
@@ -57,9 +59,7 @@ def test_control4_the_range_bound_stops_the_rare_favourite_buyer():
     """At the floors (40 dates, 150 events) with 10 trades: the bootstrap-t alone passes
     in about half of the looks (the amendment's 0.551 on its own simulation), the range
     bound in none, and so neither the conjunction nor the full rule ever passes."""
-    r = sim.simulate(
-        sim.SimDesign(40, 150, 10, "favourite", "iid"), reps=60, seed=1, n_boot=400
-    )
+    r = sim.simulate(sim.SimDesign(40, 150, 10, "favourite", "iid"), reps=60, seed=1, n_boot=400)
     assert r.pass_t >= 0.3
     assert r.pass_eb == 0.0 and r.pass_both == 0.0 and r.pass_full == 0.0
 

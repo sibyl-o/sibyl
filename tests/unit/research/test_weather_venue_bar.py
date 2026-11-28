@@ -33,10 +33,10 @@ from sibyl.research.weather_venue_bounds import (
 )
 from sibyl.research.weather_venue_spec import (
     EDGE_CLAIM_V4,
+    UNBUILT_ITEMS,
     VENUE_EDGE_CLAIM,
     VENUE_PNL_GATE_V1,
     CopyDiagnosticThreshold,
-    UNBUILT_ITEMS,
     RegistrationRefused,
     registration_blockers,
     require_registrable,
@@ -82,11 +82,11 @@ def _event(
     extra_legs: tuple[str, ...] = (),
     results: dict[str, bool] | None = None,
 ) -> vb.Event:
-    decided = decided or datetime.combine(day, datetime.min.time(), tzinfo=UTC) + timedelta(hours=13)
-    cutoff = datetime.combine(day, datetime.min.time(), tzinfo=UTC) + timedelta(hours=15)
-    lg = tuple(
-        vb.Leg(t, p, b, a, decided - timedelta(seconds=10)) for t, b, a, p in sorted(legs)
+    decided = decided or datetime.combine(day, datetime.min.time(), tzinfo=UTC) + timedelta(
+        hours=13
     )
+    cutoff = datetime.combine(day, datetime.min.time(), tzinfo=UTC) + timedelta(hours=15)
+    lg = tuple(vb.Leg(t, p, b, a, decided - timedelta(seconds=10)) for t, b, a, p in sorted(legs))
     tickers = [t for t, *_ in legs] + list(extra_legs)
     res = results if results is not None else {t: t == yes for t in tickers}
     venue_event = tickers[0].rsplit("-", 1)[0]
@@ -110,7 +110,9 @@ def test_bar_v3_digests_are_unchanged():
     assert T.WEATHER_PROMOTION_BAR is T.WEATHER_PROMOTION_BAR_V3
     assert T.WeatherTournament.PROMOTION_BAR is T.WEATHER_PROMOTION_BAR_V3
     assert T.paired_gate_spec(T.WEATHER_PROMOTION_BAR_V3) is PAIRED_GATE_V1
-    assert T.WEATHER_VENUE_STATE_PATH == Path("data/research/tournament_state_weather_venue_v3.json")
+    assert T.WEATHER_VENUE_STATE_PATH == Path(
+        "data/research/tournament_state_weather_venue_v3.json"
+    )
     assert T.default_state_path("weather") == T.WEATHER_VENUE_STATE_PATH
     text = (_REPO / "scripts" / "check_v111_weather.py").read_text(encoding="utf-8")
     assert 'PINNED_BAR_DIGEST = "046a5e7c3cbda2db"' in text
@@ -120,15 +122,35 @@ def test_bar_v4_is_not_wired_into_any_run():
     """Bar v4 is library code plus a read-only report: the weekly weather round, the live
     gate, the tournament and every deploy unit leave it alone, and the tournament has no
     paired gate for it (a WeatherTournament handed bar v4 keeps the latch)."""
+    import ast
+
     assert T.paired_gate_spec(T.WEATHER_PROMOTION_BAR_V4) is None
+
+    def imported(rel: str) -> set[str]:
+        tree = ast.parse((_REPO / rel).read_text(encoding="utf-8"))
+        out: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module:
+                out.add(node.module)
+                out |= {f"{node.module}.{a.name}" for a in node.names}
+            elif isinstance(node, ast.Import):
+                out |= {a.name for a in node.names}
+        return {m for m in out if "weather_venue" in m}
+
+    # The tournament imports only the spec's constants, to name bar v4; never the scorer.
+    assert imported("src/sibyl/research/tournament.py") == {
+        "sibyl.research.weather_venue_spec",
+        "sibyl.research.weather_venue_spec.EDGE_CLAIM_V4",
+        "sibyl.research.weather_venue_spec.VENUE_PNL_GATE_V1",
+    }
     for rel in (
         "scripts/tournament_round.py",
         "src/sibyl/research/weather_live_gate.py",
-        "src/sibyl/research/tournament.py",
         "src/sibyl/research/weather_fitness.py",
         "src/sibyl/research/weather_paired_gate.py",
+        "src/sibyl/research/weather_predictor.py",
     ):
-        assert "weather_venue_bar" not in (_REPO / rel).read_text(encoding="utf-8"), rel
+        assert imported(rel) == set(), rel
     hits = [
         p
         for p in (_REPO / "deploy").rglob("*")
@@ -167,11 +189,22 @@ def test_bar_v4s_digest_moves_with_every_spec_field(name):
 def test_the_spec_carries_the_amendments_numbers():
     """Every number decided in the amendment, copied (Open questions 2-6, 10, 11)."""
     s = SPEC
-    assert (s.delta_cents, s.margin_cents, s.contracts, s.alpha, s.n_boot) == (0, 1, 1, 0.05, 10_000)
+    assert (s.delta_cents, s.margin_cents, s.contracts, s.alpha, s.n_boot) == (
+        0,
+        1,
+        1,
+        0.05,
+        10_000,
+    )
     assert (s.range_cents, s.k_cum_start) == (200, 11)
     assert (s.quote_max_age_s, s.order_latency_s, s.recorder_void_frac) == (120, 2, 0.10)
     assert s.quote_strictly_before_decision is True
-    assert (s.min_events, s.min_dates, s.min_events_per_city, s.min_traded_events) == (150, 40, 15, 100)
+    assert (s.min_events, s.min_dates, s.min_events_per_city, s.min_traded_events) == (
+        150,
+        40,
+        15,
+        100,
+    )
     assert s.rare_trader_cutoff_events == 450 == 3 * s.min_events
     assert s.near_copy_market_weight == "9/10" and s.near_copy_controls == ("9/10", "19/20")
 
@@ -487,7 +520,11 @@ def _fixture_events() -> list[vb.Event]:
         return None if v is None else datetime.fromisoformat(v)
 
     cohort = [
-        {**r, "predicted_at": ts(r["predicted_at"]), "quote_observed_at": ts(r["quote_observed_at"])}
+        {
+            **r,
+            "predicted_at": ts(r["predicted_at"]),
+            "quote_observed_at": ts(r["quote_observed_at"]),
+        }
         for r in raw["cohort"]
     ]
     dets = [{**d, "fetched_at": ts(d["fetched_at"])} for d in raw["determinations"]]
@@ -517,7 +554,10 @@ def test_control1_theta0_on_recorded_cohort_rows_trades_nothing_and_fails():
     pure = next(r for r in rep.records if r.name == vb.family_theta(*vb.PURE_MARKET_GRID).name)
     assert pure.role == vb.CONTROL_PRICE_ONLY and pure.n_selected_eligible == 0
     # The recorded legs include every rejection reason the funnel names.
-    assert rep.legs_eligible.quotable > 0 and rep.legs_eligible.venue_legs >= rep.legs_eligible.pass_legs
+    assert (
+        rep.legs_eligible.quotable > 0
+        and rep.legs_eligible.venue_legs >= rep.legs_eligible.pass_legs
+    )
 
 
 # ---- CONTROL 2: an oracle passes a synthetic round --------------------------------
@@ -535,7 +575,9 @@ def _oracle_round(n_dates: int, *, seed: int = 7) -> list[vb.Event]:
             legs = []
             for k in range(4):
                 ask = rng.randint(5, 15)
-                legs.append((f"KX{city}-{day:%y%b%d}-B{k}", ask - 1, ask, 1.0 if k == yes_k else 0.0))
+                legs.append(
+                    (f"KX{city}-{day:%y%b%d}-B{k}", ask - 1, ask, 1.0 if k == yes_k else 0.0)
+                )
             out.append(_event(day, city, legs, legs[yes_k][0]))
     return out
 
@@ -599,7 +641,9 @@ def _forced_round() -> list[vb.Event]:
     return out
 
 
-def _expected_forced(events: list[vb.Event], side: str) -> tuple[list[tuple[str, str]], int, list[tuple[vb.Leg, bool]]]:
+def _expected_forced(
+    events: list[vb.Event], side: str
+) -> tuple[list[tuple[str, str]], int, list[tuple[vb.Leg, bool]]]:
     """Independently of the scorer: per event the forced legs, the lowest ticker taken
     (every forced edge is exactly 1¢), and Σ of the amendment's formula over them."""
     picks, total, trades = [], 0, []
@@ -639,7 +683,9 @@ def test_control3_forced_traders_book_the_exact_sum(side):
     assert sum(s.g_cents for s in scores) == expected
     assert len(trades) > 20 and any(y for _, y in trades) and not all(y for _, y in trades)
     if side == "no":
-        assert any(kalshi_fee_cents(leg.ask, 1) != kalshi_fee_cents(100 - leg.bid, 1) for leg, _ in trades)
+        assert any(
+            kalshi_fee_cents(leg.ask, 1) != kalshi_fee_cents(100 - leg.bid, 1) for leg, _ in trades
+        )
 
     f = lambda p: kalshi_fee_cents(p, 1)  # noqa: E731
     mutants: dict[str, Any] = {
@@ -685,7 +731,9 @@ def test_control6_a_run_without_theta0_is_refused():
 
 
 def test_control6_a_theta0_that_trades_voids_the_run():
-    broken = dataclasses.replace(vb.venue_identity(), predict=lambda e, leg: min(1.0, leg.ask / 100 + 0.05))
+    broken = dataclasses.replace(
+        vb.venue_identity(), predict=lambda e, leg: min(1.0, leg.ask / 100 + 0.05)
+    )
     rep = vb.score_run(
         _oracle_round(45), [broken, *_perfect_challengers()], fill=_AllFill(), look_at="x",
         matrix_tag="t", registered_at=None, r2_verdict="PASS", spec=_firing_spec(),
@@ -723,7 +771,9 @@ def test_controls_stay_out_of_the_joint_max():
 
 def test_a_never_trading_challenger_fails_at_the_cutoff_and_waits_before_it():
     never = vb.Theta(
-        "never", vb.Construction("x", ("incumbent_p_yes",)), lambda e, leg: (leg.bid + leg.ask) / 200
+        "never",
+        vb.Construction("x", ("incumbent_p_yes",)),
+        lambda e, leg: (leg.bid + leg.ask) / 200,
     )
     spec = _firing_spec()
     small = vb.score_run(
@@ -744,7 +794,7 @@ def test_a_never_trading_challenger_fails_at_the_cutoff_and_waits_before_it():
 def test_a_rare_trader_is_no_go_at_450_events():
     def rare(e: vb.Event, leg: vb.Leg) -> float:
         hit = e.target_date.day % 3 == 0 and e.city == "NY"
-        return (leg.p_inc if hit else (leg.bid + leg.ask) / 200)
+        return leg.p_inc if hit else (leg.bid + leg.ask) / 200
 
     th = vb.Theta("rare", vb.Construction("x", ("incumbent_p_yes",)), rare)
     rep = vb.score_run(
@@ -866,7 +916,9 @@ def test_the_cluster_bootstrap_resamples_dates_jointly_and_floors_c_at_z():
     assert b.crit["ctl"] >= b.z
     for k in ("a", "b", "ctl"):
         assert b.lbs[k] == pytest.approx(b.means[k] - b.crit[k] * b.ses[k])
-    zero = cluster_bootstrap_bounds({"z": np.zeros(50)}, sizes, idx, joint=["z"], alpha=0.05, k_cum=11)
+    zero = cluster_bootstrap_bounds(
+        {"z": np.zeros(50)}, sizes, idx, joint=["z"], alpha=0.05, k_cum=11
+    )
     assert zero.lbs["z"] is None and zero.n_live == 0
 
 

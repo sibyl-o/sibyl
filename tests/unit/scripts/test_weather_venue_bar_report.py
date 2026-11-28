@@ -9,7 +9,9 @@ from pathlib import Path
 from typing import Any
 
 _REPO = Path(__file__).resolve().parents[3]
-_FIXTURE = _REPO / "tests" / "unit" / "research" / "fixtures" / "weather_venue_bar" / "cohort_sample.json"
+_FIXTURE = (
+    _REPO / "tests" / "unit" / "research" / "fixtures" / "weather_venue_bar" / "cohort_sample.json"
+)
 
 
 def _script() -> Any:
@@ -32,14 +34,20 @@ class _FakeDb:
         raw = json.loads(_FIXTURE.read_text(encoding="utf-8"))
         ts = datetime.fromisoformat
         self.cohort = [
-            {**r, "predicted_at": ts(r["predicted_at"]), "quote_observed_at": ts(r["quote_observed_at"])}
+            {
+                **r,
+                "predicted_at": ts(r["predicted_at"]),
+                "quote_observed_at": ts(r["quote_observed_at"]),
+            }
             for r in raw["cohort"]
         ]
         self.legs = [{"ticker": t} for t in raw["legs"]]
         self.dets = [{**d, "fetched_at": ts(d["fetched_at"])} for d in raw["determinations"]]
         self.queries: list[tuple[str, tuple[Any, ...]]] = []
 
-    def fetch_all_dicts(self, query: str, params: tuple[Any, ...] | None = None) -> list[dict[str, Any]]:
+    def fetch_all_dicts(
+        self, query: str, params: tuple[Any, ...] | None = None
+    ) -> list[dict[str, Any]]:
         self.queries.append((query, params or ()))
         if "alpha_event_ledger" in query:
             return self.cohort

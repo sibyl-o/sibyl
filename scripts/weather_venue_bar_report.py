@@ -187,11 +187,7 @@ def _jsonable(report: Any) -> dict[str, Any]:
         "n_scored": len(pop.scored),
         "legs_eligible": asdict(report.legs_eligible),
         "records": [
-            {
-                k: v
-                for k, v in asdict(r).items()
-                if k not in ("eb", "clust", "construction")
-            }
+            {k: v for k, v in asdict(r).items() if k not in ("eb", "clust", "construction")}
             | {"construction": asdict(r.construction)}
             for r in report.records
         ],
@@ -233,7 +229,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         registered_at=WEATHER_FITNESS_EPOCH_UTC,
         r2_verdict=None,
     )
-    print(f"cohort rows read: {len(rows['cohort'])}; determinations read: {len(rows['determinations'])}")
+    n_rows, n_dets = len(rows["cohort"]), len(rows["determinations"])
+    print(f"cohort rows read: {n_rows}; determinations read: {n_dets}")
     print(render(report, bar=WEATHER_PROMOTION_BAR_V4, build_excluded=build_excluded, as_of=as_of))
     if args.json:
         with open(args.json, "w", encoding="utf-8") as fh:

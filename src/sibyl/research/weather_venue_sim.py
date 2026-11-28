@@ -89,7 +89,9 @@ def _date_factor(rng: np.random.Generator, n: int, dependence: str, phi: float) 
     return rng.standard_normal(n)
 
 
-def draw(design: SimDesign, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+def draw(
+    design: SimDesign, rng: np.random.Generator
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """One simulated look: ``(date of each event, city of each event, G of each event,
     traded mask)``, G in integer cents."""
     d, c = design.n_dates, design.n_cities
@@ -150,8 +152,12 @@ def judge(
         and rt is not None
         and rt <= design_delta
     )
-    return t_ok, eb_ok, bool(floors and t_ok and eb_ok), lag1_autocorr(sums / n_cities), (
-        None if eb is None else eb.lb
+    return (
+        t_ok,
+        eb_ok,
+        bool(floors and t_ok and eb_ok),
+        lag1_autocorr(sums / n_cities),
+        (None if eb is None else eb.lb),
     )
 
 

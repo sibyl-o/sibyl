@@ -61,7 +61,7 @@ from sibyl.research.weather_fitness import (
     _yes_mid,
     forecast_cutoff_utc,
 )
-from sibyl.research.weather_paired_gate import ZERO_SE_TOL, r2_permits
+from sibyl.research.weather_paired_gate import r2_permits
 from sibyl.research.weather_venue_bounds import (
     ClusterBounds,
     Clustering,
@@ -522,7 +522,8 @@ def near_copy_controls(spec: VenuePnlGateSpec = SPEC) -> list[Theta]:
     out = []
     for text in spec.near_copy_controls:
         w = Fraction(text)
-        out.append(family_theta(w, Fraction(1), name=f"venue_near_copy_w{w.numerator}_{w.denominator}"))
+        name = f"venue_near_copy_w{w.numerator}_{w.denominator}"
+        out.append(family_theta(w, Fraction(1), name=name))
     return out
 
 
@@ -779,7 +780,9 @@ def event_brier_cells(theta: Theta, ev: Event) -> list[tuple[float, bool]]:
     return [(p, ev.results[t]) for t, p in sorted(probs.items())]
 
 
-def climatology(cells_by_event: Sequence[Sequence[tuple[float, bool]]]) -> tuple[float, float] | None:
+def climatology(
+    cells_by_event: Sequence[Sequence[tuple[float, bool]]],
+) -> tuple[float, float] | None:
     """``(θ's event Brier, the in-sample constant's)``: the mean over events of the mean
     cell Brier, and the same for the constant ``c`` = mean over events of the event's YES
     fraction (bar v3's G5 estimator, which equals ``mean(1/n_e)`` when each event has
@@ -790,7 +793,8 @@ def climatology(cells_by_event: Sequence[Sequence[tuple[float, bool]]]) -> tuple
         return None
 
     def brier(cells: list[tuple[float, bool]], q: float | None = None) -> float:
-        return sum(((p if q is None else q) - (1.0 if y else 0.0)) ** 2 for p, y in cells) / len(cells)
+        total = sum(((p if q is None else q) - (1.0 if y else 0.0)) ** 2 for p, y in cells)
+        return total / len(cells)
 
     c = sum(sum(1 for _, y in e if y) / len(e) for e in evs) / len(evs)
     return sum(brier(e) for e in evs) / len(evs), sum(brier(e, c) for e in evs) / len(evs)
@@ -887,16 +891,23 @@ def _look_preconditions(
 ) -> tuple[str, str, str]:
     """The θ-INDEPENDENT half of the look: ``(status, code, detail)`` with status VOID,
     INCONCLUSIVE, or PASS meaning "the sample floors are met and the look may fire"."""
-    if pop.n_candidates and all(
-        e == EV_NO_DECISION_PASS for e in pop.excluded.elements()
-    ) and not pop.scored and not pop.recorder_unavailable:
+    if (
+        pop.n_candidates
+        and all(e == EV_NO_DECISION_PASS for e in pop.excluded.elements())
+        and not pop.scored
+        and not pop.recorder_unavailable
+    ):
         return VOID, LOOK_VOID_NO_PASSES, "the run has no decision pass at all"
     elig = pop.n_otherwise_eligible
     n_rec = len(pop.recorder_unavailable)
     if elig and n_rec / elig > spec.recorder_void_frac:
-        return VOID, LOOK_VOID_RECORDER, (
-            f"recorder_unavailable {n_rec} of {elig} otherwise-eligible events "
-            f"> {spec.recorder_void_frac:.0%}: void, not failed"
+        return (
+            VOID,
+            LOOK_VOID_RECORDER,
+            (
+                f"recorder_unavailable {n_rec} of {elig} otherwise-eligible events "
+                f"> {spec.recorder_void_frac:.0%}: void, not failed"
+            ),
         )
     n = len(pop.scored)
     cities = sorted(city_set) if city_set is not None else sorted(city_counts)
@@ -918,14 +929,22 @@ def _look_preconditions(
 def _range_fires(n_dates: int, k: int, spec: VenuePnlGateSpec) -> tuple[bool, str, str]:
     rt = range_term_cents(n_dates, k, spec)
     if spec.design_delta_cents is None:
-        return False, DESIGN_DELTA_UNSET, (
-            f"range term {rt if rt is None else round(rt, 2)}¢ at n={n_dates}, K_cum={k}; "
-            "design Δ unset: the look cannot fire"
+        return (
+            False,
+            DESIGN_DELTA_UNSET,
+            (
+                f"range term {rt if rt is None else round(rt, 2)}¢ at n={n_dates}, K_cum={k}; "
+                "design Δ unset: the look cannot fire"
+            ),
         )
     if rt is None or rt > spec.design_delta_cents:
-        return False, RANGE_TERM_ABOVE_DESIGN_DELTA, (
-            f"range term {rt if rt is None else round(rt, 2)}¢ > design Δ "
-            f"{spec.design_delta_cents}¢ at n={n_dates}, K_cum={k}"
+        return (
+            False,
+            RANGE_TERM_ABOVE_DESIGN_DELTA,
+            (
+                f"range term {rt if rt is None else round(rt, 2)}¢ > design Δ "
+                f"{spec.design_delta_cents}¢ at n={n_dates}, K_cum={k}"
+            ),
         )
     return True, "", f"range term {rt:.2f}¢ <= design Δ {spec.design_delta_cents}¢"
 
@@ -945,17 +964,27 @@ def _judge(
     if rec.n_traded < spec.min_traded_events:
         cut = n_events >= spec.rare_trader_cutoff_events
         if not cut:
-            return INCONCLUSIVE, AWAITING_TRADES, (
-                f"{rec.n_traded} traded events < {spec.min_traded_events}; waits to "
-                f"{spec.rare_trader_cutoff_events} eligible events ({n_events} now)"
+            return (
+                INCONCLUSIVE,
+                AWAITING_TRADES,
+                (
+                    f"{rec.n_traded} traded events < {spec.min_traded_events}; waits to "
+                    f"{spec.rare_trader_cutoff_events} eligible events ({n_events} now)"
+                ),
             )
         if rec.n_traded == 0:
-            return FAIL, NEVER_TRADED, (
-                f"0 traded events at {n_events} eligible events: G ≡ 0, NO-GO; counts in K_cum"
+            return (
+                FAIL,
+                NEVER_TRADED,
+                (f"0 traded events at {n_events} eligible events: G ≡ 0, NO-GO; counts in K_cum"),
             )
-        return FAIL, INSUFFICIENT_TRADES, (
-            f"NO-GO: {rec.n_traded} traded events < {spec.min_traded_events} at "
-            f"{n_events} >= {spec.rare_trader_cutoff_events} eligible events; counts in K_cum"
+        return (
+            FAIL,
+            INSUFFICIENT_TRADES,
+            (
+                f"NO-GO: {rec.n_traded} traded events < {spec.min_traded_events} at "
+                f"{n_events} >= {spec.rare_trader_cutoff_events} eligible events; counts in K_cum"
+            ),
         )
     ok, fcode, fdetail = fires
     if not ok:
@@ -972,14 +1001,17 @@ def _judge(
     if rec.lag1 is None:
         return FAIL, RHO1_UNMEASURABLE, "lag-1 date autocorrelation unmeasurable"
     if rec.lag1 > spec.rho1_cap:
-        return FAIL, SERIAL_DEPENDENCE_ABOVE_CAP, (
-            f"serial dependence above cap: lag-1 {rec.lag1:.3f} > ρ₁* {spec.rho1_cap}"
+        return (
+            FAIL,
+            SERIAL_DEPENDENCE_ABOVE_CAP,
+            (f"serial dependence above cap: lag-1 {rec.lag1:.3f} > ρ₁* {spec.rho1_cap}"),
         )
     if rec.brier is None or rec.clim_brier is None or not rec.brier < rec.clim_brier:
         return FAIL, CLIMATOLOGY_FLOOR, f"Brier {rec.brier} vs climatology {rec.clim_brier}"
-    return PASS, BOTH_BOUNDS_ABOVE_DELTA, (
-        f"bootstrap-t LB {rec.lb_t:.3f}¢ and range-bound LB {rec.lb_eb:.3f}¢ > δ {d}¢; "
-        f"{fdetail}"
+    return (
+        PASS,
+        BOTH_BOUNDS_ABOVE_DELTA,
+        (f"bootstrap-t LB {rec.lb_t:.3f}¢ and range-bound LB {rec.lb_eb:.3f}¢ > δ {d}¢; {fdetail}"),
     )
 
 
@@ -1068,7 +1100,8 @@ def score_run(
         for rec in records:
             if rec.role != CHALLENGER:
                 continue
-            dev_hit = rec.mean_abs_dev_cents is not None and rec.mean_abs_dev_cents <= thr.max_mean_abs_dev_cents
+            dev = rec.mean_abs_dev_cents
+            dev_hit = dev is not None and dev <= thr.max_mean_abs_dev_cents
             share_hit = (
                 rec.share_matching_near_copy is not None
                 and rec.share_matching_near_copy >= thr.min_share_matching_near_copy
@@ -1114,9 +1147,7 @@ def score_run(
         joint = [r.name for r in records if r.role == CHALLENGER and r.name in sums]
         seed = cluster_seed(matrix_tag, look_at, [d.isoformat() for d in dates], spec)
         idx = idx_fn(seed, n_dates, spec.n_boot)
-        bounds = cluster_bootstrap_bounds(
-            sums, sizes, idx, joint=joint, alpha=spec.alpha, k_cum=k
-        )
+        bounds = cluster_bootstrap_bounds(sums, sizes, idx, joint=joint, alpha=spec.alpha, k_cum=k)
         for rec in records:
             if rec.name in sums:
                 rec.mean_cents = bounds.means[rec.name]
@@ -1161,7 +1192,9 @@ def score_run(
     for rec in records:
         if rec.error is not None and rec.role == CHALLENGER:
             continue
-        status, code, detail = _judge(rec, pre=pre, fires=fires, n_events=len(pop.scored), spec=spec)
+        status, code, detail = _judge(
+            rec, pre=pre, fires=fires, n_events=len(pop.scored), spec=spec
+        )
         if rec.role == CHALLENGER:
             rec.status, rec.code, rec.detail = status, code, detail
             continue
@@ -1389,7 +1422,7 @@ def venue_edge_for(confirmation: Look1Confirmation, spec: VenuePnlGateSpec = SPE
         and c.lb_t > spec.delta_cents
         and c.lb_eb > spec.delta_cents
     ):
-        raise ValueError(f"{c.theta_name}: the look-1 record does not meet look-1's floors and bounds")
+        raise ValueError(f"{c.theta_name}: the look-1 record misses look-1's floors or bounds")
     return VENUE_EDGE_CLAIM
 
 
