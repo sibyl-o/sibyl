@@ -70,7 +70,9 @@ def test_saturday_guard_escapes_the_weekday_format() -> None:
     must be written `date +%%u`. Unescaped, the guard compared "sibyl" to 6,
     errored, and skipped the restart every day (seen 2026-11-28)."""
     text = SERVICE.read_text()
-    conditions = [ln for ln in text.splitlines() if ln.startswith("ExecCondition=") and "date" in ln]
+    conditions = [
+        ln for ln in text.splitlines() if ln.startswith("ExecCondition=") and "date" in ln
+    ]
     assert len(conditions) == 1, conditions
     assert "date -u +%%u" in conditions[0]
     assert "+%u" not in conditions[0].replace("%%u", "")

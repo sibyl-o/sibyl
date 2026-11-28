@@ -140,9 +140,7 @@ def test_errors_without_breach_are_a_warning_not_drift(monkeypatch):
     # The failing reconciler is in the details, not the message: a name in the
     # message would fork the incident signature whenever the failing set changes.
     assert "ibkr" not in msg.lower()
-    assert data["errored"] == [
-        {"reconciler": "ibkr", "errors": ["connect refused 127.0.0.1:4002"]}
-    ]
+    assert data["errored"] == [{"reconciler": "ibkr", "errors": ["connect refused 127.0.0.1:4002"]}]
     assert data["cash_unreadable"] == summary["cash_unreadable"]
 
 

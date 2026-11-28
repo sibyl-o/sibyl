@@ -54,9 +54,9 @@ def unescaped_specifiers(line: str) -> list[str]:
 
 
 def test_scanner_reads_escapes_and_specifiers() -> None:
-    assert unescaped_specifiers("ExecCondition=/usr/bin/bash -c '[ \"$(date -u +%u)\" -ne 6 ]'") == [
-        "%u"
-    ]
+    assert unescaped_specifiers(
+        "ExecCondition=/usr/bin/bash -c '[ \"$(date -u +%u)\" -ne 6 ]'"
+    ) == ["%u"]
     assert unescaped_specifiers("ExecCondition=/usr/bin/bash -c '[ \"$(date -u +%%u)\" ]'") == []
     assert unescaped_specifiers("WorkingDirectory=%h/sibyl %i %N") == []
     assert unescaped_specifiers("Description=over 80% full") == ["% "]

@@ -7,7 +7,9 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-spec = importlib.util.spec_from_file_location("wait_for_pg", REPO_ROOT / "scripts" / "wait_for_pg.py")
+spec = importlib.util.spec_from_file_location(
+    "wait_for_pg", REPO_ROOT / "scripts" / "wait_for_pg.py"
+)
 assert spec is not None and spec.loader is not None
 mod = importlib.util.module_from_spec(spec)
 sys.modules["wait_for_pg"] = mod
@@ -50,7 +52,12 @@ def test_waits_through_refusals_then_succeeds() -> None:
     clock, logs = _Clock(), []
     connect = _connect_after(7, clock)  # ~21 s at a 3 s interval: the 2026-11-28 boot
     assert mod.wait_for_pg(
-        timeout_s=180, interval_s=3, connect=connect, clock=clock, sleep=clock.sleep, log=logs.append
+        timeout_s=180,
+        interval_s=3,
+        connect=connect,
+        clock=clock,
+        sleep=clock.sleep,
+        log=logs.append,
     )
     assert connect.calls["n"] == 8
     assert "refused" in logs[0]
@@ -61,7 +68,12 @@ def test_gives_up_at_the_bound() -> None:
     clock, logs = _Clock(), []
     connect = _connect_after(10_000, clock)
     assert not mod.wait_for_pg(
-        timeout_s=180, interval_s=3, connect=connect, clock=clock, sleep=clock.sleep, log=logs.append
+        timeout_s=180,
+        interval_s=3,
+        connect=connect,
+        clock=clock,
+        sleep=clock.sleep,
+        log=logs.append,
     )
     assert 180 <= clock.t < 181
     assert "giving up" in logs[-1]
