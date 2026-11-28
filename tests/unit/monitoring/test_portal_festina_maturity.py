@@ -406,6 +406,19 @@ class TestShadowPnlPerRun:
         assert out["profitable"] is None
         assert out["pending_runs_n"] == 1
 
+    def test_the_cost_assumption_is_named(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        out, _ = self._read(monkeypatch, [_run(1, pnl=1_000)])
+        assert out["cost_model"]["bps_per_side"] == sp.EQUITY_COST_BPS_PER_SIDE == 5.0
+        assert out["cost_model"]["round_trip_bps"] == 10.0
+        body = _fn(_html(), "renderShadowPnl")
+        assert "data.cost_model" in body
+        assert '" bp a side, "' in body
+
+    def test_runs_are_ordered_by_entry_date(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _, db = self._read(monkeypatch, [_run(1, pnl=1_000)])
+        sql = next(s for s, _ in db.cur.executed if _RUNS_SQL in s)
+        assert "ORDER BY min(entry_date) DESC, run_id DESC" in sql
+
 
 # ── the IC trend ────────────────────────────────────────────────────────────
 

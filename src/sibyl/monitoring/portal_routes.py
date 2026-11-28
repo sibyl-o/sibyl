@@ -1362,8 +1362,17 @@ def _read_festina_shadow_pnl(
     ``cumulative_excess_cents`` is the SAME number under its legacy name, kept
     for compatibility: it was never a sum of excess returns. ``profitable``
     reads it; ``cumulative_net_cents`` is net of the modeled cost over the rows
-    that carry a net.
+    that carry a net. ``cost_model`` names that cost: 5 bp of the position on
+    each side, 10 bp round trip (``shadow_pnl.EQUITY_COST_BPS_PER_SIDE``, the
+    equities paper book's ``round_trip_cost_bps``, which is per side).
     """
+    from sibyl.trading.festina.shadow_pnl import EQUITY_COST_BPS_PER_SIDE
+
+    cost_model = {
+        "bps_per_side": EQUITY_COST_BPS_PER_SIDE,
+        "round_trip_bps": 2 * EQUITY_COST_BPS_PER_SIDE,
+        "basis": "equities paper book round_trip_cost_bps (charged per side)",
+    }
     try:
         from sibyl.db import get_db
         from sibyl.trading.festina.shadow_pnl import COHORT_FESTINA, maturity_status
@@ -1389,7 +1398,7 @@ def _read_festina_shadow_pnl(
                 FROM festina_shadow_pnl
                 WHERE cohort = %s AND horizon_days = %s
                 GROUP BY run_id
-                ORDER BY run_id DESC
+                ORDER BY min(entry_date) DESC, run_id DESC
                 """,
                 (COHORT_FESTINA, horizon),
             )
@@ -1413,7 +1422,11 @@ def _read_festina_shadow_pnl(
             "cumulative_weighted_pnl_cents": 0,
             "cumulative_net_cents": 0,
             "cost_drag_pct": 0.0,
+            "cost_model": cost_model,
             "profitable": None,
+            "n_rows": 0,
+            "n_runs": 0,
+            "pending_runs_n": 0,
             "error": _safe_error(exc),
         }
 
@@ -1474,6 +1487,7 @@ def _read_festina_shadow_pnl(
         "cumulative_excess_cents": running,
         "cumulative_net_cents": running_net,
         "cost_drag_pct": cost_drag_pct,
+        "cost_model": cost_model,
         "profitable": (running > 0) if series else None,
         "n_rows": priced_rows,
         "n_runs": len(series),

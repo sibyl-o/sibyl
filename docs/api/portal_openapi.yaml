@@ -985,8 +985,18 @@ components:
           description: Legacy name of cumulative_weighted_pnl_cents (same value).
         cumulative_net_cents:
           type: integer
-          description: Sum of net P&L (weighted P&L minus modeled round-trip cost) over rows that carry one.
+          description: |
+            Sum of net P&L over the rows that carry one: weighted P&L minus the
+            modeled cost, 5 bp of the position on each side (10 bp round trip,
+            the equities paper book's assumption; see cost_model).
         cost_drag_pct: { type: number }
+        cost_model:
+          type: object
+          description: The cost assumption behind net_pnl_cents and cumulative_net_cents.
+          properties:
+            bps_per_side: { type: number }
+            round_trip_bps: { type: number }
+            basis: { type: string }
         profitable:
           type: boolean
           nullable: true

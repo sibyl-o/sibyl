@@ -79,7 +79,7 @@ class _TableCursor:
             key = tuple(params[-4:])
             row = self._t.rows[key]
             if "matured                = TRUE" in sql:
-                assert "entry_price_cents      = COALESCE(entry_price_cents, %s)" in sql
+                assert "entry_price_cents      = COALESCE(%s, entry_price_cents)" in sql
                 row.update(
                     matured=True,
                     exit_price_cents=params[0],
@@ -89,7 +89,7 @@ class _TableCursor:
                     net_pnl_cents=params[4],
                     turnover_cost_cents=params[5],
                     entry_price_cents=(
-                        params[6] if row["entry_price_cents"] is None else row["entry_price_cents"]
+                        row["entry_price_cents"] if params[6] is None else params[6]
                     ),
                     updated_at=self._t.now,
                 )
@@ -307,14 +307,15 @@ class TestNetAtMaturity:
         assert row["entry_price_cents"] == 15000  # the 2026-05-26 close, the excess's T bar
         assert row["benchmark_return_pct"] == pytest.approx(0.0)
         assert row["hypothetical_pnl_cents"] == 100_000
-        assert row["turnover_cost_cents"] == 133
-        assert row["net_pnl_cents"] == 100_000 - 133
+        assert row["exit_price_cents"] == 16500  # the excess's exit bar, 2026-06-25
+        assert row["turnover_cost_cents"] == 1_000  # 5 bp a side of $10k
+        assert row["net_pnl_cents"] == 100_000 - 1_000
 
-    def test_a_seeded_entry_price_is_kept(self) -> None:
+    def test_the_legs_entry_replaces_a_seeded_price(self) -> None:
         t = _Table()
         t.seed(1, "AAPL", entry_price_cents=14_900)
         _shadow(t, _store(aapl_through=date(2026, 12, 31))).mature(as_of=DUE + timedelta(days=1))
-        assert t.row(1, "AAPL")["entry_price_cents"] == 14_900
+        assert t.row(1, "AAPL")["entry_price_cents"] == 15000
 
     def test_a_row_closed_without_a_price_fills_nothing(self) -> None:
         t = _Table()

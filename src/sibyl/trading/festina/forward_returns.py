@@ -49,16 +49,22 @@ class _PriceStore(Protocol):
 
 @dataclass(frozen=True)
 class ForwardLegs:
-    """The legs behind one excess return: the ticker's T close and both returns.
+    """The legs behind one excess return: the ticker's two bars and both returns.
 
     ``excess`` is exactly what :func:`excess_forward_return` returns; a caller
-    that also needs the entry close or the benchmark return (the shadow P&L
-    sweep) reads them here instead of re-deriving the bars.
+    that also needs the entry or exit close or the benchmark return (the shadow
+    P&L sweep) reads them here instead of re-deriving the bars, so the prices it
+    stores are the ones the excess was measured from.
+    ``ticker_exit_close / ticker_entry_close - 1 == ticker_return``.
     """
 
     ticker_entry_close: float
+    ticker_exit_close: float
     ticker_return: float
     benchmark_return: float
+    # The ticker's T and T+H bar keys (UTC midnights, the store's convention).
+    entry_bar: datetime
+    exit_bar: datetime
 
     @property
     def excess(self) -> float:
@@ -167,8 +173,11 @@ def forward_return_legs(
 
     return ForwardLegs(
         ticker_entry_close=p_t_stock,
+        ticker_exit_close=p_h_stock,
         ticker_return=p_h_stock / p_t_stock - 1.0,
         benchmark_return=p_h_bench / p_t_bench - 1.0,
+        entry_bar=t_stock,
+        exit_bar=h_stock,
     )
 
 

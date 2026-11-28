@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Fill entry price, benchmark return, turnover cost and net P&L on matured
-``festina_shadow_pnl`` rows (2026-11-28).
+``festina_shadow_pnl`` rows, and correct exit prices taken from the wrong bar
+(2026-11-28).
 
 WHY
 ---
@@ -8,34 +9,52 @@ The Festina run seeds its rows before its entry day's close exists, so
 ``entry_price_cents`` was NULL on every row, and the maturity sweep's
 net-of-cost step skips a row with no entry price: ``net_pnl_cents`` and
 ``turnover_cost_cents`` stayed NULL everywhere. ``benchmark_return_pct`` was
-hard-coded NULL. The sweep now fills all four at maturity through
-``FestinaShadowPnL.price_row``. This tool fills the rows that matured before
-that change, through the SAME ``price_row`` and the same price store.
+hard-coded NULL. And on a weekend or holiday entry date (runs 86, 87, 89) the old
+sweep took ``exit_price_cents`` from a different bar than the excess return. The
+sweep now writes all of these from one ``ForwardLegs`` (``FestinaShadowPnL
+.price_row``). This tool brings the rows that matured before that change to the
+same state, through the same ``legs`` / ``row_economics`` and the same store.
 
 WHAT IT WRITES
 --------------
-Only matured rows that carry a stored excess return. Each of the four columns
-is written only when it is NULL (``COALESCE``), so a second run changes
-nothing. Excess, weighted P&L, exit price, ``matured`` and ``updated_at`` are
-never touched. ``updated_at`` is the maturity sweep's heartbeat for the
-dashboard (``maturity_status``), and a backfill that bumped it would hide a dead
-sweep. ``net_pnl_cents`` is the row's STORED weighted P&L minus the modeled
-cost, so the net always reconciles with the gross the dashboard sums.
+Only matured rows that carry a stored excess return. Excess, weighted P&L,
+``matured`` and ``updated_at`` are never touched (``updated_at`` is the sweep's
+heartbeat for the dashboard, ``maturity_status``, and bumping it would hide a
+dead sweep). Every row is repriced from today's store:
 
-Each row is repriced through ``price_row`` and falls in one class:
+- ``turnover_cost_cents``: the modeled cost, ``shadow_pnl.modeled_cost_cents``
+  (5 bp of the position a side, the equities paper book's). It depends on the
+  verdict only, so every row gets it.
+- ``net_pnl_cents``: the STORED weighted P&L minus the cost (the stored cost when
+  there is one), so it always reconciles with the gross the dashboard sums.
+- ``benchmark_return_pct``: it depends only on the row's window,
+  ``(entry_date, horizon_days)``. It is written when a row of the same window
+  REPRODUCES (today's store gives its stored excess within
+  ``EXCESS_TOLERANCE_PCT`` and its weighted P&L exactly), which shows the
+  benchmark's bars are the ones the window was priced with.
+- ``entry_price_cents``: only on a row that reproduces AND whose stored exit is
+  on today's basis (it equals today's close on the excess's exit bar, or on the
+  bar the old sweep used, which is then corrected). Then ``exit / entry - 1`` is
+  the stored ticker leg. Every other row keeps a NULL entry: a revised ticker's
+  T close today sits on a different basis from its stored exit and excess, and
+  a fill is permanent, so NULL is the choice that can still be filled right.
+- ``exit_price_cents`` (the one value REPLACED): on a reproducing row whose
+  stored exit is exactly what the old sweep's path gives today and differs from
+  the close on the excess's exit bar, it is set to that close. Compare-and-set
+  on the value read, so it is idempotent and never clobbers another write. The
+  old and new values go to the provenance file.
 
-- exact: today's store reproduces the stored excess (within
-  ``EXCESS_TOLERANCE_PCT``) and weighted P&L. All four columns are the sweep's
-  own values for the row.
-- revised: the ticker's history was revised after the row matured (on gmk,
-  2026-11-28, closes revised on 105 tickers, at most 0.13 pp of excess), so the
-  stored excess is off by at most ``REVISION_MAX_PCT``. The benchmark return
-  depends only on the row's window, ``(entry_date, horizon_days)``, so it is
-  written only when an exact row in the same window shows the benchmark's bars
-  are the ones the row was priced with. The entry price is the revised T close,
-  and the cost follows from it.
-- skipped, never written: no price today, a read error, a revision larger than
-  ``REVISION_MAX_PCT``, or no exact row in the window.
+Every other column write is a ``COALESCE`` fill, so a second run changes
+nothing. Before any write, every row that is not plain "exact" (each corrected
+exit, each revised, rebased, unpriced or unreadable row) is written to a JSONL
+provenance file under ``--provenance-dir``, so the classification survives the
+apply.
+
+A store error on a row (``OSError``, ``ValueError``, ``KeyError``, Arrow) counts
+it ``read_error``; any other exception is a bug and propagates (non-zero exit,
+the transaction rolled back). If every row fails to read, or no row reproduces
+(a wrong ``--data-dir`` or ``--benchmark``), it refuses with exit 2 and writes
+nothing.
 
 USAGE (operator, on gmk, from the checkout the sweep runs in)
 -------------------------------------------------------------
@@ -50,10 +69,11 @@ working directory), so run it from the checkout the timer runs in or pass it.
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -61,19 +81,21 @@ from typing import Any
 # the rounding (<= 5e-7 pp), never by more.
 EXCESS_TOLERANCE_PCT = 1e-6
 
-# A larger gap than this is not a price revision: the row's bars changed.
-REVISION_MAX_PCT = 1.0
+# Report class boundary only (no write depends on it): a row off by more than
+# this is filed ``bars_changed``, not ``revised``. gmk's largest revision on
+# 2026-11-28 was 0.125 pp.
+REVISION_MAX_PCT = 0.25
 
 SELECT_SQL = """
-SELECT run_id, ticker, cohort, horizon_days, entry_date, entry_price_cents, verdict,
-       excess_return_pct, hypothetical_pnl_cents,
+SELECT run_id, ticker, cohort, horizon_days, entry_date, entry_price_cents, exit_price_cents,
+       verdict, excess_return_pct, hypothetical_pnl_cents,
        benchmark_return_pct, turnover_cost_cents, net_pnl_cents
 FROM festina_shadow_pnl
 WHERE matured AND excess_return_pct IS NOT NULL
 ORDER BY run_id, ticker, cohort, horizon_days
 """
 
-UPDATE_SQL = """
+FILL_SQL = """
 UPDATE festina_shadow_pnl
 SET entry_price_cents    = COALESCE(entry_price_cents, %s),
     benchmark_return_pct = COALESCE(benchmark_return_pct, %s),
@@ -83,7 +105,32 @@ WHERE run_id = %s AND ticker = %s AND cohort = %s AND horizon_days = %s
   AND matured AND excess_return_pct IS NOT NULL
 """
 
+EXIT_FIX_SQL = """
+UPDATE festina_shadow_pnl
+SET exit_price_cents = %s
+WHERE run_id = %s AND ticker = %s AND cohort = %s AND horizon_days = %s
+  AND matured AND excess_return_pct IS NOT NULL AND exit_price_cents = %s
+"""
+
 FILLED = ("entry_price_cents", "benchmark_return_pct", "turnover_cost_cents", "net_pnl_cents")
+
+
+def _store_errors() -> tuple[type[BaseException], ...]:
+    errors: tuple[type[BaseException], ...] = (OSError, ValueError, KeyError)
+    try:
+        import pyarrow
+
+        errors += (pyarrow.ArrowException,)
+    except ImportError:  # pragma: no cover - pyarrow ships with the store
+        pass
+    return errors
+
+
+STORE_ERRORS = _store_errors()
+
+
+class BackfillBroken(RuntimeError):
+    """The pass cannot be trusted: nothing read, or nothing reproduced."""
 
 
 @dataclass(frozen=True)
@@ -94,6 +141,7 @@ class Row:
     horizon_days: int
     entry_date: date
     entry_price_cents: int | None
+    exit_price_cents: int | None
     verdict: str | None
     excess_return_pct: float
     hypothetical_pnl_cents: int | None
@@ -103,69 +151,96 @@ class Row:
 
     @classmethod
     def from_db(cls, r: tuple[Any, ...]) -> Row:
+        def _int(v: Any) -> int | None:
+            return None if v is None else int(v)
+
         return cls(
             run_id=int(r[0]),
             ticker=str(r[1]),
             cohort=str(r[2]),
             horizon_days=int(r[3]),
             entry_date=r[4],
-            entry_price_cents=None if r[5] is None else int(r[5]),
-            verdict=r[6],
-            excess_return_pct=float(r[7]),
-            hypothetical_pnl_cents=None if r[8] is None else int(r[8]),
-            benchmark_return_pct=None if r[9] is None else float(r[9]),
-            turnover_cost_cents=None if r[10] is None else int(r[10]),
-            net_pnl_cents=None if r[11] is None else int(r[11]),
+            entry_price_cents=_int(r[5]),
+            exit_price_cents=_int(r[6]),
+            verdict=r[7],
+            excess_return_pct=float(r[8]),
+            hypothetical_pnl_cents=_int(r[9]),
+            benchmark_return_pct=None if r[10] is None else float(r[10]),
+            turnover_cost_cents=_int(r[11]),
+            net_pnl_cents=_int(r[12]),
         )
 
     @property
     def key(self) -> tuple[int, str, str, int]:
         return (self.run_id, self.ticker, self.cohort, self.horizon_days)
 
-
-@dataclass(frozen=True)
-class Change:
-    row: Row
-    econ: Any  # shadow_pnl.RowEconomics
-    revised: bool  # today's store reprices the ticker within REVISION_MAX_PCT, not exactly
-
     @property
-    def drift_pct(self) -> float:
-        return float(abs(self.econ.excess_return_pct - self.row.excess_return_pct))
+    def window(self) -> tuple[date, int]:
+        return (self.entry_date, self.horizon_days)
 
-    def values(self) -> dict[str, Any]:
-        """The four columns, as this backfill would write them where NULL."""
-        cost = self.econ.turnover_cost_cents
-        gross = self.row.hypothetical_pnl_cents
-        return {
-            "entry_price_cents": self.econ.entry_price_cents,
-            "benchmark_return_pct": self.econ.benchmark_return_pct,
-            "turnover_cost_cents": cost,
-            "net_pnl_cents": None if cost is None or gross is None else gross - cost,
-        }
+
+@dataclass
+class Assessed:
+    """One row repriced from today's store, and what the backfill writes for it."""
+
+    row: Row
+    cls: str  # exact | exit_fixed | rebased | revised | bars_changed | no_price_now | read_error
+    econ: Any = None  # shadow_pnl.RowEconomics, when today's store prices the row
+    drift_pct: float | None = None
+    old_path_exit_cents: int | None = None  # the old sweep's exit, read from today's store
+    values: dict[str, Any] = field(default_factory=dict)  # the four columns, where NULL
+    exit_fix: int | None = None  # the corrected exit price, when replaced
 
     @property
     def columns(self) -> tuple[str, ...]:
         """The NULL columns this fills."""
-        v = self.values()
-        return tuple(c for c in FILLED if getattr(self.row, c) is None and v[c] is not None)
+        return tuple(
+            c for c in FILLED if getattr(self.row, c) is None and self.values.get(c) is not None
+        )
 
-    def params(self) -> tuple[Any, ...]:
-        v = self.values()
-        return (*(v[c] for c in FILLED), *self.row.key)
+    @property
+    def changes(self) -> bool:
+        return bool(self.columns) or self.exit_fix is not None
+
+    def fill_params(self) -> tuple[Any, ...]:
+        return (*(self.values.get(c) for c in FILLED), *self.row.key)
+
+    def exit_fix_params(self) -> tuple[Any, ...]:
+        return (self.exit_fix, *self.row.key, self.row.exit_price_cents)
+
+    def provenance(self) -> dict[str, Any]:
+        r = self.row
+        return {
+            "run_id": r.run_id,
+            "ticker": r.ticker,
+            "cohort": r.cohort,
+            "horizon_days": r.horizon_days,
+            "entry_date": r.entry_date.isoformat(),
+            "class": self.cls,
+            "excess_drift_pp": self.drift_pct,
+            "stored_exit_price_cents": r.exit_price_cents,
+            "exit_price_cents_set_to": self.exit_fix,
+            "filled": list(self.columns),
+        }
 
 
 @dataclass
 class Plan:
-    n: int = 0
-    changes: list[Change] = field(default_factory=list)
-    complete: int = 0
-    skipped: Counter[str] = field(default_factory=Counter)
+    rows: list[Assessed] = field(default_factory=list)
     filled: Counter[str] = field(default_factory=Counter)
+    classes: Counter[str] = field(default_factory=Counter)
 
     @property
-    def revised(self) -> list[Change]:
-        return [c for c in self.changes if c.revised]
+    def n(self) -> int:
+        return len(self.rows)
+
+    @property
+    def changes(self) -> list[Assessed]:
+        return [a for a in self.rows if a.changes]
+
+    @property
+    def exit_fixes(self) -> list[Assessed]:
+        return [a for a in self.rows if a.exit_fix is not None]
 
 
 class _CachedStore:
@@ -182,47 +257,78 @@ class _CachedStore:
         return self._frames[ticker]
 
 
-def plan(rows: list[Row], shadow: Any) -> Plan:
-    """What the backfill would write, through ``shadow.price_row`` (the classes
-    are in the module docstring)."""
-    out = Plan(n=len(rows))
-    priced: list[Change] = []
-    exact_windows: set[tuple[date, int]] = set()
-    for row in rows:
-        if all(getattr(row, c) is not None for c in FILLED):
-            out.complete += 1
-            continue
-        try:
-            econ = shadow.price_row(
-                row.ticker, row.entry_date, row.horizon_days, row.verdict, row.entry_price_cents
-            )
-        except Exception:  # noqa: BLE001 - an unreadable file skips the row, never fails the pass
-            out.skipped["read_error"] += 1
-            continue
-        if econ is None:
-            out.skipped["no_price_now"] += 1
-            continue
-        exact = (
-            abs(econ.excess_return_pct - row.excess_return_pct) <= EXCESS_TOLERANCE_PCT
-            and econ.hypothetical_pnl_cents == row.hypothetical_pnl_cents
+def _assess(row: Row, shadow: Any) -> Assessed:
+    from sibyl.trading.festina.shadow_pnl import row_economics
+
+    try:
+        legs = shadow.legs(row.ticker, row.entry_date, row.horizon_days)
+        old_exit = shadow._close_price_cents(
+            row.ticker, row.entry_date + timedelta(days=row.horizon_days)
         )
-        if exact:
-            exact_windows.add((row.entry_date, row.horizon_days))
-        priced.append(Change(row, econ, revised=not exact))
-    for ch in priced:
-        if ch.revised and ch.drift_pct > REVISION_MAX_PCT:
-            out.skipped["revised_beyond_max"] += 1
-            continue
-        if ch.revised and (ch.row.entry_date, ch.row.horizon_days) not in exact_windows:
-            out.skipped["benchmark_unverified"] += 1
-            continue
-        columns = ch.columns
-        if not columns:
-            out.skipped["nothing_computable"] += 1
-            continue
-        out.changes.append(ch)
-        out.filled.update(columns)
+    except STORE_ERRORS:
+        return Assessed(row, "read_error")
+    if legs is None:
+        return Assessed(row, "no_price_now")
+    econ = row_economics(legs, row.verdict)
+    drift = abs(econ.excess_return_pct - row.excess_return_pct)
+    a = Assessed(row, "", econ=econ, drift_pct=drift, old_path_exit_cents=old_exit)
+    if drift > EXCESS_TOLERANCE_PCT or econ.hypothetical_pnl_cents != row.hypothetical_pnl_cents:
+        a.cls = "revised" if drift <= REVISION_MAX_PCT else "bars_changed"
+    elif row.exit_price_cents == econ.exit_price_cents:
+        a.cls = "exact"
+    elif row.exit_price_cents is not None and row.exit_price_cents == old_exit:
+        a.cls, a.exit_fix = "exit_fixed", econ.exit_price_cents
+    else:
+        a.cls = "rebased"  # reproduces, but its stored exit is on another basis
+    return a
+
+
+def plan(rows: list[Row], shadow: Any) -> Plan:
+    """What the backfill would write (the rules are in the module docstring)."""
+    from sibyl.trading.festina.shadow_pnl import modeled_cost_cents
+
+    out = Plan(rows=[_assess(r, shadow) for r in rows])
+    if out.rows and all(a.cls == "read_error" for a in out.rows):
+        raise BackfillBroken(f"no row could be read from the price store ({out.n:,} tried)")
+    benchmark: dict[tuple[date, int], float] = {}
+    for a in out.rows:
+        if a.cls in ("exact", "exit_fixed", "rebased"):
+            benchmark.setdefault(a.row.window, a.econ.benchmark_return_pct)
+    if out.rows and not benchmark:
+        raise BackfillBroken(
+            f"0 of {out.n:,} rows reproduce their stored excess: a wrong --data-dir or --benchmark?"
+        )
+    for a in out.rows:
+        r = a.row
+        cost = r.turnover_cost_cents
+        if cost is None:
+            cost = modeled_cost_cents(r.verdict)
+        a.values = {
+            "entry_price_cents": (
+                a.econ.entry_price_cents if a.cls in ("exact", "exit_fixed") else None
+            ),
+            "benchmark_return_pct": benchmark.get(r.window),
+            "turnover_cost_cents": cost,
+            "net_pnl_cents": (
+                None if r.hypothetical_pnl_cents is None else r.hypothetical_pnl_cents - cost
+            ),
+        }
+        out.classes[a.cls] += 1
+        out.filled.update(a.columns)
     return out
+
+
+def write_provenance(p: Plan, directory: Path, *, apply: bool) -> Path:
+    """Every row that is not plain "exact", one JSON line each. Written before
+    any UPDATE."""
+    directory.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    path = directory / f"{stamp}-{'apply' if apply else 'dry-run'}.jsonl"
+    with path.open("w", encoding="utf-8") as fh:
+        for a in p.rows:
+            if a.cls != "exact":
+                fh.write(json.dumps(a.provenance(), sort_keys=True) + "\n")
+    return path
 
 
 def _of(x: int, n: int) -> str:
@@ -244,7 +350,19 @@ def _spread(k: int, n: int) -> list[int]:
     return sorted({i * (k - 1) // (n - 1) for i in range(n)})
 
 
-def report(p: Plan, *, apply: bool, samples: int) -> list[str]:
+def _samples(changes: list[Assessed], n: int) -> list[Assessed]:
+    """One change of each class first (exact, exit_fixed, revised), then spread."""
+    picks: list[Assessed] = []
+    for cls in ("exact", "exit_fixed", "revised"):
+        first = next((a for a in changes if a.cls == cls), None)
+        if first is not None and len(picks) < n:
+            picks.append(first)
+    rest = [a for a in changes if a not in picks]
+    picks += [rest[i] for i in _spread(len(rest), n - len(picks))]
+    return picks
+
+
+def report(p: Plan, *, apply: bool, samples: int, provenance: Path | None) -> list[str]:
     head = "APPLIED" if apply else "DRY RUN (read-only transaction, nothing written)"
     lines = [
         f"festina_shadow_pnl entry/benchmark/net backfill: {head}",
@@ -253,30 +371,36 @@ def report(p: Plan, *, apply: bool, samples: int) -> list[str]:
     ]
     for c in FILLED:
         lines.append(f"  {c:<21} filled on {_of(p.filled[c], p.n)}")
-    revised = p.revised
-    if revised:
-        worst = max(c.drift_pct for c in revised)
+    lines.append(
+        f"  exit_price_cents      corrected on {_of(len(p.exit_fixes), p.n)} "
+        "(stored exit taken from another bar than the excess)"
+    )
+    lines.append("classes: " + ", ".join(f"{k} {v:,}" for k, v in sorted(p.classes.items())))
+    drifts = [a.drift_pct for a in p.rows if a.cls in ("revised", "bars_changed")]
+    if drifts:
         lines.append(
-            f"  of which revised: {_of(len(revised), p.n)} (ticker history revised since "
-            f"maturity, |excess drift| <= {worst:.6f} pp; net = stored weighted P&L - cost)"
+            f"  revised + bars_changed: |excess drift| <= {max(drifts):.6f} pp; "
+            "entry left NULL, benchmark from a reproducing row of the window"
         )
-    lines.append(f"already complete: {_of(p.complete, p.n)}")
-    skipped = sum(p.skipped.values())
-    detail = ", ".join(f"{k} {v:,}" for k, v in sorted(p.skipped.items()))
-    lines.append(f"skipped: {_of(skipped, p.n)}{f' ({detail})' if detail else ''}")
+    if provenance is not None:
+        n_prov = sum(1 for a in p.rows if a.cls != "exact")
+        lines.append(f"provenance: {n_prov:,} rows -> {provenance}")
 
     by_scope: dict[tuple[str, int], list[int]] = {}
-    for ch in p.changes:
-        v = ch.values()
-        if v["net_pnl_cents"] is None:
+    for a in p.rows:
+        net = a.row.net_pnl_cents if a.row.net_pnl_cents is not None else a.values["net_pnl_cents"]
+        cost = a.row.turnover_cost_cents
+        if cost is None:
+            cost = a.values["turnover_cost_cents"]
+        if net is None:
             continue
-        acc = by_scope.setdefault((ch.row.cohort, ch.row.horizon_days), [0, 0, 0, 0])
+        acc = by_scope.setdefault((a.row.cohort, a.row.horizon_days), [0, 0, 0, 0])
         acc[0] += 1
-        acc[1] += ch.row.hypothetical_pnl_cents or 0
-        acc[2] += v["turnover_cost_cents"]
-        acc[3] += v["net_pnl_cents"]
+        acc[1] += a.row.hypothetical_pnl_cents or 0
+        acc[2] += cost
+        acc[3] += net
     if by_scope:
-        lines.append("net of modeled cost over the rows this fills (cohort, horizon):")
+        lines.append("after this pass, per (cohort, horizon); horizons overlap, never sum them:")
         for (cohort, h), (n, gross, cost, net) in sorted(by_scope.items()):
             lines.append(
                 f"  {cohort} {h}d: n={n:,} weighted gross {_usd(gross)} "
@@ -286,40 +410,56 @@ def report(p: Plan, *, apply: bool, samples: int) -> list[str]:
     picks = _samples(p.changes, samples)
     if picks:
         lines.append(f"sample recomputations ({len(picks)}):")
-        for ch in picks:
-            r, e, v = ch.row, ch.econ, ch.values()
+        for a in picks:
+            r, v = a.row, a.values
+            exit_new = a.exit_fix if a.exit_fix is not None else r.exit_price_cents
+            entry = v["entry_price_cents"]
+            ratio = (
+                f"exit/entry-1 {(exit_new / entry - 1) * 100:.4f}%"
+                if entry and exit_new
+                else "exit/entry-1 n/a"
+            )
+            ticker_leg = (
+                f"{r.excess_return_pct + v['benchmark_return_pct']:.4f}%"
+                if v["benchmark_return_pct"] is not None
+                else "n/a"
+            )
             lines.append(
-                f"  {'revised' if ch.revised else 'exact'} run {r.run_id} {r.ticker} {r.cohort} "
-                f"{r.horizon_days}d {r.verdict} entry {r.entry_date}: entry_price_cents "
-                f"{r.entry_price_cents} -> {v['entry_price_cents']}; benchmark_return_pct "
-                f"{r.benchmark_return_pct} -> {v['benchmark_return_pct']:.6f}; excess stored "
-                f"{r.excess_return_pct:.6f} recomputed {e.excess_return_pct:.6f}; weighted "
+                f"  {a.cls} run {r.run_id} {r.ticker} {r.cohort} {r.horizon_days}d {r.verdict} "
+                f"entry {r.entry_date}: entry_price_cents {r.entry_price_cents} -> {entry}; "
+                f"exit_price_cents {r.exit_price_cents} -> {exit_new}; "
+                f"benchmark_return_pct {r.benchmark_return_pct} -> {v['benchmark_return_pct']}; "
+                f"{ratio} vs stored ticker leg {ticker_leg}; weighted "
                 f"{r.hypothetical_pnl_cents} - cost {v['turnover_cost_cents']} = net "
                 f"{v['net_pnl_cents']}"
             )
     return lines
 
 
-def _samples(changes: list[Change], n: int) -> list[Change]:
-    """``n`` changes spread over the exact ones, the last slot a revised one
-    when there is any."""
-    revised = [c for c in changes if c.revised]
-    exact = [c for c in changes if not c.revised]
-    if not revised or n < 2:
-        return [changes[i] for i in _spread(len(changes), n)]
-    return [exact[i] for i in _spread(len(exact), n - 1)] + [revised[0]]
-
-
-def run(db: Any, shadow: Any, *, apply: bool, samples: int = 3) -> tuple[Plan, list[str]]:
+def run(
+    db: Any,
+    shadow: Any,
+    *,
+    apply: bool,
+    samples: int = 3,
+    provenance_dir: Path | None = None,
+) -> tuple[Plan, list[str]]:
     """One pass. Dry run: a READ ONLY transaction, rolled back. Apply: one
-    transaction, committed on success."""
+    transaction, committed on success. The provenance file is written before
+    any UPDATE."""
+    prov: Path | None = None
     if apply:
         with db.transaction() as conn, conn.cursor() as cur:
             cur.execute("SET LOCAL lock_timeout = '5s'")
             cur.execute(SELECT_SQL)
             p = plan([Row.from_db(r) for r in cur.fetchall()], shadow)
-            if p.changes:
-                cur.executemany(UPDATE_SQL, [c.params() for c in p.changes])
+            if provenance_dir is not None:
+                prov = write_provenance(p, provenance_dir, apply=True)
+            fills = [a.fill_params() for a in p.rows if a.columns]
+            if fills:
+                cur.executemany(FILL_SQL, fills)
+            if p.exit_fixes:
+                cur.executemany(EXIT_FIX_SQL, [a.exit_fix_params() for a in p.exit_fixes])
     else:
         with db.get_connection() as conn:
             try:
@@ -329,7 +469,9 @@ def run(db: Any, shadow: Any, *, apply: bool, samples: int = 3) -> tuple[Plan, l
                     p = plan([Row.from_db(r) for r in cur.fetchall()], shadow)
             finally:
                 conn.rollback()
-    return p, report(p, apply=apply, samples=samples)
+        if provenance_dir is not None:
+            prov = write_provenance(p, provenance_dir, apply=False)
+    return p, report(p, apply=apply, samples=samples, provenance=prov)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -342,6 +484,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument("--benchmark", default="SPY")
     ap.add_argument("--samples", type=int, default=3)
+    ap.add_argument(
+        "--provenance-dir",
+        default="data/festina_shadow_backfill",
+        help="where the per-row provenance JSONL goes (default: data/festina_shadow_backfill)",
+    )
     args = ap.parse_args(argv)
 
     prices = Path(args.data_dir) / "prices"
@@ -360,7 +507,17 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     store = _CachedStore(EquityDataStore(args.data_dir))
     shadow = FestinaShadowPnL(db=db, store=store, benchmark=args.benchmark)
-    _, lines = run(db, shadow, apply=args.apply, samples=args.samples)
+    try:
+        _, lines = run(
+            db,
+            shadow,
+            apply=args.apply,
+            samples=args.samples,
+            provenance_dir=Path(args.provenance_dir),
+        )
+    except BackfillBroken as exc:
+        print(f"BROKEN: {exc}; nothing written", file=sys.stderr)
+        return 2
     print("\n".join(lines))
     return 0
 
