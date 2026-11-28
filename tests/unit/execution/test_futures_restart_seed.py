@@ -180,8 +180,12 @@ def test_cycle_one_after_a_restart_trades_on_the_real_dollar_book(
     placed = _spy_placements(trader, monkeypatch)
     current_loop.run_until_complete(trader._poll_cycle())
 
-    # Nothing filled at the 50c seed. (The BUYs rest: the 99c buy cap is D1's.)
-    assert current_loop.run_until_complete(_fills(trader)) == []
+    # Nothing filled at the 50c seed: both BUYs filled at the real-dollar settle. (They
+    # rested at a 99c buy cap until #2479 D1 kept that cap to binary contracts.)
+    assert sorted(current_loop.run_until_complete(_fills(trader))) == [
+        ("VXV26", VX_SETTLE, 5),
+        ("ZBZ26", ZB_SETTLE, 1),
+    ]
     # TSMOM's two orders went through on cycle 1, each against the real-dollar book.
     assert sorted(placed) == [
         ("VXV26", "buy", 5, True, VX_SETTLE),  # -11 live against a -6 target
@@ -229,7 +233,8 @@ async def test_without_a_boot_price_no_order_until_the_feed_prices_it(
         ("VXV26", "buy", 5, True, VX_SETTLE),
         ("ZBZ26", "buy", 1, True, ZB_SETTLE),
     ]
-    assert await _fills(trader) == []  # resting at the 99c buy cap (D1), not at 50c
+    # Filled at the real-dollar settle, never at 50c (a 99c buy cap rested them, D1).
+    assert sorted(await _fills(trader)) == [("VXV26", VX_SETTLE, 5), ("ZBZ26", ZB_SETTLE, 1)]
 
 
 # ---------------------------------------------------------------------------
