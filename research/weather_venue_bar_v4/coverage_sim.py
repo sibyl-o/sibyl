@@ -45,11 +45,12 @@ PHIS = (0.0, 0.2, 0.4, 0.6, 0.8, 0.9, 0.95, 0.99)
 
 def _row(r) -> str:  # noqa: ANN001 — a SimResult
     d = r.design
+    rho_w = 0.0 if d.dependence == "iid" else d.within_corr
     lag = "  n/a " if r.lag1_mean is None else f"{r.lag1_mean:+.3f}"
     p95 = "  n/a " if r.lag1_p95 is None else f"{r.lag1_p95:+.3f}"
     return (
         f"{d.n_dates:>4} {d.n_events:>4} {d.trader:>9} {d.n_trades:>5} {d.dependence:>9} "
-        f"{d.within_corr:>4.2f} {d.ar1:>4.2f} | t {r.pass_t:.4f}  eb {r.pass_eb:.4f}  "
+        f"{rho_w:>4.2f} {d.ar1:>4.2f} | t {r.pass_t:.4f}  eb {r.pass_eb:.4f}  "
         f"both {r.pass_both:.4f}  full {r.pass_full:.4f} | lag1 {lag} p95 {p95}"
     )
 
