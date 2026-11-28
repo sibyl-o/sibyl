@@ -321,6 +321,25 @@ def test_at_the_forecast_cutoff_the_event_takes_no_new_entry(world) -> None:
     assert all(s.prediction.probability == P_INC[c] for c, s in served.items())
 
 
+def test_a_leg_decided_after_the_cutoff_takes_no_entry_even_in_a_pre_cutoff_cycle(
+    world,
+) -> None:
+    """The cycle began before the cutoff, but the leg is evaluated after it (a long cycle,
+    a streamed update): the decision time decides, so no new entry."""
+    clock = {"now": AT_CUTOFF - timedelta(minutes=1)}
+    server = ts.ThetaServer(
+        registry_factory=lambda: world.reg, capability_path=None, clock=lambda: clock["now"]
+    )
+    server.bind_predictor(_pred)
+    server.bind_quote(_quote)
+    server.maybe_reload()
+    server.begin_cycle(LEGS, now=clock["now"])
+    assert server.serve(A, _pred(A)).code == "served"
+    clock["now"] = AT_CUTOFF
+    served = server.serve(B, _pred(B))
+    assert (served.entries_allowed, served.code) == (False, "after_forecast_cutoff")
+
+
 def test_a_demotion_mid_run_is_picked_up_next_cycle(world) -> None:
     """Served, then Lane P demotes θ (paper_active → deprecated). The next cycle's
     reload holds: the book never drifts back to the parent on its own."""

@@ -207,9 +207,11 @@ def served_model_id(metadata: Mapping[str, Any] | None) -> str | None:
 
 @dataclass
 class _Ladder:
-    """One event's θ snapshot: contract -> (θ's P(YES), the incumbent's P(YES))."""
+    """One event's θ snapshot: contract -> (θ's P(YES), the incumbent's P(YES)), and the
+    event's forecast cutoff (UTC), checked again at every leg's decision time."""
 
     cells: dict[str, tuple[float, float]]
+    cutoff: datetime
 
 
 @dataclass
@@ -408,6 +410,10 @@ class ThetaServer:
                 cycle.ladders[memo_key] = ladder
             if isinstance(ladder, str):
                 return held(ladder)
+            # The DECISION time, not only the cycle's start: a leg evaluated after the
+            # cutoff (a long cycle, a streamed update) takes no new entry either.
+            if self._clock() >= ladder.cutoff:
+                return held("after_forecast_cutoff")
             cell = ladder.cells.get(contract_id)
             if cell is None:
                 return held("unquoted_leg")
@@ -469,7 +475,9 @@ class ThetaServer:
         except wp.PredictorOutputError as exc:
             logger.warning("weather θ serving: %s not transformable: %s", key, exc)
             return "predictor_output"
-        return _Ladder(cells={cid: (out[i], probs[i]) for i, cid in enumerate(priced)})
+        return _Ladder(
+            cells={cid: (out[i], probs[i]) for i, cid in enumerate(priced)}, cutoff=cutoff
+        )
 
     # ── the S3c capability file ─────────────────────────────────────────────────────
 
