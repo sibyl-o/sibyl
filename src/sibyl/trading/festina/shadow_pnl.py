@@ -43,7 +43,10 @@ holiday entry date whose T bar is the prior close. The cost is
 ``EQUITY_COST_BPS_PER_SIDE`` (5 bp) on each side of the position, the equities
 paper book's assumption; ``net_pnl_cents`` is the weighted P&L minus it.
 ``scripts/festina_shadow_backfill_entry.py`` fills rows that matured before
-this (2026-11-28) through :meth:`FestinaShadowPnL.price_row`.
+this (2026-11-28) through :meth:`FestinaShadowPnL.price_row`. Of those, the
+revised rows of the weekend/holiday runs 86, 87, 89 (782 of 21,154) keep the
+old sweep's exit, from another bar than the excess, with a NULL entry; the
+backfill's provenance file lists them (``stored_exit_from_other_bar``).
 
 Prices are the store's closes when the row is written: split- and
 dividend-adjusted as of then, so a later re-ingest can move a ticker's levels

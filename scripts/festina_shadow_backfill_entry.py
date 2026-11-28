@@ -43,6 +43,14 @@ dead sweep). Every row is repriced from today's store:
   the close on the excess's exit bar, it is set to that close. Compare-and-set
   on the value read, so it is idempotent and never clobbers another write. The
   old and new values go to the provenance file.
+- Rows left with another bar's exit: the REVISED rows of the weekend/holiday
+  runs 86, 87, 89 (782 of 21,154 on gmk, 2026-11-28) keep the old sweep's exit,
+  from another bar than the excess. They do not reproduce, so nothing shows
+  which basis their stored exit is on, and a corrected exit from today's
+  re-based history would pair a new-basis price with the old-basis excess. Their
+  entry stays NULL, so no exit/entry ratio can be formed from them. Each is
+  listed in the provenance file with ``stored_exit_from_other_bar: true`` (and
+  counted on the report's "left with a stored exit from another bar" line).
 
 Every other column write is a ``COALESCE`` fill, so a second run changes
 nothing. Before any write, every row that is not plain "exact" (each corrected
@@ -393,7 +401,11 @@ def report(p: Plan, *, apply: bool, samples: int, provenance: Path | None) -> li
             f"  left with a stored exit from another bar than the excess: {_of(left, p.n)} "
             "(not reproducing, so not corrected; listed in the provenance file)"
         )
-    drifts = [a.drift_pct for a in p.rows if a.cls in ("revised", "bars_changed")]
+    drifts = [
+        a.drift_pct
+        for a in p.rows
+        if a.cls in ("revised", "bars_changed") and a.drift_pct is not None
+    ]
     if drifts:
         lines.append(
             f"  revised + bars_changed: |excess drift| <= {max(drifts):.6f} pp; "
