@@ -3641,7 +3641,7 @@ def create_live_trader(
     bankroll = config.risk.bankroll_cents
     pnl_tracker = PnLTracker(initial_equity_cents=bankroll)
     drawdown_monitor = DrawdownMonitor(initial_equity_cents=bankroll)
-    trade_logger = TradeLogger(TradeLoggerConfig(log_dir=config.monitoring.log_dir))
+    trade_logger = TradeLogger(TradeLoggerConfig(log_dir=config.monitoring.log_dir, domain=domain))
     from sibyl.monitoring.incident_hook import get_ingress as _get_incident_ingress
 
     _incident_ingress = _get_incident_ingress()
