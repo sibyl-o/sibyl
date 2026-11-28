@@ -29,6 +29,7 @@ oneshot timer.
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from typing import Any, Protocol
 
 from sibyl.monitoring.incident_github import GitHubError
@@ -67,8 +68,24 @@ class _IncidentStoreLike(Protocol):
     def active_liveness_incidents(self) -> list[dict[str, Any]]: ...
 
 
+@dataclass
+class ProjectionTally:
+    """GitHub issue closes attempted in one sweep, across every closer and the
+    reconcile re-close. ``scripts/incident_sweep.py`` turns it into an incident:
+    PG-first closes keep working when GitHub does not, so without it a broken
+    projection (a rejected token) would show up only as a journal line."""
+
+    ok: int = 0
+    failed: int = 0
+
+
 def _close_projection(
-    client: _GitHubClientLike, inc: dict[str, Any] | None, comment: str, *, sweep: str
+    client: _GitHubClientLike,
+    inc: dict[str, Any] | None,
+    comment: str,
+    *,
+    sweep: str,
+    tally: ProjectionTally | None = None,
 ) -> bool:
     """Close the GitHub issue of an incident ALREADY closed in PG.
 
@@ -93,7 +110,11 @@ def _close_projection(
             type(exc).__name__,
             exc,
         )
+        if tally is not None:
+            tally.failed += 1
         return False
+    if tally is not None:
+        tally.ok += 1
     return True
 
 
@@ -108,7 +129,11 @@ def _log_projection_failures(sweep: str, failed: int, closed: int) -> None:
 
 
 def run_close_sweep(
-    store: _IncidentStoreLike, client: _GitHubClientLike, *, stability_seconds: int
+    store: _IncidentStoreLike,
+    client: _GitHubClientLike,
+    *,
+    stability_seconds: int,
+    tally: ProjectionTally | None = None,
 ) -> int:
     """Execute scheduled closes: close the PG row FIRST, then the GitHub issue.
 
@@ -128,7 +153,7 @@ def run_close_sweep(
                 continue
             closed += 1
             if not _close_projection(
-                client, inc, "Auto-resolved (recovered).", sweep="close-sweep"
+                client, inc, "Auto-resolved (recovered).", sweep="close-sweep", tally=tally
             ):
                 projection_failed += 1
         except Exception:  # noqa: BLE001 — one bad incident must not abort the sweep
@@ -138,7 +163,11 @@ def run_close_sweep(
 
 
 def run_ttl_close_sweep(
-    store: _IncidentStoreLike, client: _GitHubClientLike, *, ttl_seconds: int
+    store: _IncidentStoreLike,
+    client: _GitHubClientLike,
+    *,
+    ttl_seconds: int,
+    tally: ProjectionTally | None = None,
 ) -> int:
     """TTL/manual-close fallback (spec §7.6): close active incidents unseen for
     ``ttl_seconds``.
@@ -168,6 +197,7 @@ def run_ttl_close_sweep(
                 inc,
                 "Auto-closed (stale — no re-fire within the TTL window).",
                 sweep="ttl-close-sweep",
+                tally=tally,
             ):
                 projection_failed += 1
         except Exception:  # noqa: BLE001 — one bad incident must not abort the sweep
@@ -176,7 +206,12 @@ def run_ttl_close_sweep(
     return closed
 
 
-def run_supersede_sweep(store: _IncidentStoreLike, client: _GitHubClientLike) -> int:
+def run_supersede_sweep(
+    store: _IncidentStoreLike,
+    client: _GitHubClientLike,
+    *,
+    tally: ProjectionTally | None = None,
+) -> int:
     """Retire unit-liveness incidents whose failed-unit set is a STRICT SUBSET of
     another active one, keeping the maximal set as the live tracker.
 
@@ -261,6 +296,7 @@ def run_supersede_sweep(store: _IncidentStoreLike, client: _GitHubClientLike) ->
                     f"broader, newer incident #{survivor['id']}{gh_ref}, which is now "
                     "the tracker for this condition.",
                     sweep="supersede-sweep",
+                    tally=tally,
                 ):
                     projection_failed += 1
             except Exception:  # noqa: BLE001 — one bad incident must not abort the sweep
@@ -270,7 +306,11 @@ def run_supersede_sweep(store: _IncidentStoreLike, client: _GitHubClientLike) ->
 
 
 def run_reconcile(
-    store: _IncidentStoreLike, client: _GitHubClientLike, *, max_creates: int = 5
+    store: _IncidentStoreLike,
+    client: _GitHubClientLike,
+    *,
+    max_creates: int = 5,
+    tally: ProjectionTally | None = None,
 ) -> dict[str, int]:
     """Heal PG<->GitHub both directions. Phase-ordered; per-incident isolated; capped."""
     open_issues = client.list_open_incident_issues()
@@ -340,8 +380,11 @@ def run_reconcile(
                 try:
                     client.close(n, "Closing (PG resolved).")
                     reclosed += 1
+                    if tally is not None:
+                        tally.ok += 1
                 except GitHubError:
-                    pass
+                    if tally is not None:
+                        tally.failed += 1
         except Exception:  # noqa: BLE001
             logger.warning("reconcile re-close failed for incident %s", inc["id"], exc_info=True)
 

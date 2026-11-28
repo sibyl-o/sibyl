@@ -30,6 +30,9 @@ INCIDENT_EVENT_TYPES: frozenset[str] = frozenset(
         # (scripts/positions_reconcile.py::escalation_for). A warning of its own,
         # so a broker outage is tracked without paging as ledger drift.
         "positions_reconcile_error",
+        # The incident sweep's GitHub closes failed (scripts/incident_sweep.py). PG
+        # closes first, so this is the only sign that GitHub has drifted from PG.
+        "incident_projection_failed",
         "ledger_drift",
         "stan_convergence_failure",
         "dispatch_draft_stale",
@@ -90,6 +93,9 @@ RECOVERY_PAIRS: dict[str, str] = {
     "single_look_stuck": "single_look_unstuck",
     # The same for the paper_active lane (at most one paper_active θ per domain).
     "single_look_paper_stuck": "single_look_paper_unstuck",
+    # FULL CLEAR: scripts/incident_sweep.py sends the recovery only on a sweep that
+    # attempted at least one GitHub close and saw none fail. One fault, no domain.
+    "incident_projection_failed": "incident_projection_recovered",
 }
 
 # Reverse: recovery event_type -> the fault it resolves.

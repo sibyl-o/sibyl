@@ -58,6 +58,13 @@ EVENT_POSITIONS_RECONCILE_DRIFT = "positions_reconcile_drift"
 # not finish. Chronically the IBKR gateway being unreachable. It used to ride
 # `positions_reconcile_drift` at critical, so a gateway outage paged as drift.
 EVENT_POSITIONS_RECONCILE_ERROR = "positions_reconcile_error"
+# The incident sweep's GitHub closes are failing (2026-11-28 review). Closes land in
+# PG first, so a broken projection (a rejected SIBYL_INCIDENTS_GH_TOKEN) no longer
+# shows as incidents that cannot close; this incident is how it shows. Recorded
+# straight into the ingress by scripts/incident_sweep.py, never as a failed unit.
+# Its recovery fires on a sweep whose GitHub closes all succeeded.
+EVENT_INCIDENT_PROJECTION_FAILED = "incident_projection_failed"
+EVENT_INCIDENT_PROJECTION_RECOVERED = "incident_projection_recovered"
 EVENT_LEDGER_DRIFT = "ledger_drift"
 EVENT_STAN_CONVERGENCE_FAILURE = "stan_convergence_failure"
 EVENT_DISPATCH_DRAFT_STALE = "dispatch_draft_stale"
@@ -119,6 +126,8 @@ ALL_EVENT_TYPES = frozenset(
         EVENT_PAPER_DAEMON_RECOVERED,
         EVENT_POSITIONS_RECONCILE_DRIFT,
         EVENT_POSITIONS_RECONCILE_ERROR,
+        EVENT_INCIDENT_PROJECTION_FAILED,
+        EVENT_INCIDENT_PROJECTION_RECOVERED,
         EVENT_LEDGER_DRIFT,
         EVENT_STAN_CONVERGENCE_FAILURE,
         EVENT_DISPATCH_DRAFT_STALE,
@@ -160,6 +169,8 @@ DEFAULT_SEVERITY: dict[str, str] = {
     EVENT_PAPER_DAEMON_RECOVERED: SEVERITY_INFO,
     EVENT_POSITIONS_RECONCILE_DRIFT: SEVERITY_WARNING,
     EVENT_POSITIONS_RECONCILE_ERROR: SEVERITY_WARNING,
+    EVENT_INCIDENT_PROJECTION_FAILED: SEVERITY_WARNING,
+    EVENT_INCIDENT_PROJECTION_RECOVERED: SEVERITY_INFO,
     EVENT_LEDGER_DRIFT: SEVERITY_CRITICAL,
     EVENT_STAN_CONVERGENCE_FAILURE: SEVERITY_WARNING,
     EVENT_DISPATCH_DRAFT_STALE: SEVERITY_WARNING,

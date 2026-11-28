@@ -26,6 +26,7 @@ import pytest
 
 from sibyl.monitoring.incident_github import GitHubError
 from sibyl.monitoring.incident_reconcile import (
+    ProjectionTally,
     run_close_sweep,
     run_reconcile,
     run_supersede_sweep,
@@ -681,7 +682,7 @@ def test_sweep_cli_runs_sweep_and_reconcile_under_lock(sweep_cli, monkeypatch, t
 
     calls: dict[str, object] = {}
 
-    def _fake_close_sweep(store, client, *, stability_seconds):
+    def _fake_close_sweep(store, client, *, stability_seconds, tally=None):
         calls["close_sweep"] = (store, client, stability_seconds)
         return 2
 
@@ -1034,6 +1035,144 @@ def test_supersede_gh_comment_names_the_surviving_incident() -> None:
     run_supersede_sweep(store, client)
     comment = client.close.call_args[0][1]
     assert "#22" in comment or "22" in comment, f"survivor not referenced: {comment}"
+
+
+
+# ---------------------------------------------------------------------------
+# A broken GitHub projection stays visible (review 2026-11-28)
+# ---------------------------------------------------------------------------
+
+
+def test_closers_and_reconcile_tally_every_github_close() -> None:
+    store, client = MagicMock(), MagicMock()
+    store.due_closes.return_value = [1]
+    store.ttl_due_closes.return_value = [2, 3]
+    store.get.side_effect = lambda i: {"id": i, "gh_issue_number": 10 + i}
+    store.close.return_value = True
+
+    def _close(number, comment):
+        if number == 12:
+            raise GitHubError("HTTP 401")
+
+    client.close.side_effect = _close
+    tally = ProjectionTally()
+
+    run_close_sweep(store, client, stability_seconds=900, tally=tally)
+    run_ttl_close_sweep(store, client, ttl_seconds=259200, tally=tally)
+    assert (tally.ok, tally.failed) == (2, 1)
+
+    client.list_open_incident_issues.return_value = [{"number": 12}]
+    store.incidents_needing_issue.return_value = []
+    store.active_with_issue.return_value = []
+    store.closed_with_issue.return_value = [{"id": 2, "gh_issue_number": 12}]
+    run_reconcile(store, client, tally=tally)
+    assert (tally.ok, tally.failed) == (2, 2)
+
+
+def test_a_close_without_an_issue_is_not_a_projection_attempt() -> None:
+    store, client = MagicMock(), MagicMock()
+    store.ttl_due_closes.return_value = [7]
+    store.get.return_value = {"id": 7, "gh_issue_number": None}
+    store.close.return_value = True
+    tally = ProjectionTally()
+    run_ttl_close_sweep(store, client, ttl_seconds=259200, tally=tally)
+    assert (tally.ok, tally.failed) == (0, 0)
+
+
+@pytest.fixture
+def recorded(monkeypatch) -> list[tuple[str, str, dict, str]]:
+    from sibyl.monitoring import incident_delivery
+
+    seen: list[tuple[str, str, dict, str]] = []
+
+    def _record(event_type, message, details, severity):
+        seen.append((event_type, message, details, severity))
+        return True
+
+    monkeypatch.setattr(incident_delivery, "record_incident", _record)
+    return seen
+
+
+def test_a_failed_github_close_records_a_projection_incident(sweep_cli, recorded) -> None:
+    sweep_cli._report_projection_health(ProjectionTally(ok=1, failed=3))
+    [(event_type, message, details, severity)] = recorded
+    assert (event_type, severity) == ("incident_projection_failed", "warning")
+    assert "3 of 4 GitHub issue close(s) failed" in message
+    assert details == {"failed": 3, "attempted": 4}
+
+
+def test_all_closes_succeeding_sends_the_recovery(sweep_cli, recorded) -> None:
+    sweep_cli._report_projection_health(ProjectionTally(ok=2, failed=0))
+    [(event_type, _msg, _details, severity)] = recorded
+    assert (event_type, severity) == ("incident_projection_recovered", "info")
+
+
+def test_no_close_attempted_says_nothing(sweep_cli, recorded) -> None:
+    sweep_cli._report_projection_health(ProjectionTally())
+    assert recorded == []
+
+
+def test_projection_report_never_raises(sweep_cli, monkeypatch, caplog) -> None:
+    from sibyl.monitoring import incident_delivery
+
+    def _boom(*a, **k):
+        raise RuntimeError("pg blip")
+
+    monkeypatch.setattr(incident_delivery, "record_incident", _boom)
+    with caplog.at_level("WARNING"):
+        sweep_cli._report_projection_health(ProjectionTally(failed=1))
+    assert any("projection-health report failed" in r.getMessage() for r in caplog.records)
+
+
+def test_projection_failure_signature_is_stable_across_counts(sweep_cli, recorded) -> None:
+    from sibyl.monitoring.incident_signature import compute_signature
+
+    sweep_cli._report_projection_health(ProjectionTally(ok=0, failed=1))
+    sweep_cli._report_projection_health(ProjectionTally(ok=5, failed=7))
+    (e1, m1, _, _), (e2, m2, _, _) = recorded
+    assert compute_signature(e1, None, None, m1) == compute_signature(e2, None, None, m2)
+
+
+def test_projection_events_are_registered_and_paired() -> None:
+    from sibyl.monitoring import incident_policy, webhooks
+
+    assert {"incident_projection_failed", "incident_projection_recovered"} <= (
+        webhooks.ALL_EVENT_TYPES
+    )
+    assert webhooks.severity_for("incident_projection_failed") == "warning"
+    assert incident_policy.is_known_incident_type("incident_projection_failed")
+    assert incident_policy.recovery_for("incident_projection_failed") == (
+        "incident_projection_recovered"
+    )
+
+
+def test_sweep_cli_exits_0_and_reports_when_github_closes_fail(
+    sweep_cli, monkeypatch, tmp_path, recorded
+) -> None:
+    """A broken token must be visible (an incident) without failing the oneshot,
+    which would page through the liveness sweeper instead."""
+    monkeypatch.setenv("SIBYL_INCIDENTS_ENABLED", "1")
+    monkeypatch.setenv("SIBYL_INCIDENTS_GITHUB", "1")
+    monkeypatch.setenv("SIBYL_INCIDENTS_SWEEP_LOCK", str(tmp_path / "sweep.lock"))
+    client = MagicMock()
+    client.close.side_effect = GitHubError("HTTP 401: Bad credentials")
+    client.list_open_incident_issues.return_value = []
+    monkeypatch.setattr(sweep_cli.GitHubClient, "from_env", classmethod(lambda cls: client))
+    store = MagicMock()
+    store.due_closes.return_value = []
+    store.ttl_due_closes.return_value = [7]
+    store.get.return_value = {"id": 7, "gh_issue_number": 88}
+    store.close.return_value = True
+    store.active_liveness_incidents.return_value = []
+    store.incidents_needing_issue.return_value = []
+    store.active_with_issue.return_value = []
+    store.closed_with_issue.return_value = []
+    store.unknown_event_type_counts.return_value = []
+    monkeypatch.setattr(sweep_cli, "IncidentStore", lambda: store)
+
+    assert sweep_cli.main() == 0
+    store.close.assert_called_once_with(7, close_reason="ttl_expired")
+    assert [(e, sev) for e, _m, _d, sev in recorded] == [("incident_projection_failed", "warning")]
 
 
 if __name__ == "__main__":
