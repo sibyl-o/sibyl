@@ -26,6 +26,10 @@ INCIDENT_EVENT_TYPES: frozenset[str] = frozenset(
         "broker_connectivity",
         "paper_daemon_down",
         "positions_reconcile_drift",
+        # The reconcile could not read every broker and found no breach
+        # (scripts/positions_reconcile.py::escalation_for). A warning of its own,
+        # so a broker outage is tracked without paging as ledger drift.
+        "positions_reconcile_error",
         "ledger_drift",
         "stan_convergence_failure",
         "dispatch_draft_stale",
