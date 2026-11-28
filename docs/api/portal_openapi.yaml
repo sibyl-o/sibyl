@@ -931,25 +931,77 @@ components:
 
     FestinaShadowPnLResponse:
       type: object
+      description: |
+        Composite-cohort shadow P&L at one horizon, one series point per Festina
+        run. Weight semantics: each row's hypothetical P&L is
+        weight x excess x $10,000 with HOLD/WATCH +1, TRIM -0.25, EXIT -1, where
+        excess = ticker return - benchmark return over the horizon. So
+        `pnl_cents` and `cumulative_weighted_pnl_cents` are verdict-WEIGHTED
+        P&L in cents, gross of cost. `cumulative_excess_cents` is the same
+        number under its legacy name (kept for compatibility; it is not a sum
+        of excess returns).
       properties:
         horizon_days: { type: integer }
         benchmark: { type: string }
         series:
           type: array
+          description: |
+            One point per run with at least one matured row, oldest first; the
+            newest `limit` such runs.
           items:
             type: object
             properties:
               run_id: { type: integer }
-              snapshot_at: { type: string }
-              nav_cents: { type: integer }
-              long_pnl_cents: { type: integer }
-              excess_pnl_cents: { type: integer }
-              n_positions: { type: integer }
-        cumulative_excess_cents: { type: integer }
+              entry_date: { type: string, format: date }
+              n_rows: { type: integer, description: "the run's rows at this horizon" }
+              matured_n: { type: integer }
+              priced_n: { type: integer, description: "matured with a computed excess" }
+              pnl_cents: { type: integer, description: "the run's weighted P&L, gross of cost" }
+              cumulative_pnl_cents: { type: integer }
+              mean_excess_return_pct:
+                type: number
+                nullable: true
+                description: unweighted mean excess over the run's priced tickers, percent
+              net_n: { type: integer, description: "rows carrying a net P&L" }
+              net_pnl_cents: { type: integer, nullable: true }
+              turnover_cost_cents: { type: integer, nullable: true }
+        net_series:
+          type: array
+          description: The series runs that carry a net P&L (net_n > 0), oldest first.
+          items:
+            type: object
+            properties:
+              run_id: { type: integer }
+              entry_date: { type: string, format: date }
+              net_n: { type: integer }
+              net_pnl_cents: { type: integer }
+              turnover_cost_cents: { type: integer }
+              cumulative_net_cents: { type: integer }
+        cumulative_weighted_pnl_cents:
+          type: integer
+          description: Sum of the plotted runs' weighted P&L, gross of cost.
+        cumulative_excess_cents:
+          type: integer
+          description: Legacy name of cumulative_weighted_pnl_cents (same value).
+        cumulative_net_cents:
+          type: integer
+          description: Sum of net P&L (weighted P&L minus modeled round-trip cost) over rows that carry one.
+        cost_drag_pct: { type: number }
         profitable:
           type: boolean
           nullable: true
-        n_rows: { type: integer }
+          description: cumulative_weighted_pnl_cents > 0 (gross of cost); null with no matured run.
+        n_rows: { type: integer, description: "priced rows behind the plotted runs" }
+        n_runs: { type: integer }
+        pending_runs_n: { type: integer, description: "runs with no matured row yet (not plotted)" }
+        matured_n:
+          type: integer
+          nullable: true
+          description: Matured priced rows in the cohort and horizon, uncapped.
+        maturity:
+          type: object
+          additionalProperties: true
+          description: Maturity sweep liveness (state, due_unmatured, last_swept_at, ...).
         error: { type: string }
 
     HealthFreshnessResponse:
@@ -2728,12 +2780,14 @@ paths:
   /api/portal/festina/shadow-pnl:
     get:
       tags: [risk]
-      summary: Festina synthetic NAV series — is Festina profitable?
+      summary: Festina shadow P&L by run — is Festina profitable?
       description: |
-        Reads `festina_shadow_equity` (migration 022) populated by
-        `sibyl festina backfill-shadow-pnl`. Returns one point per
-        (run, horizon, benchmark) ordered by snapshot_at plus cumulative
-        excess and profitability verdict.
+        Reads `festina_shadow_pnl` (migration 022), filled by the daily
+        `sibyl festina mature` sweep. Returns one point per Festina run with a
+        matured composite-cohort row at `horizon`, ordered by run_id, with the
+        cumulative weighted P&L (gross), the net of modeled cost where rows
+        carry it, and the profitability verdict. `limit` counts runs.
+        `benchmark` is echoed, not filtered on.
       parameters:
         - in: query
           name: horizon

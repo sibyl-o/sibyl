@@ -197,15 +197,14 @@ class _DB:
 _GMK_20261009 = (14_806, date(2026, 6, 25), None, 0, 0, None, date(2026, 6, 25), None)
 
 
-def _pnl_db(status_row: tuple[Any, ...]) -> _DB:
-    return _DB(
-        _Cur(
-            [
-                ("count(*) FILTER", [status_row]),
-                ("FROM festina_shadow_pnl", []),
-            ]
-        )
-    )
+# The two reads the route makes: the per-run P&L (grouped by run) and the
+# maturity status (its ``scope`` CTE).
+_RUNS_SQL = "GROUP BY run_id"
+_STATUS_SQL = "WITH scope AS"
+
+
+def _pnl_db(status_row: tuple[Any, ...], runs: list[tuple[Any, ...]] | None = None) -> _DB:
+    return _DB(_Cur([(_RUNS_SQL, runs or []), (_STATUS_SQL, [status_row])]))
 
 
 class TestShadowPnlRoute:
@@ -262,7 +261,7 @@ class TestShadowPnlRoute:
         db = _pnl_db(_GMK_20261009)
         monkeypatch.setattr("sibyl.db.get_db", lambda: db)
         _read_festina_shadow_pnl(60, "SPY", 180)
-        sql, params = next((s, p) for s, p in db.cur.executed if "count(*) FILTER" in s)
+        sql, params = next((s, p) for s, p in db.cur.executed if _STATUS_SQL in s)
         scope = sql[sql.index("WITH scope AS") : sql.index("priced AS")]
         assert "WHERE cohort = %(cohort)s AND horizon_days = %(horizon)s" in scope
         assert sql.count("FROM festina_shadow_pnl") == 1  # nothing reads the table unscoped
@@ -279,7 +278,7 @@ class TestShadowPnlRoute:
         before = civil_day(datetime.now(UTC), Basis.INTERNAL_UTC)
         _read_festina_shadow_pnl(90, "SPY", 180)
         after = civil_day(datetime.now(UTC), Basis.INTERNAL_UTC)
-        sql, params = next((s, p) for s, p in db.cur.executed if "count(*) FILTER" in s)
+        sql, params = next((s, p) for s, p in db.cur.executed if _STATUS_SQL in s)
         assert "updated_at > created_at" in sql  # the sweep's heartbeat
         assert sp.NO_PRICE_CLOSED_SQL in sql
         # The read happened between the two clock reads; a run straddling
@@ -297,6 +296,115 @@ class TestShadowPnlRoute:
         assert body["maturity"]["state"] == "not_running"
         assert body["maturity"]["due_unmatured"] == 14_806
         assert body["n_rows"] == 0
+
+
+# ── one P&L point per run (2026-11-28) ──────────────────────────────────────
+#
+# gmk, 2026-11-28 (read-only): festina_composite at 90 d held runs 82-112. The
+# route took ``ORDER BY entry_date DESC LIMIT 180`` per-ticker rows, and run 99
+# alone has 291 priced rows, so the chart showed run 99 only. Runs 100-112 are
+# not yet 90 days old.
+
+
+def _run(
+    run_id: int,
+    *,
+    n: int = 300,
+    matured: int = 300,
+    priced: int | None = None,
+    pnl: int = 0,
+    excess: float | None = 1.0,
+    net_n: int = 0,
+    net: int = 0,
+    cost: int = 0,
+) -> tuple[Any, ...]:
+    """One row of the route's per-run aggregate, in its column order."""
+    priced = matured if priced is None else priced
+    gross_for_net = pnl if net_n else 0
+    entry = date(2026, 5, 26) + timedelta(weeks=run_id - 82)
+    return (run_id, entry, n, matured, priced, pnl, excess, net_n, net, cost, gross_for_net)
+
+
+# Newest first, as the SQL orders them: 112..100 not yet due, 99..82 matured.
+_GMK_RUNS = [_run(r, matured=0, priced=0, excess=None) for r in range(112, 99, -1)] + [
+    _run(r, matured=291 if r == 99 else 297, pnl=1_000 * (r - 80)) for r in range(99, 81, -1)
+]
+
+
+class TestShadowPnlPerRun:
+    @staticmethod
+    def _read(
+        monkeypatch: pytest.MonkeyPatch, runs: list[tuple[Any, ...]], limit: int = 180
+    ) -> tuple[dict[str, Any], _DB]:
+        from sibyl.monitoring.portal_routes import _read_festina_shadow_pnl
+
+        db = _pnl_db(_GMK_20261009, runs)
+        monkeypatch.setattr("sibyl.db.get_db", lambda: db)
+        return _read_festina_shadow_pnl(90, "SPY", limit), db
+
+    def test_every_matured_run_is_a_point_oldest_first(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        out, _ = self._read(monkeypatch, _GMK_RUNS)
+        assert [p["run_id"] for p in out["series"]] == list(range(82, 100))
+        assert out["n_runs"] == 18
+        assert out["pending_runs_n"] == 13  # runs 100..112, never plotted
+        last = out["series"][-1]
+        assert (last["n_rows"], last["matured_n"], last["priced_n"]) == (300, 291, 291)
+        assert out["n_rows"] == 17 * 297 + 291  # priced rows behind the plotted runs
+
+    def test_the_limit_counts_runs_not_rows(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        out, db = self._read(monkeypatch, _GMK_RUNS, limit=5)
+        assert [p["run_id"] for p in out["series"]] == [95, 96, 97, 98, 99]
+        sql, params = next((s, p) for s, p in db.cur.executed if _RUNS_SQL in s)
+        assert "LIMIT" not in sql  # no row cap: one run's tickers cannot crowd out the rest
+        assert params == ("festina_composite", 90)
+
+    def test_the_cumulative_runs_over_the_points(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        runs = [_run(3, pnl=-500), _run(2, pnl=2_000), _run(1, pnl=1_000)]
+        out, _ = self._read(monkeypatch, runs)
+        assert [p["pnl_cents"] for p in out["series"]] == [1_000, 2_000, -500]
+        assert [p["cumulative_pnl_cents"] for p in out["series"]] == [1_000, 3_000, 2_500]
+        assert out["cumulative_weighted_pnl_cents"] == 2_500
+        assert out["profitable"] is True
+
+    def test_the_legacy_field_is_the_weighted_sum(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """``cumulative_excess_cents`` keeps its name and is the weighted P&L: a
+        run whose EXIT names fell (positive weighted P&L, negative mean excess)
+        counts positive."""
+        runs = [_run(2, pnl=40_000, excess=-3.5), _run(1, pnl=-10_000, excess=2.0)]
+        out, _ = self._read(monkeypatch, runs)
+        assert out["cumulative_excess_cents"] == out["cumulative_weighted_pnl_cents"] == 30_000
+        assert [p["mean_excess_return_pct"] for p in out["series"]] == [2.0, -3.5]
+
+    def test_a_run_with_no_priced_row_has_no_mean_excess(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        out, _ = self._read(monkeypatch, [_run(1, matured=4, priced=0, excess=None)])
+        (p,) = out["series"]
+        assert p["mean_excess_return_pct"] is None
+        assert p["pnl_cents"] == 0
+
+    def test_net_is_reported_only_where_rows_carry_it(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        runs = [
+            _run(3, pnl=10_000, net_n=300, net=9_600, cost=400),
+            _run(2, pnl=5_000),  # matured before the net existed
+            _run(1, pnl=1_000, net_n=300, net=900, cost=100),
+        ]
+        out, _ = self._read(monkeypatch, runs)
+        assert [p["net_pnl_cents"] for p in out["series"]] == [900, None, 9_600]
+        assert [p["run_id"] for p in out["net_series"]] == [1, 3]
+        assert [p["cumulative_net_cents"] for p in out["net_series"]] == [900, 10_500]
+        assert out["cumulative_net_cents"] == 10_500
+        assert out["cost_drag_pct"] == pytest.approx(500 / 11_000 * 100)
+
+    def test_nothing_matured_has_no_verdict(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        out, _ = self._read(monkeypatch, [_run(1, matured=0, priced=0, excess=None)])
+        assert out["series"] == []
+        assert out["profitable"] is None
+        assert out["pending_runs_n"] == 1
 
 
 # ── the IC trend ────────────────────────────────────────────────────────────
@@ -458,12 +566,12 @@ class TestShadowPnlStatusDegrades:
 
         class _BoomCur(_Cur):
             def execute(self, sql: str, params: Any = None) -> None:
-                if "count(*) FILTER" in sql:
+                if _STATUS_SQL in sql:
                     raise RuntimeError("status query failed")
                 super().execute(sql, params)
 
-        series = [(88, "MSFT", date(2026, 6, 8), 50_000, 2.0, 49_800, 200)]
-        cur = _BoomCur([("FROM festina_shadow_pnl", series)])
+        runs = [(88, date(2026, 6, 8), 1, 1, 1, 50_000, 2.0, 1, 49_800, 200, 50_000)]
+        cur = _BoomCur([(_RUNS_SQL, runs)])
         monkeypatch.setattr("sibyl.db.get_db", lambda: _DB(cur))
         out = _read_festina_shadow_pnl(90, "SPY", 180)
         assert "error" not in out

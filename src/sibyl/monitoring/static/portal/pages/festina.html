@@ -390,8 +390,9 @@
   }
 
   // ────────────── section 1 · Festina P&L (audit H6) ──────────────
-  // /api/portal/festina/shadow-pnl → cumulative benchmark-relative excess over
-  // matured composite-cohort trades. DOM-built (money card). Color law: shadow
+  // /api/portal/festina/shadow-pnl → cumulative verdict-weighted P&L (HOLD/WATCH
+  // +1, TRIM -0.25, EXIT -1, x excess vs the benchmark x $10k), one point per run
+  // with matured composite-cohort rows. DOM-built (money card). Color law: shadow
   // P&L is NOT live-confirmed money, so the cumulative digit uses pnl-up/down
   // (direction) but the card carries no green fill and the badge is amber/cyan.
   async function loadShadowPnl() {
@@ -457,7 +458,10 @@
       return;
     }
     const series = data.series || [];
-    const cum = data.cumulative_excess_cents || 0;
+    // cumulative_excess_cents is the legacy name of the same weighted sum.
+    const cum = data.cumulative_weighted_pnl_cents != null
+      ? data.cumulative_weighted_pnl_cents : (data.cumulative_excess_cents || 0);
+    const netSeries = data.net_series || [];
     const prof = data.profitable;
     const nRows = data.n_rows != null ? data.n_rows : series.length;
     // #2515: the route says whether the maturity sweep is running, and whether
@@ -476,19 +480,25 @@
       else if (prof === true) { badge.className = "pu-pill ok"; badge.textContent = "PROFITABLE (shadow)"; }
       else if (prof === false) { badge.className = "pu-pill accruing"; badge.textContent = "UNDERWATER (shadow)"; }
       else { badge.className = "pu-pill accruing"; badge.textContent = "NO MATURED TRADES YET"; }
-      badge.title = "shadow/paper composite-cohort excess vs the equities_v7 baseline — not live-confirmed alpha";
+      badge.title = "shadow/paper composite-cohort verdict-weighted excess vs " + (data.benchmark || "SPY") +
+        ", gross of cost — not live-confirmed alpha";
     }
     const spark = series.map((p) => (p.cumulative_pnl_cents || 0) / 100);
     const last = series.length ? series[series.length - 1] : null;
 
     const grid = el("div", { cls: "ft-money" });
 
-    // Card A — cumulative excess big-number (the demoted since-inception figure).
+    // Card A — cumulative weighted P&L big-number (the demoted since-inception figure).
     const cumCls = cum >= 0 ? "pnl-up" : "pnl-down";
+    const netNote = netSeries.length
+      ? " · net of modeled cost " + App.fmtUSDDelta((data.cumulative_net_cents || 0) / 100) +
+        " over " + netSeries.length + " run(s)"
+      : " · net of cost not yet computed";
     const cardA = el("div", { cls: "ft-m shadow" }, [
-      el("div", { cls: "lbl", text: "Cumulative excess P&L · since inception" }),
+      el("div", { cls: "lbl", text: "Cumulative weighted P&L · since inception" }),
       el("div", { cls: "val " + cumCls, text: App.fmtUSDDelta(cum / 100) }),
-      el("div", { cls: "note", text: "benchmark-relative · shadow book, ghosted so it can't read as live performance" }),
+      el("div", { cls: "note", text: "verdict-weighted, benchmark-relative, gross of cost" + netNote +
+        " · shadow book, ghosted so it can't read as live performance" }),
     ]);
     if (spark.length) cardA.appendChild(sparkline(spark, { color: "#E8A33D" }));
     grid.appendChild(cardA);
@@ -506,11 +516,14 @@
     cardB.appendChild(rail(maturedN, MATURE_FLOOR, { done: maturedN >= MATURE_FLOOR }));
     grid.appendChild(cardB);
 
-    // Card C — latest entry.
+    // Card C — latest run with a matured row (one series point per run).
+    const pending = data.pending_runs_n || 0;
     const cardC = el("div", { cls: "ft-m" }, [
-      el("div", { cls: "lbl", text: "Latest entry" }),
-      el("div", { cls: "val", style: "color:#E6EAF0; font-size:20px", text: last ? last.ticker : "—" }),
-      el("div", { cls: "note", text: last ? (last.entry_date || "") : "no matured trades yet" }),
+      el("div", { cls: "lbl", text: "Latest matured run" }),
+      el("div", { cls: "val", style: "color:#E6EAF0; font-size:20px", text: last ? "run " + last.run_id : "—" }),
+      el("div", { cls: "note", text: (last
+        ? (last.entry_date || "") + " · " + last.matured_n + "/" + last.n_rows + " rows matured"
+        : "no matured trades yet") + (pending ? " · " + pending + " run(s) with no matured row yet" : "") }),
     ]);
     grid.appendChild(cardC);
 

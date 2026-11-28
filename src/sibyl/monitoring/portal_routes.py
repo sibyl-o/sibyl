@@ -1336,34 +1336,64 @@ def _read_festina_shadow_pnl(
 ) -> dict[str, Any]:
     """Synchronous body for ``/api/portal/festina/shadow-pnl``.
 
-    Extracted (behavior-preserving) so the ``/api/portal/festina``
-    composite can call the same code path as the standalone route. Output
-    is byte-identical to the original handler; the route is now a one-line
-    ``return _read_festina_shadow_pnl(...)``. Synchronous PG I/O — callers
-    on the event loop must offload via ``asyncio.to_thread``.
+    Shared by the standalone route and the ``/api/portal/festina`` composite.
+    Synchronous PG I/O — callers on the event loop must offload via
+    ``asyncio.to_thread``.
+
+    One ``series`` point per Festina run (``run_id``) of the composite cohort
+    at ``horizon``: the newest ``limit`` runs with at least one matured row,
+    oldest first. ``limit`` counts RUNS. It used to count per-ticker rows, so
+    the newest matured run's ~300 tickers filled the whole window and the chart
+    showed one run. Runs with no matured row yet are counted in
+    ``pending_runs_n``, never plotted.
+
+    Each point: ``n_rows`` (the run's rows), ``matured_n``, ``priced_n``
+    (matured with a computed excess), ``pnl_cents`` (the run's weighted P&L,
+    below), ``cumulative_pnl_cents``, ``mean_excess_return_pct`` (the unweighted
+    mean over its priced tickers; None when none is priced), and ``net_n`` /
+    ``net_pnl_cents`` / ``turnover_cost_cents`` over its rows that carry a net
+    (None when ``net_n`` is 0). ``net_series`` repeats the runs with a net, with
+    ``cumulative_net_cents``.
+
+    Weight semantics: each row's ``hypothetical_pnl_cents`` is
+    ``weight × excess × $10,000`` with HOLD/WATCH +1, TRIM −0.25, EXIT −1
+    (``shadow_pnl.VERDICT_WEIGHTS``), so ``pnl_cents`` and
+    ``cumulative_weighted_pnl_cents`` are verdict-WEIGHTED P&L, gross of cost.
+    ``cumulative_excess_cents`` is the SAME number under its legacy name, kept
+    for compatibility: it was never a sum of excess returns. ``profitable``
+    reads it; ``cumulative_net_cents`` is net of the modeled cost over the rows
+    that carry a net.
     """
     try:
         from sibyl.db import get_db
-        from sibyl.trading.festina.shadow_pnl import maturity_status
+        from sibyl.trading.festina.shadow_pnl import COHORT_FESTINA, maturity_status
 
         db = get_db()
         with db.get_connection() as conn, conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT run_id, ticker, entry_date,
-                       hypothetical_pnl_cents, excess_return_pct,
-                       net_pnl_cents, turnover_cost_cents
+                SELECT run_id,
+                       min(entry_date),
+                       count(*),
+                       count(*) FILTER (WHERE matured),
+                       count(*) FILTER (WHERE matured AND hypothetical_pnl_cents IS NOT NULL),
+                       COALESCE(sum(hypothetical_pnl_cents) FILTER (WHERE matured), 0),
+                       avg(excess_return_pct)
+                           FILTER (WHERE matured AND hypothetical_pnl_cents IS NOT NULL),
+                       count(*) FILTER (WHERE matured AND net_pnl_cents IS NOT NULL),
+                       COALESCE(sum(net_pnl_cents) FILTER (WHERE matured), 0),
+                       COALESCE(sum(turnover_cost_cents)
+                           FILTER (WHERE matured AND net_pnl_cents IS NOT NULL), 0),
+                       COALESCE(sum(hypothetical_pnl_cents)
+                           FILTER (WHERE matured AND net_pnl_cents IS NOT NULL), 0)
                 FROM festina_shadow_pnl
-                WHERE horizon_days = %s
-                  AND matured = TRUE
-                  AND cohort = 'festina_composite'
-                  AND hypothetical_pnl_cents IS NOT NULL
-                ORDER BY entry_date DESC
-                LIMIT %s
+                WHERE cohort = %s AND horizon_days = %s
+                GROUP BY run_id
+                ORDER BY run_id DESC
                 """,
-                (horizon, limit),
+                (COHORT_FESTINA, horizon),
             )
-            rows = cur.fetchall()
+            runs = cur.fetchall()
             # #2515: tell "accruing" from "the maturity sweep is not running".
             # Its own failure must not take the P&L series down with it.
             maturity: dict[str, Any]
@@ -1380,65 +1410,74 @@ def _read_festina_shadow_pnl(
             "series": [],
             "net_series": [],
             "cumulative_excess_cents": 0,
+            "cumulative_weighted_pnl_cents": 0,
             "cumulative_net_cents": 0,
             "cost_drag_pct": 0.0,
             "profitable": None,
             "error": _safe_error(exc),
         }
 
-    # Re-sort ASC (oldest→newest) and accumulate for chart consumption.
-    rows = list(reversed(rows))
+    # Newest first from SQL: keep the runs with a matured row, cap at `limit`
+    # runs, then plot oldest first.
+    matured_runs = [r for r in runs if int(r[3] or 0) > 0]
+    plotted = list(reversed(matured_runs[:limit]))
     series = []
-    running = 0
-    # Net-of-cost (Lever 1): a parallel cumulative over only the rows that
-    # carry a net P&L (net_pnl_cents IS NOT NULL — populated for cohorts
-    # matured after migration 038). Older rows have NULL net and so don't
-    # contribute to net_series, but they still contribute gross to `series`
-    # above (unchanged for back-compat).
     net_series = []
+    running = 0
     running_net = 0
     gross_for_net = 0
     cost_for_net = 0
-    for r in rows:
-        pnl = int(r[3] or 0)
+    priced_rows = 0
+    for r in plotted:
+        run_id, entry_date, n_rows, matured_n, priced_n, pnl, mean_excess = r[:7]
+        net_n, net_pnl, cost, gross_net = int(r[7] or 0), int(r[8] or 0), int(r[9] or 0), r[10]
+        pnl = int(pnl or 0)
         running += pnl
+        priced_rows += int(priced_n or 0)
+        entry_iso = entry_date.isoformat() if hasattr(entry_date, "isoformat") else str(entry_date)
         series.append(
             {
-                "run_id": int(r[0]),
-                "ticker": str(r[1]),
-                "entry_date": (r[2].isoformat() if hasattr(r[2], "isoformat") else str(r[2])),
+                "run_id": int(run_id),
+                "entry_date": entry_iso,
+                "n_rows": int(n_rows or 0),
+                "matured_n": int(matured_n or 0),
+                "priced_n": int(priced_n or 0),
                 "pnl_cents": pnl,
                 "cumulative_pnl_cents": running,
-                "excess_return_pct": (float(r[4]) if r[4] is not None else None),
+                "mean_excess_return_pct": (float(mean_excess) if mean_excess is not None else None),
+                "net_n": net_n,
+                "net_pnl_cents": net_pnl if net_n else None,
+                "turnover_cost_cents": cost if net_n else None,
             }
         )
-        if r[5] is not None:
-            net_pnl = int(r[5])
+        if net_n:
             running_net += net_pnl
-            gross_for_net += pnl
-            cost_for_net += int(r[6] or 0)
+            gross_for_net += int(gross_net or 0)
+            cost_for_net += cost
             net_series.append(
                 {
-                    "run_id": int(r[0]),
-                    "ticker": str(r[1]),
-                    "entry_date": (r[2].isoformat() if hasattr(r[2], "isoformat") else str(r[2])),
+                    "run_id": int(run_id),
+                    "entry_date": entry_iso,
+                    "net_n": net_n,
                     "net_pnl_cents": net_pnl,
-                    "turnover_cost_cents": int(r[6] or 0),
+                    "turnover_cost_cents": cost,
                     "cumulative_net_cents": running_net,
                 }
             )
-    cumulative = running
     cost_drag_pct = (cost_for_net / abs(gross_for_net) * 100.0) if gross_for_net else 0.0
     return {
         "horizon_days": horizon,
         "benchmark": benchmark,
         "series": series,
         "net_series": net_series,
-        "cumulative_excess_cents": cumulative,
+        "cumulative_weighted_pnl_cents": running,
+        "cumulative_excess_cents": running,
         "cumulative_net_cents": running_net,
         "cost_drag_pct": cost_drag_pct,
-        "profitable": (cumulative > 0) if series else None,
-        "n_rows": len(series),
+        "profitable": (running > 0) if series else None,
+        "n_rows": priced_rows,
+        "n_runs": len(series),
+        "pending_runs_n": len(runs) - len(matured_runs),
         "matured_n": maturity.pop("matured_n"),
         "maturity": maturity,
     }
@@ -8910,12 +8949,14 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         """Festina shadow-cohort cumulative P&L — answers _is Festina profitable?_
 
         Builds a cumulative P&L series from ``festina_shadow_pnl`` (migration
-        022) — one matured composite-cohort trade per point, ordered by
-        ``entry_date``, with a running cumulative for the green/red header
-        badge. (Real ``festina_shadow_pnl`` rows — nothing synthetic; the prior
-        "synthetic NAV" wording was a misnomer.) ``benchmark`` is accepted for
-        backward compatibility but no longer filters (the per-trade table has no
-        benchmark column; excess is already benchmark-relative).
+        022) — one point per Festina run with a matured composite-cohort row,
+        ordered by ``run_id``, with a running cumulative for the green/red
+        header badge. ``limit`` counts runs. (Real ``festina_shadow_pnl`` rows —
+        nothing synthetic; the prior "synthetic NAV" wording was a misnomer.)
+        ``benchmark`` is accepted for backward compatibility but does not filter:
+        the sweep prices every row against its one benchmark (SPY). The field
+        semantics, including the legacy ``cumulative_excess_cents``, are on
+        ``_read_festina_shadow_pnl``.
 
         Uses ``get_db()`` (the from-env pooled handle) — a bare
         ``SibylDatabase()`` defaults to host ``localhost``, which is refused on
@@ -8924,8 +8965,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         2026-06-03 fix.
 
         Body factored to the module-level ``_read_festina_shadow_pnl`` so the
-        ``/api/portal/festina`` composite shares the same code path. Output is
-        unchanged.
+        ``/api/portal/festina`` composite shares the same code path.
         """
         return await asyncio.to_thread(_read_festina_shadow_pnl, horizon, benchmark, limit)
 
@@ -10265,6 +10305,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 "series": [],
                 "net_series": [],
                 "cumulative_excess_cents": 0,
+                "cumulative_weighted_pnl_cents": 0,
                 "cumulative_net_cents": 0,
                 "cost_drag_pct": 0.0,
                 "profitable": None,

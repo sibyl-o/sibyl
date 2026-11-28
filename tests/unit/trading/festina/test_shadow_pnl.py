@@ -268,13 +268,13 @@ class TestMature:
         # Hypothetical PnL: weight × excess × notional = 1.0 × 0.10 × $10k = $1k = 100000 cents
         pnl = row[3]
         assert pnl == pytest.approx(100_000, rel=0.01)
-        # Row tuple shape (post-net-of-cost): (exit_cents, benchmark, excess%,
-        # gross_pnl, net_pnl, turnover_cost, run_id, ticker, cohort, horizon).
-        # FK identifiers preserved at the new tail offsets.
-        assert row[6] == 99
-        assert row[7] == "AAPL"
-        assert row[8] == COHORT_FESTINA
-        assert row[9] == 30
+        # Row tuple shape: (exit_cents, benchmark%, excess%, gross_pnl, net_pnl,
+        # turnover_cost, entry_cents, run_id, ticker, cohort, horizon). The
+        # primary key is always the last four.
+        assert row[7] == 99
+        assert row[8] == "AAPL"
+        assert row[9] == COHORT_FESTINA
+        assert row[10] == 30
 
     def test_mature_subtracts_turnover_cost(self, fake_store, entry_date):
         """Net PnL = gross hypothetical − modeled round-trip turnover cost.
@@ -315,6 +315,100 @@ class TestMature:
         pnl = update_rows[0][3]
         # Weight -0.25 × +10% × $10k = -$250 = -25000 cents
         assert pnl == pytest.approx(-25_000, rel=0.01)
+
+
+# ── entry price, benchmark and net filled at maturity (2026-11-28) ─────────
+#
+# On gmk every row's entry_price_cents was NULL (the run seeds before its entry
+# close exists), so the net-of-cost guard left net_pnl_cents and
+# turnover_cost_cents NULL on every matured row; benchmark_return_pct was
+# hard-coded NULL. Update tuple: (exit, benchmark%, excess%, gross, net, cost,
+# entry, run_id, ticker, cohort, horizon).
+
+
+def _spy_up_2pct(entry_date: date) -> pd.DataFrame:
+    """SPY flat at $500 for 30 days, then $510 (+2%)."""
+    dates = pd.date_range(entry_date, periods=120, freq="D")
+    return pd.DataFrame({"date": dates, "close": [500.0] * 30 + [510.0] * 90})
+
+
+def _mature_one(store: _FakeStore, entry_date: date, verdict: str, entry_cents: int | None):
+    db = _FakeDB()
+    db.cursor.queue_rows([(99, "AAPL", COHORT_FESTINA, 30, entry_date, entry_cents, verdict, False)])
+    FestinaShadowPnL(db=db, store=store).mature(as_of=entry_date + timedelta(days=40))
+    sql, rows = db.cursor.executed[-1]
+    assert "UPDATE festina_shadow_pnl" in sql
+    return sql, rows[0]
+
+
+class TestEntryPriceFilledAtMaturity:
+    def test_a_null_entry_price_is_filled_from_the_t_bar(self, fake_store, entry_date):
+        sql, row = _mature_one(fake_store, entry_date, "HOLD", None)
+        assert row[6] == 15000  # AAPL's $150.00 close on the entry bar
+        # Only a NULL is filled: a price the seed stored is never overwritten.
+        assert "entry_price_cents      = COALESCE(entry_price_cents, %s)" in sql
+
+    def test_net_and_cost_are_computed_without_a_seeded_entry_price(self, fake_store, entry_date):
+        _, row = _mature_one(fake_store, entry_date, "HOLD", None)
+        gross, net, cost = row[3], row[4], row[5]
+        assert gross == 100_000
+        assert cost == 133  # 2 x (1c / 15000c) x $10k, the us_equity preset
+        assert net == 100_000 - 133
+
+    def test_a_seeded_entry_price_still_drives_the_cost(self, fake_store, entry_date):
+        """A seed that found its close keeps it (and its cost)."""
+        _, row = _mature_one(fake_store, entry_date, "HOLD", 5000)
+        assert row[6] == 5000
+        assert row[5] == 400  # 2 x (1c / 5000c) x $10k
+
+    def test_the_benchmark_return_is_stored(self, fake_store, entry_date):
+        store = _FakeStore({**fake_store._frames, "SPY": _spy_up_2pct(entry_date)})
+        _, row = _mature_one(store, entry_date, "HOLD", None)
+        assert row[1] == pytest.approx(2.0)  # SPY +2%, percent
+        assert row[2] == pytest.approx(8.0)  # AAPL +10% - SPY +2%
+        assert row[2] == pytest.approx(10.0 - row[1])
+        assert row[3] == 80_000
+
+    def test_price_row_is_the_sweeps_pricing(self, fake_store, entry_date):
+        """The backfill's entry point gives exactly the sweep's tuple."""
+        _, row = _mature_one(fake_store, entry_date, "TRIM", None)
+        econ = FestinaShadowPnL(db=_FakeDB(), store=fake_store).price_row(
+            "AAPL", entry_date, 30, "TRIM", None
+        )
+        assert econ is not None
+        assert (
+            econ.benchmark_return_pct,
+            econ.excess_return_pct,
+            econ.hypothetical_pnl_cents,
+            econ.net_pnl_cents,
+            econ.turnover_cost_cents,
+            econ.entry_price_cents,
+        ) == tuple(row[1:7])
+
+    def test_an_unpriceable_row_has_no_economics(self, fake_store, entry_date):
+        shadow = FestinaShadowPnL(db=_FakeDB(), store=fake_store)
+        assert shadow.price_row("ZZZZ", entry_date, 30, "HOLD", None) is None
+
+
+class TestWeightSemantics:
+    """hypothetical_pnl_cents is weight x excess x $10k, not the excess."""
+
+    @pytest.mark.parametrize(
+        ("verdict", "pnl", "cost"),
+        [
+            ("HOLD", 100_000, 133),
+            ("WATCH", 100_000, 133),
+            ("TRIM", -25_000, 33),
+            ("EXIT", -100_000, 133),
+            ("UNKNOWN", 0, 0),
+        ],
+    )
+    def test_each_verdict_scales_the_same_excess(self, fake_store, entry_date, verdict, pnl, cost):
+        _, row = _mature_one(fake_store, entry_date, verdict, None)
+        assert row[2] == pytest.approx(10.0)  # the excess is the verdict's, unweighted
+        assert row[3] == pnl
+        assert row[5] == cost  # |weight| scales the cost
+        assert row[4] == pnl - cost
 
 
 # ── net_summary (Lever 1, piece b — gross→net attribution) ───────────────
