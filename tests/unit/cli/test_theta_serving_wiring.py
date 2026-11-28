@@ -98,6 +98,14 @@ def test_a_strategy_that_cannot_apply_it_refuses(tmp_path, monkeypatch) -> None:
         )
 
 
+def test_a_book_with_a_strategy_selector_refuses(tmp_path, monkeypatch) -> None:
+    _registry(monkeypatch, lambda *a, **k: _EmptyTier())
+    trader = _Trader()
+    trader._strategy_selector = object()
+    with pytest.raises(ValueError, match="strategy selector"):
+        _wire_theta_serving(trader, _cfg(_opt_in(tmp_path)), ["weather"], paper=True)
+
+
 def test_another_domains_book_is_untouched(tmp_path) -> None:
     trader = _Trader()
     _wire_theta_serving(trader, _cfg(_opt_in(tmp_path)), ["crypto"], paper=True)

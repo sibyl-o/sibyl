@@ -82,7 +82,7 @@ from sibyl.monitoring.pnl_tracker import PnLTracker
 from sibyl.monitoring.trade_logger import TradeLogger
 from sibyl.risk.drawdown_monitor import DrawdownMonitor
 from sibyl.risk.risk_manager import RiskCheckResult, RiskManager
-from sibyl.trading.signal import Signal, is_refused_flatten
+from sibyl.trading.signal import Signal, is_exit_signal, is_refused_flatten
 from sibyl.trading.strategy import TradingStrategy
 
 logger = logging.getLogger(__name__)
@@ -262,6 +262,36 @@ def _served_model_id(signal: Any) -> str | None:
     from sibyl.domains.weather.theta_serving import served_model_id
 
     return served_model_id(meta)
+
+
+#: A registry entry's model attribution: the provenance ``mint_signal_provenance`` stamps,
+#: and a served θ's stamp. An approved exit on a θ-serving book keeps its position's.
+_POSITION_IDENTITY_KEYS = (
+    "prediction_id",
+    "model_id",
+    "model_version",
+    "model_dir",
+    "feature_set_id",
+    "regime_id",
+    "challenger_name",
+    "theta_served",
+)
+
+
+def _served_identity(signal: Any) -> tuple[int, str | None] | None:
+    """``(model_version, model_dir)`` of the θ that priced ``signal``, from its stamp: the
+    registry row the sidecar resolved this cycle (RSI S3). None for any other signal."""
+    meta = getattr(signal, "metadata", None)
+    if not isinstance(meta, dict) or "theta_served" not in meta:
+        return None
+    from sibyl.domains.weather.theta_serving import theta_stamp
+
+    stamp = theta_stamp(meta)
+    version = stamp.get("model_version") if stamp is not None else None
+    if isinstance(version, bool) or not isinstance(version, int):
+        return None
+    model_dir = stamp.get("model_dir") if stamp is not None else None
+    return version, (str(model_dir) if model_dir else None)
 
 
 def _forecast_seen_key(signal: Any) -> str:
@@ -1569,6 +1599,9 @@ class LiveTrader:
     #: RSI S3: the weather θ serving sidecar (``domains/weather/theta_serving.py``), or
     #: None. A CLASS default so an instance built without __init__ has none.
     _theta_server: Any = None
+    #: model_id -> the poll cycle its registry identity lookup last FAILED in (retried the
+    #: next cycle, never cached for the process). None until the first miss.
+    _alpha_model_misses: dict[str, int | None] | None = None
 
     def set_theta_server(self, server: Any) -> bool:
         """Attach the weather θ serving sidecar (RSI S3); True only when the strategy
@@ -1584,6 +1617,62 @@ class LiveTrader:
         if server is not None:
             server.bind_quote(self._weather_observed_quote)
         return True
+
+    async def _theta_fed(self, contracts: list[str]) -> set[str]:
+        """The legs this cycle's loop will hand the strategy, by the loop's own rule: its
+        market data and order book read without error and a positive last price (H13).
+        The θ pass predicts no other leg (RSI S3), so the incumbent's cell memo, and with
+        it the weather_baseline cohort, is what it would be with no θ served."""
+        fed: set[str] = set()
+        for cid in contracts:
+            try:
+                md = await self._client.get_market_data(cid)
+                await self._client.get_orderbook(cid)
+            except Exception:  # noqa: BLE001 — the loop would skip this leg too
+                continue
+            last = getattr(md, "last_price_cents", None)
+            if last is not None and last > 0:
+                fed.add(cid)
+        return fed
+
+    def _sweep_gate(self) -> dict[str, Any]:
+        """The maker sweep's serving gate (RSI S3, B1): with a θ serving sidecar, a resting
+        or requoted ENTRY must clear the same serving state a new entry does. Empty (the
+        sweep's own behaviour, unchanged) without one."""
+        if self._theta_server is None:
+            return {}
+        return {"entry_allowed": self._theta_server.entry_allowed}
+
+    def _entry_attribution(self, signal: Any) -> dict[str, Any] | None:
+        """The registry entry of the position an EXIT closes, whose attribution the exit
+        must keep (RSI S3, S2), or None. Only on a θ-serving book: there one contract can
+        carry decision rows of two models (``<contract>`` and ``<contract>@<θ>``), so an
+        exit priced by one model must not hand the settlement of a position the OTHER
+        opened to its own row. Without the sidecar the registry is written as before."""
+        if self._theta_server is None or not is_exit_signal(signal):
+            return None
+        return self._signal_registry.get(signal.contract_id)
+
+    def _keep_entry_attribution(self, contract_id: str, prior: dict[str, Any] | None) -> None:
+        """Re-stamp the entry's model attribution onto the registry entry an approved exit
+        just wrote: the position's settlement P&L stays with the model that OPENED it."""
+        if prior is None:
+            return
+        reg = self._signal_registry.get(contract_id)
+        if reg is None:
+            return
+        prior_meta = prior.get("metadata") or {}
+        meta = dict(reg.get("metadata") or {})
+        for key in _POSITION_IDENTITY_KEYS:
+            if key in prior_meta:
+                meta[key] = prior_meta[key]
+            else:
+                meta.pop(key, None)
+        reg["metadata"] = meta
+        if prior.get("model_id"):
+            reg["model_id"] = prior["model_id"]
+        else:
+            reg.pop("model_id", None)
 
     def set_shadow_forecaster(self, forecaster: Any) -> None:
         """Attach the Phase-1 ``ShadowForecaster`` sidecar (ADR-023 Option B).
@@ -2512,8 +2601,9 @@ class LiveTrader:
         # strategy sees any of them. Each event's θ ladder is computed at its first leg.
         if self._theta_server is not None:
             try:
+                fed = await self._theta_fed(contracts) if self._theta_server.serving else None
                 self._theta_server.begin_cycle(
-                    contracts, generation=_wx_generation_source().generation()
+                    contracts, generation=_wx_generation_source().generation(), fed=fed
                 )
             except Exception:
                 logger.warning("weather θ serving begin_cycle failed", exc_info=True)
@@ -2682,7 +2772,7 @@ class LiveTrader:
             if self._risk_manager.kill_switch.is_triggered:
                 replacements = []
             else:
-                replacements = await self._executor.sweep_stale_orders()
+                replacements = await self._executor.sweep_stale_orders(**self._sweep_gate())
             if replacements:
                 logger.info("Requoted %d stale maker orders", len(replacements))
             evicted = self._executor.evict_stale_tracked()
@@ -2932,6 +3022,7 @@ class LiveTrader:
                 # Register for settlement pairing. Not a refused-contract flatten: it
                 # has no probability, and the entry it closes keeps its own entry.
                 if not is_refused_flatten(signal):
+                    _entry = self._entry_attribution(signal)  # RSI S3: before the overwrite
                     self._signal_registry[signal.contract_id] = {
                         "model_prob": signal.model_prob,
                         "confidence": signal.confidence,
@@ -2956,6 +3047,7 @@ class LiveTrader:
                         self._signal_registry[signal.contract_id]["model_id"] = (
                             _served_model_id(signal) or self._config.tournament_model_id
                         )
+                    self._keep_entry_attribution(signal.contract_id, _entry)
                 # ADR-021 P1-1: mint provenance + record the open alpha-event
                 # ledger row (NFL-only, fail-soft). ADR-023 P1b: crypto is the
                 # end-of-cycle single-writer's job — suppress the mid-loop write so
@@ -3289,6 +3381,7 @@ class LiveTrader:
                 # entry here would hand the settlement of any remainder the exit's
                 # placeholder as its predicted_prob. The entry it closes stays.
                 if not is_refused_flatten(signal):
+                    _entry = self._entry_attribution(signal)  # RSI S3: before the overwrite
                     self._signal_registry[signal.contract_id] = {
                         "model_prob": signal.model_prob,
                         "confidence": signal.confidence,
@@ -3313,6 +3406,7 @@ class LiveTrader:
                         self._signal_registry[signal.contract_id]["model_id"] = (
                             _served_model_id(signal) or self._config.tournament_model_id
                         )
+                    self._keep_entry_attribution(signal.contract_id, _entry)
                 # ADR-021 P1-1: mint provenance + record the open alpha-event
                 # ledger row (NFL-only, fail-soft). ADR-023 P1b: crypto is the
                 # end-of-cycle single-writer's job — suppress the mid-loop write so
@@ -6643,6 +6737,15 @@ class LiveTrader:
         cached = self._alpha_model_cache.get(model_id)
         if cached is not None:
             return cached
+        # A FAILED lookup is not cached for the process (RSI S3 review, S5): it is retried
+        # on the next poll cycle, at most once per cycle, so one registry blip at first use
+        # cannot drop a model's rows for the life of the book.
+        if self._alpha_model_misses is None:
+            self._alpha_model_misses = {}
+        misses = self._alpha_model_misses
+        cycle = getattr(self, "_cycles", None)
+        if cycle is not None and misses.get(model_id) == cycle:
+            return None, None
         version: int | None = None
         model_dir: str | None = None
         try:
@@ -6654,6 +6757,9 @@ class LiveTrader:
                 model_dir = entry.path
         except Exception:
             logger.debug("alpha ledger: registry lookup failed for %s", model_id, exc_info=True)
+        if version is None:
+            misses[model_id] = cycle
+            return None, None
         self._alpha_model_cache[model_id] = (version, model_dir)
         return version, model_dir
 
@@ -7881,7 +7987,9 @@ class LiveTrader:
             )
             if not model_id:
                 return None
-            version, model_dir = self._resolve_alpha_model_identity(model_id)
+            version, model_dir = _served_identity(signal) or self._resolve_alpha_model_identity(
+                model_id
+            )
 
             from sibyl.learning.alpha_event_ledger import (
                 AlphaEventLedger,
@@ -7967,7 +8075,9 @@ class LiveTrader:
             # settlement join would then attribute the fill to an observation
             # that never traded, on exactly the contracts a decision was made
             # about. Same discriminator as the `_forecast_seen` bypass above.
-            if not is_observation:
+            # RSI S3 (S2): on a θ-serving book an EXIT's row never re-points the position
+            # it closes: the settlement stays with the model that opened it.
+            if not is_observation and self._entry_attribution(signal) is None:
                 reg = self._signal_registry.get(signal.contract_id)
                 if reg is not None:
                     reg["metadata"] = signal.metadata

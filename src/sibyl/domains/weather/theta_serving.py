@@ -105,12 +105,16 @@ class ServedTheta:
     model_version: int
     digest: str
     predictor: dict[str, Any] = field(compare=False, repr=False)
+    #: The registry row's artifact path, as read with the row: the ledger mints θ's
+    #: identity from the stamp, never from a second registry lookup.
+    model_dir: str | None = field(default=None, compare=False)
 
     def stamp(self) -> dict[str, Any]:
         return {
             "model_id": self.model_id,
             "model_version": self.model_version,
             "predictor_digest": self.digest,
+            "model_dir": self.model_dir,
         }
 
 
@@ -182,7 +186,9 @@ def resolve_served_theta(registry: Any) -> Resolution:
         return Resolution(
             Mode.HOLD, "digest_mismatch", f"{holder.model_id!r} has no integer version"
         )
-    theta = ServedTheta(holder.model_id, version, digest, predictor)
+    theta = ServedTheta(
+        holder.model_id, version, digest, predictor, model_dir=str(holder.path or "") or None
+    )
     return Resolution(
         Mode.THETA, "served", f"serving {holder.model_id} v{version} ({digest[:16]})", theta
     )
@@ -222,6 +228,8 @@ class _Cycle:
     legs: dict[str, list[str]]
     event_of: dict[str, str]
     ladders: dict[tuple[str, Any], _Ladder | str] = field(default_factory=dict)
+    #: The legs the poll loop feeds this cycle (None: every leg).
+    fed: frozenset[str] | None = None
 
 
 _WEATHER_PARSER: Any = None
@@ -304,16 +312,22 @@ class ThetaServer:
         A demotion, a rollover or an outage is picked up on the very next cycle."""
         try:
             try:
-                if self._registry is None:
+                # Only the PG backend reads the database on every call. Any other backend
+                # (JSON) holds a snapshot loaded at construction, so another process's
+                # write (the canary's demotion) would never be seen: it is rebuilt, and so
+                # re-read, on every reload.
+                if self._registry is None or getattr(self._registry, "_backend", None) != "pg":
                     self._registry = self._registry_factory()
                 res = resolve_served_theta(self._registry)
             except Exception as exc:  # noqa: BLE001 — a registry that cannot be built holds
-                self._registry = None
                 res = Resolution(
                     Mode.HOLD,
                     "registry_unreadable",
                     f"registry unreadable: {type(exc).__name__}: {exc}",
                 )
+            if res.code == "registry_unreadable":
+                # A handle whose reads failed is rebuilt next cycle, never reused.
+                self._registry = None
             if res.mode is Mode.INCUMBENT and self._served_ever is not None:
                 gone = self._served_ever
                 res = Resolution(
@@ -349,11 +363,27 @@ class ThetaServer:
             return "status unreadable"
         return f"now {row.status}" if row is not None else "row gone"
 
+    @property
+    def serving(self) -> bool:
+        """True while a θ is served (THETA mode): the cycle then needs ``fed``."""
+        return self._resolution.mode is Mode.THETA and self._resolution.theta is not None
+
     def begin_cycle(
-        self, contract_ids: Iterable[str], *, generation: Any = None, now: datetime | None = None
+        self,
+        contract_ids: Iterable[str],
+        *,
+        generation: Any = None,
+        now: datetime | None = None,
+        fed: Iterable[str] | None = None,
     ) -> None:
         """The cycle's legs, grouped by event, after the price-feed update. Nothing is
-        predicted here: each event's ladder is computed at its first ``serve``."""
+        predicted here: each event's ladder is computed at its first ``serve``.
+
+        ``fed`` is the set of legs the poll loop will hand the strategy this cycle (its
+        market data read and valid). A sibling outside it is never predicted, and is in
+        the rest cell: predicting it would write an incumbent cell the loop never writes,
+        and so change what the weather_baseline cohort records (the incumbent's own
+        measurement must not depend on whether θ is served). ``None``: every leg."""
         self._cycle = None
         self.codes.clear()
         theta = self._resolution.theta
@@ -374,6 +404,7 @@ class ThetaServer:
                 generation=generation,
                 legs=legs,
                 event_of=event_of,
+                fed=None if fed is None else frozenset(fed),
             )
         except Exception:  # noqa: BLE001 — no cycle: every leg holds (serve: no_cycle)
             logger.exception("weather θ serving: begin_cycle failed; holding this cycle")
@@ -451,6 +482,10 @@ class ThetaServer:
         mids: list[float | None] = []
         unpriced = False
         for cid in legs:
+            if cid != contract_id and cycle.fed is not None and cid not in cycle.fed:
+                # The loop never predicts this leg this cycle: neither does θ (above).
+                unpriced = True
+                continue
             quote = self._quote(cid)
             if quote is None or not is_recordable_touch(quote):
                 unpriced = True
@@ -472,12 +507,46 @@ class ThetaServer:
             cells.append(wp.Cell(p_rest, market_rest, True))
         try:
             out = wp.predict_event(cycle.theta.predictor, cells)
-        except wp.PredictorOutputError as exc:
+        except (wp.PredictorOutputError, wp.PredictorError) as exc:
             logger.warning("weather θ serving: %s not transformable: %s", key, exc)
             return "predictor_output"
         return _Ladder(
             cells={cid: (out[i], probs[i]) for i, cid in enumerate(priced)}, cutoff=cutoff
         )
+
+    # ── resting orders ──────────────────────────────────────────────────────────────
+
+    def entry_allowed(self, signal: Any) -> bool:
+        """Whether a RESTING or requoted order from ``signal`` may stand now: the gate the
+        executor's maker sweep applies (B1). A requote is a new order, so it is judged as
+        a new entry is: by the serving state of THIS cycle and the decision time.
+
+        Always True for an exit (risk-reducing), for a contract outside weather, and in
+        INCUMBENT mode (the unchanged path). Otherwise a weather ENTRY stands only while
+        the θ that stamped it is still the one served and its event's forecast cutoff has
+        not passed: a HOLD, a θ swap, an unstamped entry under θ, or the cutoff cancels it,
+        never requoted. A fault answers False for an entry (fail closed)."""
+        from sibyl.trading.signal import is_exit_signal
+
+        try:
+            if is_exit_signal(signal):
+                return True
+            contract_id = str(getattr(signal, "contract_id", ""))
+            res = self._resolution
+            if res.mode is Mode.INCUMBENT or not _is_weather(contract_id):
+                return True
+            if res.mode is not Mode.THETA or res.theta is None:
+                return False
+            stamp = theta_stamp(getattr(signal, "metadata", None))
+            if stamp is None or any(
+                stamp.get(k) != v for k, v in res.theta.stamp().items() if k != "model_dir"
+            ):
+                return False
+            cutoff = _event_cutoff(contract_id)
+            return cutoff is not None and self._clock() < cutoff
+        except Exception:  # noqa: BLE001 — an entry that cannot be judged does not stand
+            logger.warning("weather θ serving: cannot judge a resting order; cancel", exc_info=True)
+            return False
 
     # ── the S3c capability file ─────────────────────────────────────────────────────
 
@@ -509,6 +578,15 @@ class ThetaServer:
             os.replace(tmp, path)
         except Exception:  # noqa: BLE001 — a capability write never stops the book
             logger.warning("weather θ serving: capability file %s not written", path, exc_info=True)
+
+
+def _event_cutoff(contract_id: str) -> datetime | None:
+    """The forecast cutoff (UTC) of ``contract_id``'s DAILY_HIGH event, or None."""
+    from sibyl.research import weather_fitness as wf
+
+    key = _event_key(contract_id)
+    parsed = wf._parse_event_key(key) if key is not None else None
+    return wf.forecast_cutoff_utc(*parsed) if parsed is not None else None
 
 
 def _parent_model_id() -> str:
@@ -569,6 +647,8 @@ def served_matches(
     if updated.tzinfo is None:
         updated = updated.replace(tzinfo=UTC)
     age = now - updated
+    if age < -timedelta(minutes=5):
+        return False, f"capability updated_at {updated.isoformat()} is in the future"
     if age > CAPABILITY_MAX_AGE:
         return False, f"capability file is stale ({age} old, the limit is {CAPABILITY_MAX_AGE})"
     if capability.get("mode") != Mode.THETA.value:

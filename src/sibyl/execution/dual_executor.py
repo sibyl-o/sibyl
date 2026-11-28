@@ -127,11 +127,12 @@ class DualExchangeExecutor:
         )
         return k + p
 
-    async def sweep_stale_orders(self) -> list[Order]:
-        """Sweep stale maker orders on both exchanges concurrently."""
+    async def sweep_stale_orders(self, **kw: Any) -> list[Order]:
+        """Sweep stale maker orders on both exchanges concurrently (``kw`` is forwarded,
+        e.g. ``entry_allowed``)."""
         k_replacements, p_replacements = await asyncio.gather(
-            self.kalshi.sweep_stale_orders(),
-            self.polymarket.sweep_stale_orders(),
+            self.kalshi.sweep_stale_orders(**kw),
+            self.polymarket.sweep_stale_orders(**kw),
         )
         return k_replacements + p_replacements
 

@@ -236,6 +236,7 @@ def test_a_served_leg_carries_the_attestation_and_the_incumbents_p_yes(world) ->
         "model_id": world.name,
         "model_version": int(row.version),
         "predictor_digest": row.metrics["config_hash"],
+        "model_dir": row.path,
         "incumbent_p_yes": P_INC[B],
     }
     assert out["probability"] == b.prediction.probability != P_INC[B]
@@ -468,6 +469,7 @@ async def test_a_served_entry_prices_with_theta_and_declares_its_attestation(wor
         "model_id": world.name,
         "model_version": int(row.version),
         "predictor_digest": row.metrics["config_hash"],
+        "model_dir": row.path,
         "incumbent_p_yes": P_INC[B],
     }
 
@@ -546,6 +548,15 @@ def test_a_held_book_writes_why_and_is_not_served(world) -> None:
     assert (cap["mode"], cap["code"]) == ("hold", "parent_rollover")
     served, note = ts.served_matches(cap, world.reg.get(world.name), now=BEFORE)
     assert served is False and "parent_rollover" in note
+
+
+def test_a_capability_stamped_in_the_future_is_not_fresh(world) -> None:
+    path = world.tmp / "cap.json"
+    _server(world.reg, path=path, now=BEFORE + timedelta(hours=1))
+    served, note = ts.served_matches(
+        ts.read_capability(path), world.reg.get(world.name), now=BEFORE
+    )
+    assert served is False and "in the future" in note
 
 
 def test_a_stale_or_mismatched_or_absent_capability_is_not_served(world) -> None:

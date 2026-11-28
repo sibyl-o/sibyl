@@ -782,8 +782,17 @@ class TradeExecutor:
     async def sweep_stale_orders(
         self,
         orderbooks: dict[str, OrderBook] | None = None,
+        *,
+        entry_allowed: Callable[[Signal], bool] | None = None,
     ) -> list[Order]:
         """Cancel and requote stale maker orders.
+
+        ``entry_allowed`` (RSI S3, the weather book's θ serving state): every ACTIVE
+        tracked order whose signal it refuses is cancelled now, stale or not, and never
+        requoted. A requote is a new order: it must clear the same serving state a new
+        entry does, so a HOLD (or a passed forecast cutoff) between placement and the
+        sweep ends the order instead of chasing it. The predicate answers True for an exit
+        (risk-reducing) and for everything it does not govern. ``None``: no such gate.
 
         Iterates tracked orders. For active orders with max_age_seconds > 0,
         checks if they've exceeded their timeout. When a
@@ -803,11 +812,32 @@ class TradeExecutor:
         now = datetime.now(UTC)
         replacements: list[Order] = []
 
+        refused: set[str] = set()
+        if entry_allowed is not None:
+            for order_id, tracked in list(self._tracked.items()):
+                if not tracked.order.is_active:
+                    continue
+                try:
+                    allowed = bool(entry_allowed(tracked.signal))
+                except Exception:  # noqa: BLE001 — an order that cannot be judged is cancelled
+                    allowed = False
+                if allowed:
+                    continue
+                refused.add(order_id)
+                logger.warning(
+                    "Order %s on %s no longer allowed by the serving state: cancelled, "
+                    "never requoted",
+                    order_id[:8],
+                    tracked.signal.contract_id,
+                )
+                await self.cancel_order(order_id)
+
         # Collect stale order IDs first to avoid mutating dict during iteration
         stale_ids: list[str] = []
         for order_id, tracked in self._tracked.items():
             if (
-                tracked.order.is_active
+                order_id not in refused
+                and tracked.order.is_active
                 and tracked.max_age_seconds > 0
                 and (now - tracked.submitted_at).total_seconds() > tracked.max_age_seconds
             ):

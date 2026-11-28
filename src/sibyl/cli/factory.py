@@ -4295,6 +4295,13 @@ def _wire_theta_serving(
             f"[domains.weather] {theta_serving.CONFIG_KEY} = true on a LIVE book: a weather θ "
             "is served from paper_active, a paper-only tier (ADR-011)"
         )
+    if getattr(trader, "_strategy_selector", None) is not None:
+        # A contextual selector routes contracts to arms that never see the sidecar, so a
+        # HOLD or an unquoted leg would not stop their entries.
+        raise ValueError(
+            f"[domains.weather] {theta_serving.CONFIG_KEY} = true with a strategy selector: "
+            "its arms do not apply a served θ"
+        )
     from sibyl.models.registry import ModelRegistry
 
     server = theta_serving.ThetaServer(

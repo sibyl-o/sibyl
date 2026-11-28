@@ -2397,7 +2397,15 @@ def canary_check(
     # since S3). Checked here once and applied at every serving write below: Edge A writes
     # paper_active, the empty-slot fill and the graduation write production.
     serving_refusal = _weather_serving_interlock(domain, "production")
-    edge_a_refusal = _weather_serving_interlock(domain, "paper_active")
+    # This generic Edge A is an unlocked ``promote``. Weather's runs only in the single-look
+    # canary (a conditional transition under the family lock), so it is refused here even
+    # though the book serves paper_active: unreachable today, never silently allowed.
+    edge_a_refusal = (
+        "WEATHER SERVING INTERLOCK (generic Edge A): weather's paper_active advance runs "
+        "only in the single-look canary, under the family's registration lock"
+        if (domain or "").lower() == "weather"
+        else _weather_serving_interlock(domain, "paper_active")
+    )
     if prod is None and serving_refusal is not None:
         logger.warning("autopilot canary: %s held: %s", domain, serving_refusal)
         result = {
