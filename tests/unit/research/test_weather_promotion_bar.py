@@ -834,18 +834,28 @@ def test_the_bar_says_what_it_is_not():
     """The labels travel with every verdict; they must say what a reader would otherwise
     assume: not edge over the venue, not M4-countable while weather R2 fails (ADR-026),
     which paired gate judges (v2: none yet), and what the base gates do NOT guard
-    (FOLD 10)."""
+    (FOLD 10).
+
+    Bar v3 is pinned BY NAME, not as "the current bar", and bar v4's claim by VALUE
+    (ADR-026 Amendment 2026-10-19, §edge_claim): bar v4 must not become the current
+    weather bar silently, and its claim names the comparator without saying "beats"."""
     from sibyl.research.weather_paired_gate import PAIRED_GATE_V1
 
-    for bar in (BAR, BAR_V2):
+    for bar in (BAR_V3, BAR_V2):
         assert bar.edge_claim.startswith("beats_incumbent_only")
         assert "not M4-countable" in bar.anchor and "ADR-026" in bar.anchor
         assert "#2318" in bar.anchor
+    assert BAR is BAR_V3, "the bar in force is v3, by name"
+    assert T.WEATHER_PROMOTION_BAR_V4.edge_claim == (
+        "compared_against_venue_net_of_costs: selection-only bar, unconfirmed; two-sided legs, "
+        "one position per event, 1 contract, whole-cent taker fee, latency unpriced; paper"
+    )
+    assert "beats" not in T.WEATHER_PROMOTION_BAR_V4.edge_claim
     assert BAR_V2.paired_gate.startswith("absent") and "PR-3b" in BAR_V2.paired_gate
-    assert BAR.paired_gate.startswith(f"paired-gate-v1:{PAIRED_GATE_V1.digest()}: ")
-    assert "ONLY edge and multiplicity guard" in BAR.paired_gate
-    assert "dsr_floor NON-DISCRIMINATING" in BAR.basis and "0.9534" in BAR.basis
-    assert "mean_ic gate unpaired, binds on matched rounds only" in BAR.basis
+    assert BAR_V3.paired_gate.startswith(f"paired-gate-v1:{PAIRED_GATE_V1.digest()}: ")
+    assert "ONLY edge and multiplicity guard" in BAR_V3.paired_gate
+    assert "dsr_floor NON-DISCRIMINATING" in BAR_V3.basis and "0.9534" in BAR_V3.basis
+    assert "mean_ic gate unpaired, binds on matched rounds only" in BAR_V3.basis
 
 
 def test_the_registered_bar_is_pinned_whole():

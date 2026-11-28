@@ -40,6 +40,7 @@ if TYPE_CHECKING:  # import-time cost stays out of the trading path
     from sibyl.models.registry import ModelRegistry
 
 from sibyl.research.weather_paired_gate import PAIRED_GATE_V1, PairedGateSpec
+from sibyl.research.weather_venue_spec import EDGE_CLAIM_V4, VENUE_PNL_GATE_V1
 from sibyl.trading.festina._stats import rank_correlation
 
 logger = logging.getLogger(__name__)
@@ -327,7 +328,42 @@ WEATHER_PROMOTION_BAR_V3 = PromotionBar(
     ),
 )
 
-#: The weather bar in force.
+#: weather-venue-bar-v4 (ADR-026 "Amendment 2026-10-19"): NOT REGISTERED and NOT IN FORCE.
+#: The comparator is the VENUE at the decision-time tradable touch, net of the whole-cent
+#: taker fee; the statistic is per-event net P&L in cents of the event's one position
+#: (``weather_venue_bar``). ``PromotionBar``'s schema is unchanged, so v1-v3's digests are
+#: too: the gate's thresholds enter through ``VENUE_PNL_GATE_V1``'s digest in
+#: ``paired_gate``, as v3 names ``PAIRED_GATE_V1``. That spec is NOT in
+#: ``_PAIRED_GATE_SPECS``, so a WeatherTournament handed this bar keeps the
+#: ``PAIRED_GATE_ABSENT`` latch: nothing promotes through it by accident. The base IC
+#: fields are zeroed because no base gate reads a Brier against the venue under v4.
+#: Registration waits for the whole build list (``weather_venue_spec.registration_blockers``).
+WEATHER_PROMOTION_BAR_V4 = PromotionBar(
+    version="weather-venue-bar-v4",
+    ic_delta=0.0,
+    streak_required=1,
+    dsr_floor=0.0,
+    min_pred_std=0.0,
+    fallback_baseline_ic=None,
+    basis=(
+        "G = per-event net P&L in cents of the event's ONE position at the decision-time "
+        "tradable touch (YES at the ask, NO at 100 - bid), whole-cent taker fee, 1 contract; "
+        "the venue scores 0; the base IC gates do not apply"
+    ),
+    edge_claim=EDGE_CLAIM_V4,
+    anchor=(
+        "not registered, earns no v1.1.1 credit (ADR-026 Amendment 2026-10-19): a PASS opens "
+        "a shadow paper book and look-1, never an incumbent flip; venue_edge is per-theta, "
+        "written only by a confirmed look-1"
+    ),
+    paired_gate=(
+        f"{VENUE_PNL_GATE_V1.version}:{VENUE_PNL_GATE_V1.digest()}: BOTH the date-cluster "
+        "bootstrap-t and the empirical-Bernstein range bound on date sums must exceed 0 at "
+        "ONE pooled look; selection only, unconfirmed"
+    ),
+)
+
+#: The weather bar in force. Bar v3, by name: bar v4 is not registered.
 WEATHER_PROMOTION_BAR = WEATHER_PROMOTION_BAR_V3
 
 
