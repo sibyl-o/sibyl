@@ -8,6 +8,7 @@ Layer 1 in the risk hierarchy — the nuclear option. When triggered:
 4. Log the event with full context
 
 Trigger conditions:
+- Ruin: equity at or below half the book's bankroll (``max_ruin_loss_pct``)
 - Daily loss exceeds threshold (default 10% of bankroll)
 - Peak-to-trough drawdown exceeds threshold (default 20%)
 - Too many consecutive API errors (default 10)
@@ -97,6 +98,16 @@ class KillSwitchConfig:
     rolling_realized_loss_window_days: int = 5
     max_rolling_realized_loss_pct: float = 0.07  # 7% cumulative loss over window → halt
 
+    # Ruin, a FRACTION of the bankroll the switch was built with: equity at or
+    # below (1 - this) x bankroll trips "ruin". Every other equity trigger is
+    # measured from an anchor that a rebase moves (peak, day start), and every
+    # rebase path sets that anchor to the current equity, so a book can bleed to
+    # nothing one fresh budget at a time and never read more than 0% drawdown.
+    # The MLB paper book did exactly that: 5c of equity against a 100,000c
+    # bankroll, kill switch not triggered (gmk checkpoint, 2026-11-28). The
+    # bankroll does not move, so this one cannot be laundered.
+    max_ruin_loss_pct: float = 0.50
+
     def __post_init__(self) -> None:
         """Validate safety-critical thresholds.
 
@@ -124,6 +135,19 @@ class KillSwitchConfig:
                 "rolling_realized_loss_window_days must be >= 2, "
                 f"got {self.rolling_realized_loss_window_days}"
             )
+        if not 0 < self.max_ruin_loss_pct <= 1.0:
+            raise ValueError(f"max_ruin_loss_pct must be in (0, 1.0], got {self.max_ruin_loss_pct}")
+
+
+#: The ruin trip's reason. Not cleared by any rebase or by the daily paper reset
+#: (``scripts/paper_killswitch_daily_reset.ELIGIBLE_REASONS`` does not list it);
+#: only :meth:`KillSwitch.reset`, the explicit operator clear, re-arms it, and the
+#: condition is re-checked on the next equity update.
+RUIN_REASON = "ruin"
+
+
+class RuinLatchedError(RuntimeError):
+    """A rebase was asked to clear a ruin trip. Only an operator reset may."""
 
 
 # ── trigger-metric rendering ──────────────────────────────────────────────
@@ -275,6 +299,12 @@ class KillSwitch:
         self._current_equity_cents = initial_equity_cents
         self._day_start_equity_cents = initial_equity_cents
         self._current_day: str = self._day_key()
+        # The ruin anchor: the bankroll as constructed (the book's `[risk]
+        # bankroll_cents` on the factory path). Deliberately never written by a
+        # rebase, a restore or a reset, and not checkpointed, so no recovery path
+        # can move it. A non-positive bankroll disables the check (ad-hoc and
+        # test instances built with 0).
+        self._ruin_bankroll_cents = initial_equity_cents
 
         # Error tracking
         self._consecutive_errors = 0
@@ -428,6 +458,41 @@ class KillSwitch:
             return 0.0
         return (self._peak_equity_cents - self._current_equity_cents) / self._peak_equity_cents
 
+    @property
+    def ruin_floor_cents(self) -> int | None:
+        """Equity at or below which the book is ruined; None when the check is off."""
+        if self._ruin_bankroll_cents <= 0:
+            return None
+        return round(self._ruin_bankroll_cents * (1.0 - self.config.max_ruin_loss_pct))
+
+    def check_ruin(
+        self,
+        equity_cents: int,
+        positions_open: int = 0,
+        orders_open: int = 0,
+    ) -> KillSwitchEvent | None:
+        """Trip ``ruin`` when ``equity_cents`` is at or below :attr:`ruin_floor_cents`.
+
+        :meth:`update_equity` runs this first, before the day-anchored checks, so
+        a book that crosses the floor on a bad day is recorded as ruined rather
+        than as a ``daily_loss`` the next day's reset would clear. The factory
+        also calls it at boot, because a poll cycle checks signals before its own
+        mark-to-market update.
+        """
+        if self._triggered:
+            return None
+        floor = self.ruin_floor_cents
+        if floor is None or equity_cents > floor:
+            return None
+        self._current_equity_cents = equity_cents
+        return self._trigger(
+            reason="ruin",
+            value=(self._ruin_bankroll_cents - equity_cents) / self._ruin_bankroll_cents,
+            threshold=self.config.max_ruin_loss_pct,
+            positions_open=positions_open,
+            orders_open=orders_open,
+        )
+
     def update_equity(
         self,
         current_equity_cents: int,
@@ -444,6 +509,11 @@ class KillSwitch:
             return None  # Already triggered, don't double-fire
 
         self._current_equity_cents = current_equity_cents
+
+        # Ruin first: measured against the fixed bankroll, not a movable anchor.
+        ruin = self.check_ruin(current_equity_cents, positions_open, orders_open)
+        if ruin is not None:
+            return ruin
 
         # Check daily loss BEFORE day reset (prevents overnight loss absorption).
         # Must happen before day-boundary equity reset to catch end-of-day losses.
@@ -606,6 +676,17 @@ class KillSwitch:
             "Kill switch re-armed. Previous trigger: %s",
             self._trigger_event.reason if self._trigger_event else "unknown",
         )
+        floor = self.ruin_floor_cents
+        if floor is not None and self._current_equity_cents <= floor:
+            logger.warning(
+                "Kill switch re-armed at equity $%.2f, at or below the ruin floor $%.2f "
+                "(%.0f%% of the $%.2f bankroll): the next equity update trips 'ruin' "
+                "again unless the book is recapitalized.",
+                self._current_equity_cents / 100,
+                floor / 100,
+                (1.0 - self.config.max_ruin_loss_pct) * 100,
+                self._ruin_bankroll_cents / 100,
+            )
         self._triggered = False
         self._trigger_event = None
         self._restored_trigger_reason = None
@@ -662,7 +743,16 @@ class KillSwitch:
         Raises:
             ValueError: If ``current_equity_cents`` is zero or negative, or
                 if ``basis_day`` is not a key on this book's basis.
+            RuinLatchedError: If the switch is latched for ``ruin``. A rebase
+                re-anchors the very baselines ruin exists to look past, so it
+                may not clear one; :meth:`reset` is the operator's path.
         """
+        if self._triggered and self.last_trigger_reason == RUIN_REASON:
+            raise RuinLatchedError(
+                "Refusing to rebase a kill switch latched for 'ruin': only an explicit "
+                "operator reset clears it, and the next equity update re-checks it "
+                "against the bankroll."
+            )
         if current_equity_cents <= 0:
             raise ValueError(
                 f"Cannot rebase paper trader with non-positive equity "
@@ -846,6 +936,7 @@ class KillSwitch:
             "day_start_equity_cents": self._day_start_equity_cents,
             "daily_pnl_pct": round(self.daily_pnl_pct, 4),
             "drawdown_pct": round(self.drawdown_pct, 4),
+            "ruin_floor_cents": self.ruin_floor_cents,
             "consecutive_errors": self._consecutive_errors,
             "total_events": len(self._events),
         }

@@ -69,6 +69,7 @@ Approved Signal (possibly with reduced quantity)
 | `max_daily_loss_pct` | 0.10 | 10% daily loss triggers shutdown |
 | `max_drawdown_pct` | 0.20 | 20% peak-to-trough triggers shutdown |
 | `max_consecutive_errors` | 10 | API errors in a row triggers shutdown |
+| `max_ruin_loss_pct` | 0.50 | Equity at or below (1 - this) x the constructed bankroll trips `ruin`. Fixed anchor: no rebase moves it, a rebase refuses to clear it, the daily paper reset skips it; only `reset()` re-arms, and the next update re-checks |
 | `auto_resume_after_hours` | None | Manual resume only |
 
 ### Position Limits (`LimitConfig`)

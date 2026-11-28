@@ -61,6 +61,7 @@ FRACTION_KEYS: frozenset[str] = frozenset(
         "max_daily_loss_pct",  # 0.10
         "max_drawdown_pct",  # 0.20
         "max_rolling_realized_loss_pct",  # 0.07
+        "max_ruin_loss_pct",  # 0.50
         "max_correlation_pct",  # 0.10
         "drawdown_target_pct",  # 0.05
         "margin_warning_utilization_pct",  # 0.50

@@ -181,7 +181,9 @@ BOOK_UNITS = (
 
 #: The trip reasons a daily PAPER recovery may clear: the limits a new day resets.
 #: Everything else (manual, ledger divergence, a supervisor pause, velocity, errors,
-#: unknown, empty) is preserved for an operator (#2374 round 1).
+#: unknown, empty) is preserved for an operator (#2374 round 1). So is ``ruin``
+#: (``kill_switch.RUIN_REASON``): it is measured against the bankroll, which a new day
+#: does not reset, and ``rebase_for_paper_reset`` refuses it outright.
 ELIGIBLE_REASONS = frozenset({"drawdown", "daily_loss"})
 
 #: The job is a oneshot with TimeoutStartSec=180: one stop + start fits, two may not.

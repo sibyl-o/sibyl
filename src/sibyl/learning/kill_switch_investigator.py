@@ -114,6 +114,7 @@ CRITICAL_REASONS: frozenset[str] = frozenset(
         "daily_loss",
         "drawdown",  # was "drawdown_breach" — producer emits bare "drawdown"
         "rolling_realized_loss",
+        "ruin",  # equity at or below (1 - max_ruin_loss_pct) x bankroll
         # Velocity (kill_switch._check_velocity)
         "velocity_losing_streak",
         "velocity_low_sharpe",

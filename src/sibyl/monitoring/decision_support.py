@@ -93,6 +93,7 @@ _REASON_TO_LAYER: dict[str, str] = {
     "velocity_losing_streak": "KillSwitch",
     "velocity_low_sharpe": "KillSwitch",
     "rolling_realized_loss": "KillSwitch",
+    "ruin": "KillSwitch",  # equity at or below (1 - max_ruin_loss_pct) x bankroll
     "reconciliation_escalation": "KillSwitch",  # N consecutive critical recon rounds
     "auto_halt": "KillSwitch",  # paper-state-derived; reason text not available
     "manual": "Operator",
@@ -125,6 +126,11 @@ _RECOVERY_HINTS: dict[str, list[str]] = {
         "review last 30d realized PnL by strategy",
         "consider strategy halt vs strategy retrain decision",
         "operator clear via Settings once cause addressed",
+    ],
+    "ruin": [
+        "the book has lost max_ruin_loss_pct of its [risk] bankroll_cents: not a daily limit",
+        "the daily paper reset will not clear it, and a rebase refuses it",
+        "recapitalize (operator re-seed) or retire the book; a clear alone re-trips",
     ],
     "reconciliation_escalation": [
         # Fired by LiveTrader after N (default 3) consecutive reconciliation

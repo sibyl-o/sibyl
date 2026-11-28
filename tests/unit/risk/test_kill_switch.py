@@ -1040,3 +1040,170 @@ class TestLessonsConsultOnTrip:
 
         msgs = [r.getMessage() for r in caplog.records]
         assert not any("KILL SWITCH consult" in m for m in msgs)
+
+
+# ============================================================
+# Ruin: equity measured against the bankroll, not a movable anchor
+# ============================================================
+
+
+class TestRuin:
+    """The MLB paper book sat at 5c of equity against a 100,000c bankroll with the kill
+    switch untriggered (gmk checkpoint, 2026-11-28): every rebase sets peak = current,
+    so drawdown read 0%. Ruin is measured against the bankroll the switch was built
+    with, which nothing moves."""
+
+    #: Daily and drawdown ceilings out of the way, so only ruin can trip.
+    _WIDE = {"max_daily_loss_pct": 1.0, "max_drawdown_pct": 1.0}
+
+    def _ks(self, **overrides) -> KillSwitch:
+        return KillSwitch(
+            initial_equity_cents=100_000, config=KillSwitchConfig(**{**self._WIDE, **overrides})
+        )
+
+    def _ruined(self) -> KillSwitch:
+        ks = self._ks()
+        event = ks.update_equity(5)
+        assert event is not None and event.reason == "ruin", "fixture precondition"
+        return ks
+
+    def test_default_is_half_the_bankroll_as_a_fraction(self):
+        assert KillSwitchConfig().max_ruin_loss_pct == 0.50
+        assert KillSwitch(initial_equity_cents=100_000).ruin_floor_cents == 50_000
+
+    @pytest.mark.parametrize("bad", [0.0, -0.1, 1.5, 50.0])
+    def test_a_ruin_fraction_outside_zero_to_one_is_refused(self, bad):
+        with pytest.raises(ValueError, match="max_ruin_loss_pct"):
+            KillSwitchConfig(max_ruin_loss_pct=bad)
+
+    def test_equity_at_the_floor_trips_ruin(self):
+        ks = self._ks()
+        event = ks.update_equity(50_000)
+        assert event is not None
+        assert event.reason == "ruin"
+        assert event.trigger_value == pytest.approx(0.5)
+        assert event.threshold == 0.5
+        assert event.equity_at_trigger_cents == 50_000
+        assert ks.last_trigger_reason == "ruin"
+
+    def test_one_cent_above_the_floor_does_not(self):
+        ks = self._ks()
+        assert ks.update_equity(50_001) is None
+        assert not ks.is_triggered
+
+    def test_ruin_is_reported_before_the_daily_loss_a_new_day_would_clear(self):
+        """Default ceilings: a 60% day is also a daily_loss, which the daily reset
+        clears. Ruin is checked first, so the trip names the reason that sticks."""
+        ks = KillSwitch(initial_equity_cents=100_000)
+        event = ks.update_equity(40_000)
+        assert event is not None and event.reason == "ruin"
+
+    def test_a_rebase_laundered_bleed_still_trips(self):
+        """The MLB path: each day a fresh peak at the reduced equity, so drawdown and
+        daily loss both read zero. Ruin does not care where the peak is."""
+        ks = KillSwitch(
+            initial_equity_cents=100_000,
+            config=KillSwitchConfig(max_daily_loss_pct=0.05, max_drawdown_pct=0.10),
+        )
+        equity = 100_000
+        while True:
+            equity = equity * 96 // 100  # 4%: under both the daily and drawdown limits
+            event = ks.update_equity(equity)
+            if event is not None:
+                break
+            ks.rebase_for_paper_reset(equity)
+        assert event.reason == "ruin"
+        assert equity <= 50_000
+        assert ks.drawdown_pct < 0.10  # what the old ladder saw
+
+    def test_the_restored_mlb_checkpoint_trips_on_its_first_update(self):
+        """The checkpoint as it stood on gmk: peak = current = day start = 5c."""
+        ks = KillSwitch(initial_equity_cents=100_000)
+        ks.restore_state(
+            {
+                "triggered": False,
+                "trigger_reason": None,
+                "peak_equity_cents": 5,
+                "current_equity_cents": 5,
+                "day_start_equity_cents": 5,
+                "current_day": ks.snapshot_state()["current_day"],
+                "consecutive_errors": 0,
+            }
+        )
+        assert ks.drawdown_pct == 0.0
+        event = ks.update_equity(5)
+        assert event is not None and event.reason == "ruin"
+
+    def test_check_ruin_alone_trips_without_the_day_checks(self):
+        ks = self._ks()
+        event = ks.check_ruin(1_000, positions_open=2)
+        assert event is not None and event.reason == "ruin"
+        assert event.positions_open == 2
+        assert ks.status()["current_equity_cents"] == 1_000
+
+    def test_check_ruin_above_the_floor_changes_nothing(self):
+        ks = self._ks()
+        before = ks.snapshot_state()
+        assert ks.check_ruin(60_000) is None
+        assert ks.snapshot_state() == before
+
+    def test_a_rebase_refuses_to_clear_ruin_and_mutates_nothing(self):
+        from sibyl.risk.kill_switch import RuinLatchedError
+
+        ks = self._ruined()
+        before = ks.snapshot_state()
+        with pytest.raises(RuinLatchedError):
+            ks.rebase_for_paper_reset(100_000)
+        assert ks.snapshot_state() == before
+        assert ks.is_triggered
+
+    def test_a_ruin_latch_restored_from_a_checkpoint_is_refused_too(self):
+        from sibyl.risk.kill_switch import RuinLatchedError
+
+        snap = self._ruined().snapshot_state()
+        assert snap["trigger_reason"] == "ruin"
+        restored = KillSwitch(initial_equity_cents=5)  # the reset script's construction
+        restored.restore_state(snap)
+        with pytest.raises(RuinLatchedError):
+            restored.rebase_for_paper_reset(5)
+        assert restored.is_triggered
+
+    def test_a_baseline_rebase_cannot_clear_it_either(self):
+        ks = self._ruined()
+        assert (
+            ks.rebase_baseline_scale(current_equity_cents=100_000, peak_equity_cents=100_000)
+            is False
+        )
+        assert ks.is_triggered
+
+    def test_the_operator_reset_clears_it_and_the_next_update_rechecks(self, caplog):
+        import logging
+
+        ks = self._ruined()
+        caplog.set_level(logging.WARNING, logger="sibyl.risk.kill_switch")
+        ks.reset()
+        assert not ks.is_triggered
+        assert any("ruin floor" in r.getMessage() for r in caplog.records)
+        event = ks.update_equity(5)
+        assert event is not None and event.reason == "ruin"
+
+    def test_after_an_operator_reset_a_recapitalized_book_trades(self):
+        ks = self._ruined()
+        ks.reset()
+        assert ks.update_equity(80_000) is None
+        assert not ks.is_triggered
+
+    def test_the_anchor_is_not_checkpointed_or_moved_by_a_restore(self):
+        ks = self._ks()
+        snap = ks.snapshot_state()
+        assert "ruin_floor_cents" not in snap
+        ks.restore_state({**snap, "peak_equity_cents": 5, "current_equity_cents": 5})
+        assert ks.ruin_floor_cents == 50_000
+
+    def test_a_switch_built_with_no_bankroll_has_no_ruin_check(self):
+        ks = KillSwitch(initial_equity_cents=0)
+        assert ks.ruin_floor_cents is None
+        assert ks.check_ruin(0) is None
+
+    def test_the_ruin_metric_renders_as_a_percent(self):
+        assert format_trigger_metric("ruin", 0.5) == "50.00%"

@@ -1695,6 +1695,7 @@ def create_risk_manager(
             rolling_realized_loss_enabled=risk.rolling_realized_loss_enabled,
             rolling_realized_loss_window_days=risk.rolling_realized_loss_window_days,
             max_rolling_realized_loss_pct=risk.max_rolling_realized_loss_pct,
+            max_ruin_loss_pct=risk.max_ruin_loss_pct,
         ),
         enforce_feature_health=risk.enforce_feature_health,
         enforce_kill_switch=risk.enforce_kill_switch,
@@ -3081,6 +3082,20 @@ def _restore_checkpoint(
                     plan.ledger_equity_cents / 100,
                     plan.reason,
                 )
+
+        # Ruin is measured against the bankroll, so it needs no desync to be in hand:
+        # check it on the reconciled equity now, for the same reason as above (cycle 1
+        # checks signals before its own mark-to-market update).
+        ruin_event = risk_mgr.kill_switch.check_ruin(
+            int(pnl_tracker.total_equity_cents),
+            positions_open=len(pnl_tracker.open_position_ids),
+        )
+        if ruin_event is not None:
+            logger.critical(
+                "Kill switch tripped at boot on the reconciled equity: %r. Only an "
+                "operator reset clears a ruin trip; the daily paper reset does not.",
+                ruin_event,
+            )
 
         # Restore tracked orders from checkpoint
         if aux.get("tracked_orders"):

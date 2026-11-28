@@ -167,10 +167,12 @@ class TestMultiDayBleedTripsTheDrawdownGate:
         the first update returned None and the book kept trading. Now nothing
         is rebased and the first update halts the book.
 
-        The reason is ``daily_loss``, not ``drawdown``: ``update_equity``
-        deliberately checks the daily budget BEFORE the day roll ("prevents
-        overnight loss absorption"), and the preserved day-start anchor is
-        breached first. Either way the book stops.
+        The reason is ``ruin``: $16.84 is 1.7% of the $1,000 bankroll, and
+        ``update_equity`` checks ruin before anything anchored to a day or a
+        peak. Without it the reason was ``daily_loss`` (the daily budget is
+        checked BEFORE the day roll, "prevents overnight loss absorption", and
+        the preserved day-start anchor is breached first). Either way the book
+        stops; ruin is the reason the daily paper reset does not clear.
         """
         _tracker, risk_mgr, monitor = _boot(
             tmp_path,
@@ -214,7 +216,7 @@ class TestMultiDayBleedTripsTheDrawdownGate:
         # ladder against the reconciled equity instead of leaving it for the
         # first poll cycle, which runs check_signal BEFORE its update_equity.
         assert ks.is_triggered is True
-        assert ks.last_trigger_reason == "daily_loss"
+        assert ks.last_trigger_reason == "ruin"
         assert ks.status()["current_equity_cents"] == 1684
         assert ks.status()["drawdown_pct"] == pytest.approx((3085 - 1684) / 3085, abs=1e-4)
 
@@ -319,6 +321,61 @@ class TestMultiDayBleedTripsTheDrawdownGate:
 
         # Every boot kept the restored peak; none adopted the smaller ledger.
         assert peaks == snapshot_cents
+
+
+class TestRuinAtBoot:
+    """The MLB checkpoint as it stood on gmk on 2026-11-28: 5c of equity, the snapshot
+    and the ledger in agreement, the switch untriggered. With no desync the guard above
+    never evaluates the ladder, so it fell to the first poll cycle, which checks signals
+    before its own mark-to-market update. The boot ruin check closes that window."""
+
+    def _ks(self, equity: int) -> dict:
+        return {
+            "triggered": False,
+            "trigger_reason": None,
+            "peak_equity_cents": equity,
+            "current_equity_cents": equity,
+            "day_start_equity_cents": equity,
+            "current_day": "2026-10-29@KALSHI_ET",
+            "consecutive_errors": 0,
+        }
+
+    def _dd(self, equity: int) -> dict:
+        return {
+            "peak_equity_cents": equity,
+            "current_equity_cents": equity,
+            "max_drawdown_pct": 0.0,
+            "last_day_equity": equity,
+        }
+
+    def test_the_2026_11_28_mlb_checkpoint_halts_at_boot(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        _tracker, risk_mgr, _monitor = _boot(
+            tmp_path,
+            monkeypatch,
+            kill_switch=self._ks(5),
+            drawdown=self._dd(5),
+            realized_pnl_cents=5 - MLB_BANKROLL,
+            caplog=caplog,
+        )
+        ks = risk_mgr.kill_switch
+        assert not any("desync" in r.getMessage() for r in caplog.records)
+        assert ks.is_triggered is True
+        assert ks.last_trigger_reason == "ruin"
+        assert any("tripped at boot" in r.getMessage() for r in caplog.records)
+
+    def test_a_book_above_the_floor_boots_untriggered(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _tracker, risk_mgr, _monitor = _boot(
+            tmp_path,
+            monkeypatch,
+            kill_switch=self._ks(60_000),
+            drawdown=self._dd(60_000),
+            realized_pnl_cents=60_000 - MLB_BANKROLL,
+        )
+        assert risk_mgr.kill_switch.is_triggered is False
 
 
 class TestALatchedHaltIsNeverCleared:
