@@ -87,6 +87,20 @@ from sibyl.trading.strategy import TradingStrategy
 
 logger = logging.getLogger(__name__)
 
+
+def settlement_label(pnl_cents: int) -> str:
+    """WIN/LOSS/FLAT for a settled POSITION, read from its P&L sign.
+
+    Never from the market's outcome: a NO position loses when the market settles YES,
+    and the 2026-11-19 trip journal logged exactly that as "WIN (-350¢)" (#2767).
+    """
+    if pnl_cents > 0:
+        return "WIN"
+    if pnl_cents < 0:
+        return "LOSS"
+    return "FLAT"
+
+
 #: One-shot latch for `LiveTrader._ledger_domain_for`'s fallback warning. Module
 #: level, not instance level: the failure it reports is a half-built instance, on
 #: which an attribute latch may not survive.
@@ -5018,12 +5032,12 @@ class LiveTrader:
                 self._config.contract_ids.remove(contract_id)
 
             if pnl is not None:
-                outcome = "WIN" if favorable else "LOSS"
                 logger.info(
-                    "Settled expired %s: %s (%+d¢)",
+                    "Settled expired %s: %s (%+d¢; market settled %s)",
                     contract_id,
-                    outcome,
+                    settlement_label(pnl),
                     pnl,
+                    "YES" if favorable else "NO",
                 )
 
                 # Audit: log settlement

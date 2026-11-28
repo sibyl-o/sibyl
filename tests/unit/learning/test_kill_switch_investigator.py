@@ -1375,3 +1375,50 @@ class TestPrUrlWriteback:
         # simulates the underlying write failing — handle() must still succeed.
         result = sub.handle(trip_id=442, payload=_trip_payload(), domain="crypto")
         assert result.status == "pr_opened"
+
+
+class TestTailTradeLogDomainFilter:
+    """_tail_trade_log excludes domain-less and foreign-domain records (#2763)."""
+
+    def _sub(self, tmp_path: Path, trade_log: Path) -> KillSwitchInvestigatorSubscriber:
+        repo = tmp_path / "repo"
+        repo.mkdir(exist_ok=True)
+        artifact = tmp_path / "artifacts"
+        artifact.mkdir(exist_ok=True)
+        sub, _, _ = _make_subscriber(repo=repo, artifact_dir=artifact, trade_log=trade_log)
+        return sub
+
+    def test_domainless_equity_snapshot_excluded(self, tmp_path: Path) -> None:
+        trade_log = tmp_path / "trades.jsonl"
+        trade_log.write_text(
+            json.dumps(
+                {"event": "equity_snapshot", "data": {"equity_cents": 5, "trade_count": 711}}
+            )
+            + "\n"
+            + json.dumps({"event": "ORDER_FILL", "domain": "nhl", "contract_id": "KXNHLGAME-X"})
+            + "\n"
+        )
+        result = self._sub(tmp_path, trade_log)._tail_trade_log("nhl")
+        assert [r.get("domain") for r in result] == ["nhl"]
+
+    def test_foreign_domain_excluded(self, tmp_path: Path) -> None:
+        trade_log = tmp_path / "trades.jsonl"
+        trade_log.write_text(
+            json.dumps({"event": "SIGNAL", "domain": "nfl"})
+            + "\n"
+            + json.dumps({"event": "SIGNAL", "data": {"domain": "NHL"}})
+            + "\n"
+        )
+        result = self._sub(tmp_path, trade_log)._tail_trade_log("nhl")
+        assert len(result) == 1
+        assert result[0]["data"]["domain"] == "NHL"
+
+    def test_no_domain_returns_everything(self, tmp_path: Path) -> None:
+        trade_log = tmp_path / "trades.jsonl"
+        trade_log.write_text(
+            json.dumps({"event": "equity_snapshot", "data": {}})
+            + "\n"
+            + json.dumps({"event": "SIGNAL", "domain": "nhl"})
+            + "\n"
+        )
+        assert len(self._sub(tmp_path, trade_log)._tail_trade_log(None)) == 2

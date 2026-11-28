@@ -880,8 +880,12 @@ class KillSwitchInvestigatorSubscriber:
             except json.JSONDecodeError:
                 continue
             if domain is not None:
+                # The trade log is shared by every book, and an equity_snapshot carries no
+                # domain: a domain-less record belongs to no book we can name, so it is
+                # excluded, never admitted (the 2026-11-04 NHL packet carried the bankrupt
+                # MLB book's snapshots, #2763).
                 rec_domain = rec.get("domain") or (rec.get("data") or {}).get("domain") or ""
-                if rec_domain and str(rec_domain).lower() != domain:
+                if str(rec_domain).lower() != domain:
                     continue
             out.append(rec)
             if len(out) >= _RECENT_FILLS_MAX:
