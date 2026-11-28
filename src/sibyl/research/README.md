@@ -79,6 +79,13 @@ file-backed RAG index over Sibyl's decision history.
   `shadow_production` without operator approval. Shadow → live still needs the human
   `/promote_from_shadow` sign-off.
 
+- `crypto_train_determinations.py` is that capture's TRAIN mode (tau 2026-10-29): the venue's
+  own verdict for TRAIN events, asked of `GET /trade-api/v2/historical/markets?event_ticker=…`
+  and transcribed by the forward capture's path, so 0c's R2 check has an independent source on
+  TRAIN. Rows are FILES under the split's TRAIN root (`<train root>/determinations/`), never
+  `venue_determination`, whose domain-blind readers could reach 2025 outcomes. Driver:
+  `scripts/crypto_train_determinations.py`.
+
 - `crypto_determinations.py` (RECORDER_SCOPE G10) asks the venue, per settled KXBTC/KXETH
   hourly event (KXSOL behind a flag), for the whole event in one event-filtered
   `GET /markets?event_ticker=…` (paginated on `cursor`, at most 4 pages, a `GET /markets`
