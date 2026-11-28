@@ -115,7 +115,9 @@ def evidence_for(entry: Any) -> Evidence:
 def scan(registry: Any) -> tuple[list[Evidence], int]:
     """Every row's evidence for the rows the evidence speaks for; and N, every row."""
     rows = registry.list_all()
-    out = [evidence_for(e) for e in rows if e.domain in ARTIFACT_DOMAINS or e.domain == ""]
+    out = [
+        evidence_for(e) for e in rows if e.domain in ARTIFACT_DOMAINS or e.domain in ("", "unknown")
+    ]
     return out, len(rows)
 
 

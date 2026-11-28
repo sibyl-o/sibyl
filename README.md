@@ -551,7 +551,7 @@ configs/
 
 ### Deployment
 
-511 systemd units (237 system-scope + 274 user-scope) manage ingestion, monitoring, paper trading, live trading, and IB Gateway. User-scope is the active growth lane.
+509 systemd units (229 system-scope + 280 user-scope) manage ingestion, monitoring, paper trading, live trading, and IB Gateway. User-scope is the active growth lane.
 
 ```
 deploy/systemd/        (system-scope)
@@ -579,18 +579,18 @@ for the install path, and [`docs/runbooks/`](docs/runbooks/) for operator proced
 
 | Metric | Value |
 |--------|-------|
-| Python source | ~1371 files, ~492K LOC |
+| Python source | ~1413 files, ~530K LOC |
 | R scripts | 85 files (37 discoverable + 3 retired + shared helper) |
 | SQL/Stan | 7 SQL + 6 Stan |
 | OCaml source | 255 files (131 lib + 124 test, ~25K + ~26K LOC) |
 | Unit tests | ~41.2K Python collected (2026-10-03) + ~1680 OCaml (Alcotest cases run by `dune test`) |
 | Integration tests | 1286 (2026-10-03) |
-| Alembic migrations | 72 |
+| Alembic migrations | 74 |
 | Domains | 7 (NFL, Crypto, Economics, MLB, NHL, Weather, Equities) + futures plugin (ADR-003) |
 | Research items | 408 (across 22 categories) |
 | Trained models | 881 registry rows (gmk `sibyl model list`, 2026-10-03T17:47Z; PG registry is source of truth, ADR-011; 6 prod: Equities v7 + Crypto v16b + Econ Bayesian v3 + NFL `nfl_lf4_20260711` + NHL `nhl_honest_20260711` (ADR-025 rebaseline, version 0) + Weather v2 — MLB `mlb_20260712` REVOKED 2026-08-08 on its failed ADR-025 look-1 verdict; the VOID-label former equities shadow `equities_v8_use_meta_features_2026-05-31` (artifact lost, retired-basis metrics — see `docs/preregistration/2026-09-01-equities-use-meta-features-paired-retrain.md`) is now `deprecated`, so no equities model is in shadow; the 4 `shadow_production` rows are `crypto_20260704_1900` + `deep_hedger_{spy,btc,eth}`; v8c demoted). Under ADR-028 the equities promotion bar is Rank IC **0.0563** / IR **1.88** (v7's recipe retrained on shared-calendar cross-sections), deliberately not the deployed artifact's own 0.0474. Retention policy: `models/CLEANUP_POLICY.md` |
 | Exchanges | Kalshi, Public.com (primary equities brokerage), IBKR (bare-metal IB Gateway 10.45 + IBC 3.23.0 on gmk), Alpaca, Kraken, Polymarket (waitlist), Tradier (equities+options, sandbox/live), Ironbeam (CME futures execution), Bybit (standalone — crypto perp/LOB capture) |
-| Systemd units | 511 (237 system-scope + 274 user-scope after v1.0 GA monitoring + ADR-004 fan-out) |
+| Systemd units | 509 (229 system-scope + 280 user-scope after v1.0 GA monitoring + ADR-004 fan-out) |
 | Audit-trail events | 9 types (SIGNAL/RISK_CHECK/ORDER_SENT/ORDER_FILL/ORDER_REJECTED/SETTLEMENT/KILL_SWITCH/OPERATOR_OVERRIDE/MARKET_SNAPSHOT) |
 | Latest release | **v1.0.0** (2026-06-15) — v1.0 GA cut per ADR-006 (all 12 mechanical criteria met) |
 

@@ -56,6 +56,9 @@ backtest_timeout_seconds = 1800
 # prevent, so it must not be reachable by typo. Every domain sets its own value
 # below, so this [defaults] entry is a backstop for a domain added later.
 #
+# Since 2026-11-28 the weekly unit sweeps crypto and nfl only (`--domain crypto --domain
+# nfl`, deploy/systemd/sibyl-autopilot-retrain.service): 3600 + 5400 = 9000s by the table
+# below. The table is kept for a manual `--all` run.
 # Expected budget with the current per-domain caps (sequential, 7 domains;
 # backtest legs run twice — candidate + production baseline):
 #   nfl/mlb/nhl/weather: 4 × (1800 train + 2×1800 backtest) = 21600s
