@@ -23,6 +23,15 @@ fails), and a LOUD log error when findings exist but the webhook notifier
 is unconfigured (an alerter that cannot deliver is the exact silence it
 exists to prevent).
 
+Only a STATE CHANGE pages. A critical alert (``SLACK_CHANNEL_PAGES``, an
+operator @-mention, and no webhook dedup) is sent only when the critical set
+GREW (a finding absent from the previous state) or a critical finding's page
+was never delivered. A persisting critical set re-alerts at WARNING after
+``REALERT_SECONDS`` and is otherwise silent: it stays an open incident in the
+daily digest (while its re-alerts land inside the incident TTL). Until
+2026-11-28 every cooldown re-alert re-sent the critical set at critical, so a
+standing failed unit paged the operator again on every cooldown.
+
 Clearing is SCOPE-AWARE: a stored finding is only cleared (and recovery-
 noticed) when the query domain that produced it — ``(scope, kind)`` — was
 actually verified this sweep. A finding whose check couldn't run (e.g. any
@@ -31,7 +40,8 @@ forward unchanged, keeping its ``first_seen``/cooldown bookkeeping, and
 still re-alerts on the normal cooldown.
 
 Severity: failed unit = critical; stale timer = warning; user manager
-unreachable = critical.
+unreachable = critical. (A finding's severity is its class; the SEND severity
+of a re-alert is warning, see above.)
 
 State:  ``data/unit_sweeper_state.json``  (alert bookkeeping, delta source)
 Status: ``data/unit_sweeper_status.json`` (timestamp + counts + findings —
@@ -249,7 +259,11 @@ def _stale_timer_findings(run_cmd: RunCmd, *, user: bool) -> tuple[dict[str, dic
     """Timer-drift check for one scope. Returns (findings, query_ok)."""
     # Cadence inference is LIFTED from the weekly audit check rather than
     # re-implemented — one heuristic, two consumers.
-    from sibyl.auditing.checks.systemd import parse_passed_to_seconds, timer_interval_seconds
+    from sibyl.auditing.checks.systemd import (
+        parse_passed_to_seconds,
+        timer_activates_running_daemon,
+        timer_interval_seconds,
+    )
 
     scope = "user" if user else "system"
     res = run_cmd(_systemctl(user, "list-timers", "--all", "--no-legend", "--no-pager"))
@@ -283,6 +297,15 @@ def _stale_timer_findings(run_cmd: RunCmd, *, user: bool) -> tuple[dict[str, dic
         else:
             threshold_s = max(2 * cadence_s, TIMER_FLOOR_SECONDS)
         if ago_s >= threshold_s:
+            # Probed only for a timer that would be flagged: a boot kick for a
+            # running Restart=always daemon cannot fire while it runs.
+            if timer_activates_running_daemon(unit, user=user, run_cmd=run_cmd):
+                logger.info(
+                    "timer %s (%s): its Restart=always service is running; not stale",
+                    unit,
+                    scope,
+                )
+                continue
             key = f"stale_timer:{scope}:{unit}"
             findings[key] = _finding(
                 key=key,
@@ -413,20 +436,35 @@ def _default_notify(message: str, details: dict[str, Any], severity: str) -> boo
         return False
 
 
-def _alert_is_due(prev_entry: dict[str, Any] | None, now: datetime) -> bool:
-    """New finding, failed prior send, or cooldown expired → due."""
-    if prev_entry is None:
-        return True
+# Why a finding alerts this sweep (see `_alert_reason`). Only the first two are
+# STATE CHANGES the operator has not been told about, so only they may page.
+REASON_NEW = "new"
+REASON_UNSENT = "unsent"
+REASON_REALERT = "realert"
+_PAGE_REASONS = frozenset({REASON_NEW, REASON_UNSENT})
+
+
+def _alert_reason(prev_entry: Any, now: datetime) -> str | None:
+    """Why this finding alerts this sweep, or None while it is in cooldown.
+
+    - ``new``: absent from the previous state, so the failing set GREW.
+    - ``unsent``: known, but no delivered alert is on record (the previous send
+      failed, or its stamp cannot be read), so the operator was never told.
+    - ``realert``: known, delivered, and last alerted ``REALERT_SECONDS`` ago.
+    """
+    if not isinstance(prev_entry, dict):
+        return REASON_NEW
     last = prev_entry.get("last_alert_at")
     if not last:
-        return True  # previous send failed/undeliverable — keep trying
+        return REASON_UNSENT  # previous send failed/undeliverable — keep trying
     try:
-        return (now - datetime.fromisoformat(last)).total_seconds() >= REALERT_SECONDS
+        age_s = (now - datetime.fromisoformat(last)).total_seconds()
     except (ValueError, TypeError):
         # Corrupt state (garbage string, wrong type, naive/aware mismatch)
-        # must never crash the sweep — treat the alert as due.
-        logger.warning("corrupt last_alert_at in state (%r) — treating alert as due", last)
-        return True
+        # must never crash the sweep. Delivery is unproven, so it is unsent.
+        logger.warning("corrupt last_alert_at in state (%r) — treating alert as unsent", last)
+        return REASON_UNSENT
+    return REASON_REALERT if age_s >= REALERT_SECONDS else None
 
 
 _SEVERITY_ORDER = {"critical": 0, "warning": 1}
@@ -444,6 +482,11 @@ def apply_alert_policy(
 
     - NEW findings (not in the previous state) alert immediately.
     - PERSISTING findings re-alert only after ``REALERT_SECONDS``.
+    - A CRITICAL batch is sent at critical only when one of its triggering
+      findings is new or was never delivered (``_PAGE_REASONS``). A batch of
+      re-alerts alone is sent at WARNING: the set did not change, so it must
+      not page. The message keeps the critical header (`N critical
+      finding(s)`), so it lands on the same incident signature as the page.
     - Whichever findings TRIGGER a send, the message REPORTS the complete
       current set for that severity (``details["findings"]``), with the
       triggering subset under ``details["triggering"]``. Only that subset
@@ -497,7 +540,8 @@ def apply_alert_policy(
                 summary=entry.get("summary") or key,
             )
 
-    due = [k for k in sorted(effective) if _alert_is_due(prev_findings.get(k), now)]
+    reasons = {k: _alert_reason(prev_findings.get(k), now) for k in sorted(effective)}
+    due = [k for k, reason in reasons.items() if reason is not None]
 
     # Batch one message per severity actually present among due findings —
     # critical first, then warning, then anything else (a future severity
@@ -555,7 +599,20 @@ def apply_alert_policy(
         # `triggering`, not `new`: `batch` is the DUE set, which is new findings
         # PLUS 6h re-alerts PLUS failed-send retries. Calling it "new" would be
         # factually wrong for two of those three cases.
-        if notify(message, {"findings": reported, "triggering": batch}, severity):
+        #
+        # The SEND severity is a separate decision from the finding severity:
+        # a critical batch with no new or undelivered finding is a reminder of
+        # an unchanged set, sent at warning (no page channel, no @-mention).
+        # The header above keeps the FINDING severity on purpose, so the
+        # reminder and the page share one incident signature (the incident's
+        # severity only ever escalates, so the reminder bumps it, never
+        # downgrades it).
+        changed = [k for k in batch if reasons[k] in _PAGE_REASONS]
+        send_severity = severity
+        if severity == "critical" and not changed:
+            send_severity = "warning"
+        details = {"findings": reported, "triggering": batch, "changed": changed}
+        if notify(message, details, send_severity):
             alerted.update(batch)
 
     # Recovery notices are NOT fire-and-forget: keys whose send failed

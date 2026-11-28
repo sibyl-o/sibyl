@@ -79,11 +79,18 @@ def make_run_cmd(
     system_timers: str = "",
     user_timers: str = "",
     cadences: dict[str, str] | None = None,
+    daemons: dict[str, dict[str, str]] | None = None,
     user_dead: bool = False,
     system_dead: bool = False,
 ):
-    """Build a fake run_cmd dispatching on the systemctl subcommand."""
+    """Build a fake run_cmd dispatching on the systemctl subcommand.
+
+    ``daemons`` maps a timer to the service it activates and that service's
+    ``ActiveState``/``SubState``/``Restart`` (the running-daemon probe).
+    """
     cadences = cadences or {}
+    daemons = daemons or {}
+    services = {d["unit"]: d for d in daemons.values()}
     calls: list[list[str]] = []
 
     def run(cmd: list[str]) -> Any:
@@ -97,6 +104,13 @@ def make_run_cmd(
             return mod.CmdResult(0, user_failed if user else system_failed)
         if "list-timers" in cmd:
             return mod.CmdResult(0, user_timers if user else system_timers)
+        if "show" in cmd and "Unit" in cmd:
+            target = daemons.get(cmd[-1], {}).get("unit")
+            return mod.CmdResult(0, f"Unit={target}\n" if target else "")
+        if "show" in cmd and "ActiveState" in cmd:
+            svc = services.get(cmd[-1], {})
+            props = ("ActiveState", "SubState", "Restart")
+            return mod.CmdResult(0, "".join(f"{k}={svc[k]}\n" for k in props if k in svc))
         if "show" in cmd:
             cal = cadences.get(cmd[-1])
             stdout = (
@@ -192,6 +206,58 @@ def test_zero_cadence_uses_unknown_threshold_not_zero() -> None:
 def test_timer_drift_covers_user_scope_too() -> None:
     findings, _, _ = mod.sweep(make_run_cmd(user_timers=USER_TIMERS, cadences=CADENCES))
     assert "stale_timer:user:sibyl-user-stale.timer" in findings
+
+
+_BOOT_KICK_TIMERS = (
+    "-  -  Tue 2026-07-08 09:41:31 UTC 1 weeks 1 days ago  "
+    "sibyl-memory-pressure.timer  sibyl-memory-pressure.service\n"
+)
+
+
+def _daemon(state: str, sub_state: str, restart: str = "always") -> dict[str, dict[str, str]]:
+    return {
+        "sibyl-memory-pressure.timer": {
+            "unit": "sibyl-memory-pressure.service",
+            "ActiveState": state,
+            "SubState": sub_state,
+            "Restart": restart,
+        }
+    }
+
+
+def test_boot_kick_timer_for_a_running_daemon_is_not_stale() -> None:
+    """`OnBootSec=1m` + `OnUnitInactiveSec=5m` kicking a Restart=always daemon:
+    systemd holds the timer in `running` while the daemon is up, so its age is
+    the daemon's uptime. 8 days quiet with no calendar was a false stale."""
+    findings, _, _ = mod.sweep(
+        make_run_cmd(user_timers=_BOOT_KICK_TIMERS, daemons=_daemon("active", "running"))
+    )
+    assert "stale_timer:user:sibyl-memory-pressure.timer" not in findings
+
+
+def test_boot_kick_timer_is_stale_when_its_daemon_is_down() -> None:
+    findings, _, _ = mod.sweep(
+        make_run_cmd(user_timers=_BOOT_KICK_TIMERS, daemons=_daemon("failed", "failed"))
+    )
+    assert "stale_timer:user:sibyl-memory-pressure.timer" in findings
+
+
+def test_timer_behind_a_remain_after_exit_oneshot_is_still_judged() -> None:
+    """`active (exited)` is a oneshot that never deactivates: its timer can never
+    re-fire, which is a real stall, so it must stay flagged."""
+    findings, _, _ = mod.sweep(
+        make_run_cmd(user_timers=_BOOT_KICK_TIMERS, daemons=_daemon("active", "exited"))
+    )
+    assert "stale_timer:user:sibyl-memory-pressure.timer" in findings
+
+
+def test_running_service_without_restart_always_is_still_judged() -> None:
+    findings, _, _ = mod.sweep(
+        make_run_cmd(
+            user_timers=_BOOT_KICK_TIMERS, daemons=_daemon("active", "running", restart="no")
+        )
+    )
+    assert "stale_timer:user:sibyl-memory-pressure.timer" in findings
 
 
 def test_fresh_timer_skips_cadence_probe() -> None:
@@ -325,13 +391,20 @@ def test_known_finding_within_cooldown_does_not_realert() -> None:
 
 
 def test_persisting_finding_realerts_after_cooldown() -> None:
+    """An unchanged critical set re-alerts at WARNING, never critical: it is not
+    a state change, so it must not page (until 2026-11-28 a standing failed-unit
+    set re-paged the operator on every cooldown)."""
     key = "failed:system:sibyl-a.service"
     current = {key: _finding(key)}
     prev = mod.apply_alert_policy(current, {}, NOW, NotifySpy())
     notify = NotifySpy()
     later = NOW + timedelta(seconds=mod.REALERT_SECONDS + 60)
     state = mod.apply_alert_policy(current, prev, later, notify)
-    assert notify.severities() == ["critical"]
+    assert notify.severities() == ["warning"]
+    message, details, _ = notify.calls[0]
+    # The header keeps the FINDING severity, so it is the critical family.
+    assert message.startswith("Unit liveness: 1 critical finding(s), 1 triggering\n")
+    assert details["changed"] == []
     assert state["findings"][key]["last_alert_at"] == later.isoformat()
     assert state["findings"][key]["first_seen"] == NOW.isoformat()
 
@@ -345,7 +418,10 @@ def test_new_finding_alerts_even_while_old_one_in_cooldown() -> None:
     state = mod.apply_alert_policy(current, prev, NOW + timedelta(minutes=5), notify)
     # ONE alert, TRIGGERED by the new finding only (the old one is in cooldown).
     assert len(notify.calls) == 1
-    message, details, _sev = notify.calls[0]
+    message, details, sev = notify.calls[0]
+    # The set GREW: that is a state change, so it pages.
+    assert sev == "critical"
+    assert details["changed"] == [new_key]
     # ...but it REPORTS the complete current set (#1712). A due-filtered message
     # made the downstream incident signature a PARTIAL set, so each newly-failing
     # unit minted a disjoint singleton incident that supersede could never
@@ -463,6 +539,83 @@ def test_growing_finding_set_reports_a_strict_superset() -> None:
     assert second.calls[0][1]["triggering"] == [b]
 
 
+def test_new_finding_with_a_due_realert_pages_once_at_critical() -> None:
+    """A growing set whose old member is also due: ONE critical page covers
+    both, and both are stamped (the page told the operator about both)."""
+    a, b = "failed:system:sibyl-a.service", "failed:system:sibyl-b.service"
+    state = mod.apply_alert_policy({a: _finding(a)}, {}, NOW, NotifySpy())
+    later = NOW + timedelta(seconds=mod.REALERT_SECONDS + 60)
+    notify = NotifySpy()
+    state = mod.apply_alert_policy({a: _finding(a), b: _finding(b)}, state, later, notify)
+    assert notify.severities() == ["critical"]
+    assert notify.calls[0][1]["triggering"] == [a, b]
+    assert notify.calls[0][1]["changed"] == [b]
+    assert state["findings"][a]["last_alert_at"] == later.isoformat()
+    assert state["findings"][b]["last_alert_at"] == later.isoformat()
+
+
+def test_stale_timer_realert_stays_warning_and_separate_from_critical() -> None:
+    """Warning findings keep their own batch and family: a critical reminder
+    and a stale-timer re-alert are two warning sends with distinct headers."""
+    a = "failed:system:sibyl-a.service"
+    t = "stale_timer:system:sibyl-t.timer"
+    current = {a: _finding(a), t: _finding(t, "warning")}
+    state = mod.apply_alert_policy(current, {}, NOW, NotifySpy())
+    notify = NotifySpy()
+    mod.apply_alert_policy(
+        current, state, NOW + timedelta(seconds=mod.REALERT_SECONDS + 60), notify
+    )
+    assert notify.severities() == ["warning", "warning"]
+    assert notify.calls[0][0].startswith("Unit liveness: 1 critical finding(s)")
+    assert notify.calls[1][0].startswith("Unit liveness: 1 warning finding(s)")
+
+
+def test_failed_reminder_is_retried_at_warning_not_promoted() -> None:
+    """A reminder whose send failed keeps the previous delivered stamp, so the
+    retry is still a re-alert (warning). Only an undelivered PAGE retries at
+    critical."""
+    key = "failed:system:sibyl-a.service"
+    current = {key: _finding(key)}
+    state = mod.apply_alert_policy(current, {}, NOW, NotifySpy())
+    later = NOW + timedelta(seconds=mod.REALERT_SECONDS + 60)
+    failing = NotifySpy(result=False)
+    state = mod.apply_alert_policy(current, state, later, failing)
+    assert failing.severities() == ["warning"]
+    assert state["findings"][key]["last_alert_at"] == NOW.isoformat()
+    retry = NotifySpy()
+    mod.apply_alert_policy(current, state, later + timedelta(minutes=15), retry)
+    assert retry.severities() == ["warning"]
+
+
+def test_reminder_lands_on_the_same_incident_signature_as_the_page() -> None:
+    """The warning reminder must coalesce onto the page's incident, never open
+    a second one: same membership-free critical family key, same template."""
+    from sibyl.monitoring.incident_signature import (
+        canonical_membership_free,
+        compute_signature,
+    )
+
+    a, b = "failed:system:sibyl-a.service", "failed:system:sibyl-b.service"
+    current = {
+        a: {**_finding(a), "summary": "system-scope unit sibyl-a.service is in failed state"},
+        b: {**_finding(b), "summary": "system-scope unit sibyl-b.service is in failed state"},
+    }
+    page = NotifySpy()
+    state = mod.apply_alert_policy(current, {}, NOW, page)
+    reminder = NotifySpy()
+    mod.apply_alert_policy(
+        current, state, NOW + timedelta(seconds=mod.REALERT_SECONDS + 60), reminder
+    )
+    assert page.severities() == ["critical"]
+    assert reminder.severities() == ["warning"]
+    page_msg, reminder_msg = page.calls[0][0], reminder.calls[0][0]
+    family = canonical_membership_free(reminder_msg)
+    assert family is not None and family[0] == "unit liveness failed_units=*"
+    assert compute_signature("system", None, None, page_msg) == compute_signature(
+        "system", None, None, reminder_msg
+    )
+
+
 def test_failed_send_leaves_alert_unstamped_for_retry() -> None:
     key = "failed:system:sibyl-a.service"
     current = {key: _finding(key)}
@@ -543,7 +696,8 @@ def test_carried_finding_still_realerts_on_cooldown() -> None:
     notify = NotifySpy()
     later = NOW + timedelta(seconds=mod.REALERT_SECONDS + 60)
     state = mod.apply_alert_policy({}, prev, later, notify, verified=_SYSTEM_ONLY_VERIFIED)
-    assert notify.severities() == ["critical"]
+    # A carried finding is not new either: its reminder goes out at warning.
+    assert notify.severities() == ["warning"]
     assert user_key in notify.calls[0][1]["findings"]
     assert state["findings"][user_key]["last_alert_at"] == later.isoformat()
 
