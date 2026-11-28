@@ -668,7 +668,11 @@ def test_service_is_a_guarded_oneshot_with_no_install_section():
     text = _SERVICE.read_text()
     svc = _ini(_SERVICE)
     assert svc["Service"]["Type"] == "oneshot"
-    assert "ZOMBIE GUARD" in svc["Service"]["ExecStartPre"]
+    # configparser keeps only the LAST of a repeated key, so read every
+    # ExecStartPre= line: the zombie guard runs first, then the PG wait.
+    pres = [ln.split("=", 1)[1] for ln in text.splitlines() if ln.startswith("ExecStartPre=")]
+    assert "ZOMBIE GUARD" in pres[0]
+    assert pres[1].endswith("scripts/wait_for_pg.py")
     assert svc["Service"]["WorkingDirectory"] == "/home/sibyl/sibyl"
     assert "EnvironmentFile" in svc["Service"]
     exec_start = svc["Service"]["ExecStart"]
