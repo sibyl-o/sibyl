@@ -20,16 +20,26 @@ a gate inside ``run_once`` alone would be silently partial):
 * ``cli.training._train_mlb``, ``cli.training._train_nhl`` and the nfl path of
   ``cli.training.train_impl``: the TRAINING BOUNDARY that ``sibyl train <d>`` reaches,
   and through it every scheduled door (``retrain_sports_weekly.sh``, ``sibyl-train``,
-  the supervisor's refit, the autopilot's trainer subprocess). Refused before any data
-  is read.
-* ``cli.training._auto_register_model``: the REGISTRATION boundary, which a Bayesian train
-  (``sibyl train bayesian``) reaches without the XGBoost door.
+  the supervisor's refit, the autopilot's trainer subprocess). Refused before the
+  trainer runs (``train_impl``'s best-effort max-season lookup reads first).
+* ``cli.training._train_bayesian``: ``sibyl train bayesian`` and ``--bayesian`` for a
+  sports domain, refused before the R/Stan subprocess.
+* ``cli.training._auto_register_model``: the REGISTRATION boundary, for any other caller.
 * ``retrain_loop.run_once`` records the decision (``out_of_season``) in the audit trail the
   way a freeze is recorded, and trains nothing.
 
+EXIT CODES at the CLI doors. Out of season is an expected answer for half the year, not a
+fault: those doors exit :data:`EXIT_OUT_OF_SEASON` (75, EX_TEMPFAIL), which every
+scheduled unit that reaches the gate declares as success (``SuccessExitStatus=0 75``:
+``sibyl-train``, ``sibyl-retrain-nfl``), so an off-season week is a clean skip, not a
+failed unit. A schedule that cannot be read exits 1: that is a fault, and it should page.
+
 "Settled" is a game with both scores recorded. "Scheduled" is a game in the look-ahead
 window without both (an MLB game marked Cancelled or Postponed is not scheduled). The
-windows are UTC days: an internal schedule, with no venue rule behind it.
+windows are UTC days: an internal schedule, with no venue rule behind it. The gate reads
+what the table holds, not what the venue settles (ADR-031): ``mlb_games`` holds no
+postseason rows (its last game on gmk is 2026-09-27), so the gate calls MLB out of season
+through an October postseason the venue is settling.
 """
 
 from __future__ import annotations
@@ -46,6 +56,9 @@ SCHEDULE_LOOKAHEAD_DAYS = 7
 
 #: The decision recorded when the gate refuses (``RetrainOutcome.decision``).
 OUT_OF_SEASON = "out_of_season"
+#: A CLI door's exit status for an out-of-season refusal (EX_TEMPFAIL: try again later).
+#: Not 1 (a fault), 3 (equities_revalidate's) or 42 (a paged finding).
+EXIT_OUT_OF_SEASON = 75
 
 _SETTLED = "home_score IS NOT NULL AND away_score IS NOT NULL"
 _UNSETTLED = "(home_score IS NULL OR away_score IS NULL)"

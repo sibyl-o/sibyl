@@ -45,6 +45,32 @@ def test_train_all_bayesian_aggregates_failures(monkeypatch) -> None:
     assert attempted == list(t._BAYESIAN_SCRIPTS)
 
 
+def test_an_out_of_season_domain_is_a_skip_not_a_failure(monkeypatch, capsys) -> None:
+    """The seasonality gate exits EXIT_OUT_OF_SEASON (75) for an off-season sports domain:
+    the batch skips it and still exits 0; a real failure beside it still exits 1."""
+    from sibyl.autopilot.season_gate import EXIT_OUT_OF_SEASON
+    from sibyl.cli import training as t
+
+    def _fake(dom, test_mode=False):
+        if dom == "mlb":
+            raise typer.Exit(EXIT_OUT_OF_SEASON)
+
+    monkeypatch.setattr(t, "_train_bayesian", _fake)
+    t._train_all_bayesian(test_mode=False)  # no raise
+    assert "skipped out of season: mlb" in capsys.readouterr().out
+
+    def _fake2(dom, test_mode=False):
+        if dom == "mlb":
+            raise typer.Exit(EXIT_OUT_OF_SEASON)
+        if dom == "nfl":
+            raise typer.Exit(1)
+
+    monkeypatch.setattr(t, "_train_bayesian", _fake2)
+    with pytest.raises(typer.Exit) as exc:
+        t._train_all_bayesian(test_mode=False)
+    assert exc.value.exit_code == 1
+
+
 def test_train_impl_bayesian_domain_dispatches_to_all(monkeypatch) -> None:
     from sibyl.cli import training as t
 

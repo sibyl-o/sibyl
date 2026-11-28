@@ -8,6 +8,11 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
+# 75 = sibyl.autopilot.season_gate.EXIT_OUT_OF_SEASON: `sibyl train nfl` (which the
+# script runs under set -e, so its status is the script's, and auto-promote is skipped) refuses an
+# off-season train (nothing settled in 14 days, nothing scheduled in 7) and that is a
+# clean skip, not a failure. An unreadable schedule exits 1, which still fails the unit.
+SuccessExitStatus=0 75
 # Explicit HOME + PATH: system-scope units run with neither (audit
 # 2026-06-09 #37 — retrain_sports_weekly.sh aborts under `set -u` without
 # HOME, and uv is absent from the default PATH). User=sibyl keeps model/

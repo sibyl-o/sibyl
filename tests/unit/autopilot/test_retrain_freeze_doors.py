@@ -670,7 +670,7 @@ def test_control_unfrozen_the_default_weather_bayesian_train_runs(
 
 
 def test_the_weather_bayesian_train_refuses_an_unloadable_config_and_nfl_never_reads_it(
-    freeze_config, served: Path, rscript: list
+    freeze_config, served: Path, rscript: list, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from sibyl.cli.training import _train_bayesian
 
@@ -678,6 +678,8 @@ def test_the_weather_bayesian_train_refuses_an_unloadable_config_and_nfl_never_r
     with pytest.raises(typer.Exit):
         _train_bayesian("weather", test_mode=True)
     assert rscript == []
+    # In season (the seasonality gate is not under test here; test_season_gate pins it).
+    monkeypatch.setattr("sibyl.autopilot.season_gate.season_decision", lambda *a, **k: None)
     with pytest.raises(_Ran):  # no guarded boundary: nfl may never be frozen
         _train_bayesian("nfl", test_mode=True)
 

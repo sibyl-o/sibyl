@@ -15,16 +15,18 @@ console = Console()
 
 def _season_gate(domain: str, what: str) -> None:
     """The seasonality gate (:mod:`sibyl.autopilot.season_gate`) at a training or
-    registration boundary: a sports domain with nothing settled in the last 14 days and
-    nothing scheduled in the next 7, or a schedule that cannot be read, exits 1. A domain
-    with no season passes."""
-    from sibyl.autopilot.season_gate import OutOfSeason, guard_in_season
+    registration boundary. A sports domain with nothing settled in the last 14 days and
+    nothing scheduled in the next 7 exits ``EXIT_OUT_OF_SEASON`` (75: an expected skip,
+    which the scheduled units declare as success); a schedule that cannot be read exits 1
+    (a fault: fail closed, and loud). A domain with no season passes."""
+    from sibyl.autopilot.season_gate import EXIT_OUT_OF_SEASON, OutOfSeason, guard_in_season
 
     try:
         guard_in_season(domain)
     except OutOfSeason as exc:
         console.print(f"Refusing to {what} {domain}: {exc}", style="red", markup=False)
-        raise typer.Exit(1) from exc
+        code = 1 if exc.decision.error is not None else EXIT_OUT_OF_SEASON
+        raise typer.Exit(code) from exc
 
 
 def _auto_register_model(output_dir: str, domain: str, metrics: dict) -> None:
@@ -190,6 +192,9 @@ def _train_bayesian(
         guard_training_output,
     )
 
+    # The seasonality gate: R/Stan runs up to 2 h, so refuse before it, not at registration.
+    _season_gate(domain, "train (Bayesian)")
+
     if domain in SERVING_BOOK_CONFIGS:
         try:
             freeze = guard_training_output(domain, Path(out).parent)
@@ -326,8 +331,11 @@ def _train_all_bayesian(test_mode: bool = False) -> None:
     Invoked via ``sibyl train bayesian`` (the ``domain`` argument doubles as the
     selector; ``--bayesian-test`` runs every domain in fast synthetic mode).
     """
+    from sibyl.autopilot.season_gate import EXIT_OUT_OF_SEASON
+
     domains = list(_BAYESIAN_SCRIPTS)
     failures: list[str] = []
+    skipped: list[str] = []
     for dom in domains:
         console.print(f"\n[bold]── Bayesian: {dom} ──[/]")
         try:
@@ -335,7 +343,10 @@ def _train_all_bayesian(test_mode: bool = False) -> None:
         except typer.Exit as exc:
             # _train_bayesian raises typer.Exit(1) on a per-domain failure
             # (missing Rscript, non-convergence export skip, etc.). Keep going.
-            if exc.exit_code not in (0, None):
+            # An out-of-season sports domain (the seasonality gate) is a skip.
+            if exc.exit_code == EXIT_OUT_OF_SEASON:
+                skipped.append(dom)
+            elif exc.exit_code not in (0, None):
                 failures.append(dom)
                 console.print(f"[red]Bayesian training failed for {dom}[/]")
     if failures:
@@ -344,7 +355,9 @@ def _train_all_bayesian(test_mode: bool = False) -> None:
             f"failed: {', '.join(failures)}[/]"
         )
         raise typer.Exit(1)
-    console.print(f"[green]Bayesian (all): trained {len(domains)} domain(s)[/]")
+    trained = len(domains) - len(skipped)
+    note = f"; skipped out of season: {', '.join(skipped)}" if skipped else ""
+    console.print(f"[green]Bayesian (all): trained {trained} domain(s){note}[/]")
 
 
 def _generate_weather_test_csv(path: str) -> None:

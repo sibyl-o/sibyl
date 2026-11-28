@@ -146,7 +146,7 @@ def test_the_sports_trainers_refuse_before_any_data_is_read(
     monkeypatch.setattr(db_path, lambda *a, **k: opened.append(a))
     with pytest.raises(typer.Exit) as info:
         getattr(t, trainer)()
-    assert info.value.exit_code == 1
+    assert info.value.exit_code == sg.EXIT_OUT_OF_SEASON == 75  # a skip, not a fault
     assert opened == [] and out_of_season == [trainer.removeprefix("_train_")]
 
 
@@ -160,9 +160,62 @@ def test_the_nfl_path_of_train_impl_refuses_before_any_data_is_read(
     monkeypatch.setattr(t, "_resolve_max_completed_season", lambda _d: 2025)
     monkeypatch.setattr("sibyl.domains.nfl.db.NFLDatabase", lambda *a, **k: opened.append(a))
     res = CliRunner().invoke(app, ["train", "nfl"])
-    assert res.exit_code == 1, res.output
+    assert res.exit_code == sg.EXIT_OUT_OF_SEASON, res.output
     assert "out of season" in res.output
     assert opened == [] and out_of_season == ["nfl"]
+
+
+def test_an_unreadable_schedule_exits_1_never_the_skip_code(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A DB outage is a fault and must page: exit 1, which no unit declares as success."""
+    from sibyl.cli import training as t
+
+    monkeypatch.setattr(
+        sg, "season_decision", lambda d, now=None, *, db=None: _decision(d, None, None, "OSError")
+    )
+    monkeypatch.setattr("sibyl.domains.mlb.db.MLBDatabase", lambda *a, **k: pytest.fail("read"))
+    with pytest.raises(typer.Exit) as info:
+        t._train_mlb()
+    assert info.value.exit_code == 1
+
+
+def test_the_bayesian_door_refuses_before_r_runs(
+    out_of_season, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`sibyl train bayesian` for a sports domain: refused before the R/Stan subprocess."""
+    from sibyl.cli import training as t
+
+    monkeypatch.setattr("subprocess.run", lambda *a, **k: pytest.fail("R/Stan ran out of season"))
+    with pytest.raises(typer.Exit) as info:
+        t._train_bayesian("nhl", test_mode=True)
+    assert info.value.exit_code == sg.EXIT_OUT_OF_SEASON and out_of_season == ["nhl"]
+
+
+REPO = Path(__file__).resolve().parents[3]
+
+
+@pytest.mark.parametrize("unit", ["sibyl-train.service", "sibyl-retrain-nfl.service"])
+def test_every_scheduled_unit_that_reaches_the_gate_declares_the_skip_a_success(unit: str):
+    """Off season (about 27 weeks a year for nfl) the gate exits 75; a unit without this
+    line would read failed every week, and page. 1 stays a failure."""
+    lines = (REPO / "deploy" / "systemd" / unit).read_text().splitlines()
+    assert [ln for ln in lines if ln.startswith("SuccessExitStatus=")] == [
+        f"SuccessExitStatus=0 {sg.EXIT_OUT_OF_SEASON}"
+    ]
+
+
+def test_no_other_unit_reaches_the_gate_undeclared():
+    """Every deploy unit that trains a seasonal domain (``sibyl train mlb|nhl|nfl`` or the
+    weekly sports script) declares the skip code."""
+    import re
+
+    reaches = re.compile(r"sibyl train (mlb|nhl|nfl)\b|retrain_sports_weekly\.sh")
+    for path in sorted((REPO / "deploy").rglob("sibyl-*.service")):
+        text = path.read_text()
+        starts = [ln for ln in text.splitlines() if ln.startswith("ExecStart=")]
+        if any(reaches.search(ln) for ln in starts):
+            assert f"SuccessExitStatus=0 {sg.EXIT_OUT_OF_SEASON}" in text, path.name
 
 
 def test_registration_refuses_out_of_season_and_writes_nothing(
@@ -174,8 +227,9 @@ def test_registration_refuses_out_of_season_and_writes_nothing(
     model = tmp_path / "models" / "sibyl_autopilot_mlb_1"
     model.mkdir(parents=True)
     (model / "metadata.json").write_text(json.dumps({"metrics": {}}))
-    with pytest.raises(typer.Exit):
+    with pytest.raises(typer.Exit) as info:
         t._auto_register_model(str(model), "mlb", {})
+    assert info.value.exit_code == sg.EXIT_OUT_OF_SEASON
     assert not (tmp_path / "models" / "registry.json").exists()
 
 
