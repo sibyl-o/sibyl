@@ -1272,7 +1272,8 @@ def test_the_s33_timeline_edge_a_on_nov_2_and_never_a_production_write(
             assert p["readiness"]["layer0"]["code"] == "layer0_no_round_after_entry"
         else:
             assert p["readiness"]["round"]["round_at"] == (FLIP + timedelta(weeks=3)).isoformat()
-            assert p["readiness"]["ready"] is False  # served is S3c's: still a HOLD
+            # served is the book's S3c capability file; there is none here: not ready
+            assert p["readiness"]["ready"] is False
     assert _status(registry, THETA) == "paper_active"
 
 

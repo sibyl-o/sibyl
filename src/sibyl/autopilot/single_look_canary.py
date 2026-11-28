@@ -719,9 +719,9 @@ def _readiness(
     report["production_is_parent"] = (
         production is not None and production.model_id == PARENT_MODEL_ID
     )
-    # served == θ is S3c's per-book capability file; until it exists it is unknown.
-    report["served"] = None
-    report["served_note"] = "S3c not deployed: no serving capability file to read"
+    # served == θ: the weather book's S3c capability file (RSI S3), read-only. True only
+    # when a fresh file names exactly this θ; None when there is no file to read.
+    report["served"], report["served_note"] = _served(theta, now=now)
     report["ready"] = bool(
         report["round"]
         and report["round"]["beats_parent"]
@@ -729,6 +729,23 @@ def _readiness(
         and report["served"] is True
     )
     return report
+
+
+#: The weather book's S3c capability file the readiness report reads; None is
+#: ``theta_serving.DEFAULT_CAPABILITY_PATH`` (both units run from the repo root).
+SERVING_CAPABILITY_PATH: Any = None
+
+
+def _served(theta: ModelEntry, *, now: datetime) -> tuple[bool | None, str]:
+    """Whether the weather book serves ``theta`` now, from its capability file, and why.
+    A fault reading it is "not served", never an exception: the report informs only."""
+    try:
+        from sibyl.domains.weather import theta_serving
+
+        capability = theta_serving.read_capability(SERVING_CAPABILITY_PATH)
+        return theta_serving.served_matches(capability, theta, now=now)
+    except Exception as exc:  # noqa: BLE001 — a read-only report never raises
+        return False, f"serving capability unreadable: {type(exc).__name__}: {exc}"
 
 
 # ── Lane S: source = the shadow θ (§3.2) ───────────────────────────────────────
