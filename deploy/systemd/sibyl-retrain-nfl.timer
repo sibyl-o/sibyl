@@ -2,6 +2,8 @@
 Description=Sibyl weekly NFL retrain — Sun 06:30 UTC
 
 [Timer]
+# HISTORY: sibyl-retrain-mlb was RETIRED 2026-11-28 (deploy/SYSTEM_UNITS_TRIAGE.md
+# Skip table), so the invariant below no longer binds; the slot is kept as is.
 # INVARIANT (issue #2069): this unit must start after retrain-mlb's
 # jitter-adjusted worst-case end. mlb is Type=oneshot, so TimeoutStartSec
 # bounds its TOTAL runtime: 02:00 + 600s jitter + 4h cap + stop tail

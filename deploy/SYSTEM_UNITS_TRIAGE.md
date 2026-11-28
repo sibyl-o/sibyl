@@ -65,13 +65,12 @@ sudo systemctl enable --now sibyl-altdata-equities.timer
 # Pretrain + retrain cadence (autonomous learning)
 sudo systemctl enable --now sibyl-pretrain-crypto.timer
 sudo systemctl enable --now sibyl-pretrain-economics.timer
-sudo systemctl enable --now sibyl-pretrain-equities.timer
 sudo systemctl enable --now sibyl-pretrain-mlb.timer
 sudo systemctl enable --now sibyl-pretrain-nfl.timer
 sudo systemctl enable --now sibyl-pretrain-nhl.timer
 sudo systemctl enable --now sibyl-pretrain-weather.timer
 sudo systemctl enable --now sibyl-retrain-dl-experts.timer
-sudo systemctl enable --now sibyl-retrain-equities.timer
+# sibyl-retrain-equities / sibyl-pretrain-equities / sibyl-retrain-{mlb,nhl}: RETIRED 2026-11-28, see the Skip table.
 sudo systemctl enable --now sibyl-train.timer
 # sibyl-backtest-sweep.timer: safe to enable unconfigured — the sweep is opt-in.
 # With SIBYL_SWEEP_CONFIG unset in /etc/sibyl/env the nightly run is a clean no-op
@@ -185,6 +184,8 @@ Decommissioned, dev-only, or duplicate.
 | Unit | Reason |
 |---|---|
 | `sibyl-lob-capture-bybit.service` | **RETIRED** (unit file git-removed 2026-07-04). Bybit is US geo-blocked; the Bybit funding/basis track it fed was superseded by `sibyl-basis-harvest.timer` (CME cash-and-carry, PAPER sleeve). The live LOB successor is `sibyl-lob-capture-kraken.service` (Batch 2), which exists and runs. Do not re-add. |
+| `sibyl-retrain-equities.{service,timer}`, `sibyl-pretrain-equities.{service,timer}` (system scope) | **RETIRED** (unit files git-removed 2026-11-28, operator decision: stop the autopilot's blind model generation, keep its judging half). The weekly retrain ran `scripts/retrain_equities_weekly.sh` and wrote an `equities_v9_<date>` candidate every Saturday against the frozen v7 production; the pretrain fed its MAE encoder. Equities v7 stays frozen production. The script stays in the repo for an operator-run retrain. Do not re-add. |
+| `sibyl-retrain-mlb.{service,timer}`, `sibyl-retrain-nhl.{service,timer}` (system scope), `sibyl-{mlb,nhl}-on-completion.{service,timer}` (user scope) | **RETIRED** (unit files git-removed 2026-11-28, same operator decision; the MLB and NHL paper books were retired with them, `scripts/paper_daemon_watchdog.py` `RETIRED_UNITS`). They ran `retrain_sports_weekly.sh mlb/nhl` and the hourly `retrain_{mlb,nhl}_on_completion.sh`. `sibyl train mlb/nhl` now also refuses out of season (`sibyl.autopilot.season_gate`). `sibyl-retrain-nfl` is NOT retired. Do not re-add. |
 | `sibyl-codeserver.service` | Interactive dev IDE (code-server). Operator runs manually if needed. |
 | `sibyl-tmux.service` | Interactive tmux for ad-hoc ops. Operator-attached only. |
 | `sibyl-architect.service` | Legacy supervisor daemon, superseded by per-component digests. |

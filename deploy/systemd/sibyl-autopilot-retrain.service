@@ -20,7 +20,15 @@ WorkingDirectory=/home/sibyl/sibyl
 # PATH with no ~/.local/bin, so `uv` wasn't found and the job exited 127 every
 # week (same class as the v8c-canary 127 fix). The venv's `sibyl` runs the CLI
 # directly; WorkingDirectory above makes the relative --config resolve.
-ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl autopilot retrain --all --config configs/autopilot.toml
+# crypto and nfl ONLY (operator decision 2026-11-28): the blind weekly generation for
+# equities, economics, mlb and nhl stops; the judging and actuation half (tournament
+# rounds, the live gate, the canary, auto-prune) keeps running in its own units. Do NOT
+# move the stopped domains to evaluate_newest instead: a rejected candidate is
+# deprecated, and the newest-candidate picker has no age limit (retrain_loop.py,
+# _select_newest_candidate). crypto evaluates its newest model (evaluate_newest) and
+# trains nothing here; nfl trains. weather is frozen (configs/autopilot.toml) and is not
+# swept. `--domain` is repeatable.
+ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl autopilot retrain --domain crypto --domain nfl --config configs/autopilot.toml
 
 # Per-domain trainers are the slow leg. The original 6h budget was hit on
 # 2026-07-11 (SIGTERM mid-sweep). 12h extended the budget. The 12h budget
@@ -32,6 +40,9 @@ ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl autopilot retrain --all --config con
 # ceiling if every leg burns its full cap is exactly 43200s, so the margin
 # comes from the economics/equities backtests finishing in minutes, not from
 # the caps. See the train_timeout_seconds block in configs/autopilot.toml.
+# Since 2026-11-28 the sweep is crypto + nfl only: by the budget table in
+# configs/autopilot.toml that is crypto 3600s + nfl 5400s = 9000s. The 12h value is kept,
+# not tightened, in this change.
 TimeoutStartSec=43200
 MemoryMax=12G
 Nice=10
