@@ -9,6 +9,10 @@ WorkingDirectory=/home/sibyl/sibyl
 EnvironmentFile=/etc/sibyl/env
 # Zombie guard (postmortem 2026-05-13 #14) — refuse to run from a stale cwd.
 ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD: cwd=$$PWD != /home/sibyl/sibyl"; exit 1; }'
+# Boot race (2026-11-28): wait for the sibyl-db-1 container's Postgres. At user
+# scope After=network-online.target orders nothing, so this unit ran before
+# PG was up and failed on 127.0.0.1:5432 Connection refused. Bounded: 180 s.
+ExecStartPre=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/wait_for_pg.py
 # Pulls live broker positions (Kalshi / Alpaca / IBKR / Public) + paper-book
 # state into the unified positions_ledger every 10 min. Audit H9 (2026-06-01):
 # this previously ran ONLY from the user crontab — no Restart=, no watchdog,
@@ -22,8 +26,10 @@ ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD
 # replaces a user crontab entry and needs no privileges.
 ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/positions_reconcile.py
 
-# The runner exits 1 when it finds live-account drift breaches or per-reconciler
-# errors (audit H8) — those also fire a CRITICAL webhook, the primary signal.
+# Audit H8: drift breaches and per-reconciler errors each fire a webhook, the
+# primary signal. A breach is a CRITICAL positions_reconcile_drift; errors with
+# no breach are a WARNING positions_reconcile_error (the run could not read
+# every broker; split out 2026-11-28, they used to page as drift).
 # Accept exit 1 at the systemd level so a real reconciliation finding isn't
 # indistinguishable from a crash; exit 2+ remains a genuine failure.
 # MIGRATED 2026-08-26 off the inverse convention (0=clean, 1=DETECTED, 2+=broke).

@@ -53,6 +53,10 @@ WorkingDirectory=/home/sibyl/sibyl
 ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD: cwd=$$PWD != /home/sibyl/sibyl"; exit 1; }'
 # DB credentials for the venue_determination read and INSERT, and the Kalshi key (--signed).
 EnvironmentFile=/etc/sibyl/env
+# Boot race (2026-11-28): wait for the sibyl-db-1 container's Postgres. At user
+# scope After=network-online.target orders nothing, so this unit ran before
+# PG was up and failed on 127.0.0.1:5432 Connection refused. Bounded: 180 s.
+ExecStartPre=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/wait_for_pg.py
 ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/crypto_capture_determinations.py --lookback-hours 48 --signed
 # WORST CASE: 600 GETs x (0.15 s + up to the 10 s timeout) is about 100 min; a normal hour is
 # 2 events x 2-3 GETs, a few seconds. Bounded at 30 min: a run that slow is a venue problem.
