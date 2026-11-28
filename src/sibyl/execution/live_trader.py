@@ -6657,7 +6657,7 @@ class LiveTrader:
         self._alpha_model_cache[model_id] = (version, model_dir)
         return version, model_dir
 
-    def _ledger_model_id(self, signal: Any = None) -> str:
+    def _ledger_model_id(self) -> str:
         """This book's own alpha-ledger model_id, from its CONFIG: the tournament id,
         else the @production-resolved id; ``""`` when the book has none.
 
@@ -6667,15 +6667,11 @@ class LiveTrader:
         only identity is on its signals has no config-level id: it records under the
         signal's id but recovers nothing after a lost registry, the safe direction.
 
-        RSI S3: a ``signal`` a served weather θ priced records under θ's registry
-        model_id (its ``theta_served`` stamp); the BOOK's identity, and so the recovery
-        scope, stays the config's. A θ row is therefore never recovered after an
-        ungraceful restart: the safe direction again.
+        RSI S3: the record site overrides it PER SIGNAL for a signal a served weather θ
+        priced (its ``theta_served`` stamp names θ's registry model_id). This, the
+        BOOK's identity, and so the recovery scope, stays the config's: a θ row is never
+        recovered after an ungraceful restart, the safe direction again.
         """
-        if signal is not None:
-            served = _served_model_id(signal)
-            if served:
-                return served
         return self._config.tournament_model_id or self._config.production_model_id or ""
 
     def _recover_ledger_identity(self, contract_id: str) -> dict[str, Any] | None:
@@ -7876,8 +7872,12 @@ class LiveTrader:
             # use model_dir="@production" with NO [tournament] block, so this is
             # their only source), then any id the signal itself carries. The first
             # two are the book's own identity, shared with recovery (#2357).
-            model_id = self._ledger_model_id(signal) or (
-                (signal.metadata or {}).get("model_id") if signal.metadata else None
+            # RSI S3: a θ-served signal records under θ's registry model_id, a per-signal
+            # override of the book's own identity (``_ledger_model_id``).
+            model_id = (
+                _served_model_id(signal)
+                or self._ledger_model_id()
+                or ((signal.metadata or {}).get("model_id") if signal.metadata else None)
             )
             if not model_id:
                 return None
