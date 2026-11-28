@@ -457,9 +457,8 @@ def load_weather_fitness_rows(
         # priced, and so never captured) is in no known leg, and the pass's mass for it is
         # what it left: 1 - S. Before this, the event scored without that cell, the family
         # renormalised its priced cells over S, and G2's max-stat crit blew up.
-        missing_mass = (
-            not unpriced
-            and 1.0 - sum(float(r["predicted_prob"]) for r in rows) > MISSING_LEG_MASS_TOL
+        missing_mass = not unpriced and has_rest_cell(
+            [float(r["predicted_prob"]) for r in rows], unpriced=False
         )
         pop.unfinalized_labels += sum(
             1 for v in settled.values() if v is not None and v[1] == SETTLE_REASON_UNFINALIZED
@@ -487,6 +486,44 @@ def load_weather_fitness_rows(
         if unpriced or missing_mass:
             pop.rows.append(_rest_of_ladder(event_key, rows, mids, unpriced, labels, pop))
     return pop
+
+
+def has_rest_cell(priced_probs: list[float], *, unpriced: bool) -> bool:
+    """Whether an event whose pass priced ``priced_probs`` gets a rest-of-ladder cell: a
+    KNOWN leg went unpriced, or the pass left more than :data:`MISSING_LEG_MASS_TOL` for a
+    leg nothing recorded (the missing leg). SHARED with the weather book's serving path
+    (``domains.weather.theta_serving``, RSI S3), so a θ served at decision time sees the
+    cells this scorer will score."""
+    return unpriced or 1.0 - sum(priced_probs) > MISSING_LEG_MASS_TOL
+
+
+def rest_cell_mass(
+    priced_probs: list[float], mids: list[float | None]
+) -> tuple[float, float | None]:
+    """``(p, market)`` of the rest-of-ladder cell: the incumbent's mass the pass left,
+    ``max(0, 1 - sum(priced))``, and the market's (``None`` unless every priced cell has a
+    mid and they leave a residual). See :func:`_rest_of_ladder`; SHARED with the serving
+    path (:func:`has_rest_cell`)."""
+    priced_mass = sum(priced_probs)
+    # The market's price for the rest cell is the mass its priced mids leave — when they
+    # leave any. Mids are touch midpoints and over-round across a ladder, so on an
+    # incomplete event they often already sum to >= 1: measured 2026-09-25 01:56Z, 9 of 9
+    # rest cells, priced mids 1.000-1.065 (sibyl-0c, RSI PR-4 design; gmk, read-only;
+    # handoff measurements/pr4_partition_out_20260925T0156Z.txt). The old
+    # clamp to 0 then scored the market's rest cell at exactly 0 — a number no quote
+    # carried. No residual means no market price: the event is not fully quoted, and the
+    # market line leaves it out rather than inventing one.
+    #
+    # The residual is taken on the half-cent grid, not in float: every mid is
+    # (bid + ask) / 200 of integer-cent quotes (_yes_mid), so rounding the sum to that
+    # grid recovers it exactly, while a float sum does not (0.01 + 0.29 + 0.70 ==
+    # 0.9999999999999999) and would leave a 1e-16 "residual", the clamp artifact again
+    # (panel PR-3a r1, OpenAI). Mids lie in [0, 1], so the residual never exceeds 1.
+    market_rest: float | None = None
+    if all(m is not None for m in mids):
+        half_cents = round(200 * sum(m for m in mids if m is not None))
+        market_rest = (200 - half_cents) / 200 if half_cents < 200 else None
+    return max(0.0, 1.0 - priced_mass), market_rest
 
 
 def _rest_of_ladder(
@@ -518,27 +555,10 @@ def _rest_of_ladder(
     the legs merged away). No rule is both proper and omission-proof once a pricer can
     omit; see the module docstring.
     """
-    priced_mass = sum(float(r["predicted_prob"]) for r in rows)
-    if priced_mass > 1.0:
+    priced = [float(r["predicted_prob"]) for r in rows]
+    if sum(priced) > 1.0:
         pop.incoherent_passes += 1
-    # The market's price for the rest cell is the mass its priced mids leave — when they
-    # leave any. Mids are touch midpoints and over-round across a ladder, so on an
-    # incomplete event they often already sum to >= 1: measured 2026-09-25 01:56Z, 9 of 9
-    # rest cells, priced mids 1.000-1.065 (sibyl-0c, RSI PR-4 design; gmk, read-only;
-    # handoff measurements/pr4_partition_out_20260925T0156Z.txt). The old
-    # clamp to 0 then scored the market's rest cell at exactly 0 — a number no quote
-    # carried. No residual means no market price: the event is not fully quoted, and the
-    # market line leaves it out rather than inventing one.
-    #
-    # The residual is taken on the half-cent grid, not in float: every mid is
-    # (bid + ask) / 200 of integer-cent quotes (_yes_mid), so rounding the sum to that
-    # grid recovers it exactly, while a float sum does not (0.01 + 0.29 + 0.70 ==
-    # 0.9999999999999999) and would leave a 1e-16 "residual", the clamp artifact again
-    # (panel PR-3a r1, OpenAI). Mids lie in [0, 1], so the residual never exceeds 1.
-    market_rest: float | None = None
-    if all(m is not None for m in mids):
-        half_cents = round(200 * sum(m for m in mids if m is not None))
-        market_rest = (200 - half_cents) / 200 if half_cents < 200 else None
+    p_rest, market_rest = rest_cell_mass(priced, mids)
     cell_id = (
         "+".join(sorted(unpriced))
         if unpriced
@@ -548,7 +568,7 @@ def _rest_of_ladder(
         contract_id=cell_id,
         event_key=event_key,
         predicted_at=rows[0]["predicted_at"],
-        p_yes=max(0.0, 1.0 - priced_mass),
+        p_yes=p_rest,
         mid_yes=market_rest,
         label=any(labels[t] for t in unpriced),
         is_rest=True,

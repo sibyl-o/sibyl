@@ -252,6 +252,26 @@ _PRE_GATE_RECORD_DOMAINS = _CRPS_FORECAST_DOMAINS | frozenset({"crypto"})
 # path would only re-record the same forecast, which record-once rightly suppresses.
 _RECORD_ONCE_DOMAINS = _PRE_GATE_RECORD_DOMAINS | frozenset({"economics", "mlb", "nfl", "nhl"})
 
+
+def _served_model_id(signal: Any) -> str | None:
+    """The registry model_id of the weather θ that priced ``signal`` (its
+    ``theta_served`` stamp, RSI S3), or None: the book's own identity applies."""
+    meta = getattr(signal, "metadata", None)
+    if not isinstance(meta, dict) or "theta_served" not in meta:
+        return None
+    from sibyl.domains.weather.theta_serving import served_model_id
+
+    return served_model_id(meta)
+
+
+def _forecast_seen_key(signal: Any) -> str:
+    """``_forecast_seen``'s key: the contract, or ``<contract>@<θ>`` for a θ-served
+    decision row (RSI S3), so the two models' rows never suppress each other."""
+    served = _served_model_id(signal)
+    cid = str(signal.contract_id)
+    return f"{cid}@{served}" if served else cid
+
+
 #: Kalshi NFL ticker team code -> the code the `games` table uses (nflfastR
 #: convention). The two disagree on exactly two teams, and the game-start guard
 #: looks kickoffs up BY TEAM PAIR, so every contract involving them resolved to
@@ -1546,6 +1566,24 @@ class LiveTrader:
     #: `volume_basis` (a column nothing read).
     _shadow_contract_error: str | None = None
     _shadow_fail_last_log_s = -_SHADOW_FAIL_LOG_INTERVAL_S
+    #: RSI S3: the weather θ serving sidecar (``domains/weather/theta_serving.py``), or
+    #: None. A CLASS default so an instance built without __init__ has none.
+    _theta_server: Any = None
+
+    def set_theta_server(self, server: Any) -> bool:
+        """Attach the weather θ serving sidecar (RSI S3); True only when the strategy
+        applies it. Called by ``cli/factory.py`` once, at construction, for a book whose
+        ``[domains.weather]`` opts in (``serve_registry_theta = true``); the factory
+        refuses a book whose strategy cannot apply it. The sidecar reads quotes through
+        the baseline recorder's own reader (:meth:`_weather_observed_quote`)."""
+        hook = getattr(self._strategy, "set_theta_server", None)
+        accepted = bool(hook(server)) if callable(hook) else False
+        if not accepted:
+            return False
+        self._theta_server = server
+        if server is not None:
+            server.bind_quote(self._weather_observed_quote)
+        return True
 
     def set_shadow_forecaster(self, forecaster: Any) -> None:
         """Attach the Phase-1 ``ShadowForecaster`` sidecar (ADR-023 Option B).
@@ -2352,6 +2390,13 @@ class LiveTrader:
                 self._shadow_forecaster.maybe_reload()
             except Exception:
                 logger.warning("shadow_forecaster.maybe_reload failed", exc_info=True)
+        # RSI S3: what the weather book serves this cycle, from the registry. Fail-soft by
+        # contract (a fault is a HOLD, never a raise into the cycle or the kill switch).
+        if self._theta_server is not None:
+            try:
+                self._theta_server.maybe_reload()
+            except Exception:
+                logger.warning("weather θ serving reload failed", exc_info=True)
 
         self._cycles += 1
         self._cycle_signals: list[dict] = []
@@ -2462,6 +2507,16 @@ class LiveTrader:
                         "Price feed stale: %d consecutive failures — market data may be outdated",
                         self._price_feed_failures,
                     )
+
+        # RSI S3: the cycle's weather legs, after the price-feed update and before the
+        # strategy sees any of them. Each event's θ ladder is computed at its first leg.
+        if self._theta_server is not None:
+            try:
+                self._theta_server.begin_cycle(
+                    contracts, generation=_wx_generation_source().generation()
+                )
+            except Exception:
+                logger.warning("weather θ serving begin_cycle failed", exc_info=True)
 
         # _positions_dirty (set in the fill callback) controls mid-cycle
         # refresh. Nothing to reset here — the flag persists across cycles
@@ -2897,8 +2952,9 @@ class LiveTrader:
                         signal.metadata["rec_request_id"] = rec_id
                         self._signal_registry[signal.contract_id]["rec_request_id"] = rec_id
                     if self._config.tournament_model_id:
+                        # A θ-served signal is θ's (RSI S3); the book's own id otherwise.
                         self._signal_registry[signal.contract_id]["model_id"] = (
-                            self._config.tournament_model_id
+                            _served_model_id(signal) or self._config.tournament_model_id
                         )
                 # ADR-021 P1-1: mint provenance + record the open alpha-event
                 # ledger row (NFL-only, fail-soft). ADR-023 P1b: crypto is the
@@ -3253,8 +3309,9 @@ class LiveTrader:
                         signal.metadata["rec_request_id"] = rec_id
                         self._signal_registry[signal.contract_id]["rec_request_id"] = rec_id
                     if self._config.tournament_model_id:
+                        # A θ-served signal is θ's (RSI S3); the book's own id otherwise.
                         self._signal_registry[signal.contract_id]["model_id"] = (
-                            self._config.tournament_model_id
+                            _served_model_id(signal) or self._config.tournament_model_id
                         )
                 # ADR-021 P1-1: mint provenance + record the open alpha-event
                 # ledger row (NFL-only, fail-soft). ADR-023 P1b: crypto is the
@@ -6600,7 +6657,7 @@ class LiveTrader:
         self._alpha_model_cache[model_id] = (version, model_dir)
         return version, model_dir
 
-    def _ledger_model_id(self) -> str:
+    def _ledger_model_id(self, signal: Any = None) -> str:
         """This book's own alpha-ledger model_id, from its CONFIG: the tournament id,
         else the @production-resolved id; ``""`` when the book has none.
 
@@ -6609,7 +6666,16 @@ class LiveTrader:
         under and the identity it recovers by cannot drift apart (#2357). A book whose
         only identity is on its signals has no config-level id: it records under the
         signal's id but recovers nothing after a lost registry, the safe direction.
+
+        RSI S3: a ``signal`` a served weather θ priced records under θ's registry
+        model_id (its ``theta_served`` stamp); the BOOK's identity, and so the recovery
+        scope, stays the config's. A θ row is therefore never recovered after an
+        ungraceful restart: the safe direction again.
         """
+        if signal is not None:
+            served = _served_model_id(signal)
+            if served:
+                return served
         return self._config.tournament_model_id or self._config.production_model_id or ""
 
     def _recover_ledger_identity(self, contract_id: str) -> dict[str, Any] | None:
@@ -7299,6 +7365,35 @@ class LiveTrader:
             index[(str(city).upper(), str(target_date), str(metric))] = (ladder, temp, sigma)
         return index
 
+    def _weather_observed_quote(self, cid: str) -> Any:
+        """The book's installed touch for ``cid`` as an ``ObservedQuote``, or None.
+
+        The baseline recorder's quote reader, and the θ serving path's (RSI S3): both read
+        a leg's touch the same way, so the cells θ is served on are the cells the cohort
+        records."""
+        from sibyl.domains.weather.baseline_observations import ObservedQuote
+
+        info = self._quote_quality_info(cid)
+        if not info:
+            return None
+        bid, ask, seen = info.get("bid_cents"), info.get("ask_cents"), info.get("updated_at")
+        if bid is None or ask is None or seen is None:
+            return None
+        # Passed through UNCOERCED: the builder validates types before it
+        # converts, and an int() here would truncate a float and turn a bool
+        # into 1, defeating the guard downstream. `fresh` is the book's own
+        # verdict — the same `quote_quality()["fresh"]` the decision-row
+        # stamp (`_stamp_quote_metadata`) gates on, so both cohorts agree on
+        # what a touch is; the builder refuses anything else as stale.
+        return ObservedQuote(
+            bid=bid,
+            ask=ask,
+            observed_at=seen,
+            age_s=info.get("age_s"),
+            source=str(info.get("source") or "unknown"),
+            fresh=bool(info.get("fresh")),
+        )
+
     def _record_weather_baseline_observations(self) -> None:
         """Record one observation row per SCANNED weather contract (record-only).
 
@@ -7459,27 +7554,7 @@ class LiveTrader:
             )
             return
 
-        def _quote_for(cid: str) -> ObservedQuote | None:
-            info = self._quote_quality_info(cid)
-            if not info:
-                return None
-            bid, ask, seen = info.get("bid_cents"), info.get("ask_cents"), info.get("updated_at")
-            if bid is None or ask is None or seen is None:
-                return None
-            # Passed through UNCOERCED: the builder validates types before it
-            # converts, and an int() here would truncate a float and turn a bool
-            # into 1, defeating the guard downstream. `fresh` is the book's own
-            # verdict — the same `quote_quality()["fresh"]` the decision-row
-            # stamp (`_stamp_quote_metadata`) gates on, so both cohorts agree on
-            # what a touch is; the builder refuses anything else as stale.
-            return ObservedQuote(
-                bid=bid,
-                ask=ask,
-                observed_at=seen,
-                age_s=info.get("age_s"),
-                source=str(info.get("source") or "unknown"),
-                fresh=bool(info.get("fresh")),
-            )
+        _quote_for = self._weather_observed_quote
 
         # ONE quote read per leg per pass: the cutoff rule and the builder must judge
         # and record the same quote, or a quote moving across the cutoff between the
@@ -7756,10 +7831,14 @@ class LiveTrader:
             # Observations carry their own dedup (on the forecast identity) in
             # `_record_weather_baseline_observations`.
             is_observation = bool((signal.metadata or {}).get("observation"))
+            # RSI S3: a θ-served decision row is another model's forecast of the contract,
+            # recorded once per (θ, contract): never suppressed by the incumbent's row for
+            # the same contract, nor the reverse. The incumbent's key is unchanged.
+            seen_key = _forecast_seen_key(signal)
             if (
                 not is_observation
                 and domain in _RECORD_ONCE_DOMAINS
-                and signal.contract_id in self._forecast_seen
+                and seen_key in self._forecast_seen
             ):
                 return None
             # Producer-side game-start guard (PR-C): drop a sports prediction whose
@@ -7797,7 +7876,7 @@ class LiveTrader:
             # use model_dir="@production" with NO [tournament] block, so this is
             # their only source), then any id the signal itself carries. The first
             # two are the book's own identity, shared with recovery (#2357).
-            model_id = self._ledger_model_id() or (
+            model_id = self._ledger_model_id(signal) or (
                 (signal.metadata or {}).get("model_id") if signal.metadata else None
             )
             if not model_id:
@@ -7876,7 +7955,7 @@ class LiveTrader:
                     # An observation must not mark the contract seen either, or the
                     # next DECISION row for it would be suppressed — the same
                     # collision in the opposite direction.
-                    self._forecast_seen.add(signal.contract_id)
+                    self._forecast_seen.add(seen_key)
             # Mirror the minted provenance into the settlement-pairing registry
             # so the publish site can enrich the SettlementEvent (the join half).
             #

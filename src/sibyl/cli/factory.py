@@ -4266,7 +4266,52 @@ def create_live_trader(
                 "ShadowForecaster wiring failed; shadow predictions disabled", exc_info=True
             )
 
+    _wire_theta_serving(trader, config, domain_names, paper=paper)
     return trader
+
+
+def _wire_theta_serving(
+    trader: Any, config: SibylConfig, domain_names: list[str], *, paper: bool
+) -> None:
+    """RSI S3: attach the weather θ serving sidecar when ``[domains.weather]`` opts in
+    (``serve_registry_theta = true``, a literal true). The book then serves the registry's
+    paper_active θ of the weather_logit_blend family, the incumbent while that tier is
+    empty, and HOLDs new weather entries whenever it cannot tell which.
+
+    Refused at boot (ValueError), never silently skipped: a LIVE book (θ is a paper tier),
+    and a book whose strategy cannot apply the sidecar (it would trade the incumbent while
+    its capability file said θ). A registry that cannot be read here is NOT a refusal: the
+    sidecar starts in HOLD and reads it again every cycle.
+    """
+    from sibyl.domains.weather import theta_serving
+
+    wcfg = config.domains.get("weather")
+    if "weather" not in domain_names or wcfg is None:
+        return
+    if wcfg.extra.get(theta_serving.CONFIG_KEY) is not True:
+        return
+    if not paper:
+        raise ValueError(
+            f"[domains.weather] {theta_serving.CONFIG_KEY} = true on a LIVE book: a weather θ "
+            "is served from paper_active, a paper-only tier (ADR-011)"
+        )
+    from sibyl.models.registry import ModelRegistry
+
+    server = theta_serving.ThetaServer(
+        registry_factory=ModelRegistry,
+        capability_path=wcfg.extra.get(
+            theta_serving.CAPABILITY_PATH_KEY, theta_serving.DEFAULT_CAPABILITY_PATH
+        ),
+    )
+    if not trader.set_theta_server(server):
+        raise ValueError(
+            f"[domains.weather] {theta_serving.CONFIG_KEY} = true, but strategy "
+            f"{getattr(trader._strategy, 'name', type(trader._strategy).__name__)!r} cannot "
+            "apply a served θ (only directional, under the weather wrapper, does)"
+        )
+    # The first read now: a θ configured but unresolvable starts the book in HOLD.
+    server.maybe_reload()
+    logger.info("weather θ serving wired: %s (%s)", server.mode.value, server.resolution.reason)
 
 
 def create_arb_trader(
