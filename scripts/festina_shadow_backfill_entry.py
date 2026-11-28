@@ -190,6 +190,9 @@ class Assessed:
     old_path_exit_cents: int | None = None  # the old sweep's exit, read from today's store
     values: dict[str, Any] = field(default_factory=dict)  # the four columns, where NULL
     exit_fix: int | None = None  # the corrected exit price, when replaced
+    # The old sweep's exit (first close on or after entry_date + H) is another
+    # bar than the excess's: a weekend or holiday entry, whose T is a prior close.
+    other_bar: bool = False
 
     @property
     def columns(self) -> tuple[str, ...]:
@@ -220,6 +223,7 @@ class Assessed:
             "excess_drift_pp": self.drift_pct,
             "stored_exit_price_cents": r.exit_price_cents,
             "exit_price_cents_set_to": self.exit_fix,
+            "stored_exit_from_other_bar": self.other_bar,
             "filled": list(self.columns),
         }
 
@@ -272,6 +276,10 @@ def _assess(row: Row, shadow: Any) -> Assessed:
     econ = row_economics(legs, row.verdict)
     drift = abs(econ.excess_return_pct - row.excess_return_pct)
     a = Assessed(row, "", econ=econ, drift_pct=drift, old_path_exit_cents=old_exit)
+    # The excess's exit bar is the first session on or after T + H, and T is on
+    # or before entry_date; the old path's is the first on or after
+    # entry_date + H. They differ exactly when the former falls before that date.
+    a.other_bar = legs.exit_bar.date() < row.entry_date + timedelta(days=row.horizon_days)
     if drift > EXCESS_TOLERANCE_PCT or econ.hypothetical_pnl_cents != row.hypothetical_pnl_cents:
         a.cls = "revised" if drift <= REVISION_MAX_PCT else "bars_changed"
     elif row.exit_price_cents == econ.exit_price_cents:
@@ -376,6 +384,12 @@ def report(p: Plan, *, apply: bool, samples: int, provenance: Path | None) -> li
         "(stored exit taken from another bar than the excess)"
     )
     lines.append("classes: " + ", ".join(f"{k} {v:,}" for k, v in sorted(p.classes.items())))
+    left = sum(1 for a in p.rows if a.other_bar and a.exit_fix is None and a.cls != "exact")
+    if left:
+        lines.append(
+            f"  left with a stored exit from another bar than the excess: {_of(left, p.n)} "
+            "(not reproducing, so not corrected; listed in the provenance file)"
+        )
     drifts = [a.drift_pct for a in p.rows if a.cls in ("revised", "bars_changed")]
     if drifts:
         lines.append(
@@ -419,16 +433,14 @@ def report(p: Plan, *, apply: bool, samples: int, provenance: Path | None) -> li
                 if entry and exit_new
                 else "exit/entry-1 n/a"
             )
-            ticker_leg = (
-                f"{r.excess_return_pct + v['benchmark_return_pct']:.4f}%"
-                if v["benchmark_return_pct"] is not None
-                else "n/a"
-            )
+            bench = v["benchmark_return_pct"]
+            ticker_leg = f"{r.excess_return_pct + bench:.4f}%" if bench is not None else "n/a"
             lines.append(
                 f"  {a.cls} run {r.run_id} {r.ticker} {r.cohort} {r.horizon_days}d {r.verdict} "
                 f"entry {r.entry_date}: entry_price_cents {r.entry_price_cents} -> {entry}; "
                 f"exit_price_cents {r.exit_price_cents} -> {exit_new}; "
-                f"benchmark_return_pct {r.benchmark_return_pct} -> {v['benchmark_return_pct']}; "
+                f"benchmark_return_pct {r.benchmark_return_pct} -> "
+                f"{'None' if bench is None else f'{bench:.6f}'}; "
                 f"{ratio} vs stored ticker leg {ticker_leg}; weighted "
                 f"{r.hypothetical_pnl_cents} - cost {v['turnover_cost_cents']} = net "
                 f"{v['net_pnl_cents']}"

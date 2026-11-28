@@ -345,7 +345,11 @@ class TestApply:
         t = _gmk_like()
         bf.run(t, _shadow(t), apply=True)
         assert t.commits == 1
-        for run_id, ticker, verdict in [(1, "AAPL", "HOLD"), (1, "MSFT", "EXIT"), (2, "AAPL", "TRIM")]:
+        for run_id, ticker, verdict in [
+            (1, "AAPL", "HOLD"),
+            (1, "MSFT", "EXIT"),
+            (2, "AAPL", "TRIM"),
+        ]:
             want, got = _swept_today(run_id, ticker, verdict), t.row(run_id, ticker)
             for col in (*bf.FILLED, "exit_price_cents"):
                 assert got[col] == want[col], (ticker, col)
@@ -406,9 +410,7 @@ class TestExitFromTheExcessBars:
     """S1: run 89 (Sunday 06-28) priced its excess Friday 06-26 -> Monday 07-27,
     while the old sweep took the exit at the first close on or after 07-28."""
 
-    def test_the_wrong_bar_exit_is_corrected_and_the_ratio_reproduces(
-        self, tmp_path: Path
-    ) -> None:
+    def test_the_wrong_bar_exit_is_corrected_and_the_ratio_reproduces(self, tmp_path: Path) -> None:
         t = _gmk_like()
         _matured_before_the_fix(t, 89, "UNP", "HOLD", entry=SUNDAY)
         row = t.row(89, "UNP")
@@ -501,6 +503,22 @@ class TestRevisedHistory:
         assert unp["entry_price_cents"] is None
         assert unp["net_pnl_cents"] is not None  # the cost needs no price
         assert t.row(1, "AAPL")["benchmark_return_pct"] == pytest.approx(1.0)
+
+    def test_a_revised_weekend_row_keeps_its_exit_and_is_listed(self, tmp_path: Path) -> None:
+        """Its stored exit is from another bar, but it does not reproduce, so
+        nothing proves which basis it is on: left, and named."""
+        t = _gmk_like()
+        _matured_before_the_fix(t, 89, "UNP", "HOLD", entry=SUNDAY)
+        _matured_before_the_fix(t, 90, "UNP", "HOLD", entry=SUNDAY)
+        _revise(t, 90, "UNP", 0.05)
+        wrong = t.row(90, "UNP")["exit_price_cents"]
+        _, lines = bf.run(t, _shadow(t), apply=True, provenance_dir=tmp_path)
+        assert t.row(90, "UNP")["exit_price_cents"] == wrong
+        assert t.row(89, "UNP")["exit_price_cents"] != wrong  # the reproducing one is fixed
+        prov = {(r["run_id"], r["class"]): r for r in _provenance(tmp_path)}
+        assert prov[(90, "revised")]["stored_exit_from_other_bar"] is True
+        assert prov[(89, "exit_fixed")]["stored_exit_from_other_bar"] is True
+        assert any("another bar than the excess: 1 of 5" in line for line in lines)
 
     def test_samples_show_one_row_of_each_class(self) -> None:
         t = _gmk_like()
