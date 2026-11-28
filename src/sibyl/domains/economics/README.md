@@ -82,8 +82,9 @@ Direction: `T` = above, `B` = below. Fed decision actions: `H` = hold, `C` = cut
 `select_paper_contracts(markets)` picks the paper universe from the venue's own open listings (`cli/factory._make_economics_refresher` scans them at startup and every `contract_refresh_interval_seconds`). Nothing is synthesized:
 - series KXFEDDECISION, KXCPI, KXGDP, KXPAYROLLS only (`DISCOVERY_SERIES`); KXRATECUTCOUNT is "Exactly N" on the venue, KXFEDCOMBO / KXLCPIMAXYOY have no settler
 - the ticker parses as its series' type (drops the venue's negative strikes, which the parser cannot sign)
-- a `-T` strike matches the venue's `strike_type` (`greater`) and `floor_strike`
+- a `-T` strike matches the venue's `strike_type` (`greater`) and `floor_strike`; a KXFEDDECISION outcome is one of the five codes in `FED_DECISION_TERMS` with the venue's `custom_strike` for it (listings fetched `with_custom_strike=True`)
 - a two-sided quote, and the nearest open event per series (`EVENTS_PER_SERIES`)
+- at most `strikes_per_event` per event (`[domains.economics]`, default `STRIKES_PER_EVENT` = 3), nearest the money: one event's strikes are one bet. The risk layer already holds the whole book in ONE correlation group (`economics`: its metadata has no `asset`/`team`), so the cap bounds how many ways one event is priced, not the exposure limit
 
 ## Data Sources
 

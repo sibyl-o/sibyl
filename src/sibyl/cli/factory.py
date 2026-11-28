@@ -2026,13 +2026,34 @@ def _make_sports_refresher(domain: str) -> Callable[[], list[str]]:
     return _refresh
 
 
-def _make_economics_refresher() -> Callable[[], list[str]]:
+def _economics_strikes_per_event(config: SibylConfig) -> int:
+    """``[domains.economics] strikes_per_event``, or the module default.
+
+    Raises at startup, rather than trading a universe nobody asked for, when the key is
+    set to anything but a positive integer.
+    """
+    from sibyl.domains.economics.contract_generator import STRIKES_PER_EVENT
+
+    dcfg = config.domains.get("economics")
+    value = dcfg.extra.get("strikes_per_event", STRIKES_PER_EVENT) if dcfg else STRIKES_PER_EVENT
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(
+            f"[domains.economics] strikes_per_event must be a positive integer, got {value!r}"
+        )
+    return value
+
+
+def _make_economics_refresher(
+    strikes_per_event: int | None = None,
+) -> Callable[[], list[str]]:
     """Build a sync economics-universe refresher for the refresh loop.
 
     Same shape as :func:`_make_sports_refresher`: a fresh KalshiClient inside a fresh
     event loop per call, the open markets of each series in
-    ``contract_generator.DISCOVERY_SERIES``, then ``select_paper_contracts``. Returns
-    [] on failure so the refresh loop keeps the previous universe.
+    ``contract_generator.DISCOVERY_SERIES`` (with the venue's ``custom_strike``), then
+    ``select_paper_contracts``, at most ``strikes_per_event`` per event (default
+    ``contract_generator.STRIKES_PER_EVENT``). Returns [] on failure so the refresh loop
+    keeps the previous universe.
     """
 
     def _refresh() -> list[str]:
@@ -2040,6 +2061,7 @@ def _make_economics_refresher() -> Callable[[], list[str]]:
 
         from sibyl.domains.economics.contract_generator import (
             DISCOVERY_SERIES,
+            STRIKES_PER_EVENT,
             select_paper_contracts,
         )
 
@@ -2052,7 +2074,9 @@ def _make_economics_refresher() -> Callable[[], list[str]]:
                 markets: list[dict] = []
                 for series in DISCOVERY_SERIES:
                     markets.extend(
-                        await scan_client.get_markets(series_ticker=series, status="open")
+                        await scan_client.get_markets(
+                            series_ticker=series, status="open", with_custom_strike=True
+                        )
                     )
                 return markets
             finally:
@@ -2069,7 +2093,10 @@ def _make_economics_refresher() -> Callable[[], list[str]]:
             return []
         finally:
             loop.close()
-        return select_paper_contracts(markets)
+        return select_paper_contracts(
+            markets,
+            strikes_per_event=STRIKES_PER_EVENT if strikes_per_event is None else strikes_per_event,
+        )
 
     return _refresh
 
@@ -2235,7 +2262,7 @@ def _auto_generate_contracts(
     if paper and "economics" in domain_names:
         auto_gen = tc.auto_generate_contracts
         if auto_gen or not contract_ids:
-            econ_refresher = _make_economics_refresher()
+            econ_refresher = _make_economics_refresher(_economics_strikes_per_event(config))
             econ_contracts = econ_refresher()
             if econ_contracts:
                 # The curated config list may already carry some of them.

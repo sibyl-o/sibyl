@@ -4,13 +4,18 @@ venue's terms, not ours).
 The fixtures are the shape of Kalshi's own listings (public trade-api/v2 ``markets``,
 read 2026-11-28, through ``parse_market_listing``): every KXCPI / KXGDP / KXPAYROLLS
 strike is ``greater`` with ``floor_strike`` the strike, the venue lists negative strikes
-(``KXCPI-26NOV-T-0.1``), and KXFEDDECISION outcomes are ``custom`` with no strike.
+(``KXCPI-26NOV-T-0.1``), and KXFEDDECISION outcomes are ``custom`` with no strike and a
+``custom_strike`` naming the outcome (``H25`` -> ``{"Hike": "25"}``).
 """
 
 from __future__ import annotations
 
+import pytest
+
 from sibyl.domains.economics.contract_generator import (
     DISCOVERY_SERIES,
+    FED_DECISION_TERMS,
+    STRIKES_PER_EVENT,
     select_paper_contracts,
 )
 from sibyl.domains.economics.parser import EconomicsContractParser
@@ -25,8 +30,10 @@ def _mkt(
     ask: int = 45,
     close: str = "2026-12-10T13:29:00Z",
     status: str = "active",
+    custom_strike: dict | None = None,
 ) -> dict:
     return {
+        "custom_strike": custom_strike,
         "ticker": ticker,
         "event_ticker": ticker.rsplit("-", 1)[0],
         "status": status,
@@ -53,12 +60,40 @@ def test_a_venue_strike_that_matches_is_kept_for_each_tail_series():
     ]
 
 
-def test_fed_decision_outcomes_are_kept_without_a_strike():
-    markets = [
-        _mkt("KXFEDDECISION-26DEC-H0", strike_type="custom", close="2026-12-09T18:59:00Z"),
-        _mkt("KXFEDDECISION-26DEC-C25", strike_type="custom", close="2026-12-09T18:59:00Z"),
-    ]
+def _fed(code: str, custom_strike: dict | None, **kw) -> dict:
+    return _mkt(
+        f"KXFEDDECISION-26DEC-{code}",
+        strike_type="custom",
+        close="2026-12-09T18:59:00Z",
+        custom_strike=custom_strike,
+        **kw,
+    )
+
+
+def test_fed_decision_outcomes_are_kept_on_the_venues_custom_strike():
+    markets = [_fed("H0", {"Hike": "0"}), _fed("C25", {"Cut": "25"})]
     assert select_paper_contracts(markets) == ["KXFEDDECISION-26DEC-H0", "KXFEDDECISION-26DEC-C25"]
+
+
+def test_the_five_fed_codes_are_the_venues_terms_read_2026_11_28():
+    assert FED_DECISION_TERMS == {
+        "H0": {"Hike": "0"},
+        "H25": {"Hike": "25"},
+        "H26": {"Hike": ">25"},
+        "C25": {"Cut": "25"},
+        "C26": {"Cut": ">25"},
+    }
+
+
+def test_a_fed_outcome_the_venue_does_not_describe_so_is_dropped():
+    # A new outcome code: it parses (any [HCI]<digits>), but nobody has read its terms.
+    assert select_paper_contracts([_fed("C50", {"Cut": "50"})]) == []
+    # The venue's terms disagree with what the code means to the parser and settler.
+    assert select_paper_contracts([_fed("H25", {"Hike": ">25"})]) == []
+    # The listing carries no custom_strike (a caller that did not ask for it).
+    assert select_paper_contracts([_fed("H0", None)]) == []
+    wrong_type = _mkt("KXFEDDECISION-26DEC-H0", strike_type="greater", custom_strike={"Hike": "0"})
+    assert select_paper_contracts([wrong_type]) == []
 
 
 def test_a_negative_strike_is_dropped_because_the_parser_cannot_sign_it():
@@ -109,6 +144,57 @@ def test_only_the_nearest_open_event_of_each_series_is_held():
         "KXCPI-26NOV-T0.1",
         "KXCPI-26DEC-T0.2",
     ]
+
+
+def test_at_most_k_strikes_per_event_nearest_to_the_money():
+    """The venue lists 15 payroll strikes on one report (2026-11-28); one event's nested
+    strikes are one bet. Keep the k whose mid is closest to 50c, in listing order."""
+    quotes = {  # strike -> (bid, ask), the shape of the 2026-11-28 KXPAYROLLS-26NOV ladder
+        0: (93, 94),
+        30000: (86, 87),
+        60000: (74, 77),
+        90000: (53, 54),
+        100000: (48, 49),
+        125000: (32, 33),
+        150000: (22, 23),
+        200000: (9, 10),
+    }
+    markets = [
+        _mkt(f"KXPAYROLLS-26NOV-T{k}", floor=k, bid=b, ask=a, close="2026-12-04T13:29:00Z")
+        for k, (b, a) in quotes.items()
+    ]
+    assert STRIKES_PER_EVENT == 3
+    assert select_paper_contracts(markets) == [
+        "KXPAYROLLS-26NOV-T90000",
+        "KXPAYROLLS-26NOV-T100000",
+        "KXPAYROLLS-26NOV-T125000",
+    ]
+    assert select_paper_contracts(markets, strikes_per_event=1) == ["KXPAYROLLS-26NOV-T100000"]
+    assert len(select_paper_contracts(markets, strikes_per_event=20)) == len(quotes)
+
+
+def test_the_cap_holds_on_a_ladder_of_tails():
+    """CPI's informative strikes are negative and dropped, so what is left is all tails
+    (1-6c on 2026-11-28): the cap still keeps only the k nearest the money."""
+    markets = [
+        _mkt("KXCPI-26NOV-T0.4", floor=0.4, bid=1, ask=2),
+        _mkt("KXCPI-26NOV-T0.3", floor=0.3, bid=1, ask=2),
+        _mkt("KXCPI-26NOV-T0.2", floor=0.2, bid=1, ask=2),
+        _mkt("KXCPI-26NOV-T0.1", floor=0.1, bid=1, ask=3),
+        _mkt("KXCPI-26NOV-T0.0", floor=0, bid=5, ask=6),
+    ]
+    # T0.0 (5/6) and T0.1 (1/3) are nearest; of the three tied at 1/2, the first listed.
+    assert select_paper_contracts(markets) == [
+        "KXCPI-26NOV-T0.4",
+        "KXCPI-26NOV-T0.1",
+        "KXCPI-26NOV-T0.0",
+    ]
+
+
+@pytest.mark.parametrize("bad", [0, -1, True, 2.5])
+def test_a_strike_cap_that_is_not_a_positive_int_is_refused(bad):
+    with pytest.raises(ValueError, match="strikes_per_event"):
+        select_paper_contracts([], strikes_per_event=bad)
 
 
 def test_never_emits_strike_less_indicator_ids():

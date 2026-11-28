@@ -48,6 +48,9 @@ enabled = true
 # records ZERO rows. Mirrors the sports paper configs (#1050).
 model_dir = "@production"
 data_dir = "data/crypto"        # Shares FRED parquet with crypto pipeline
+# Discovery keeps at most this many contracts per event, nearest the money: one event's
+# nested strikes (or the Fed outcome partition) are one bet priced several ways.
+strikes_per_event = 3
 
 [trader]
 mode = "paper"
@@ -58,10 +61,12 @@ empty_cycle_warn_threshold = 20
 # Discover the universe from Kalshi at startup and every refresh
 # (domains/economics/contract_generator.select_paper_contracts): the nearest open event
 # of KXFEDDECISION / KXCPI / KXGDP / KXPAYROLLS, strikes checked against the venue's
-# strike_type and floor_strike, two-sided quotes only (a strike pinned at 0/100 has none).
-# The hand list below rotted: on 2026-11-28 the startup filter dropped 18 of its 25 as
-# past-dated, and with no refresher the book stayed on the other 7. It is kept as the
-# startup fallback when the scan fails; the first refresh replaces it.
+# strike_type and floor_strike (Fed outcomes against its custom_strike), two-sided quotes
+# only (a strike pinned at 0/100 has none), at most [domains.economics] strikes_per_event
+# per event. The hand list below rotted: on 2026-11-28 the startup filter dropped 18 of
+# its 25 as past-dated, and with no refresher the book stayed on the other 7. It is still
+# merged into the STARTUP universe (the only universe when the scan fails, with its
+# past-dated tickers filtered out); the first refresh replaces it with discovery alone.
 auto_generate_contracts = true
 contract_refresh_interval_seconds = 3600.0  # Re-scan every hour
 
