@@ -88,7 +88,7 @@ def test_the_five_fed_codes_are_the_venues_terms_read_2026_11_28():
 def test_a_fed_outcome_the_venue_does_not_describe_so_is_dropped():
     # A new outcome code: it parses (any [HCI]<digits>), but nobody has read its terms.
     assert select_paper_contracts([_fed("C50", {"Cut": "50"})]) == []
-    # The venue's terms disagree with what the code means to the parser and settler.
+    # The listing's custom_strike disagrees with the venue's terms for that code.
     assert select_paper_contracts([_fed("H25", {"Hike": ">25"})]) == []
     # The listing carries no custom_strike (a caller that did not ask for it).
     assert select_paper_contracts([_fed("H0", None)]) == []
@@ -219,3 +219,51 @@ def test_every_selected_ticker_has_a_settleable_threshold():
     assert len(selected) == 3
     for cid in selected:
         assert parser.parse(cid).extra.get("threshold") is not None, cid
+
+
+def _messages(caplog, level: str) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.levelname == level]
+
+
+def test_an_empty_selection_is_a_warning_with_counts_per_rule(caplog):
+    import logging
+
+    caplog.set_level(logging.INFO, logger="sibyl.domains.economics.contract_generator")
+    markets = [
+        _mkt("KXCPI-26NOV-T-0.1", floor=-0.1),  # parse: unsigned strike
+        _mkt("KXCPI-26NOV-T0.5", floor=0.5, bid=0, ask=1),  # quote: pinned
+        _mkt("KXRATECUTCOUNT-26DEC31-T2", floor=2, strike_type="between"),  # series
+        _fed("H25", {"Hike": 25}),  # venue_terms: the venue re-encoded "25" as 25
+    ]
+    assert select_paper_contracts(markets) == []
+    (warning,) = _messages(caplog, "WARNING")
+    assert "selected 0 of 4 listings" in warning
+    assert "KXFEDDECISION=0/1" in warning and "KXCPI=0/2" in warning
+    assert "parse=1" in warning and "quote=1" in warning
+    assert "series=1" in warning and "venue_terms=1" in warning
+
+
+def test_a_series_the_venue_listed_but_none_survived_is_a_warning(caplog):
+    import logging
+
+    caplog.set_level(logging.INFO, logger="sibyl.domains.economics.contract_generator")
+    markets = [_mkt("KXCPI-26NOV-T0.2", floor=0.2), _fed("H0", {"Hike": 0})]
+    assert select_paper_contracts(markets) == ["KXCPI-26NOV-T0.2"]
+    (warning,) = _messages(caplog, "WARNING")
+    assert "nothing from KXFEDDECISION" in warning and "venue_terms=1" in warning
+    (info,) = _messages(caplog, "INFO")
+    assert "selected 1 of 2 listings" in info and "KXCPI=1/1" in info
+
+
+def test_a_full_selection_logs_one_info_line_and_no_warning(caplog):
+    import logging
+
+    caplog.set_level(logging.INFO, logger="sibyl.domains.economics.contract_generator")
+    markets = [
+        _mkt(f"KXPAYROLLS-26NOV-T{k}", floor=k, close="2026-12-04T13:29:00Z")
+        for k in (10000, 20000, 30000, 40000)
+    ]
+    assert len(select_paper_contracts(markets)) == 3
+    assert _messages(caplog, "WARNING") == []
+    (info,) = _messages(caplog, "INFO")
+    assert "KXPAYROLLS=3/4" in info and "strike_cap=1" in info

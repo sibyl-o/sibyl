@@ -45,12 +45,16 @@ The rules, each one the curated list already followed:
 
 from __future__ import annotations
 
+import logging
 import math
+from collections import Counter
 from typing import Any
 
 from sibyl.domains.economics.parser import EconomicsContractParser
 from sibyl.domains.economics.venue_terms import series_ticker
 from sibyl.markets.paper_client import two_sided_quote_ok
+
+logger = logging.getLogger(__name__)
 
 #: Series this book trades, mapped to the parser contract type each must parse as.
 DISCOVERY_SERIES: dict[str, str] = {
@@ -68,9 +72,12 @@ EVENTS_PER_SERIES = 1
 STRIKES_PER_EVENT = 3
 
 #: KXFEDDECISION outcome code -> the venue's ``custom_strike`` for it, read from all 50
-#: open markets of the series on 2026-11-28 (public trade-api/v2). The parser's and the
-#: settler's reading of each code agrees with these terms; any other code is excluded
-#: until someone reads its terms.
+#: open markets of the series on 2026-11-28 (public trade-api/v2) and from its settled
+#: events (``tests/fixtures/kalshi/venue_20261128_kxfeddecision/``). These are the
+#: venue's terms. The settler takes the venue's verdict, and the parser was corrected to
+#: these terms on 2026-11-28 (it had read every H as a hold, #2594). The model still
+#: refuses every code (``model._VERIFIED_FED_DECISION_CODES`` is empty). Any other code
+#: is excluded until someone reads its terms.
 FED_DECISION_TERMS: dict[str, dict[str, str]] = {
     "H0": {"Hike": "0"},
     "H25": {"Hike": "25"},
@@ -118,6 +125,10 @@ def select_paper_contracts(
     trades, by the rules in the module docstring. Ordered by series as in
     :data:`DISCOVERY_SERIES`, then event by close time, then the venue's listing order.
 
+    Logs the selection per series at INFO, and at WARNING when the whole selection, or a
+    series the venue listed, comes back empty, with how many listings each rule dropped:
+    a venue re-encoding a field this reads would otherwise empty the book in silence.
+
     Raises:
         ValueError: if ``strikes_per_event`` is not a positive integer.
     """
@@ -128,23 +139,34 @@ def select_paper_contracts(
     parser = EconomicsContractParser()
     # series -> event_ticker -> [(close_time, distance from 50c, ticker)]
     events: dict[str, dict[str, list[tuple[str, int, str]]]] = {}
+    dropped: Counter[str] = Counter()  # rule -> listings it dropped
+    listed: Counter[str] = Counter()  # series -> listings of it
     for market in markets:
         ticker = str(market.get("ticker") or "")
         series = series_ticker(ticker)
         want = DISCOVERY_SERIES.get(series)
-        if want is None or market.get("status") not in ("active", "open"):
+        if want is None:
+            dropped["series"] += 1
+            continue
+        listed[series] += 1
+        if market.get("status") not in ("active", "open"):
+            dropped["status"] += 1
             continue
         meta = parser.parse(ticker)
         if meta is None or meta.contract_type != want:
+            dropped["parse"] += 1
             continue
         if want == "fed_decision":
             if not _fed_terms_are_the_venues(ticker, market):
+                dropped["venue_terms"] += 1
                 continue
         elif not _strike_is_the_venues(want, meta.extra, market):
+            dropped["venue_terms"] += 1
             continue
         bid, ask = market.get("yes_bid"), market.get("yes_ask")
         # two_sided_quote_ok checks the ints too; the isinstance narrows them for mypy.
         if not (two_sided_quote_ok(bid, ask) and isinstance(bid, int) and isinstance(ask, int)):
+            dropped["quote"] += 1
             continue
         event = str(market.get("event_ticker") or ticker.rsplit("-", 1)[0])
         # A listing with no close time sorts last, never as the nearest event.
@@ -154,12 +176,47 @@ def select_paper_contracts(
         events.setdefault(series, {}).setdefault(event, []).append((close, distance, ticker))
 
     out: list[str] = []
+    selected: Counter[str] = Counter()
     for series in DISCOVERY_SERIES:
         ordered = sorted(
             events.get(series, {}).items(), key=lambda kv: (min(r[0] for r in kv[1]), kv[0])
         )
+        for _event, rows in ordered[events_per_series:]:
+            dropped["later_event"] += len(rows)
         for _event, rows in ordered[:events_per_series]:
             # sorted() is stable, so equally distant strikes keep the listing order.
             kept = {t for _c, _d, t in sorted(rows, key=lambda r: r[1])[:strikes_per_event]}
-            out.extend(t for _c, _d, t in rows if t in kept and t not in out)
+            dropped["strike_cap"] += len(rows) - len(kept)
+            fresh = [t for _c, _d, t in rows if t in kept and t not in out]
+            selected[series] += len(fresh)
+            out.extend(fresh)
+
+    per_series = ", ".join(f"{s}={selected[s]}/{listed[s]}" for s in DISCOVERY_SERIES)
+    reasons = ", ".join(f"{r}={n}" for r, n in sorted(dropped.items())) or "none"
+    if not out:
+        logger.warning(
+            "economics discovery selected 0 of %d listings (selected/listed per series: %s; "
+            "dropped per rule: %s): the refresh keeps the previous universe",
+            len(markets),
+            per_series,
+            reasons,
+        )
+        return out
+    empty = [s for s in DISCOVERY_SERIES if listed[s] and not selected[s]]
+    if empty:
+        logger.warning(
+            "economics discovery selected nothing from %s though the venue listed them "
+            "(selected/listed per series: %s; dropped per rule: %s)",
+            ", ".join(empty),
+            per_series,
+            reasons,
+        )
+    logger.info(
+        "economics discovery selected %d of %d listings (selected/listed per series: %s; "
+        "dropped per rule: %s)",
+        len(out),
+        len(markets),
+        per_series,
+        reasons,
+    )
     return out
