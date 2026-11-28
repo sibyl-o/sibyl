@@ -136,6 +136,14 @@ class DualExchangeExecutor:
         )
         return k_replacements + p_replacements
 
+    async def cancel_refused(self, entry_allowed: Any, **kw: Any) -> list[str]:
+        """Cancel refused orders on both exchanges (``TradeExecutor.cancel_refused``)."""
+        k_ids, p_ids = await asyncio.gather(
+            self.kalshi.cancel_refused(entry_allowed, **kw),
+            self.polymarket.cancel_refused(entry_allowed, **kw),
+        )
+        return k_ids + p_ids
+
     # ------------------------------------------------------------------
     # Callbacks
     # ------------------------------------------------------------------

@@ -812,25 +812,9 @@ class TradeExecutor:
         now = datetime.now(UTC)
         replacements: list[Order] = []
 
-        refused: set[str] = set()
-        if entry_allowed is not None:
-            for order_id, tracked in list(self._tracked.items()):
-                if not tracked.order.is_active:
-                    continue
-                try:
-                    allowed = bool(entry_allowed(tracked.signal))
-                except Exception:  # noqa: BLE001 — an order that cannot be judged is cancelled
-                    allowed = False
-                if allowed:
-                    continue
-                refused.add(order_id)
-                logger.warning(
-                    "Order %s on %s no longer allowed by the serving state: cancelled, "
-                    "never requoted",
-                    order_id[:8],
-                    tracked.signal.contract_id,
-                )
-                await self.cancel_order(order_id)
+        refused: set[str] = (
+            set(await self.cancel_refused(entry_allowed)) if entry_allowed is not None else set()
+        )
 
         # Collect stale order IDs first to avoid mutating dict during iteration
         stale_ids: list[str] = []
@@ -936,6 +920,38 @@ class TradeExecutor:
                 )
 
         return replacements
+
+    async def cancel_refused(
+        self,
+        entry_allowed: Callable[[Signal], bool],
+        *,
+        contract_id: str | None = None,
+    ) -> list[str]:
+        """Cancel every ACTIVE tracked order whose signal ``entry_allowed`` refuses (all
+        contracts, or ``contract_id``'s only). Returns the refused order ids. Nothing is
+        requoted. RSI S3: the weather book runs it the moment its serving state is read
+        (top of cycle) and again before a leg's own price sync, so a held θ entry cannot
+        fill within the cycle; the sweep runs it too. A predicate that raises refuses."""
+        refused: list[str] = []
+        for order_id, tracked in list(self._tracked.items()):
+            if not tracked.order.is_active:
+                continue
+            if contract_id is not None and tracked.signal.contract_id != contract_id:
+                continue
+            try:
+                allowed = bool(entry_allowed(tracked.signal))
+            except Exception:  # noqa: BLE001 — an order that cannot be judged is cancelled
+                allowed = False
+            if allowed:
+                continue
+            refused.append(order_id)
+            logger.warning(
+                "Order %s on %s no longer allowed by the serving state: cancelled, never requoted",
+                order_id[:8],
+                tracked.signal.contract_id,
+            )
+            await self.cancel_order(order_id)
+        return refused
 
     # -------------------------------------------------------------------
     # Internal submission

@@ -1635,6 +1635,20 @@ class LiveTrader:
                 fed.add(cid)
         return fed
 
+    async def _cancel_held_entries(self, contract_id: str | None = None) -> None:
+        """Cancel every resting order the θ serving state refuses (all contracts, or one),
+        never requoting it (RSI S3). Exits always stand. Fail-soft: a cancel that fails is
+        retried at the next check, and nothing here raises into the cycle."""
+        if self._theta_server is None:
+            return
+        cancel = getattr(self._executor, "cancel_refused", None)
+        if cancel is None:
+            return
+        try:
+            await cancel(self._theta_server.entry_allowed, contract_id=contract_id)
+        except Exception:
+            logger.warning("weather θ serving: resting-order cancel failed", exc_info=True)
+
     def _sweep_gate(self) -> dict[str, Any]:
         """The maker sweep's serving gate (RSI S3, B1): with a θ serving sidecar, a resting
         or requoted ENTRY must clear the same serving state a new entry does. Empty (the
@@ -2486,6 +2500,10 @@ class LiveTrader:
                 self._theta_server.maybe_reload()
             except Exception:
                 logger.warning("weather θ serving reload failed", exc_info=True)
+            # The serving state just read governs resting orders NOW, before the quote
+            # feed and the price syncs below can fill one: a HOLD (or a passed cutoff)
+            # cancels a resting θ entry here, not at the end-of-cycle sweep.
+            await self._cancel_held_entries()
 
         self._cycles += 1
         self._cycle_signals: list[dict] = []
@@ -2649,6 +2667,10 @@ class LiveTrader:
                         md.last_price_cents,
                     )
                     continue
+                # RSI S3: the leg's own cutoff can pass mid-cycle. Its resting θ entry is
+                # judged again before the price sync below re-sweeps it.
+                if self._theta_server is not None:
+                    await self._cancel_held_entries(contract_id)
                 # Sync paper client with real orderbook prices so fills
                 # happen at realistic market levels, not BS-implied.
                 # #2373: NOT while tripped. set_price re-sweeps resting orders, and a

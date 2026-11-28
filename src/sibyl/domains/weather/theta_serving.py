@@ -526,11 +526,12 @@ class ThetaServer:
         the θ that stamped it is still the one served and its event's forecast cutoff has
         not passed: a HOLD, a θ swap, an unstamped entry under θ, or the cutoff cancels it,
         never requoted. A fault answers False for an entry (fail closed)."""
-        from sibyl.trading.signal import is_exit_signal
+        from sibyl.trading.signal import EXIT_METADATA_KEYS
 
+        meta = getattr(signal, "metadata", None)
+        if isinstance(meta, Mapping) and any(meta.get(k) for k in EXIT_METADATA_KEYS):
+            return True  # outside the try: an exit is never refused, even on a fault below
         try:
-            if is_exit_signal(signal):
-                return True
             contract_id = str(getattr(signal, "contract_id", ""))
             res = self._resolution
             if res.mode is Mode.INCUMBENT or not _is_weather(contract_id):

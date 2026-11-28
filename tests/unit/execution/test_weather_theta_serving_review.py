@@ -65,7 +65,7 @@ def _server(reg: Any, clock: dict[str, datetime]) -> ts.ThetaServer:
 
 
 def _theta_entry(server: ts.ThetaServer, cid: str = B, **meta: Any) -> Signal:
-    stamp = {**server.resolution.theta.stamp(), "incumbent_p_yes": P_INC[cid]}
+    stamp = {**server.resolution.theta.stamp(), "incumbent_p_yes": P_INC.get(cid, 0.25)}
     return Signal(
         contract_id=cid,
         side=Side.YES,
@@ -490,3 +490,239 @@ def test_a_theta_row_lands_with_its_stamps_identity_when_the_registry_is_down(
         1,
         f"models/{THETA_ID}",
     )
+
+
+# ── review round 2 ────────────────────────────────────────────────────────────────────
+#
+# S-A: a HOLD or the cutoff cancels a resting θ entry BEFORE this cycle's fill paths (the
+# quote feed, each leg's price sync), not at the end-of-cycle sweep.
+# S-B: the S2 carry and the S3 feed set, driven through the REAL poll cycle.
+
+#: A weather leg dated ahead of the wall clock, so the poll loop's expiry filter keeps it.
+LIVE_LEG = f"KXHIGHNY-{(datetime.now(UTC) + timedelta(days=3)).strftime('%y%b%d').upper()}-B55.5"
+
+
+def _two_sided_book(cid: str) -> Any:
+    from sibyl.markets.base import OrderBook, OrderBookLevel
+
+    return OrderBook(
+        contract_id=cid,
+        yes_bids=[OrderBookLevel(price_cents=59, quantity=10)],
+        yes_asks=[OrderBookLevel(price_cents=61, quantity=10)],
+    )
+
+
+def _resting_theta_entry(executor: TradeExecutor, server: ts.ThetaServer) -> None:
+    sig = _theta_entry(server, cid=LIVE_LEG)
+    executor._tracked["ord-0"] = TrackedOrder(
+        signal=sig,
+        order=Order(
+            order_id="ord-0",
+            contract_id=LIVE_LEG,
+            side=Side.YES,
+            price_cents=31,
+            quantity=5,
+            status=OrderStatus.OPEN,
+        ),
+        max_age_seconds=60,
+        max_requotes=3,
+        submitted_at=datetime.now(UTC),  # fresh: the end-of-cycle sweep alone is too late
+    )
+
+
+async def test_a_hold_mid_run_cancels_the_resting_entry_before_any_fill_path(
+    tmp_path, monkeypatch
+) -> None:
+    """θ served, an entry rests; the canary demotes θ. In the very next cycle the entry is
+    CANCELLED before the quote feed updates and before the leg's price sync (either could
+    fill it), and nothing is resubmitted."""
+    reg, name = _world(tmp_path, monkeypatch)
+    server = _server(reg, {"now": datetime.now(UTC)})
+    assert server.mode is ts.Mode.THETA
+    trader, mocks = _make_trader(contract_ids=[LIVE_LEG])
+    client = mocks["client"]
+    executor = TradeExecutor(client, config=ExecutorConfig(max_retries=0))
+    _resting_theta_entry(executor, server)
+    seen: list[tuple[str, OrderStatus]] = []
+
+    def status() -> OrderStatus:
+        return executor._tracked["ord-0"].order.status
+
+    client.cancel_order.side_effect = lambda oid: Order(
+        order_id=oid,
+        contract_id=LIVE_LEG,
+        side=Side.YES,
+        price_cents=31,
+        quantity=5,
+        status=OrderStatus.CANCELLED,
+    )
+    client.get_orderbook.side_effect = _two_sided_book
+    client.set_price = MagicMock(side_effect=lambda cid, mid: seen.append(("set_price", status())))
+    await trader.start()
+    trader._executor = executor
+    trader._theta_server = server
+    feed = MagicMock()
+    feed.update = AsyncMock(side_effect=lambda cids: seen.append(("price_feed", status())))
+    trader._price_feed = feed
+    reg.transition(name, version=1, expected="paper_active", to="deprecated", by="t")
+    try:
+        await trader._poll_cycle()
+    finally:
+        await trader.stop()
+    assert server.mode is ts.Mode.HOLD
+    assert seen == [("price_feed", OrderStatus.CANCELLED), ("set_price", OrderStatus.CANCELLED)]
+    client.cancel_order.assert_awaited_once_with("ord-0")
+    client.place_order.assert_not_called()
+
+
+async def test_a_cutoff_passing_mid_cycle_cancels_before_that_legs_price_sync() -> None:
+    """The cutoff can pass after the top-of-cycle check: the leg's own check, right before
+    its price sync, judges its resting entries again."""
+    trader, mocks = _make_trader(contract_ids=[LIVE_LEG])
+    order: list[str] = []
+    gate = MagicMock()
+    gate.serving = False
+    trader._theta_server = gate
+    mocks["executor"].cancel_refused = AsyncMock(
+        side_effect=lambda allowed, contract_id=None: order.append(f"cancel:{contract_id}") or []
+    )
+    mocks["client"].get_orderbook.side_effect = _two_sided_book
+    mocks["client"].set_price = MagicMock(side_effect=lambda cid, mid: order.append(f"set:{cid}"))
+    await trader.start()
+    try:
+        await trader._poll_cycle()
+    finally:
+        await trader.stop()
+    assert order == ["cancel:None", f"cancel:{LIVE_LEG}", f"set:{LIVE_LEG}"]
+    for call in mocks["executor"].cancel_refused.await_args_list:
+        assert call.args[0] == gate.entry_allowed
+
+
+async def test_cancel_refused_cancels_only_refused_orders_and_never_requotes(
+    tmp_path, monkeypatch
+) -> None:
+    reg, name = _world(tmp_path, monkeypatch)
+    server = _server(reg, {"now": BEFORE})
+    executor, client = _executor(_theta_entry(server), _theta_entry(server, exit=True))
+    assert await executor.cancel_refused(server.entry_allowed) == []
+    reg.transition(name, version=1, expected="paper_active", to="deprecated", by="t")
+    server.maybe_reload()
+    assert await executor.cancel_refused(server.entry_allowed, contract_id="other") == []
+    assert await executor.cancel_refused(server.entry_allowed) == ["ord-0"]  # the exit stands
+    client.cancel_order.assert_awaited_once_with("ord-0")
+    client.place_order.assert_not_called()
+
+
+def test_an_exit_stands_even_when_the_gate_cannot_read_the_rest_of_the_signal() -> None:
+    server = ts.ThetaServer(registry_factory=lambda: None, capability_path=None)
+    server.maybe_reload()  # HOLD
+    broken = SimpleNamespace(metadata={"exit": True})  # no contract_id at all
+    assert server.entry_allowed(broken) is True
+
+
+def _exit_on_kc() -> Signal:
+    return Signal(
+        contract_id="KXNFL-KC",
+        side=Side.NO,
+        quantity=3,
+        price_cents=40,
+        edge_cents=0,
+        model_prob=0.75,
+        confidence=0.8,
+        strategy="directional",
+        metadata={"exit": True, "forecast_prob": 0.25},
+    )
+
+
+async def test_an_approved_exit_keeps_the_entrys_attribution_through_the_poll_cycle() -> None:
+    """S-B / S2 through the REAL tick path: an exit priced by the other model is approved
+    on a θ-serving book; the registry keeps the θ entry's prediction_id and model_id."""
+    trader, _mocks = _make_trader(signals=[_exit_on_kc()], risk_approved=True)
+    trader._theta_server = MagicMock()
+    await trader.start()
+    trader._signal_registry["KXNFL-KC"] = {
+        "side": "yes",
+        "metadata": {
+            "prediction_id": "pid-entry",
+            "model_id": THETA_ID,
+            "model_version": 1,
+            ts.THETA_SERVED_KEY: {"model_id": THETA_ID, "model_version": 1},
+        },
+        "model_id": THETA_ID,
+    }
+    try:
+        await trader._poll_cycle()
+    finally:
+        await trader.stop()
+    reg = trader._signal_registry["KXNFL-KC"]
+    assert reg["side"] == "no", "the exit was approved and registered"
+    assert reg["model_id"] == THETA_ID
+    assert reg["metadata"]["prediction_id"] == "pid-entry"
+    assert reg["metadata"]["model_id"] == THETA_ID
+    assert reg["metadata"][ts.THETA_SERVED_KEY]["model_id"] == THETA_ID
+    assert reg["metadata"]["exit"] is True  # the exit's own fields stay
+
+
+async def test_control_without_the_sidecar_an_approved_exit_overwrites_as_before() -> None:
+    trader, _mocks = _make_trader(signals=[_exit_on_kc()], risk_approved=True)
+    await trader.start()
+    trader._signal_registry["KXNFL-KC"] = {
+        "side": "yes",
+        "metadata": {"prediction_id": "pid-entry", "model_id": THETA_ID},
+        "model_id": THETA_ID,
+    }
+    try:
+        await trader._poll_cycle()
+    finally:
+        await trader.stop()
+    assert trader._signal_registry["KXNFL-KC"]["side"] == "no"
+    assert "prediction_id" not in trader._signal_registry["KXNFL-KC"]["metadata"]
+
+
+async def test_the_poll_cycle_hands_the_theta_pass_the_loops_feed_set() -> None:
+    """S-B / S3 through the REAL poll cycle: while θ is served, begin_cycle gets exactly the
+    legs the loop feeds (H13: a zero last price, or a failed read, is not fed)."""
+    from sibyl.markets.base import MarketError
+
+    legs = ["KXNFL-A", "KXNFL-B", "KXNFL-C"]
+    trader, mocks = _make_trader(contract_ids=legs)
+
+    def md(cid: str) -> MarketData:
+        if cid == "KXNFL-C":
+            raise MarketError("not registered")
+        return MarketData(
+            contract_id=cid,
+            last_price_cents=0 if cid == "KXNFL-B" else 60,
+            yes_bid_cents=59,
+            yes_ask_cents=61,
+            volume_24h=10,
+            open_interest=0,
+        )
+
+    mocks["client"].get_market_data.side_effect = md
+    server = MagicMock()
+    server.serving = True
+    trader._theta_server = server
+    await trader.start()
+    try:
+        await trader._poll_cycle()
+    finally:
+        await trader.stop()
+    assert server.begin_cycle.call_args.kwargs["fed"] == {"KXNFL-A"}
+    # The strategy itself was fed exactly that leg: the two agree.
+    fed = [c.args[0] for c in mocks["strategy"].on_market_data.await_args_list]
+    assert fed == ["KXNFL-A"]
+
+
+async def test_while_not_serving_the_poll_cycle_reads_no_feed_set() -> None:
+    trader, mocks = _make_trader()
+    server = MagicMock()
+    server.serving = False
+    trader._theta_server = server
+    await trader.start()
+    try:
+        await trader._poll_cycle()
+    finally:
+        await trader.stop()
+    assert server.begin_cycle.call_args.kwargs["fed"] is None
+    assert mocks["client"].get_market_data.await_count == 1  # the loop's own read only
