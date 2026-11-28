@@ -94,6 +94,13 @@ file-backed RAG index over Sibyl's decision history.
   until then it is asked again. Driven by
   `scripts/crypto_capture_determinations.py` (unit `sibyl-crypto-determinations`, not enabled).
 
+- `crypto_train_determinations.py` (#2757) is that capture's TRAIN mode: the venue's own
+  verdict for TRAIN events, asked through `GET /historical/markets?event_ticker=…` (every
+  other URL refused) and transcribed by the forward capture's own path, written as FILES
+  under the split's TRAIN root (`<train root>/determinations/`), never Postgres, so 0c's R2
+  check has an independent capture to compare the backfill with. Driven by
+  `scripts/crypto_train_determinations.py`.
+
 - `crypto_backfill.py` (#2724, #2731; throughput: archive-first listing by the venue cutoff and live batch candles, both byte-identical to the per-event paths); `--signed`: read-only GETs signed by a GET-only `GetSigner` at 4 req/s, a startup `/account/limits` + `/account/endpoint_costs` check, a hard stop on 401/403 backfills settled KXBTC/KXETH hourly events for the
   hunt's TRAIN data: each event's FULL ladder (venue strike fields, result, settlement) from
   `GET /markets?event_ticker=…`, or `/historical/markets` once archived, plus 1-minute candles
