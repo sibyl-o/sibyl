@@ -1037,7 +1037,6 @@ def test_supersede_gh_comment_names_the_surviving_incident() -> None:
     assert "#22" in comment or "22" in comment, f"survivor not referenced: {comment}"
 
 
-
 # ---------------------------------------------------------------------------
 # A broken GitHub projection stays visible (review 2026-11-28)
 # ---------------------------------------------------------------------------

@@ -797,9 +797,7 @@ def test_every_sweep_records_the_incident_at_the_finding_severity() -> None:
     recorded = NotifySpy()
     state = mod.apply_alert_policy(current, {}, NOW, NotifySpy(), record=recorded)
     notify = NotifySpy()
-    mod.apply_alert_policy(
-        current, state, NOW + timedelta(minutes=15), notify, record=recorded
-    )
+    mod.apply_alert_policy(current, state, NOW + timedelta(minutes=15), notify, record=recorded)
     assert notify.calls == []
     assert recorded.severities() == ["critical", "critical"]
 
@@ -868,12 +866,16 @@ class _TtlStore:
     needs: `last_seen` per row, `ttl_due_closes`, `get`, and a log of inserts."""
 
     def __init__(self, clock) -> None:
-        harness = importlib.util.spec_from_file_location(
-            "incident_replay_harness", REPO_ROOT / "scripts" / "incident_replay_harness.py"
-        )
-        assert harness is not None and harness.loader is not None
-        hmod = importlib.util.module_from_spec(harness)
-        harness.loader.exec_module(hmod)
+        hmod = sys.modules.get("incident_replay_harness")
+        if hmod is None:
+            harness = importlib.util.spec_from_file_location(
+                "incident_replay_harness", REPO_ROOT / "scripts" / "incident_replay_harness.py"
+            )
+            assert harness is not None and harness.loader is not None
+            hmod = importlib.util.module_from_spec(harness)
+            # Registered before exec: its dataclasses resolve their own module.
+            sys.modules["incident_replay_harness"] = hmod
+            harness.loader.exec_module(hmod)
         self._inner = hmod.FakeIncidentStore(clock=clock)
         self._clock = clock
         self.last_seen: dict[str, float] = {}
