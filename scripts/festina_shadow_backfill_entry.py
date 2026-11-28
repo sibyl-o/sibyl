@@ -16,13 +16,26 @@ WHAT IT WRITES
 --------------
 Only matured rows that carry a stored excess return. Each of the four columns
 is written only when it is NULL (``COALESCE``), so a second run changes
-nothing. A row is written only when today's store reproduces the row's stored
-excess (within ``EXCESS_TOLERANCE_PCT``) and its weighted P&L exactly. If it
-does not, the store has moved since the row matured (a revision or an
-adjustment), so the row is reported and never written. Excess, weighted P&L,
-exit price, ``matured`` and ``updated_at`` are never touched. ``updated_at`` is
-the maturity sweep's heartbeat for the dashboard (``maturity_status``), and a
-backfill that bumped it would hide a dead sweep.
+nothing. Excess, weighted P&L, exit price, ``matured`` and ``updated_at`` are
+never touched. ``updated_at`` is the maturity sweep's heartbeat for the
+dashboard (``maturity_status``), and a backfill that bumped it would hide a dead
+sweep. ``net_pnl_cents`` is the row's STORED weighted P&L minus the modeled
+cost, so the net always reconciles with the gross the dashboard sums.
+
+Each row is repriced through ``price_row`` and falls in one class:
+
+- exact: today's store reproduces the stored excess (within
+  ``EXCESS_TOLERANCE_PCT``) and weighted P&L. All four columns are the sweep's
+  own values for the row.
+- revised: the ticker's history was revised after the row matured (on gmk,
+  2026-11-28, closes revised on 105 tickers, at most 0.13 pp of excess), so the
+  stored excess is off by at most ``REVISION_MAX_PCT``. The benchmark return
+  depends only on the row's window, ``(entry_date, horizon_days)``, so it is
+  written only when an exact row in the same window shows the benchmark's bars
+  are the ones the row was priced with. The entry price is the revised T close,
+  and the cost follows from it.
+- skipped, never written: no price today, a read error, a revision larger than
+  ``REVISION_MAX_PCT``, or no exact row in the window.
 
 USAGE (operator, on gmk, from the checkout the sweep runs in)
 -------------------------------------------------------------
@@ -47,6 +60,9 @@ from typing import Any
 # The stored excess is NUMERIC(12, 6) percent: a reproduced float may differ by
 # the rounding (<= 5e-7 pp), never by more.
 EXCESS_TOLERANCE_PCT = 1e-6
+
+# A larger gap than this is not a price revision: the row's bars changed.
+REVISION_MAX_PCT = 1.0
 
 SELECT_SQL = """
 SELECT run_id, ticker, cohort, horizon_days, entry_date, entry_price_cents, verdict,
@@ -111,17 +127,32 @@ class Row:
 class Change:
     row: Row
     econ: Any  # shadow_pnl.RowEconomics
-    columns: tuple[str, ...]  # the NULL columns this fills
+    revised: bool  # today's store reprices the ticker within REVISION_MAX_PCT, not exactly
+
+    @property
+    def drift_pct(self) -> float:
+        return float(abs(self.econ.excess_return_pct - self.row.excess_return_pct))
+
+    def values(self) -> dict[str, Any]:
+        """The four columns, as this backfill would write them where NULL."""
+        cost = self.econ.turnover_cost_cents
+        gross = self.row.hypothetical_pnl_cents
+        return {
+            "entry_price_cents": self.econ.entry_price_cents,
+            "benchmark_return_pct": self.econ.benchmark_return_pct,
+            "turnover_cost_cents": cost,
+            "net_pnl_cents": None if cost is None or gross is None else gross - cost,
+        }
+
+    @property
+    def columns(self) -> tuple[str, ...]:
+        """The NULL columns this fills."""
+        v = self.values()
+        return tuple(c for c in FILLED if getattr(self.row, c) is None and v[c] is not None)
 
     def params(self) -> tuple[Any, ...]:
-        e = self.econ
-        return (
-            e.entry_price_cents,
-            e.benchmark_return_pct,
-            e.turnover_cost_cents,
-            e.net_pnl_cents,
-            *self.row.key,
-        )
+        v = self.values()
+        return (*(v[c] for c in FILLED), *self.row.key)
 
 
 @dataclass
@@ -131,6 +162,10 @@ class Plan:
     complete: int = 0
     skipped: Counter[str] = field(default_factory=Counter)
     filled: Counter[str] = field(default_factory=Counter)
+
+    @property
+    def revised(self) -> list[Change]:
+        return [c for c in self.changes if c.revised]
 
 
 class _CachedStore:
@@ -148,8 +183,11 @@ class _CachedStore:
 
 
 def plan(rows: list[Row], shadow: Any) -> Plan:
-    """What the backfill would write, through ``shadow.price_row``."""
+    """What the backfill would write, through ``shadow.price_row`` (the classes
+    are in the module docstring)."""
     out = Plan(n=len(rows))
+    priced: list[Change] = []
+    exact_windows: set[tuple[date, int]] = set()
     for row in rows:
         if all(getattr(row, c) is not None for c in FILLED):
             out.complete += 1
@@ -164,19 +202,25 @@ def plan(rows: list[Row], shadow: Any) -> Plan:
         if econ is None:
             out.skipped["no_price_now"] += 1
             continue
-        if (
-            abs(econ.excess_return_pct - row.excess_return_pct) > EXCESS_TOLERANCE_PCT
-            or econ.hypothetical_pnl_cents != row.hypothetical_pnl_cents
-        ):
-            out.skipped["store_moved"] += 1
-            continue
-        columns = tuple(
-            c for c in FILLED if getattr(row, c) is None and getattr(econ, c) is not None
+        exact = (
+            abs(econ.excess_return_pct - row.excess_return_pct) <= EXCESS_TOLERANCE_PCT
+            and econ.hypothetical_pnl_cents == row.hypothetical_pnl_cents
         )
+        if exact:
+            exact_windows.add((row.entry_date, row.horizon_days))
+        priced.append(Change(row, econ, revised=not exact))
+    for ch in priced:
+        if ch.revised and ch.drift_pct > REVISION_MAX_PCT:
+            out.skipped["revised_beyond_max"] += 1
+            continue
+        if ch.revised and (ch.row.entry_date, ch.row.horizon_days) not in exact_windows:
+            out.skipped["benchmark_unverified"] += 1
+            continue
+        columns = ch.columns
         if not columns:
             out.skipped["nothing_computable"] += 1
             continue
-        out.changes.append(Change(row, econ, columns))
+        out.changes.append(ch)
         out.filled.update(columns)
     return out
 
@@ -197,7 +241,7 @@ def _spread(k: int, n: int) -> list[int]:
         return list(range(k))
     if n == 1:
         return [0]
-    return sorted({round(i * (k - 1) / (n - 1)) for i in range(n)})
+    return sorted({i * (k - 1) // (n - 1) for i in range(n)})
 
 
 def report(p: Plan, *, apply: bool, samples: int) -> list[str]:
@@ -209,6 +253,13 @@ def report(p: Plan, *, apply: bool, samples: int) -> list[str]:
     ]
     for c in FILLED:
         lines.append(f"  {c:<21} filled on {_of(p.filled[c], p.n)}")
+    revised = p.revised
+    if revised:
+        worst = max(c.drift_pct for c in revised)
+        lines.append(
+            f"  of which revised: {_of(len(revised), p.n)} (ticker history revised since "
+            f"maturity, |excess drift| <= {worst:.6f} pp; net = stored weighted P&L - cost)"
+        )
     lines.append(f"already complete: {_of(p.complete, p.n)}")
     skipped = sum(p.skipped.values())
     detail = ", ".join(f"{k} {v:,}" for k, v in sorted(p.skipped.items()))
@@ -216,13 +267,14 @@ def report(p: Plan, *, apply: bool, samples: int) -> list[str]:
 
     by_scope: dict[tuple[str, int], list[int]] = {}
     for ch in p.changes:
-        if ch.econ.net_pnl_cents is None:
+        v = ch.values()
+        if v["net_pnl_cents"] is None:
             continue
         acc = by_scope.setdefault((ch.row.cohort, ch.row.horizon_days), [0, 0, 0, 0])
         acc[0] += 1
-        acc[1] += ch.econ.hypothetical_pnl_cents
-        acc[2] += ch.econ.turnover_cost_cents
-        acc[3] += ch.econ.net_pnl_cents
+        acc[1] += ch.row.hypothetical_pnl_cents or 0
+        acc[2] += v["turnover_cost_cents"]
+        acc[3] += v["net_pnl_cents"]
     if by_scope:
         lines.append("net of modeled cost over the rows this fills (cohort, horizon):")
         for (cohort, h), (n, gross, cost, net) in sorted(by_scope.items()):
@@ -231,21 +283,31 @@ def report(p: Plan, *, apply: bool, samples: int) -> list[str]:
                 f"cost {_usd(cost)} net {_usd(net)}"
             )
 
-    picks = _spread(len(p.changes), samples)
+    picks = _samples(p.changes, samples)
     if picks:
         lines.append(f"sample recomputations ({len(picks)}):")
-        for i in picks:
-            ch = p.changes[i]
-            r, e = ch.row, ch.econ
+        for ch in picks:
+            r, e, v = ch.row, ch.econ, ch.values()
             lines.append(
-                f"  run {r.run_id} {r.ticker} {r.cohort} {r.horizon_days}d {r.verdict} "
-                f"entry {r.entry_date}: entry_price_cents {r.entry_price_cents} -> "
-                f"{e.entry_price_cents}; benchmark_return_pct {r.benchmark_return_pct} -> "
-                f"{e.benchmark_return_pct:.6f}; excess stored {r.excess_return_pct:.6f} "
-                f"recomputed {e.excess_return_pct:.6f}; weighted {r.hypothetical_pnl_cents} "
-                f"- cost {e.turnover_cost_cents} = net {e.net_pnl_cents}"
+                f"  {'revised' if ch.revised else 'exact'} run {r.run_id} {r.ticker} {r.cohort} "
+                f"{r.horizon_days}d {r.verdict} entry {r.entry_date}: entry_price_cents "
+                f"{r.entry_price_cents} -> {v['entry_price_cents']}; benchmark_return_pct "
+                f"{r.benchmark_return_pct} -> {v['benchmark_return_pct']:.6f}; excess stored "
+                f"{r.excess_return_pct:.6f} recomputed {e.excess_return_pct:.6f}; weighted "
+                f"{r.hypothetical_pnl_cents} - cost {v['turnover_cost_cents']} = net "
+                f"{v['net_pnl_cents']}"
             )
     return lines
+
+
+def _samples(changes: list[Change], n: int) -> list[Change]:
+    """``n`` changes spread over the exact ones, the last slot a revised one
+    when there is any."""
+    revised = [c for c in changes if c.revised]
+    exact = [c for c in changes if not c.revised]
+    if not revised or n < 2:
+        return [changes[i] for i in _spread(len(changes), n)]
+    return [exact[i] for i in _spread(len(exact), n - 1)] + [revised[0]]
 
 
 def run(db: Any, shadow: Any, *, apply: bool, samples: int = 3) -> tuple[Plan, list[str]]:

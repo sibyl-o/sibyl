@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import copy
 import importlib.util
+import sys
 from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -33,6 +34,8 @@ def _load() -> Any:
     spec = importlib.util.spec_from_file_location("festina_shadow_backfill_entry", _SCRIPT)
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)
+    # Its dataclasses resolve their module through sys.modules.
+    sys.modules[spec.name] = mod
     spec.loader.exec_module(mod)
     return mod
 
@@ -269,7 +272,7 @@ class TestDryRun:
         _, lines = bf.run(t, _shadow(t), apply=False)
         i = lines.index("sample recomputations (3):")
         assert len(lines[i + 1 :]) == 3
-        assert lines[i + 1].startswith("  run 1 AAPL festina_composite 30d HOLD")
+        assert lines[i + 1].startswith("  exact run 1 AAPL festina_composite 30d HOLD")
         assert "entry_price_cents None -> 15000" in lines[i + 1]
 
     def test_a_write_would_be_refused(self) -> None:
@@ -343,16 +346,59 @@ class TestApply:
         assert t.row(1, "AAPL")["turnover_cost_cents"] == 133  # 2 x (1c / 14990c) x $10k
 
 
-class TestSkips:
-    def test_a_row_the_store_no_longer_reproduces_is_not_written(self) -> None:
+def _revise(t: _Table, run_id: int, ticker: str, drift_pct: float) -> None:
+    """The row matured on a ticker history that has since been revised: its
+    stored excess and weighted P&L are ``drift_pct`` above today's."""
+    row = t.row(run_id, ticker)
+    row["excess_return_pct"] += drift_pct
+    row["hypothetical_pnl_cents"] += round(drift_pct * 10_000)  # HOLD: 1 pp = $100
+
+
+class TestRevisedHistory:
+    """gmk, 2026-11-28: 6,514 of 20,900 rows no longer reproduce exactly, on 105
+    tickers, by at most 0.13 pp: their closes were revised after maturity."""
+
+    def test_a_revised_row_is_filled_with_the_net_of_its_stored_gross(self) -> None:
         t = _gmk_like()
-        t.row(1, "AAPL")["excess_return_pct"] = 8.5  # the store moved since it matured
+        _revise(t, 1, "AAPL", 0.05)
+        p, lines = bf.run(t, _shadow(t), apply=True)
+        aapl = t.row(1, "AAPL")
+        assert aapl["hypothetical_pnl_cents"] == 90_500  # stored, untouched
+        assert aapl["benchmark_return_pct"] == pytest.approx(1.0)  # verified by MSFT's window
+        assert aapl["entry_price_cents"] == 15000
+        assert aapl["turnover_cost_cents"] == 133
+        assert aapl["net_pnl_cents"] == 90_500 - 133  # reconciles with the stored gross
+        assert [c.row.key for c in p.revised] == [(1, "AAPL", COHORT_FESTINA, H)]
+        assert any(line.startswith("  of which revised: 1 of 3") for line in lines)
+
+    def test_the_last_sample_is_a_revised_row(self) -> None:
+        t = _gmk_like()
+        _revise(t, 1, "MSFT", 0.05)
+        _, lines = bf.run(t, _shadow(t), apply=False)
+        assert lines[-1].startswith("  revised run 1 MSFT")
+        assert lines[-3].startswith("  exact run 1 AAPL")
+
+    def test_a_revision_beyond_the_max_is_not_written(self) -> None:
+        t = _gmk_like()
+        _revise(t, 1, "AAPL", 1.5)
         before = copy.deepcopy(t.row(1, "AAPL"))
         p, lines = bf.run(t, _shadow(t), apply=True)
         assert t.row(1, "AAPL") == before
-        assert p.skipped == {"store_moved": 1}
-        assert "skipped: 1 of 3 (store_moved 1)" in lines
+        assert p.skipped == {"revised_beyond_max": 1}
+        assert "skipped: 1 of 3 (revised_beyond_max 1)" in lines
 
+    def test_no_exact_row_in_the_window_leaves_the_benchmark_unverified(self) -> None:
+        """A benchmark revision moves every row of its window: none reproduces."""
+        t = _gmk_like()
+        for ticker, run_id in [("AAPL", 1), ("MSFT", 1), ("AAPL", 2)]:
+            _revise(t, run_id, ticker, 0.05)
+        before = copy.deepcopy(t.rows)
+        p, _ = bf.run(t, _shadow(t), apply=True)
+        assert t.rows == before
+        assert p.skipped == {"benchmark_unverified": 3}
+
+
+class TestSkips:
     def test_a_row_with_no_price_today_is_not_written(self) -> None:
         t = _gmk_like()
         _matured_before_the_fix(t, 4, "AAPL", "HOLD")
@@ -367,6 +413,7 @@ def test_refuses_without_a_price_store(tmp_path: Path) -> None:
 
 
 def test_spread_picks_first_middle_last() -> None:
-    assert bf._spread(10, 3) == [0, 5, 9]
+    assert bf._spread(10, 3) == [0, 4, 9]
+    assert bf._spread(21_000, 3) == [0, 10_499, 20_999]
     assert bf._spread(2, 3) == [0, 1]
     assert bf._spread(0, 3) == []
