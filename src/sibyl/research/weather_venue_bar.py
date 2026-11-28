@@ -1078,11 +1078,15 @@ def score_run(
         nq = sum(s.n_quotable for s in sels)
         rec.mean_abs_dev_cents = sum(s.abs_dev_sum for s in sels) / nq if nq else None
         traded = [i for i, s in enumerate(sels) if s.position is not None]
-        if traded and near:
+        # Against the near-copy controls OTHER than itself: a control matches itself.
+        others = [n for n in near if n != rec.name]
+        if traded and others:
             same = sum(
                 1
                 for i in traded
-                if any(_positions_equal(sels[i].position, selections[n][i].position) for n in near)
+                if any(
+                    _positions_equal(sels[i].position, selections[n][i].position) for n in others
+                )
             )
             rec.share_matching_near_copy = same / len(traded)
 

@@ -867,6 +867,14 @@ def test_the_copy_diagnostic_is_reported_and_reclassifies_once_pinned():
     )  # fmt: skip
     rec = {r.name: r for r in rep.records}
     assert rec["nearish"].role == vb.CHALLENGER and rec["nearish"].mean_abs_dev_cents is not None
+    assert rec["nearish"].share_matching_near_copy == 1.0
+    # A near-copy control is compared with the OTHER near-copy, never with itself.
+    one = vb.score_run(
+        events, [vb.venue_identity(), vb.near_copy_controls()[0]], fill=_AllFill(), look_at="x",
+        matrix_tag="t", registered_at=None, r2_verdict="PASS", spec=_firing_spec(),
+    )  # fmt: skip
+    assert one.records[1].n_selected_eligible > 0
+    assert one.records[1].share_matching_near_copy is None
     pinned = _firing_spec(copy_diagnostic_threshold=CopyDiagnosticThreshold(0.0, 0.0))
     rep = vb.score_run(
         events, thetas, fill=_AllFill(), look_at="x", matrix_tag="t", registered_at=None,
