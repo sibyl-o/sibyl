@@ -1,0 +1,49 @@
+[Unit]
+Description=Sibyl weekly equities retrain (LightGBM LambdaRank, ROCm-aware)
+After=network-online.target sibyl-ingest-equities.service
+Wants=network-online.target
+# Chained After ingest so Saturday's training reads the morning's
+# fresh data. Failure here is non-fatal — production v7 stays in
+# place until operator manually promotes a candidate.
+
+[Service]
+# Run as sibyl (2026-09-05 fleet sweep, generalizing #2118 / audit 2026-06-09 #37):
+# root-run units minted root-owned artifacts that sibyl-user consumers can no
+# longer replace under the atomic-save inode semantics (#2101). sibyl carries
+# docker/render/video/systemd-journal groups; /etc/sibyl/env is 0640 root:sibyl.
+User=sibyl
+Group=sibyl
+Environment=HOME=/home/sibyl
+Environment="PATH=/home/sibyl/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+# WHICH BUILD COMPUTED THE FEATURES. This unit is a measurement writer: it
+# appends a row to data/equities/draw_series.jsonl, and that series is the
+# dispersion TODOS VS-20 derives a `reference - k*sd` halt floor from. PR #2115
+# moves gkx feature values, so rows either side of it are two populations and a
+# row has to say which. `sibyl.build.build_sha_pinned` reads SIBYL_BUILD_SHA and
+# nothing else — no stamp-file or `git rev-parse` fallback — precisely so a
+# process cannot claim a build it is not running. Without this line it resolves
+# to None and every row records `code_build_sha: null`: honest, but blind.
+#
+# LAST EnvironmentFile WINS on a duplicate key, so this sits AFTER /etc/sibyl/env
+# deliberately. The leading `-` makes a missing stamp a no-op rather than a unit
+# failure — the same shape the four existing measurement writers use
+# (sibyl-options-proxy, sibyl-dx-paper, sibyl-paper-crypto, sibyl-strat@).
+EnvironmentFile=-/home/sibyl/sibyl/data/deploy/build.env
+WorkingDirectory=/home/sibyl/sibyl
+# ROCm note: PyTorch loads pytorch-rocm and detects gfx1103. XGBoost +
+# LightGBM stay on CPU (XGBoost-ROCm broken on AMD per CLAUDE.md;
+# LightGBM CPU-only). Memory budget is generous because feature
+# extraction for 307 tickers × 252d horizon allocates a lot.
+ExecStart=/home/sibyl/sibyl/scripts/retrain_equities_weekly.sh
+
+TimeoutStartSec=10800
+MemoryMax=8G
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-retrain-equities
+
+[Install]
+WantedBy=default.target

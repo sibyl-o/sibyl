@@ -1,6 +1,6 @@
-"""`sibyl autopilot retrain --domain` is repeatable, and the weekly unit sweeps crypto and
-nfl only (operator decision 2026-11-28: the blind generation for equities, economics,
-mlb and nhl stops; the judging half keeps running)."""
+"""`sibyl autopilot retrain --domain` is repeatable, and the weekly unit sweeps every domain
+but equities, mlb and nhl (operator decision 2026-11-28: the blind generation stops there;
+the judging half keeps running, and weather's freeze still records its decisions)."""
 
 from __future__ import annotations
 
@@ -64,10 +64,13 @@ def test_no_domain_and_no_all_refuses(swept: list[str]) -> None:
     assert res.exit_code == 1 and swept == []
 
 
-def test_the_weekly_unit_sweeps_crypto_and_nfl_only() -> None:
+def test_the_weekly_unit_sweeps_every_domain_but_equities_mlb_and_nhl() -> None:
+    from sibyl.cli.autopilot_cli import _VALID_DOMAINS
+
     unit = (REPO / "deploy" / "systemd" / "sibyl-autopilot-retrain.service").read_text()
     (line,) = [ln for ln in unit.splitlines() if ln.startswith("ExecStart=")]
     argv = shlex.split(line.removeprefix("ExecStart="))
     assert "--all" not in argv
     domains = [argv[i + 1] for i, a in enumerate(argv) if a in ("--domain", "-d")]
-    assert domains == ["crypto", "nfl"]
+    assert domains == ["crypto", "nfl", "economics", "weather"]
+    assert set(_VALID_DOMAINS) - set(domains) == {"equities", "mlb", "nhl"}

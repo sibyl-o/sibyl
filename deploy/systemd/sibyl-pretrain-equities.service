@@ -1,0 +1,36 @@
+[Unit]
+Description=Sibyl equities MAE pretrain runner
+After=network-online.target
+Wants=network-online.target
+# Soft Before=sibyl-retrain-equities so a fresh encoder is available
+# when the Saturday 11:00 CT retrain assembles the LightGBM ranker.
+Before=sibyl-retrain-equities.service
+
+[Service]
+# Run as sibyl (2026-09-05 fleet sweep, generalizing #2118 / audit 2026-06-09 #37):
+# root-run units minted root-owned artifacts that sibyl-user consumers can no
+# longer replace under the atomic-save inode semantics (#2101). sibyl carries
+# docker/render/video/systemd-journal groups; /etc/sibyl/env is 0640 root:sibyl.
+User=sibyl
+Group=sibyl
+Environment=HOME=/home/sibyl
+Environment="PATH=/home/sibyl/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Stage P1-3 stub. Stage 3e will replace this with a direct call to
+# the equities pretrainer (MaskedAutoencoderNetwork or
+# ConditionalAutoencoder).
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/pretrain_runner.py --domain equities --window-days 30
+TimeoutStartSec=3600
+MemoryMax=4G
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/home/sibyl/sibyl/data /home/sibyl/sibyl/logs /home/sibyl/sibyl/models
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-pretrain-equities
+
+[Install]
+WantedBy=default.target

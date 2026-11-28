@@ -236,7 +236,7 @@ _DATA_SOURCES: list[tuple[str, str, int, str]] = [
         "Model Registry",
         "models/registry.json",
         604800,
-        "(multi: sibyl-train.timer, sibyl-autopilot-retrain.timer)",
+        "(multi: sibyl-train.timer, sibyl-retrain-equities.timer)",
     ),
     ("Supervisor", "data/supervisor_state.json", 600, "sibyl-supervisor-watch.timer"),
     ("Allocation", "data/allocation.json", 604800, "sibyl-allocate.timer"),
