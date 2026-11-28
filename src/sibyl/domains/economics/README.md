@@ -75,7 +75,7 @@ FRED series used (17): DFF, DGS10, DGS2, VIXCLS, DTWEXBGS, ICSA, CCSA, MANEMP, I
 | `KXFEDCOMBO-{YY}{MON}-{CHG}-T{N}` | fed_combo | `KXFEDCOMBO-26MAR-0-T0` |
 | `KXLCPIMAXYOY-{YY}-P{VALUE}` | cpi_max_yoy | `KXLCPIMAXYOY-27-P3.5` |
 
-Direction: `T` = above, `B` = below. Fed decision actions: `H` = hold, `C` = cut, `I` = hike (N × 25bp). Fed combo: rate change (N × 25bp, signed) + dissent threshold. CPI max YoY: annual ceiling exceedance. Generic fallback catches any unrecognized suffix.
+Direction: `T` = above, `B` = below. Fed decision codes, as the venue states them (`custom_strike`, fixture `tests/fixtures/kalshi/venue_20261128_kxfeddecision/`): `H0` = hold ("Hike 0bps", "Fed maintains rate"), `H{N}` = hike N bps, `C{N}` = cut N bps, and N = 25k+1 is ">25k" (`H26` = hike >25bps); `I` appears on no listed market and reads as a hike. Until 2026-11-28 the parser read every `H` as a hold and N as N × 25bp (#2594); the model still refuses every Fed code. Fed combo: rate change (N × 25bp, signed) + dissent threshold. CPI max YoY: annual ceiling exceedance. Generic fallback catches any unrecognized suffix.
 
 ## Contract Generator
 

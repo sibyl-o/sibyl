@@ -128,10 +128,18 @@ _MONTHS_RE = r"(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)"
 #   C25  → "Cut rates by 25 bps"   (delta == -25)
 #   C26  → "Cut rates by >25 bps"  (delta < -25)
 # The five outcomes are mutually exclusive — exactly one resolves YES per
-# (year, month) FOMC event. ContractMetadata.extra["basis_points"] still
-# encodes the older "digit × 25" convention for back-compat with model
-# code; settlement code (cli/factory._make_economics_settler) re-parses
-# the contract_id directly to get the correct outcome category.
+# (year, month) FOMC event.
+#
+# The venue's own record agrees (2026-11-28, ``tests/fixtures/kalshi/
+# venue_20261128_kxfeddecision/``): each code's ``custom_strike`` is H0 {"Hike": "0"},
+# H25 {"Hike": "25"}, H26 {"Hike": ">25"}, C25 {"Cut": "25"}, C26 {"Cut": ">25"}; the
+# rules read "If the Federal Reserve does a Hike of 25bps ..."; and the 2026-09-16
+# meeting finalized "Hike 25bps", with 26SEP-H25 settling YES and 26SEP-H0 NO. Until
+# then this parser read every ``H`` as a HOLD and ``basis_points`` as N*25 (H25 -> hold
+# at 625bp), the #2594 mispricing. ``extra`` now carries the venue's reading: ``action``
+# (H0 is "hold", every other H a "hike", C a "cut"), ``basis_points`` (N, or N-1 for the
+# ">N-1" codes) and ``more_than``. ``I`` appears on no listed market; it is read as a
+# hike. The settler (cli/factory._make_economics_settler) takes the venue's verdict.
 _FEDDECISION_PATTERN = re.compile(
     rf"KXFEDDECISION-(\d{{2}})({_MONTHS_RE})-([HCI])(\d+)$",
     re.IGNORECASE,
@@ -331,9 +339,17 @@ class EconomicsContractParser(ContractParser):
         if m:
             year = 2000 + int(m.group(1))
             month = _MONTH_MAP[m.group(2)]
-            action_code = m.group(3).upper()
-            basis_points = int(m.group(4)) * 25
-            action_map = {"H": "hold", "C": "cut", "I": "hike"}
+            letter = m.group(3).upper()
+            n = int(m.group(4))
+            # N is basis points; N = 25k + 1 is the venue's ">25k" (H26 = "Hike >25bps").
+            more_than = n % 25 == 1
+            basis_points = n - 1 if more_than else n
+            if letter == "C":
+                action = "cut"
+            elif basis_points == 0 and not more_than:
+                action = "hold"  # H0, "Hike 0bps": the venue's "Fed maintains rate"
+            else:
+                action = "hike"
             return ContractMetadata(
                 domain="economics",
                 contract_type="fed_decision",
@@ -342,8 +358,9 @@ class EconomicsContractParser(ContractParser):
                     "indicator": "FED_DECISION",
                     "year": year,
                     "month": month,
-                    "action": action_map[action_code],
+                    "action": action,
                     "basis_points": basis_points,
+                    "more_than": more_than,
                 },
             )
 

@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+from pathlib import Path
+
 import pytest
 
 from sibyl.domains.economics.parser import EconomicsContractParser
@@ -222,24 +226,32 @@ class TestParseFedDecision:
         assert meta.extra["month"] == 3
         assert meta.extra["action"] == "hold"
         assert meta.extra["basis_points"] == 0
+        assert meta.extra["more_than"] is False
 
     def test_cut_25bp(self, parser):
-        meta = parser.parse("KXFEDDECISION-26MAR-C1")
+        meta = parser.parse("KXFEDDECISION-26MAR-C25")
         assert meta is not None
-        assert meta.extra["action"] == "cut"
-        assert meta.extra["basis_points"] == 25
+        assert (meta.extra["action"], meta.extra["basis_points"]) == ("cut", 25)
+        assert meta.extra["more_than"] is False
 
-    def test_cut_50bp(self, parser):
-        meta = parser.parse("KXFEDDECISION-26JUN-C2")
+    def test_cut_more_than_25bp(self, parser):
+        meta = parser.parse("KXFEDDECISION-26JUN-C26")
         assert meta is not None
-        assert meta.extra["action"] == "cut"
-        assert meta.extra["basis_points"] == 50
+        assert (meta.extra["action"], meta.extra["basis_points"]) == ("cut", 25)
+        assert meta.extra["more_than"] is True
 
-    def test_hike(self, parser):
-        meta = parser.parse("KXFEDDECISION-26SEP-I1")
+    def test_h25_is_a_hike_not_a_hold(self, parser):
+        """#2594: the venue's H25 is "a Hike of 25bps"; this parser read it as a hold."""
+        meta = parser.parse("KXFEDDECISION-26SEP-H25")
         assert meta is not None
-        assert meta.extra["action"] == "hike"
-        assert meta.extra["basis_points"] == 25
+        assert (meta.extra["action"], meta.extra["basis_points"]) == ("hike", 25)
+        assert meta.extra["more_than"] is False
+
+    def test_hike_more_than_25bp(self, parser):
+        meta = parser.parse("KXFEDDECISION-26SEP-H26")
+        assert meta is not None
+        assert (meta.extra["action"], meta.extra["basis_points"]) == ("hike", 25)
+        assert meta.extra["more_than"] is True
 
     def test_case_insensitive(self, parser):
         meta = parser.parse("kxfeddecision-26mar-h0")
@@ -248,6 +260,63 @@ class TestParseFedDecision:
 
     def test_can_handle(self, parser):
         assert parser.can_handle("KXFEDDECISION-26MAR-H0")
+
+
+_FED_FIXTURES = Path(__file__).resolve().parents[4] / "tests" / "fixtures" / "kalshi"
+_FED_VENUE = _FED_FIXTURES / "venue_20261128_kxfeddecision"
+_FED_SHA256 = {
+    "markets_settled_kxfeddecision.json": (
+        "a52f1d28dfbdc0c019fce8d72a2dffdcb8cdd5bed09b5da2ca60179721975399"
+    ),
+    "historical_markets_kxfeddecision_26sep.json": (
+        "ce86134ed829d397f11b21ab809391a93ffb66434a6804df72ef75783a5d4e98"
+    ),
+    "historical_markets_kxfeddecision_26jul.json": (
+        "6a0c2355f319c6f77e9b86f1d044b2263f6a802cde50e191c0e236ab44926a5d"
+    ),
+}
+
+
+def _venue_fed_markets() -> list[dict]:
+    out: list[dict] = []
+    for name in _FED_SHA256:
+        out.extend(json.loads((_FED_VENUE / name).read_text())["markets"])
+    return out
+
+
+class TestParseFedDecisionOnVenueBytes:
+    """ADR-031: the venue's own record, not our reading of a ticker (#2594). Fixture
+    provenance: ``tests/fixtures/kalshi/PROVENANCE.md``."""
+
+    def test_the_fixtures_are_the_captured_bytes(self):
+        got = {n: hashlib.sha256((_FED_VENUE / n).read_bytes()).hexdigest() for n in _FED_SHA256}
+        assert got == _FED_SHA256
+        provenance = (_FED_FIXTURES / "PROVENANCE.md").read_text()
+        assert all(digest in provenance for digest in _FED_SHA256.values())
+
+    def test_every_settled_market_parses_as_its_custom_strike_says(self, parser):
+        venue_action = {"Hike": "hike", "Cut": "cut"}
+        markets = _venue_fed_markets()
+        assert len(markets) == 15  # three meetings x five codes
+        for m in markets:
+            ((verb, amount),) = m["custom_strike"].items()
+            extra = parser.parse(m["ticker"]).extra
+            more_than = amount.startswith(">")
+            bps = int(amount.lstrip(">"))
+            want = "hold" if (verb == "Hike" and bps == 0 and not more_than) else venue_action[verb]
+            assert (extra["action"], extra["basis_points"], extra["more_than"]) == (
+                want,
+                bps,
+                more_than,
+            ), m["ticker"]
+
+    def test_the_september_hike_settled_on_the_code_the_parser_now_reads_as_a_hike(self, parser):
+        sep = [m for m in _venue_fed_markets() if m["event_ticker"] == "KXFEDDECISION-26SEP"]
+        assert {m["expiration_value"] for m in sep} == {"Hike 25bps"}
+        (yes,) = [m for m in sep if m["result"] == "yes"]
+        assert yes["ticker"] == "KXFEDDECISION-26SEP-H25"
+        extra = parser.parse(yes["ticker"]).extra
+        assert (extra["action"], extra["basis_points"], extra["more_than"]) == ("hike", 25, False)
 
 
 class TestParseFedCombo:
