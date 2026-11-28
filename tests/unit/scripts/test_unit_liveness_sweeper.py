@@ -31,6 +31,16 @@ spec.loader.exec_module(mod)
 
 NOW = datetime(2026, 7, 16, 12, 0, 0, tzinfo=UTC)
 
+# The real incident record, kept before the autouse fixture below stubs it out.
+_REAL_RECORD = mod._default_record
+
+
+@pytest.fixture(autouse=True)
+def _no_real_incident_record(monkeypatch: pytest.MonkeyPatch) -> None:
+    """run_once records through `_default_record` unless told otherwise; keep every
+    test off the real incident ingress (tests that want it patch it back in)."""
+    monkeypatch.setattr(mod, "_default_record", lambda *a: False)
+
 
 # ---------------------------------------------------------------------------
 # Fixture helpers
@@ -772,6 +782,186 @@ def test_pending_recovery_dropped_when_finding_reappears() -> None:
 # ---------------------------------------------------------------------------
 # run_once end-to-end (state + status files, exit codes)
 # ---------------------------------------------------------------------------
+
+
+# ---------------------------------------------------------------------------
+# The incident record is separate from the Slack send (review 2026-11-28)
+# ---------------------------------------------------------------------------
+
+
+def test_every_sweep_records_the_incident_at_the_finding_severity() -> None:
+    """Inside the cooldown Slack hears nothing, but the incident is refreshed,
+    at critical, so its TTL never runs out while the unit is failing."""
+    key = "failed:system:sibyl-a.service"
+    current = {key: _finding(key)}
+    recorded = NotifySpy()
+    state = mod.apply_alert_policy(current, {}, NOW, NotifySpy(), record=recorded)
+    notify = NotifySpy()
+    mod.apply_alert_policy(
+        current, state, NOW + timedelta(minutes=15), notify, record=recorded
+    )
+    assert notify.calls == []
+    assert recorded.severities() == ["critical", "critical"]
+
+
+def test_a_reminder_goes_to_slack_at_warning_but_is_recorded_critical() -> None:
+    key = "failed:system:sibyl-a.service"
+    current = {key: _finding(key)}
+    state = mod.apply_alert_policy(current, {}, NOW, NotifySpy(), record=NotifySpy())
+    notify, recorded = NotifySpy(), NotifySpy()
+    mod.apply_alert_policy(
+        current,
+        state,
+        NOW + timedelta(seconds=mod.REALERT_SECONDS + 60),
+        notify,
+        record=recorded,
+    )
+    assert notify.severities() == ["warning"]
+    assert recorded.severities() == ["critical"]
+    assert recorded.calls[0][0] == notify.calls[0][0]
+
+
+def test_each_finding_class_is_recorded_once_per_sweep() -> None:
+    a = "failed:system:sibyl-a.service"
+    t = "stale_timer:system:sibyl-t.timer"
+    recorded = NotifySpy()
+    mod.apply_alert_policy(
+        {a: _finding(a), t: _finding(t, "warning")}, {}, NOW, NotifySpy(), record=recorded
+    )
+    assert recorded.severities() == ["critical", "warning"]
+
+
+def test_no_findings_records_nothing() -> None:
+    recorded = NotifySpy()
+    mod.apply_alert_policy({}, {}, NOW, NotifySpy(), record=recorded)
+    assert recorded.calls == []
+
+
+def test_default_notify_sends_without_the_webhook_incident_hook(monkeypatch) -> None:
+    """The webhook stack would record the event at the SEND severity (a reminder
+    is warning): Slack sends must go out with its incident hook disabled."""
+    from sibyl.monitoring import incident_delivery, webhooks
+
+    seen: dict[str, Any] = {}
+
+    class _Notifier:
+        class config:  # noqa: N801 — mimics WebhookConfig's attributes
+            enabled = True
+            urls = ["https://hooks.example/x"]
+
+        def notify_sync(self, event_type, message, details=None, *, severity):
+            seen["sent"] = (event_type, severity)
+            return True
+
+    def from_env(*, incident_hook: Any = None) -> _Notifier:
+        seen["hook"] = incident_hook
+        return _Notifier()
+
+    monkeypatch.setattr(webhooks.WebhookNotifier, "from_env", staticmethod(from_env))
+    assert mod._default_notify("Unit liveness: 1 critical finding(s), 1 triggering", {}, "warning")
+    assert seen["hook"] is incident_delivery._no_hook
+    assert seen["sent"] == ("system", "warning")
+
+
+class _TtlStore:
+    """`scripts/incident_replay_harness.FakeIncidentStore` plus what the TTL close
+    needs: `last_seen` per row, `ttl_due_closes`, `get`, and a log of inserts."""
+
+    def __init__(self, clock) -> None:
+        harness = importlib.util.spec_from_file_location(
+            "incident_replay_harness", REPO_ROOT / "scripts" / "incident_replay_harness.py"
+        )
+        assert harness is not None and harness.loader is not None
+        hmod = importlib.util.module_from_spec(harness)
+        harness.loader.exec_module(hmod)
+        self._inner = hmod.FakeIncidentStore(clock=clock)
+        self._clock = clock
+        self.last_seen: dict[str, float] = {}
+        self.inserted: list[tuple[int, str]] = []
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+    def record(self, **kw: Any) -> Any:
+        res = self._inner.record(**kw)
+        self.last_seen[kw["signature_hash"]] = self._clock()
+        if res.inserted:
+            self.inserted.append((res.id, kw["severity"]))
+        return res
+
+    def active(self) -> list[dict[str, Any]]:
+        return list(self._inner._by_sig.values())
+
+    def ttl_due_closes(self, ttl_seconds: int) -> list[int]:
+        now = self._clock()
+        return [
+            row["id"]
+            for sig, row in self._inner._by_sig.items()
+            if now - self.last_seen[sig] > ttl_seconds
+        ]
+
+    def get(self, incident_id: int) -> dict[str, Any]:
+        return {"id": incident_id, "gh_issue_number": None}
+
+
+def test_a_unit_failing_past_ttl_and_realert_keeps_one_critical_incident(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The review's blocker, end to end through the REAL ingress and TTL close.
+
+    gmk's config: REALERT 7 days (604800), incident TTL 3 days (the sweep's
+    default 259200). A unit fails for 10 days, swept every 15 minutes, with the
+    TTL close running after each sweep. It must keep ONE open incident, at
+    critical, and page critical ONCE. Before this split the warning reminder
+    was also the incident's record: the TTL closed the quiet critical row on day
+    3 and the day-7 reminder opened a new row at WARNING.
+    """
+    from unittest.mock import MagicMock
+
+    from sibyl.monitoring import incident_hook
+    from sibyl.monitoring.incident_ingress import IncidentIngress
+    from sibyl.monitoring.incident_reconcile import run_ttl_close_sweep
+
+    ttl_s = 259200
+    monkeypatch.setattr(mod, "REALERT_SECONDS", 604800)
+    t = {"now": NOW}
+    store = _TtlStore(clock=lambda: t["now"].timestamp())
+    projector = MagicMock()
+    ingress = IncidentIngress(store=store, projector=projector)
+    monkeypatch.setenv("SIBYL_INCIDENTS_ENABLED", "1")
+    monkeypatch.setattr(incident_hook, "get_ingress", lambda: ingress)
+
+    key = "failed:system:sibyl-a.service"
+    current = {
+        key: {**_finding(key), "summary": "system-scope unit sibyl-a.service is in failed state"}
+    }
+    slack = NotifySpy()
+    state: dict[str, Any] = {}
+    ttl_closed = 0
+    for i in range(10 * 96):
+        t["now"] = NOW + timedelta(minutes=15 * i)
+        state = mod.apply_alert_policy(current, state, t["now"], slack, record=_REAL_RECORD)
+        ttl_closed += run_ttl_close_sweep(store, MagicMock(), ttl_seconds=ttl_s)
+
+    assert store.inserted == [(1, "critical")], "one incident, opened at critical"
+    [row] = store.active()
+    assert row["severity"] == "critical"
+    assert ttl_closed == 0
+    # One page; the only other Slack line is the day-7 reminder, at warning.
+    assert slack.severities() == ["critical", "warning"]
+
+
+def test_run_once_records_through_the_default_record(tmp_path: Path, monkeypatch) -> None:
+    recorded = NotifySpy()
+    monkeypatch.setattr(mod, "_default_record", recorded)
+    mod.run_once(
+        make_run_cmd(system_failed=SYSTEM_FAILED),
+        state_path=tmp_path / "state.json",
+        status_path=tmp_path / "status.json",
+        notify=NotifySpy(),
+        now=NOW,
+    )
+    assert recorded.severities() == ["critical"]
 
 
 def test_run_once_writes_state_and_status(tmp_path: Path) -> None:

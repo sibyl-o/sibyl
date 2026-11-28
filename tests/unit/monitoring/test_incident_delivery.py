@@ -146,3 +146,30 @@ def test_the_domain_s_latest_row_or_none(monkeypatch: pytest.MonkeyPatch) -> Non
     assert D.latest_incident("single_look_stuck", "weather") == {"id": 7, "domain": "weather"}
     assert ingress.read == "single_look_stuck"
     assert D.latest_incident("single_look_stuck", "nhl") is None
+
+
+# ── the two halves, for a producer whose page and record differ ──────────────────
+
+
+def test_record_incident_drives_only_the_ingress(
+    slack: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ingress = _Ingress()
+    _on(monkeypatch, ingress)
+    assert D.record_incident("system", "m", _details(), "critical") is True
+    assert slack["notifier"].sent == []
+    assert ingress.handled[0]["severity"] == "critical"
+
+
+def test_record_incident_is_false_when_incidents_are_off_or_unreachable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SIBYL_INCIDENTS_ENABLED", "0")
+    assert D.record_incident("system", "m", {}, "critical") is False
+    _on(monkeypatch, None)
+    assert D.record_incident("system", "m", {}, "critical") is False
+
+
+def test_notifier_without_incident_hook_disables_the_hook(slack: dict[str, Any]) -> None:
+    D.notifier_without_incident_hook()
+    assert slack["hook"] is D._no_hook
