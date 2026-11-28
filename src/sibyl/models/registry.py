@@ -347,6 +347,7 @@ class ModelRegistry:
         by: str,
         reason: str | None = None,
         then: Callable[[Any], None] | None = None,
+        lock_keys: tuple[str, ...] = (),
     ) -> bool:
         """Move ``model_id`` from ``expected`` to ``to``, CONDITIONALLY, and record it.
 
@@ -375,6 +376,15 @@ class ModelRegistry:
         callers with ``require_tier_empty`` at RSI S3a-1:
         ``WeatherTournament._flip_to_shadow`` (weather ``shadow_production``); S3a-2 adds
         the canary's Edge A (``paper_active``).
+
+        ``lock_keys`` (PG) are :meth:`register_counted` lock names. Each is taken with
+        ``pg_advisory_xact_lock(_advisory_key(name))``, in sorted order, FIRST: before the
+        source row's ``FOR UPDATE``. So the full order is the lock keys, the source row,
+        the tier lock, the tier's rows. A weather θ's tier moves pass the family's
+        registration lock (``weather_predictor.FAMILY_TAG``), the key the family's
+        budgeted registration holds while it reads every row and inserts one: a move and
+        a registration of the same family are serialised, in one order (RSI S3). The JSON
+        backend has no lock to take and ignores them, under the same best-effort WARNING.
 
         The transition log row (``model_registry_transitions``) is written in the same
         transaction. It is the durable record of, e.g., when a θ entered paper_active.
@@ -418,6 +428,7 @@ class ModelRegistry:
                 by=by,
                 reason=reason,
                 then=then,
+                lock_keys=lock_keys,
             )
         logger.warning(
             "registry transition %s v%s %s -> %s on the %s backend: BEST EFFORT (conditional "
@@ -866,11 +877,16 @@ class ModelRegistry:
         by: str,
         reason: str | None,
         then: Callable[[Any], None] | None = None,
+        lock_keys: tuple[str, ...] = (),
     ) -> bool:
         db = self._get_db()
         try:
             with db.transaction() as conn:
                 with conn.cursor() as cur:
+                    # The caller's lock keys come FIRST, before any row lock, in one
+                    # (sorted) order: register_counted takes the same key before it reads.
+                    for key in sorted(set(lock_keys)):
+                        cur.execute("SELECT pg_advisory_xact_lock(%s)", (_advisory_key(key),))
                     cur.execute(
                         "SELECT domain FROM model_registry "
                         "WHERE model_id = %s AND status = %s AND version = %s FOR UPDATE",
