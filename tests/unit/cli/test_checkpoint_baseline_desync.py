@@ -103,6 +103,7 @@ def _boot(
     realized_pnl_cents: int,
     unrealized_pnl_cents: int = 0,
     initial_equity_cents: int = MLB_BANKROLL,
+    bankroll_cents: int | None = None,
     paper: bool = True,
     caplog: pytest.LogCaptureFixture | None = None,
 ) -> tuple[PnLTracker, RiskManager, DrawdownMonitor]:
@@ -126,8 +127,11 @@ def _boot(
         checkpoint_path=str(ckpt),
         contract_ids=[],
     )
+    # The book's [risk] bankroll_cents, as the factory builds all three from it.
+    bankroll = initial_equity_cents if bankroll_cents is None else bankroll_cents
     risk_mgr = RiskManager(
-        bankroll_cents=initial_equity_cents,
+        # A re-seeded checkpoint's initial equity no longer equals it.
+        bankroll_cents=bankroll,
         config=RiskManagerConfig(
             kill_switch_config=KillSwitchConfig(
                 max_daily_loss_pct=MLB_MAX_DAILY_LOSS_PCT,
@@ -136,12 +140,12 @@ def _boot(
         ),
         domain="mlb",
     )
-    monitor = DrawdownMonitor(initial_equity_cents=initial_equity_cents)
+    monitor = DrawdownMonitor(initial_equity_cents=bankroll)
     if caplog is not None:
         caplog.set_level(logging.CRITICAL, logger="sibyl.cli.factory")
     tracker, _registry = _restore_checkpoint(
         trader_config,
-        PnLTracker(initial_equity_cents=initial_equity_cents),
+        PnLTracker(initial_equity_cents=bankroll),
         monitor,
         risk_mgr,
         _StubExecutor(),
@@ -364,6 +368,40 @@ class TestRuinAtBoot:
         assert ks.is_triggered is True
         assert ks.last_trigger_reason == "ruin"
         assert any("tripped at boot" in r.getMessage() for r in caplog.records)
+
+    @pytest.mark.parametrize(
+        ("initial", "equity", "trips"),
+        [
+            # paper-weather on gmk 2026-11-28: re-seeded (initial 241,397), equity 87,741.
+            # Anchored on the tracker's initial the floor would be 120,698: a false trip.
+            (241_397, 87_741, False),
+            # paper-weather-ensemble: re-seeded by a withdrawal (initial -117,644). Anchored
+            # on that, the check would be off; on the bankroll it binds at 50,000.
+            (-117_644, 50_845, False),
+            (-117_644, 49_999, True),
+        ],
+    )
+    def test_a_re_seeded_books_anchor_is_the_config_bankroll(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        initial: int,
+        equity: int,
+        trips: bool,
+    ) -> None:
+        _tracker, risk_mgr, _monitor = _boot(
+            tmp_path,
+            monkeypatch,
+            kill_switch=self._ks(equity),
+            drawdown=self._dd(equity),
+            initial_equity_cents=initial,
+            bankroll_cents=100_000,
+            realized_pnl_cents=equity - initial,
+        )
+        ks = risk_mgr.kill_switch
+        assert ks.ruin_floor_cents == 50_000
+        assert ks.is_triggered is trips
+        assert ks.last_trigger_reason == ("ruin" if trips else None)
 
     def test_a_book_above_the_floor_boots_untriggered(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
