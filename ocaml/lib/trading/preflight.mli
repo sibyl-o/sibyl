@@ -27,6 +27,13 @@ val manages_asset_class : string option -> bool
     touch anything the startup guard considers not-ours. *)
 val flattenable_asset_class : string option -> bool
 
+(** One operator-facing line for one startup broker row: instrument, asset
+    class, absolute quantity, side (from the quantity's sign) and whether
+    [manages_asset_class] counts it. A row whose instrument did not parse is
+    shown, and counted, without a symbol. *)
+val startup_position_line :
+  Sibyl_contract.Instrument.position option * string option -> string
+
 (** Asset-class-scoped [position_verdict] for the shared-account Alpaca CSP
     wheel: drops ONLY positions explicitly labelled "us_equity" (the equities
     sleeve's holdings), counting a "us_option" and a [None]/unknown asset_class

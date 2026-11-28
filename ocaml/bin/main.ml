@@ -1665,6 +1665,14 @@ let paper_alpaca_command =
 
                  The sequence AND its ordering live in the library so they can
                  be tested; this only prints the result. *)
+              (* Name every row the guard sees, from the same lossless read, so a
+                 trip's count can be checked against the positions it counted. *)
+              (match pos_result with
+               | Ok rows ->
+                 List.iter rows ~f:(fun row ->
+                   Core.printf "  Pre-flight  : %s\n"
+                     (Sibyl_trading.Preflight.startup_position_line row))
+               | Error _ -> ());
               List.iter
                 (Sibyl_trading.Preflight.apply_startup_latch
                    ~kill_switch:ctx.kill_switch
