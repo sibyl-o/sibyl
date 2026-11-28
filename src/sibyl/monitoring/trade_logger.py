@@ -41,7 +41,7 @@ class TradeLoggerConfig:
     max_file_size_mb: int = 50
     rotate_count: int = 10
     #: The writing book's domain, stamped into every record's ``data`` so a reader of a
-    #: shared log (logs/trading is shared by every non-weather book) can attribute a row.
+    #: shared log (logs/trading, the default log_dir many books share) can attribute a row.
     #: None, or a multi-domain "a,b" book, stamps nothing.
     domain: str | None = None
 

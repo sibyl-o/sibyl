@@ -880,7 +880,7 @@ class KillSwitchInvestigatorSubscriber:
             except json.JSONDecodeError:
                 continue
             if domain is not None:
-                # logs/trading/trades.jsonl is shared by every non-weather book. Rows written
+                # logs/trading/trades.jsonl is shared by the books with no log_dir of their own. Rows written
                 # since TradeLoggerConfig.domain carry data.domain, so another book's rows are
                 # dropped here (the 2026-11-04 NHL packet carried the bankrupt MLB book's
                 # equity snapshots, #2763). Older rows carry none and are kept: excluding them
