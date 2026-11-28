@@ -874,6 +874,20 @@ def create_domain_plugin(
         from sibyl.domains.weather.plugin import WeatherDomainPlugin
 
         domain_cfg = config.domains.get("weather")
+        raw_dir = domain_cfg.model_dir if domain_cfg else ""
+        if raw_dir == "@paper_active":
+            # A weather paper_active row is a θ of the weather_logit_blend family: a
+            # transform of the parent's cells, with no model artifact. Its directory holds
+            # params.json only, so loading it as a model_dir would price nothing and say
+            # nothing (#2389's class). The book serves a θ through
+            # domains.weather.theta_serving (RSI S3), never through model_dir.
+            raise ValueError(
+                "config model_dir='@paper_active' for domain 'weather': a weather "
+                "paper_active θ has no model artifact; pin the parent (model_dir) and set "
+                "[domains.weather] serve_registry_theta = true to serve it (RSI S3)"
+            )
+        # RSI S3 B3 (#2389): resolve a registry sentinel before the model sees it.
+        model_dir = _resolve_model_dir("weather", raw_dir)
         forecast_svc = None
         if domain_cfg:
             cache_dir = domain_cfg.extra.get(
@@ -887,11 +901,11 @@ def create_domain_plugin(
             forecast_svc = WeatherForecastService(cache_dir=cache_dir)
 
         weather_plugin = WeatherDomainPlugin(
-            model_dir=domain_cfg.model_dir if domain_cfg else "",
+            model_dir=model_dir,
             forecast_service=forecast_svc,
         )
         if domain_cfg:
-            weather_plugin.configure({"model_dir": domain_cfg.model_dir, **domain_cfg.extra})
+            weather_plugin.configure({"model_dir": model_dir, **domain_cfg.extra})
         return weather_plugin
 
     if domain == "equities":
