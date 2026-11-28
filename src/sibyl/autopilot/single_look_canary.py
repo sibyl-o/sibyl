@@ -1162,7 +1162,7 @@ def _edge_a(
             "operator-only)",
             layer0=layer0,
         )
-    refusal = rl._weather_serving_interlock(domain)
+    refusal = rl._weather_serving_interlock(domain, LANE_P)
     if refusal is not None:
         return hold("serving_interlock", f"look-1 PASS; {refusal}", layer0=layer0)
     return {

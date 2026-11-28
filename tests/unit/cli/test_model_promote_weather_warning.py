@@ -1,9 +1,11 @@
-"""RSI S2': a MANUAL weather serving-tier promote proceeds, and warns loudly.
+"""RSI S2', per tier since RSI S3: a MANUAL weather promote into a tier the book does not
+serve proceeds, and warns loudly.
 
-The autopilot refuses these writes until RSI S3 (``retrain_loop._weather_serving_interlock``);
-the operator's ``sibyl model promote`` stays an explicit override (tau, 2026-09-26). It
-must still say what it does NOT do: the weather book keeps trading its pinned
-``model_dir``, so the registry will not match what is served.
+The autopilot refuses these writes (``retrain_loop._weather_serving_interlock``); the
+operator's ``sibyl model promote`` stays an explicit override (tau, 2026-09-26). It must
+still say what it does NOT do: the weather book serves its pinned ``model_dir`` and the
+paper_active θ, never the production row, so a promote into production leaves the registry
+naming a model the book does not trade. paper_active is served: no warning.
 """
 
 from __future__ import annotations
@@ -48,7 +50,7 @@ def registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ModelRegistry:
     return reg
 
 
-@pytest.mark.parametrize("to_status", ["production", "paper_active"])
+@pytest.mark.parametrize("to_status", ["production"])
 def test_a_manual_weather_serving_promote_warns_and_proceeds(
     registry: ModelRegistry,
     caplog: pytest.LogCaptureFixture,
@@ -68,17 +70,31 @@ def test_a_manual_weather_serving_promote_warns_and_proceeds(
     assert registry.get("weather_blend_x").status == to_status
 
 
-def test_a_capability_that_is_not_literally_true_still_warns(
-    registry: ModelRegistry, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+def test_a_manual_promote_into_the_served_tier_does_not_warn(
+    registry: ModelRegistry, caplog: pytest.LogCaptureFixture
+) -> None:
+    """RSI S3: the book serves the paper_active θ, so the registry and the book agree."""
+    with caplog.at_level(logging.WARNING, logger="sibyl.cli.models_cli"):
+        model_promote_impl("weather_blend_x", "paper_active")
+    assert not [r for r in caplog.records if CONSEQUENCE in r.getMessage()]
+    assert registry.get("weather_blend_x").status == "paper_active"
+
+
+@pytest.mark.parametrize("value", [{"paper_active"}, "paper_active", None])
+def test_a_capability_that_is_not_a_frozenset_still_warns(
+    registry: ModelRegistry,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    value: object,
 ) -> None:
     """The warning reads the capability as the autopilot's interlock does."""
-    monkeypatch.setattr(serving, "SERVES_REGISTRY_PRODUCTION", "False")
+    monkeypatch.setattr(serving, "SERVED_TIERS", value)
     with caplog.at_level(logging.WARNING, logger="sibyl.cli.models_cli"):
-        model_promote_impl("weather_blend_x", "production")
+        model_promote_impl("weather_blend_x", "paper_active")
     assert any(CONSEQUENCE in r.getMessage() for r in caplog.records)
 
 
-@pytest.mark.parametrize("attr", ["SERVES_REGISTRY_PRODUCTION", "NOT_SERVED_CONSEQUENCE"])
+@pytest.mark.parametrize("attr", ["SERVED_TIERS", "NOT_SERVED_CONSEQUENCE"])
 def test_an_unreadable_capability_warns_and_the_promote_proceeds(
     registry: ModelRegistry,
     caplog: pytest.LogCaptureFixture,
@@ -107,10 +123,10 @@ def test_control_no_warning_for_a_non_serving_tier_or_another_domain(
     assert not [r for r in caplog.records if CONSEQUENCE in r.getMessage()]
 
 
-def test_control_no_warning_once_the_book_serves_the_registry(
+def test_control_no_warning_once_the_book_serves_the_production_row(
     registry: ModelRegistry, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(serving, "SERVES_REGISTRY_PRODUCTION", True)
+    monkeypatch.setattr(serving, "SERVED_TIERS", frozenset({"paper_active", "production"}))
     with caplog.at_level(logging.WARNING, logger="sibyl.cli.models_cli"):
         model_promote_impl("weather_blend_x", "production")
     assert not [r for r in caplog.records if CONSEQUENCE in r.getMessage()]

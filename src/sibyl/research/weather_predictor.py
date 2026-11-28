@@ -56,8 +56,9 @@ a loser in a fresh state is optional stopping.
 NOT HERE (and why):
 - RSI PR-3b owns the paired gate and the unlatch. A challenger registered here can be
   scored, but ``WeatherTournament``'s latch still refuses every promotion.
-- PR-7 owns serving the transform. Registry statuses change nothing served: the
-  weather plugin loads its pinned ``model_dir`` (``cli/factory.py``).
+- Serving the transform is RSI S3's (``domains/weather/theta_serving.py``): an opted-in
+  book serves the paper_active θ through :func:`committed_predictor` and
+  :func:`predict_event`, and keeps loading its pinned parent as ``model_dir``.
 """
 
 from __future__ import annotations

@@ -1,12 +1,15 @@
-"""RSI S2': no automatic weather write into a serving tier until the book serves it.
+"""RSI S2', per tier since RSI S3: no automatic weather write into a tier the book does
+not serve.
 
-The weather book loads its pinned ``model_dir`` (weather_v2), not the registry's
-``production`` or ``paper_active`` weather row, and it cannot serve a promoted θ at all
-until RSI S3. So once weather is live-gated, a live PASS followed by a canary win would
-promote a θ the book never trades: the registry would name one model while another
-trades (panel ruling 2026-09-26, GLM/Kimi CRITICAL). While
-``domains.weather.serving.SERVES_REGISTRY_PRODUCTION`` is False the autopilot HOLDS at
-every serving-tier write, archives the verdict with the hold, and warns.
+Before RSI S3 the weather book loaded its pinned ``model_dir`` (weather_v2) and served no
+registry tier, so a live PASS followed by a canary win would promote a θ the book never
+traded: the registry would name one model while another traded (panel ruling 2026-09-26,
+GLM/Kimi CRITICAL). Since S3 the book serves the registry's paper_active θ
+(``domains.weather.theta_serving``) and still never its production row, so the capability
+is per tier (``domains.weather.serving.SERVED_TIERS = {"paper_active"}``, decision 1): the
+autopilot HOLDS at every write into an unserved tier, archives the verdict with the hold,
+and warns, and the canary's Edge A (shadow → paper_active) proceeds under the family's
+registration lock.
 
 Driven through the real ``canary_check`` and ``run_once``. Each non-control test fails
 at a0876d413: there, a weather live PASS advances the θ to paper_active.
@@ -41,7 +44,8 @@ from .test_canary_mandatory_no_live_gate import (
 )
 from .test_single_look_canary import _status, _world
 
-INTERLOCK = "WEATHER SERVING INTERLOCK (RSI S3 not deployed)"
+INTERLOCK = "WEATHER SERVING INTERLOCK (production not served)"
+EDGE_A_INTERLOCK = "WEATHER SERVING INTERLOCK (paper_active not served)"
 
 
 @pytest.fixture
@@ -75,11 +79,20 @@ def _weather(registry: ModelRegistry, root: Path, *, tier: str, with_prod: bool 
     registry.register(_entry("weather_blend_x", "weather", 1, root, status=tier, age_weeks=5))
 
 
-def test_the_capability_is_off_until_rsi_s3() -> None:
-    assert serving.SERVES_REGISTRY_PRODUCTION is False
-    assert rl._weather_serving_interlock("weather").startswith(INTERLOCK)
-    assert "will keep trading weather_v2" in rl._weather_serving_interlock("weather")
-    assert rl._weather_serving_interlock("crypto") is None
+def test_the_book_serves_paper_active_and_never_production() -> None:
+    assert serving.SERVED_TIERS == frozenset({"paper_active"})
+    assert isinstance(serving.SERVED_TIERS, frozenset)
+    assert rl._weather_serving_interlock("weather", "paper_active") is None
+    refusal = rl._weather_serving_interlock("weather", "production")
+    assert refusal is not None and refusal.startswith(INTERLOCK)
+    assert "will keep trading weather_v2" in refusal
+    assert rl._weather_serving_interlock("crypto", "production") is None
+
+
+@pytest.fixture
+def serves_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The world before RSI S3: the weather book serves no registry tier."""
+    monkeypatch.setattr(serving, "SERVED_TIERS", frozenset())
 
 
 # ── The canary: weather's single-look lanes (RSI S3a-2a) ────────────────────────
@@ -136,11 +149,12 @@ def state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 @pytest.mark.parametrize("mode", ["mandatory", "advisory"])
-def test_a_look1_pass_does_not_advance_a_weather_shadow(
-    registry: ModelRegistry, tmp_path: Path, state: Path, mode: str
+def test_a_look1_pass_does_not_advance_a_shadow_the_book_cannot_serve(
+    registry: ModelRegistry, tmp_path: Path, state: Path, mode: str, serves_nothing: None
 ) -> None:
     """Edge A: a shadow whose recorded look-1 PASSES, every other step met, would advance
-    to paper_active. The interlock holds it: nothing is written, in either mode."""
+    to paper_active. A book that does not serve paper_active holds it: nothing is
+    written, in either mode."""
     db = _lanes_world(registry, tmp_path, tier="shadow_production")
     spy = _Spy(registry)
     result = _canary(registry, tmp_path, db, mode)
@@ -148,7 +162,22 @@ def test_a_look1_pass_does_not_advance_a_weather_shadow(
     assert spy.calls == [] and _moves(registry) == []
     s = result["shadow"]
     assert (s["decision"], s["code"]) == ("hold", "serving_interlock"), s
-    assert INTERLOCK in s["reason"]
+    assert EDGE_A_INTERLOCK in s["reason"]
+
+
+@pytest.mark.parametrize("mode", ["mandatory", "advisory"])
+def test_a_look1_pass_advances_a_weather_shadow_into_the_served_tier(
+    registry: ModelRegistry, tmp_path: Path, state: Path, mode: str
+) -> None:
+    """RSI S3: the book serves paper_active, so the same PASS advances the shadow by one
+    conditional transition, never a promote, and never into production."""
+    db = _lanes_world(registry, tmp_path, tier="shadow_production")
+    spy = _Spy(registry)
+    result = _canary(registry, tmp_path, db, mode)
+    assert _moves(registry) == [("shadow_production", "paper_active")]
+    assert spy.calls == []
+    assert registry.get_production("weather").model_id == slc.PARENT
+    assert (result["shadow"]["decision"], result["shadow"]["code"]) == ("advanced", "edge_a")
 
 
 @pytest.mark.parametrize("mode", ["mandatory", "advisory"])
@@ -225,13 +254,11 @@ class _VerdictFn:
         )
 
 
-def test_with_the_capability_on_the_same_look1_pass_advances(
-    registry: ModelRegistry, tmp_path: Path, state: Path, monkeypatch: pytest.MonkeyPatch
+def test_the_capability_is_the_only_thing_between_a_pass_and_paper_active(
+    registry: ModelRegistry, tmp_path: Path, state: Path
 ) -> None:
-    """The interlock is the ONLY thing holding: with the capability on (what RSI S3d sets),
-    the same recorded PASS advances the shadow to paper_active, by conditional
-    transition."""
-    monkeypatch.setattr(serving, "SERVES_REGISTRY_PRODUCTION", True)
+    """With the shipped capability (RSI S3d), the recorded PASS of the hold above advances
+    the shadow to paper_active, by conditional transition."""
     db = _lanes_world(registry, tmp_path, tier="shadow_production")
     result = _canary(registry, tmp_path, db, "mandatory")
     assert _moves(registry) == [("shadow_production", "paper_active")]
@@ -251,7 +278,7 @@ def _unimportable(monkeypatch: pytest.MonkeyPatch) -> None:
     "fault",
     [
         lambda mp: mp.delattr(serving, "NOT_SERVED_CONSEQUENCE"),
-        lambda mp: mp.delattr(serving, "SERVES_REGISTRY_PRODUCTION"),
+        lambda mp: mp.delattr(serving, "SERVED_TIERS"),
         _unimportable,
     ],
     ids=["consequence-missing", "capability-missing", "module-unimportable"],
@@ -277,18 +304,33 @@ def test_a_capability_that_cannot_be_read_holds(
     assert "WEATHER SERVING INTERLOCK (capability unreadable, held)" in s["reason"]
 
 
-@pytest.mark.parametrize("value", ["False", 1, None])
-def test_only_a_literal_true_capability_lifts_the_hold(
+@pytest.mark.parametrize(
+    "value",
+    [
+        {"paper_active"},
+        ["paper_active"],
+        "paper_active",
+        frozenset({"production"}),
+        frozenset({"paper_active", 1}),
+        True,
+        None,
+    ],
+    ids=["set", "list", "str", "production-only", "non-str-member", "bool", "none"],
+)
+def test_only_a_frozenset_naming_the_tier_lifts_the_hold(
     registry: ModelRegistry,
     tmp_path: Path,
     state: Path,
     monkeypatch: pytest.MonkeyPatch,
     value: object,
 ) -> None:
-    """A truthy value that is not ``True`` (a string read from somewhere, a count) is not
-    the capability RSI S3 declares."""
-    monkeypatch.setattr(serving, "SERVES_REGISTRY_PRODUCTION", value)
-    assert rl._weather_serving_interlock("weather").startswith(INTERLOCK)
+    """Anything but exactly a frozenset of tier names holding ``paper_active`` (a set, a
+    list, a string that merely CONTAINS the name, the old bool) is not the capability RSI
+    S3 declares."""
+    monkeypatch.setattr(serving, "SERVED_TIERS", value)
+    assert rl._weather_serving_interlock("weather", "paper_active").startswith(
+        "WEATHER SERVING INTERLOCK"
+    )
     db = _lanes_world(registry, tmp_path, tier="shadow_production")
     result = _canary(registry, tmp_path, db, "mandatory")
     assert _moves(registry) == []
