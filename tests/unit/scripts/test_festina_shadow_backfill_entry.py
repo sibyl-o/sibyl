@@ -191,13 +191,22 @@ def _store() -> _Store:
     return _Store(
         {
             "AAPL": pd.concat(
-                [_bars(date(2026, 5, 1), date(2026, 5, 31), 150.0), _bars(date(2026, 6, 1), date(2026, 12, 31), 165.0)]
+                [
+                    _bars(date(2026, 5, 1), date(2026, 5, 31), 150.0),
+                    _bars(date(2026, 6, 1), date(2026, 12, 31), 165.0),
+                ]
             ),
             "MSFT": pd.concat(
-                [_bars(date(2026, 5, 1), date(2026, 5, 31), 300.0), _bars(date(2026, 6, 1), date(2026, 12, 31), 294.0)]
+                [
+                    _bars(date(2026, 5, 1), date(2026, 5, 31), 300.0),
+                    _bars(date(2026, 6, 1), date(2026, 12, 31), 294.0),
+                ]
             ),
             "SPY": pd.concat(
-                [_bars(date(2026, 5, 1), date(2026, 5, 31), 500.0), _bars(date(2026, 6, 1), date(2026, 12, 31), 505.0)]
+                [
+                    _bars(date(2026, 5, 1), date(2026, 5, 31), 500.0),
+                    _bars(date(2026, 6, 1), date(2026, 12, 31), 505.0),
+                ]
             ),
         }
     )
@@ -278,7 +287,11 @@ class TestApply:
         t = _gmk_like()
         bf.run(t, _shadow(t), apply=True)
         assert t.commits == 1
-        for run_id, ticker, verdict in [(1, "AAPL", "HOLD"), (1, "MSFT", "EXIT"), (2, "AAPL", "TRIM")]:
+        for run_id, ticker, verdict in [
+            (1, "AAPL", "HOLD"),
+            (1, "MSFT", "EXIT"),
+            (2, "AAPL", "TRIM"),
+        ]:
             want, got = _swept_today(run_id, ticker, verdict), t.row(run_id, ticker)
             for col in bf.FILLED:
                 assert got[col] == want[col], (ticker, col)

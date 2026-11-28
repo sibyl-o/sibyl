@@ -387,9 +387,7 @@ def row_economics(
         cm = cost_model_for("us_equity", price_cents=entry_cents)
         # per_side_cost_cents is the one-way slippage+fee per share.
         cost_fraction = cm.per_side_cost_cents(entry_cents) / entry_cents  # ≈ 1bp one-way
-        turnover_cost_cents = int(
-            round(2 * cost_fraction * abs(weight) * _NOTIONAL_PER_UNIT_CENTS)
-        )
+        turnover_cost_cents = int(round(2 * cost_fraction * abs(weight) * _NOTIONAL_PER_UNIT_CENTS))
         net_pnl_cents = hypothetical_pnl_cents - turnover_cost_cents
     return RowEconomics(
         entry_price_cents=entry_cents,

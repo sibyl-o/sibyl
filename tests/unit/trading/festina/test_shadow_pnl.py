@@ -334,7 +334,9 @@ def _spy_up_2pct(entry_date: date) -> pd.DataFrame:
 
 def _mature_one(store: _FakeStore, entry_date: date, verdict: str, entry_cents: int | None):
     db = _FakeDB()
-    db.cursor.queue_rows([(99, "AAPL", COHORT_FESTINA, 30, entry_date, entry_cents, verdict, False)])
+    db.cursor.queue_rows(
+        [(99, "AAPL", COHORT_FESTINA, 30, entry_date, entry_cents, verdict, False)]
+    )
     FestinaShadowPnL(db=db, store=store).mature(as_of=entry_date + timedelta(days=40))
     sql, rows = db.cursor.executed[-1]
     assert "UPDATE festina_shadow_pnl" in sql
