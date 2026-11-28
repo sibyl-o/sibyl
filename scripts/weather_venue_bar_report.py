@@ -186,11 +186,7 @@ def _jsonable(report: Any) -> dict[str, Any]:
         "n_otherwise_eligible": pop.n_otherwise_eligible,
         "n_scored": len(pop.scored),
         "legs_eligible": asdict(report.legs_eligible),
-        "records": [
-            {k: v for k, v in asdict(r).items() if k not in ("eb", "clust", "construction")}
-            | {"construction": asdict(r.construction)}
-            for r in report.records
-        ],
+        "records": [asdict(r) | {"lb_eb": r.lb_eb} for r in report.records],
     }
 
 

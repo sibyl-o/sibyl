@@ -1071,9 +1071,9 @@ def score_run(
     by_name = {t.name: t for t in thetas}
     near = [r.name for r in records if r.role == CONTROL_NEAR_COPY and r.name in selections]
     for rec in records:
-        sels = selections.get(rec.name)
-        if sels is None:
+        if rec.name not in selections:
             continue
+        sels = selections[rec.name]
         rec.n_selected_eligible = sum(1 for s in sels if s.position is not None)
         nq = sum(s.n_quotable for s in sels)
         rec.mean_abs_dev_cents = sum(s.abs_dev_sum for s in sels) / nq if nq else None
@@ -1122,9 +1122,9 @@ def score_run(
     n_cities = len(city_set) if city_set is not None else max(len(city_counts), 1)
     sums: dict[str, np.ndarray] = {}
     for rec in records:
-        scs = scores.get(rec.name)
-        if scs is None:
+        if rec.name not in scores:
             continue
+        scs = scores[rec.name]
         rec.n_events, rec.n_dates = len(scs), n_dates
         rec.n_selected = sum(1 for s in scs if s.position is not None)
         rec.n_traded = sum(1 for s in scs if s.filled)
