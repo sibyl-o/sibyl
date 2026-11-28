@@ -212,7 +212,12 @@ def registration_blockers(spec: VenuePnlGateSpec) -> list[str]:
     if spec.design_delta_cents is None:
         out.append("design_delta_cents unset: the design Δ is fixed at registration")
     if spec.rho1_cap is None:
-        out.append("rho1_cap unset: the lag-1 cap ρ₁* is pinned from build item 4's simulations")
+        out.append(
+            "rho1_cap unset: the lag-1 cap ρ₁* is pinned from build item 4's simulations "
+            "(research/weather_venue_bar_v4/results_2026-11-28.txt: of the candidates, 0.6 is "
+            "the largest keeping every simulated design <= alpha/K_cum, 0.8 the largest <= alpha; "
+            "the operator picks the level)"
+        )
     if spec.copy_diagnostic_threshold is None:
         out.append("copy_diagnostic_threshold unset: set from control data before registration")
     if spec.city_set is None:
