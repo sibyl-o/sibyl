@@ -143,7 +143,8 @@ def select_paper_contracts(
         elif not _strike_is_the_venues(want, meta.extra, market):
             continue
         bid, ask = market.get("yes_bid"), market.get("yes_ask")
-        if not two_sided_quote_ok(bid, ask):
+        # two_sided_quote_ok checks the ints too; the isinstance narrows them for mypy.
+        if not (two_sided_quote_ok(bid, ask) and isinstance(bid, int) and isinstance(ask, int)):
             continue
         event = str(market.get("event_ticker") or ticker.rsplit("-", 1)[0])
         # A listing with no close time sorts last, never as the nearest event.
