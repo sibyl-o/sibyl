@@ -23,7 +23,6 @@ UNITS = (
     "incident-digest",
     "pnl-digest",
     "festina-mature",
-    "apns-notifier",
     "positions-reconcile",
     "crypto-determinations",
     "verdict-shepherd",
@@ -83,6 +82,13 @@ def test_start_timeout_leaves_room_for_the_wait(name: str) -> None:
     assert _seconds(timeout) > WAIT_BOUND_S, f"sibyl-{name}: TimeoutStartSec={timeout}"
 
 
-@pytest.mark.parametrize("name", [u for u in UNITS if u != "apns-notifier"])
+@pytest.mark.parametrize("name", UNITS)
 def test_timer_driven_units_stay_oneshot(name: str) -> None:
     assert _service(name).get("Type", "").strip() == "oneshot"
+
+
+def test_apns_notifier_has_no_wait() -> None:
+    """It reconnects to PG with backoff on its own (`ApnsNotifier.run`) and did not
+    fail at the 2026-11-28 boot; a 180 s ExecStartPre only kept it `activating`."""
+    text = (UNIT_DIR / "sibyl-apns-notifier.service").read_text(encoding="utf-8")
+    assert "wait_for_pg.py" not in text

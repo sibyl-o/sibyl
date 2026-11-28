@@ -20,7 +20,8 @@ WorkingDirectory=/home/sibyl/sibyl
 ExecStartPre=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/wait_for_pg.py
 ExecStart=/home/sibyl/sibyl/.venv/bin/python scripts/incident_sweep.py
 SuccessExitStatus=3
-TimeoutStartSec=300
+# 300 s for the job + 180 s for wait_for_pg.py at boot.
+TimeoutStartSec=480
 MemoryMax=512M
 NoNewPrivileges=yes
 # Lock lives in the per-user runtime dir (%t=$XDG_RUNTIME_DIR), NOT /tmp: a

@@ -12,7 +12,8 @@ WorkingDirectory=/home/sibyl/sibyl
 # PG was up and failed on 127.0.0.1:5432 Connection refused. Bounded: 180 s.
 ExecStartPre=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/wait_for_pg.py
 ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/resolve_playbook_applications.py
-TimeoutStartSec=300
+# 300 s for the job + 180 s for wait_for_pg.py at boot.
+TimeoutStartSec=480
 MemoryMax=256M
 NoNewPrivileges=yes
 StandardOutput=journal

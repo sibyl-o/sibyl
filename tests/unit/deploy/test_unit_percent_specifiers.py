@@ -27,7 +27,7 @@ ALLOWED_SPECIFIERS = frozenset("hiInNt")
 
 # Resource-control settings take a bare percentage and are parsed WITHOUT
 # specifier expansion (`CPUQuota=50%` is right; `50%%` would not parse).
-_NO_SPECIFIER_KEYS = re.compile(r"^(CPUQuota|Memory[A-Za-z]*|TasksMax|ManagedOOM[A-Za-z]*)\s*=")
+_NO_SPECIFIER_KEYS = re.compile(r"^((Startup)?(CPUQuota|Memory\w*)|TasksMax|ManagedOOM\w*)\s*=")
 
 
 def _unit_files() -> list[Path]:

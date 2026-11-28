@@ -97,9 +97,9 @@ def _timer_interval_seconds(
 
     Heuristic-only — doesn't simulate the calendar grammar. Recognises:
       - ``daily``, ``hourly``, ``weekly``, ``monthly``, ``yearly`` keywords
-      - ``*-*-08..14`` / ``*-*-01,15`` (a day-of-month RANGE or LIST) → monthly,
-        checked before the weekday rule: ``Sun *-*-08..14 04:00`` is the second
-        Sunday of the month, not a weekly timer
+      - ``*-*-08..14`` (a day-of-month RANGE) → monthly, checked before the
+        weekday rule: ``Sun *-*-08..14 04:00`` is the second Sunday of the month,
+        not a weekly timer; ``*-*-01,15`` (a LIST of days) → 30 days / entries
       - ``*-01,04,07,10-01`` (a month LIST) → 365 days / number of months
       - ``Mon``, ``Tue``, ... weekday → weekly
       - ``*-MM-DD HH:MM`` (specific month + day) → yearly (~365d)
@@ -140,7 +140,13 @@ def _timer_interval_seconds(
     # word precedes it. The weekday rule below read the borg restore drills
     # (`Sun *-*-08..14 04:00:00 UTC`, monthly) as weekly, so every drill was
     # "stale" two weeks after it ran.
-    if re.search(r"\*-\*-\d{1,2}(?:\.\.\d{1,2}|,\d{1,2})", out):
+    m_dom = re.search(r"\*-\*-(\d{1,2}(?:\.\.\d{1,2}|,\d{1,2})[\d.,]*)", out)
+    if m_dom:
+        days = m_dom.group(1).split(",")
+        if all(d.isdigit() for d in days):
+            # `*-*-01,15`: one fire per listed day, so a semi-monthly timer is
+            # judged against ~15 days, not a month.
+            return (30 // len(days)) * 86400
         return 30 * 86400
     # A month list (`*-01,04,07,10-01 03:00:00`, a quarterly job) matched no rule
     # and fell to the caller's blanket 2-day threshold.

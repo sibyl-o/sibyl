@@ -102,12 +102,14 @@ def test_day_of_month_range_with_weekday_is_monthly() -> None:
         assert _timer_interval_seconds("sibyl-borg-restore-drill.timer") == 30 * 86400
 
 
-def test_day_of_month_list_is_monthly() -> None:
+def test_day_of_month_list_counts_its_entries() -> None:
+    """`*-*-01,15` fires twice a month: a 60-day (2 x monthly) threshold would let
+    a dead semi-monthly timer go unflagged for four of its cycles."""
     with patch(
         "sibyl.auditing.checks.systemd.subprocess.run",
         return_value=_mock_show("OnCalendar=*-*-01,15 06:00:00"),
     ):
-        assert _timer_interval_seconds("x.timer") == 30 * 86400
+        assert _timer_interval_seconds("x.timer") == 15 * 86400
 
 
 def test_month_list_is_a_fraction_of_a_year() -> None:
