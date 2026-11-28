@@ -109,6 +109,24 @@ def test_mislabel_apply_changes_only_the_domain(registry, tmp_path):
     assert registry.get("nfl_v9").domain == "nfl"
 
 
+@pytest.mark.parametrize("status", ["production", "shadow_production", "paper_active"])
+def test_mislabel_holds_a_serving_row(registry, tmp_path, capsys, monkeypatch, status):
+    """A serving row is reported HELD and never re-filed: moving it would move a
+    domain's serving row."""
+    registry.register(_entry("sibyl_autopilot_nhl_3", "nfl", str(tmp_path / "gone"), status=status))
+    registry.register(_entry("sibyl_autopilot_nhl_4", "nfl", str(tmp_path / "gone4")))
+    evidence, _ = fix.scan(registry)
+    assert fix.apply(registry, evidence) == (["sibyl_autopilot_nhl_4"], [])
+    assert registry.get("sibyl_autopilot_nhl_3").domain == "nfl"
+    assert registry.get("sibyl_autopilot_nhl_4").domain == "nhl"
+    registry.register(_entry("sibyl_autopilot_nhl_5", "nfl", str(tmp_path / "g5"), status=status))
+    monkeypatch.setattr(fix, "ModelRegistry", lambda: registry)
+    assert fix.main([]) == 0
+    out = capsys.readouterr().out
+    assert f"sibyl_autopilot_nhl_5: nfl -> nhl HELD ({status}" in out
+    assert "of which 2 HELD in a serving tier" in out
+
+
 def test_mislabel_apply_skips_a_row_that_changed_since_it_was_read(registry, tmp_path):
     registry.register(_entry("sibyl_autopilot_nhl_2", "nfl", str(tmp_path / "gone")))
     evidence, _ = fix.scan(registry)

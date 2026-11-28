@@ -16,6 +16,9 @@ A row's evidence, in the order it is trusted:
 A row is re-filed when that evidence names exactly one domain and it is not the recorded
 one. Metadata naming one domain while the id names another is a CONFLICT: printed, never
 written. Rows of a domain the evidence cannot speak for (``hedging``, ``rstrat``) are left.
+A row in a serving tier (``production``, ``shadow_production``, ``paper_active``) is
+HELD: printed, never written. Re-filing it would move a domain's serving row (and a
+paper_active one can collide with the one-per-domain index); an operator decides.
 
 DRY RUN by default: prints ``X of N`` and the evidence per row. ``--apply`` re-reads each
 row, and writes it back through ``ModelRegistry.register`` with only ``domain`` changed
@@ -39,6 +42,9 @@ from pathlib import Path
 from typing import Any
 
 from sibyl.models.registry import ARTIFACT_DOMAINS, ModelRegistry, infer_artifact_domain
+
+#: Rows that serve or are under trial: reported, never re-filed by this script.
+HELD_STATUSES = frozenset({"production", "shadow_production", "paper_active"})
 
 
 @dataclass(frozen=True)
@@ -71,12 +77,18 @@ class Evidence:
     def mislabeled(self) -> bool:
         return self.inferred is not None and self.inferred != self.recorded
 
+    @property
+    def held(self) -> bool:
+        return self.mislabeled and self.status in HELD_STATUSES
+
     def line(self) -> str:
         verdict = (
             f"{self.recorded} -> {self.inferred}"
             if self.mislabeled
             else ("CONFLICT (not written)" if self.conflict else self.recorded)
         )
+        if self.held:
+            verdict += f" HELD ({self.status}: an operator decides)"
         return (
             f"{self.model_id}: {verdict} | metadata.domain={self.metadata} | "
             f"id token={self.id_token or '-'} | path dir={self.path_dir or '-'} | "
@@ -127,7 +139,7 @@ def apply(registry: Any, evidence: list[Evidence]) -> tuple[list[str], list[str]
     skipped: list[str] = []
     for ev in evidence:
         domain = ev.inferred
-        if not ev.mislabeled or domain is None:
+        if not ev.mislabeled or ev.held or domain is None:
             continue
         current = registry.get(ev.model_id)
         if current is None or current.domain != ev.recorded or current.status != ev.status:
@@ -154,6 +166,8 @@ def main(argv: list[str] | None = None) -> int:
         f"  of the {len(autopilot)} sibyl_autopilot_* rows: "
         f"{sum(e.mislabeled for e in autopilot)} mislabeled"
     )
+    held = [e for e in bad if e.held]
+    print(f"  of which {len(held)} HELD in a serving tier (never written)")
     print(f"{len(conflicts)} of {n} rows with conflicting evidence (never written)")
     for ev in [*bad, *conflicts]:
         print("  " + ev.line())
@@ -164,7 +178,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"refusing --apply on the {registry._backend} backend: the registry of record is PG")
         return 2
     written, skipped = apply(registry, evidence)
-    print(f"re-filed {len(written)} of {len(bad)} rows")
+    print(f"re-filed {len(written)} of {len(bad) - len(held)} rows ({len(held)} held)")
     for why in skipped:
         print(f"  skipped {why}")
     return 0
