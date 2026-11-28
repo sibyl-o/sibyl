@@ -5376,7 +5376,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         """Clear an active kill switch (operator override).
 
         Refused (409) for a ``ruin`` latch, which only the CLI's ``--ruin``
-        acknowledgment clears.
+        acknowledgment clears; asked before the rate limit as well, so it spends none.
 
         Refused (409) for a weather book (``check_r3.BOOKS``). ``clear_halt`` itself
         refuses one for every caller (PR-S); this endpoint asks the same
@@ -5393,11 +5393,18 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 status_code=400,
                 detail="strategy must be alphanumeric + _-.; max 64 chars",
             )
-        from sibyl.monitoring.strategy_kill_switch import weather_clear_refusal
+        from sibyl.monitoring.strategy_kill_switch import (
+            ruin_clear_refusal,
+            weather_clear_refusal,
+        )
 
         weather_refusal = weather_clear_refusal(strategy)
         if weather_refusal is not None:
             raise HTTPException(status_code=409, detail=weather_refusal)
+        # Asked before the cooldown too, so a refused ruin clear spends no rate limit.
+        ruin_refusal = ruin_clear_refusal(strategy)
+        if ruin_refusal is not None:
+            raise HTTPException(status_code=409, detail=ruin_refusal)
         cooldown = _check_halt_cooldown(strategy, "clear")
         if cooldown is not None:
             raise HTTPException(

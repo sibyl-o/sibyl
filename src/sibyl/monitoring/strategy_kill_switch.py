@@ -220,10 +220,35 @@ def _ruin_latched(paper_state_path: Path | None) -> bool:
     if paper_state_path is None:
         return False
     try:
-        ks = json.loads(paper_state_path.read_text()).get("kill_switch") or {}
-    except (OSError, ValueError, AttributeError):
+        state = json.loads(paper_state_path.read_text())
+    except (OSError, ValueError):
+        return False
+    ks = state.get("kill_switch") if isinstance(state, dict) else None
+    if not isinstance(ks, dict):
         return False
     return bool(ks.get("triggered")) and ks.get("trigger_reason") == RUIN_REASON
+
+
+def _ruin_refusal_text(strategy: str) -> str:
+    return (
+        f"refused: {strategy!r} is latched for 'ruin' (equity at or below "
+        "(1 - max_ruin_loss_pct) x its [risk] bankroll). The daily reset never clears "
+        "it; an operator may, with `sibyl kill-switches clear "
+        f"{strategy} --ruin`, and the book's next boot re-checks its equity against "
+        "the bankroll."
+    )
+
+
+def ruin_clear_refusal(strategy: str) -> str | None:
+    """Why :func:`clear_halt` refuses ``strategy`` without ``acknowledge_ruin``, or None.
+
+    The dashboard asks this BEFORE its clear cooldown, as it asks
+    :func:`weather_clear_refusal`, so a refusal is a 409 every time and spends no rate
+    limit. :func:`clear_halt` asks it again itself: it stays the choke point.
+    """
+    if not _ruin_latched(_resolve_paper_state_path(strategy)):
+        return None
+    return _ruin_refusal_text(strategy)
 
 
 def is_halted(strategy: str) -> bool:
@@ -286,19 +311,18 @@ def clear_halt(
     if refusal is not None:
         logger.warning("kill-switch clear refused: %s — %s", strategy, refusal)
         raise WeatherClearRefused(refusal)
+    from sibyl.risk.kill_switch import RUIN_REASON
+
     paper_state_path = _resolve_paper_state_path(strategy)
     ruin = _ruin_latched(paper_state_path)
     if ruin and not acknowledge_ruin:
-        why = (
-            f"refused: {strategy!r} is latched for 'ruin' (equity at or below "
-            "(1 - max_ruin_loss_pct) x its [risk] bankroll). The daily reset never clears "
-            "it; an operator may, with `sibyl kill-switches clear "
-            f"{strategy} --ruin`, and the book's next boot re-checks its equity against "
-            "the bankroll."
-        )
+        why = _ruin_refusal_text(strategy)
         logger.warning("kill-switch clear refused: %s — %s", strategy, why)
         raise RuinClearRefused(why)
     cleared_anything = False
+    # Set when the checkpoint turned ruin-latched between the check above and the read
+    # below (a running trader's save): nothing is written, and the clear is refused.
+    late_ruin = False
 
     # 1. Halt file (manual halts).
     path = _halt_path(strategy)
@@ -313,7 +337,13 @@ def clear_halt(
         try:
             state = json.loads(paper_state_path.read_text())
             ks = state.get("kill_switch") or {}
-            if bool(ks.get("triggered")):
+            if (
+                bool(ks.get("triggered"))
+                and ks.get("trigger_reason") == RUIN_REASON
+                and not acknowledge_ruin
+            ):
+                late_ruin = True
+            elif bool(ks.get("triggered")):
                 ks["triggered"] = False
                 ks["cleared_at"] = datetime.now(UTC).isoformat()
                 ks["cleared_reason"] = reason
@@ -348,6 +378,10 @@ def clear_halt(
                 strategy,
                 exc_info=True,
             )
+    if late_ruin:
+        why = _ruin_refusal_text(strategy)
+        logger.warning("kill-switch clear refused: %s — %s", strategy, why)
+        raise RuinClearRefused(why)
 
     return cleared_anything
 
