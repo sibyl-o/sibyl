@@ -491,6 +491,28 @@ class TestRuinLatchClear:
         assert ps.read_bytes() == before
         assert is_halted("mlb")
 
+    def test_a_ruin_trip_that_lands_mid_clear_is_refused_before_any_side_effect(
+        self, tmp_path, monkeypatch
+    ):
+        """The race: the first check reads the book unlatched, then a running trader saves
+        a ruin trip before the clear reads the checkpoint itself. The clear is refused, and
+        nothing moved: not the checkpoint, and not the manual halt file either."""
+        from sibyl.monitoring.strategy_kill_switch import RuinClearRefused
+
+        self._patch_paths(tmp_path, monkeypatch)
+        ps = self._write(tmp_path, "mlb", "ruin")
+        halt_file("mlb", "manual halt")
+        before = ps.read_bytes()
+        # The first check sees the checkpoint as it stood before the trader's save.
+        monkeypatch.setattr(
+            "sibyl.monitoring.strategy_kill_switch._ruin_latched", lambda _path: False
+        )
+        with pytest.raises(RuinClearRefused, match="--ruin"):
+            clear_halt("mlb", reason="dashboard")
+        assert ps.read_bytes() == before
+        assert is_halted("mlb")
+        assert sorted(p.name for p in (tmp_path / "ks").iterdir()) == ["mlb.halted"]
+
     def test_the_acknowledgment_clears_it_and_says_so(self, tmp_path, monkeypatch, caplog):
         import json
         import logging

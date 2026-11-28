@@ -324,15 +324,9 @@ def clear_halt(
     # below (a running trader's save): nothing is written, and the clear is refused.
     late_ruin = False
 
-    # 1. Halt file (manual halts).
-    path = _halt_path(strategy)
-    if path.exists():
-        archived = path.parent / f"{strategy}.cleared.{int(datetime.now(UTC).timestamp())}"
-        path.rename(archived)
-        cleared_anything = True
-        logger.info("kill-switch halt-file cleared: %s — %s", strategy, reason)
-
-    # 2. paper_state.kill_switch.triggered (auto-halts).
+    # The checkpoint goes FIRST, so its ruin re-check runs before any side effect: a clear
+    # refused there must not have archived the halt file already (round-3 review).
+    # 1. paper_state.kill_switch.triggered (auto-halts).
     if paper_state_path is not None:
         try:
             state = json.loads(paper_state_path.read_text())
@@ -382,6 +376,14 @@ def clear_halt(
         why = _ruin_refusal_text(strategy)
         logger.warning("kill-switch clear refused: %s — %s", strategy, why)
         raise RuinClearRefused(why)
+
+    # 2. Halt file (manual halts).
+    path = _halt_path(strategy)
+    if path.exists():
+        archived = path.parent / f"{strategy}.cleared.{int(datetime.now(UTC).timestamp())}"
+        path.rename(archived)
+        cleared_anything = True
+        logger.info("kill-switch halt-file cleared: %s — %s", strategy, reason)
 
     return cleared_anything
 
