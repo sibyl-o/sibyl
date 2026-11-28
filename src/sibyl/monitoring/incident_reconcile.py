@@ -7,9 +7,14 @@ walked them — the panel flagged this as a missing runtime executor. The two
 functions here close that gap:
 
 * :func:`run_close_sweep` executes ``due_closes`` (hysteresis-scheduled
-  auto-resolutions): the GitHub issue is closed BEFORE the PG row, so a gh
-  failure leaves the incident active and it retries next sweep instead of
-  drifting PG and GitHub apart.
+  auto-resolutions). PG is closed FIRST and the GitHub issue after it: PG is
+  the system of record and GitHub a projection, so a GitHub outage must never
+  hold a close hostage. A failed projection close is logged and counted, and
+  :func:`run_reconcile`'s re-close pass (c) closes the issue on a later sweep.
+  (The old order, GitHub first, held every incident that has an issue open
+  for as long as GitHub rejected ``SIBYL_INCIDENTS_GH_TOKEN``: no TTL,
+  recovery or supersede close could land.) :func:`run_ttl_close_sweep` and
+  :func:`run_supersede_sweep` follow the same order.
 * :func:`run_reconcile` heals PG<->GitHub drift in both directions — gmk has
   no inbound webhook, so this periodic sweep is the only mechanism that ever
   sees an operator's manual GitHub close, or a create that succeeded on
@@ -62,25 +67,73 @@ class _IncidentStoreLike(Protocol):
     def active_liveness_incidents(self) -> list[dict[str, Any]]: ...
 
 
+def _close_projection(
+    client: _GitHubClientLike, inc: dict[str, Any] | None, comment: str, *, sweep: str
+) -> bool:
+    """Close the GitHub issue of an incident ALREADY closed in PG.
+
+    Returns False only when a close was attempted and failed. Every exception is
+    caught: PG has committed, so a projection failure must not read as a failed
+    close, and it must not abort the sweep. The issue stays open on GitHub and
+    ``run_reconcile`` phase (c) (closed in PG, open on GitHub) re-closes it on a
+    later sweep.
+    """
+    number = inc.get("gh_issue_number") if inc else None
+    if not number:
+        return True
+    try:
+        client.close(number, comment)
+    except Exception as exc:  # noqa: BLE001 — a projection failure never undoes the PG close
+        logger.warning(
+            "%s: incident %s closed in PG; GitHub close of #%s failed (%s: %s); "
+            "reconcile re-closes it",
+            sweep,
+            inc.get("id") if inc else "?",
+            number,
+            type(exc).__name__,
+            exc,
+        )
+        return False
+    return True
+
+
+def _log_projection_failures(sweep: str, failed: int, closed: int) -> None:
+    if failed:
+        logger.warning(
+            "%s: GitHub close failed for %d of %d incident(s) closed in PG this sweep",
+            sweep,
+            failed,
+            closed,
+        )
+
+
 def run_close_sweep(
     store: _IncidentStoreLike, client: _GitHubClientLike, *, stability_seconds: int
 ) -> int:
-    """Execute scheduled closes: close the GitHub issue BEFORE the PG row, so a
-    gh failure leaves the incident active and it retries next sweep (no PG/GH
-    drift). Each incident is isolated — one failure logs and moves on."""
+    """Execute scheduled closes: close the PG row FIRST, then the GitHub issue.
+
+    PG is the system of record. A GitHub failure after the PG close is logged
+    and counted, and reconcile's re-close pass closes the issue later. The issue
+    is closed only when the PG close took effect: a row the store refused (no
+    longer active) keeps its issue, where the old GitHub-first order closed the
+    issue and left an active row that reconcile phase (b) then marked
+    operator_resolved. Each incident is isolated — one failure logs and moves
+    on. Returns the number closed in PG."""
     closed = 0
+    projection_failed = 0
     for inc_id in store.due_closes(stability_seconds):
         try:
             inc = store.get(inc_id)
-            if inc and inc.get("gh_issue_number"):
-                try:
-                    client.close(inc["gh_issue_number"], "Auto-resolved (recovered).")
-                except GitHubError:
-                    continue  # leave active → retried next sweep
-            if store.close(inc_id, close_reason="auto_resolved"):
-                closed += 1
+            if not store.close(inc_id, close_reason="auto_resolved"):
+                continue
+            closed += 1
+            if not _close_projection(
+                client, inc, "Auto-resolved (recovered).", sweep="close-sweep"
+            ):
+                projection_failed += 1
         except Exception:  # noqa: BLE001 — one bad incident must not abort the sweep
             logger.warning("close-sweep failed for incident %s", inc_id, exc_info=True)
+    _log_projection_failures("close-sweep", projection_failed, closed)
     return closed
 
 
@@ -95,29 +148,31 @@ def run_ttl_close_sweep(
     recovery-based ``run_close_sweep`` never retires it and the tracker grows
     unbounded (OPS 2026-07 flood). This backstop closes any active incident that
     hasn't re-fired within the TTL; a still-firing condition keeps bumping
-    ``last_seen_at`` and stays open. Same gh-before-pg ordering + per-incident
+    ``last_seen_at`` and stays open. Same PG-first ordering + per-incident
     isolation as ``run_close_sweep``; the gh comment marks it a stale close so it
     is distinguishable from a recovery-driven close.
     """
     closed = 0
+    projection_failed = 0
     for inc_id in store.ttl_due_closes(ttl_seconds):
         try:
             inc = store.get(inc_id)
-            if inc and inc.get("gh_issue_number"):
-                try:
-                    client.close(
-                        inc["gh_issue_number"],
-                        "Auto-closed (stale — no re-fire within the TTL window).",
-                    )
-                except GitHubError:
-                    continue  # leave active → retried next sweep
             # `ttl_expired`, NOT `auto_resolved` (migration 059): giving up waiting
             # is not an observed recovery, and conflating them masks the very blind
             # spot this sweep bounds — a still-broken thing whose alert went quiet.
-            if store.close(inc_id, close_reason="ttl_expired"):
-                closed += 1
+            if not store.close(inc_id, close_reason="ttl_expired"):
+                continue
+            closed += 1
+            if not _close_projection(
+                client,
+                inc,
+                "Auto-closed (stale — no re-fire within the TTL window).",
+                sweep="ttl-close-sweep",
+            ):
+                projection_failed += 1
         except Exception:  # noqa: BLE001 — one bad incident must not abort the sweep
             logger.warning("ttl-close-sweep failed for incident %s", inc_id, exc_info=True)
+    _log_projection_failures("ttl-close-sweep", projection_failed, closed)
     return closed
 
 
@@ -137,9 +192,9 @@ def run_supersede_sweep(store: _IncidentStoreLike, client: _GitHubClientLike) ->
     superseder must be in the SAME signature family, a STRICT superset, and
     strictly NEWER; and an unparseable signature is skipped rather than treated as
     the empty set (a subset of everything, which would close the whole family).
-    Equal and incomparable sets are therefore left alone. Same
-    gh-close-before-pg-close ordering and per-incident isolation as the sweeps
-    above — a GitHub failure leaves the row active for the next sweep.
+    Equal and incomparable sets are therefore left alone. Same PG-first
+    ordering and per-incident isolation as the sweeps above — a GitHub failure
+    after the PG close is logged and counted, and reconcile re-closes the issue.
 
     Out of scope: a set that SHIFTS rather than grows or shrinks
     (``{a,b} -> {b,c} -> {c,d}``) is incomparable at every step, so nothing is
@@ -158,6 +213,7 @@ def run_supersede_sweep(store: _IncidentStoreLike, client: _GitHubClientLike) ->
         families.setdefault(family, []).append((row, units))
 
     superseded = 0
+    projection_failed = 0
     for group in families.values():
         for row, units in group:
             # Retire this row only if another incident in the SAME family is both
@@ -190,25 +246,26 @@ def run_supersede_sweep(store: _IncidentStoreLike, client: _GitHubClientLike) ->
                 continue
             inc_id = row["id"]
             try:
-                if row.get("gh_issue_number"):
-                    gh_ref = (
-                        f" (GitHub #{survivor['gh_issue_number']})"
-                        if survivor.get("gh_issue_number")
-                        else ""
-                    )
-                    try:
-                        client.close(
-                            row["gh_issue_number"],
-                            "Superseded — every unit in this incident is also failing in the "
-                            f"broader, newer incident #{survivor['id']}{gh_ref}, which is now "
-                            "the tracker for this condition.",
-                        )
-                    except GitHubError:
-                        continue  # leave active → retried next sweep
-                if store.close(inc_id, close_reason="superseded"):
-                    superseded += 1
+                if not store.close(inc_id, close_reason="superseded"):
+                    continue
+                superseded += 1
+                gh_ref = (
+                    f" (GitHub #{survivor['gh_issue_number']})"
+                    if survivor.get("gh_issue_number")
+                    else ""
+                )
+                if not _close_projection(
+                    client,
+                    row,
+                    "Superseded — every unit in this incident is also failing in the "
+                    f"broader, newer incident #{survivor['id']}{gh_ref}, which is now "
+                    "the tracker for this condition.",
+                    sweep="supersede-sweep",
+                ):
+                    projection_failed += 1
             except Exception:  # noqa: BLE001 — one bad incident must not abort the sweep
                 logger.warning("supersede-sweep failed for incident %s", inc_id, exc_info=True)
+    _log_projection_failures("supersede-sweep", projection_failed, superseded)
     return superseded
 
 

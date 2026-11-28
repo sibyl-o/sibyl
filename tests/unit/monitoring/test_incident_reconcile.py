@@ -2,8 +2,10 @@
 
 Covers the two runtime functions the P1b close-sweep timer drives:
 
-* ``run_close_sweep`` — executes ``due_closes`` (gh.close BEFORE store.close,
-  so a gh failure leaves the incident active for retry next sweep).
+* ``run_close_sweep`` / ``run_ttl_close_sweep`` / ``run_supersede_sweep`` —
+  store.close FIRST, then gh.close: PG is the system of record, so a GitHub
+  failure is logged and counted and never keeps the incident open; reconcile's
+  re-close pass (c) closes the issue later.
 * ``run_reconcile`` — phase-ordered PG<->GitHub healing (create/adopt capped,
   view-verified operator-close, closed-PG/open-GH re-close), each phase
   isolating a single bad incident from aborting the rest of the pass.
@@ -49,7 +51,7 @@ def sweep_cli():
 # ---------------------------------------------------------------------------
 
 
-def test_close_sweep_closes_gh_before_pg_for_due_incident_with_issue() -> None:
+def test_close_sweep_closes_pg_before_gh_for_due_incident_with_issue() -> None:
     manager = Mock()
     store = manager.store
     client = manager.client
@@ -64,22 +66,59 @@ def test_close_sweep_closes_gh_before_pg_for_due_incident_with_issue() -> None:
     call_names = [c[0] for c in manager.mock_calls]
     gh_close_idx = call_names.index("client.close")
     pg_close_idx = call_names.index("store.close")
-    assert gh_close_idx < pg_close_idx
+    assert pg_close_idx < gh_close_idx
     client.close.assert_called_once_with(42, "Auto-resolved (recovered).")
     store.close.assert_called_once_with(1, close_reason="auto_resolved")
 
 
-def test_close_sweep_gh_error_skips_pg_close_and_excludes_from_count() -> None:
+def test_close_sweep_gh_error_still_closes_pg_and_counts_it(caplog) -> None:
+    """A GitHub failure must not hold the system of record open: the PG close
+    lands, counts, and the failed projection is logged for reconcile (c)."""
     store = MagicMock()
     client = MagicMock()
     store.due_closes.return_value = [1]
     store.get.return_value = {"id": 1, "gh_issue_number": 42}
-    client.close.side_effect = GitHubError("boom")
+    store.close.return_value = True
+    client.close.side_effect = GitHubError("HTTP 401: Bad credentials")
+
+    with caplog.at_level("WARNING", logger="sibyl.monitoring.incident_reconcile"):
+        closed = run_close_sweep(store, client, stability_seconds=900)
+
+    assert closed == 1
+    store.close.assert_called_once_with(1, close_reason="auto_resolved")
+    assert "GitHub close failed for 1 of 1" in caplog.text
+
+
+def test_close_sweep_refused_pg_close_never_touches_github() -> None:
+    """A row the store will not close (no longer active) keeps its issue. The
+    old GitHub-first order closed the issue anyway, leaving an active row with
+    a closed issue that reconcile (b) then marked operator_resolved."""
+    store = MagicMock()
+    client = MagicMock()
+    store.due_closes.return_value = [1]
+    store.get.return_value = {"id": 1, "gh_issue_number": 42}
+    store.close.return_value = False
 
     closed = run_close_sweep(store, client, stability_seconds=900)
 
     assert closed == 0
-    store.close.assert_not_called()
+    client.close.assert_not_called()
+
+
+def test_close_sweep_non_github_projection_error_still_counts_the_pg_close() -> None:
+    """Any exception from the projection (a missing gh binary, a timeout) comes
+    after the PG commit, so it is a projection failure, not a failed close."""
+    store = MagicMock()
+    client = MagicMock()
+    store.due_closes.return_value = [1, 2]
+    store.get.side_effect = lambda i: {"id": i, "gh_issue_number": 40 + i}
+    store.close.return_value = True
+    client.close.side_effect = FileNotFoundError("gh")
+
+    closed = run_close_sweep(store, client, stability_seconds=900)
+
+    assert closed == 2
+    assert client.close.call_count == 2
 
 
 def test_close_sweep_no_issue_number_skips_gh_close_but_closes_pg() -> None:
@@ -132,7 +171,7 @@ def test_close_sweep_store_close_returning_false_not_counted() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_ttl_close_sweep_closes_stale_incident_gh_before_pg() -> None:
+def test_ttl_close_sweep_closes_stale_incident_pg_before_gh() -> None:
     manager = Mock()
     store = manager.store
     client = manager.client
@@ -145,7 +184,7 @@ def test_ttl_close_sweep_closes_stale_incident_gh_before_pg() -> None:
     assert closed == 1
     store.ttl_due_closes.assert_called_once_with(259200)
     call_names = [c[0] for c in manager.mock_calls]
-    assert call_names.index("client.close") < call_names.index("store.close")
+    assert call_names.index("store.close") < call_names.index("client.close")
     # ttl_expired, NOT auto_resolved: a stale close is not an observed recovery
     # (migration 059).
     store.close.assert_called_once_with(7, close_reason="ttl_expired")
@@ -154,17 +193,49 @@ def test_ttl_close_sweep_closes_stale_incident_gh_before_pg() -> None:
     assert "stale" in comment or "ttl" in comment
 
 
-def test_ttl_close_sweep_gh_error_leaves_active_for_retry() -> None:
+def test_ttl_close_sweep_gh_error_still_closes_in_pg(caplog) -> None:
+    """The 2026-11 failure: GitHub answered 401 to every close, so the old
+    GitHub-first order `continue`d and no TTL close could ever land. PG now
+    closes first; the projection failure is logged and counted."""
+    store = MagicMock()
+    client = MagicMock()
+    store.ttl_due_closes.return_value = [7, 8]
+    store.get.side_effect = lambda i: {"id": i, "gh_issue_number": 80 + i}
+    store.close.return_value = True
+    client.close.side_effect = GitHubError("gh issue close failed rc=1: HTTP 401")
+
+    with caplog.at_level("WARNING", logger="sibyl.monitoring.incident_reconcile"):
+        closed = run_ttl_close_sweep(store, client, ttl_seconds=259200)
+
+    assert closed == 2
+    assert [c.args for c in store.close.call_args_list] == [(7,), (8,)]
+    for c in store.close.call_args_list:
+        assert c.kwargs == {"close_reason": "ttl_expired"}
+    assert "GitHub close failed for 2 of 2" in caplog.text
+    assert "#87" in caplog.text and "#88" in caplog.text
+
+
+def test_ttl_close_then_reconcile_recloses_the_orphan_issue() -> None:
+    """End to end over one sweep's two steps: the TTL close leaves the issue
+    open when GitHub fails, and the next reconcile pass (c) closes it."""
     store = MagicMock()
     client = MagicMock()
     store.ttl_due_closes.return_value = [7]
     store.get.return_value = {"id": 7, "gh_issue_number": 88}
-    client.close.side_effect = GitHubError("boom")
+    store.close.return_value = True
+    client.close.side_effect = GitHubError("401")
+    assert run_ttl_close_sweep(store, client, ttl_seconds=259200) == 1
 
-    closed = run_ttl_close_sweep(store, client, ttl_seconds=259200)
+    client.close.side_effect = None
+    client.close.reset_mock()
+    client.list_open_incident_issues.return_value = [{"number": 88}]
+    store.incidents_needing_issue.return_value = []
+    store.active_with_issue.return_value = []
+    store.closed_with_issue.return_value = [{"id": 7, "gh_issue_number": 88}]
+    stats = run_reconcile(store, client)
 
-    assert closed == 0
-    store.close.assert_not_called()
+    assert stats["reclosed"] == 1
+    client.close.assert_called_once_with(88, "Closing (PG resolved).")
 
 
 def test_ttl_close_sweep_no_issue_number_still_closes_pg() -> None:
@@ -736,7 +807,7 @@ def test_supersede_closes_the_strict_subset_and_keeps_the_superset() -> None:
     assert n == 1
     store.close.assert_called_once_with(1, close_reason="superseded")
     names = [c[0] for c in manager.mock_calls]
-    assert names.index("client.close") < names.index("store.close")
+    assert names.index("store.close") < names.index("client.close")
     assert client.close.call_args[0][0] == 11
     assert "supersede" in client.close.call_args[0][1].lower()
 
@@ -777,15 +848,17 @@ def test_supersede_collapses_a_whole_chain() -> None:
     assert closed_ids == [1, 2], "only the maximal set survives"
 
 
-def test_supersede_gh_error_leaves_incident_active_for_retry() -> None:
+def test_supersede_gh_error_still_closes_in_pg() -> None:
     store, client = MagicMock(), MagicMock()
     store.active_liveness_incidents.return_value = [
         _liveness(1, ["a.service"], gh=11),
         _liveness(2, ["a.service", "b.service"], gh=22),
     ]
+    store.close.return_value = True
     client.close.side_effect = GitHubError("boom")
-    assert run_supersede_sweep(store, client) == 0
-    store.close.assert_not_called()
+    assert run_supersede_sweep(store, client) == 1
+    store.close.assert_called_once_with(1, close_reason="superseded")
+    client.close.assert_called_once()
 
 
 def test_supersede_without_issue_number_still_closes_pg() -> None:
