@@ -123,7 +123,7 @@ async def test_control_a_served_theta_entry_is_requoted_while_served(tmp_path, m
     reg, _name = _world(tmp_path, monkeypatch)
     server = _server(reg, {"now": BEFORE})
     executor, client = _executor(_theta_entry(server))
-    replacements = await executor.sweep_stale_orders(entry_allowed=server.entry_allowed)
+    replacements = await executor.sweep_stale_orders(**server.sweep_gate())
     assert len(replacements) == 1 and client.place_order.call_count == 1
 
 
@@ -136,7 +136,7 @@ async def test_a_hold_between_placement_and_the_sweep_cancels_and_never_requotes
     reg.transition(name, version=1, expected="paper_active", to="deprecated", by="t")
     server.maybe_reload()
     assert server.mode is ts.Mode.HOLD
-    replacements = await executor.sweep_stale_orders(entry_allowed=server.entry_allowed)
+    replacements = await executor.sweep_stale_orders(**server.sweep_gate())
     assert replacements == []
     client.cancel_order.assert_awaited_once_with("ord-0")
     client.place_order.assert_not_called()
@@ -150,7 +150,7 @@ async def test_a_fresh_resting_entry_is_cancelled_on_a_hold_too(tmp_path, monkey
     executor, client = _executor(_theta_entry(server), stale=False)
     reg.transition(name, version=1, expected="paper_active", to="deprecated", by="t")
     server.maybe_reload()
-    assert await executor.sweep_stale_orders(entry_allowed=server.entry_allowed) == []
+    assert await executor.sweep_stale_orders(**server.sweep_gate()) == []
     client.cancel_order.assert_awaited_once_with("ord-0")
     client.place_order.assert_not_called()
 
@@ -163,7 +163,7 @@ async def test_past_the_cutoff_a_theta_entry_is_cancelled_and_never_requoted(
     server = _server(reg, clock)
     executor, client = _executor(_theta_entry(server))
     clock["now"] = AT_CUTOFF
-    assert await executor.sweep_stale_orders(entry_allowed=server.entry_allowed) == []
+    assert await executor.sweep_stale_orders(**server.sweep_gate()) == []
     client.place_order.assert_not_called()
     client.cancel_order.assert_awaited_once_with("ord-0")
 
@@ -174,7 +174,7 @@ async def test_an_exit_is_still_requoted_on_a_hold(tmp_path, monkeypatch) -> Non
     executor, client = _executor(_theta_entry(server, exit=True))
     reg.transition(name, version=1, expected="paper_active", to="deprecated", by="t")
     server.maybe_reload()
-    replacements = await executor.sweep_stale_orders(entry_allowed=server.entry_allowed)
+    replacements = await executor.sweep_stale_orders(**server.sweep_gate())
     assert len(replacements) == 1 and client.place_order.call_count == 1
 
 
@@ -216,7 +216,7 @@ async def test_the_poll_cycle_hands_the_sweep_the_serving_gate() -> None:
     finally:
         await trader.stop()
     mocks["executor"].sweep_stale_orders.assert_awaited_once_with(
-        entry_allowed=server.entry_allowed
+        entry_allowed=server.entry_allowed, must_cancel=server.must_cancel
     )
 
 
@@ -228,6 +228,7 @@ async def test_control_without_the_sidecar_the_sweep_call_is_unchanged() -> None
     finally:
         await trader.stop()
     mocks["executor"].sweep_stale_orders.assert_awaited_once_with()
+    mocks["executor"].cancel_refused.assert_not_awaited()  # neither new cancel point runs
 
 
 # ── S1: the backend is re-read on every reload ────────────────────────────────────────
@@ -595,7 +596,7 @@ async def test_a_cutoff_passing_mid_cycle_cancels_before_that_legs_price_sync() 
         await trader.stop()
     assert order == ["cancel:None", f"cancel:{LIVE_LEG}", f"set:{LIVE_LEG}"]
     for call in mocks["executor"].cancel_refused.await_args_list:
-        assert call.args[0] == gate.entry_allowed
+        assert call.args[0] == gate.must_cancel
 
 
 async def test_cancel_refused_cancels_only_refused_orders_and_never_requotes(
@@ -604,11 +605,11 @@ async def test_cancel_refused_cancels_only_refused_orders_and_never_requotes(
     reg, name = _world(tmp_path, monkeypatch)
     server = _server(reg, {"now": BEFORE})
     executor, client = _executor(_theta_entry(server), _theta_entry(server, exit=True))
-    assert await executor.cancel_refused(server.entry_allowed) == []
+    assert await executor.cancel_refused(server.must_cancel) == []
     reg.transition(name, version=1, expected="paper_active", to="deprecated", by="t")
     server.maybe_reload()
-    assert await executor.cancel_refused(server.entry_allowed, contract_id="other") == []
-    assert await executor.cancel_refused(server.entry_allowed) == ["ord-0"]  # the exit stands
+    assert await executor.cancel_refused(server.must_cancel, contract_id="other") == []
+    assert await executor.cancel_refused(server.must_cancel) == ["ord-0"]  # the exit stands
     client.cancel_order.assert_awaited_once_with("ord-0")
     client.place_order.assert_not_called()
 
@@ -618,6 +619,7 @@ def test_an_exit_stands_even_when_the_gate_cannot_read_the_rest_of_the_signal() 
     server.maybe_reload()  # HOLD
     broken = SimpleNamespace(metadata={"exit": True})  # no contract_id at all
     assert server.entry_allowed(broken) is True
+    assert server.must_cancel(broken) is False
 
 
 def _exit_on_kc() -> Signal:
@@ -726,3 +728,161 @@ async def test_while_not_serving_the_poll_cycle_reads_no_feed_set() -> None:
         await trader.stop()
     assert server.begin_cycle.call_args.kwargs["fed"] is None
     assert mocks["client"].get_market_data.await_count == 1  # the loop's own read only
+
+
+# ── review round 3 ────────────────────────────────────────────────────────────────────
+#
+# Item 1: the three guards whose mutants survived. Item 2: an order of UNKNOWN nature (no
+# exit tag and no θ stamp, e.g. restored from a checkpoint) is never cancelled.
+
+
+async def test_a_cancel_fault_never_aborts_the_cycle_nor_reaches_the_kill_switch() -> None:
+    """The swallow in ``_cancel_held_entries`` is load-bearing: the per-leg call sits inside
+    the leg's ``except MarketError`` (which records an API error), and anything else would
+    escape the cycle into the run loop's handler (which does too)."""
+    trader, mocks = _make_trader(contract_ids=[LIVE_LEG])
+    gate = MagicMock()
+    gate.serving = False
+    trader._theta_server = gate
+    mocks["executor"].cancel_refused = AsyncMock(side_effect=RuntimeError("venue fault"))
+    mocks["client"].get_orderbook.side_effect = _two_sided_book
+    mocks["client"].set_price = MagicMock()
+    await trader.start()
+    try:
+        await trader._poll_cycle()
+    finally:
+        await trader.stop()
+    assert mocks["executor"].cancel_refused.await_count == 2  # top of cycle, then the leg
+    mocks["client"].set_price.assert_called_once()  # the leg went on to its price sync
+    mocks["strategy"].on_market_data.assert_awaited_once()
+    mocks["executor"].sweep_stale_orders.assert_awaited_once()  # the cycle completed
+    mocks["risk_manager"].record_api_error.assert_not_called()
+
+
+async def test_a_refused_entry_whose_cancel_failed_is_left_out_of_the_stale_pass(
+    tmp_path, monkeypatch
+) -> None:
+    """The sweep's exclusion of the orders it just refused: the refusal's cancel FAILS (a
+    venue error), so the order stays active and stale. Without the exclusion the stale pass
+    would cancel it again on its own and requote a held θ entry."""
+    from sibyl.markets.base import MarketError
+
+    reg, name = _world(tmp_path, monkeypatch)
+    server = _server(reg, {"now": BEFORE})
+    executor, client = _executor(_theta_entry(server))
+    attempts: list[str] = []
+
+    def cancel(oid: str) -> Order:
+        attempts.append(oid)
+        if len(attempts) == 1:
+            raise MarketError("venue timeout")
+        return Order(
+            order_id=oid,
+            contract_id=B,
+            side=Side.YES,
+            price_cents=31,
+            quantity=5,
+            status=OrderStatus.CANCELLED,
+        )
+
+    client.cancel_order.side_effect = cancel
+    reg.transition(name, version=1, expected="paper_active", to="deprecated", by="t")
+    server.maybe_reload()
+    for gate in (server.sweep_gate(), {"must_cancel": server.must_cancel}):
+        attempts.clear()
+        executor._tracked["ord-0"].order.status = OrderStatus.OPEN
+        assert await executor.sweep_stale_orders(**gate) == []
+        assert attempts == ["ord-0"], "one attempt, the refusal's; the stale pass never ran"
+        assert executor._tracked["ord-0"].order.is_active  # the failed cancel left it
+        client.place_order.assert_not_called()
+
+
+def _restored(executor: TradeExecutor, cid: str = LIVE_LEG) -> None:
+    """A tracked order rebuilt from a checkpoint: no metadata, so no exit tag, no stamp."""
+    assert (
+        executor.restore_tracked_orders(
+            [
+                {
+                    "order_id": "restored-0",
+                    "contract_id": cid,
+                    "side": "no",
+                    "price_cents": 40,
+                    "quantity": 3,
+                    "status": "open",
+                    "submitted_at": datetime.now(UTC).isoformat(),
+                }
+            ]
+        )
+        == 1
+    )
+
+
+@pytest.mark.parametrize("mode", ["theta", "hold"])
+async def test_an_order_of_unknown_nature_is_never_cancelled(
+    tmp_path, monkeypatch, mode: str
+) -> None:
+    """Item 2: a restored order carries no tags, so it may be an EXIT. Under θ or a HOLD
+    neither the cancel points nor the sweep cancel it; only a positively identified θ
+    entry is cancelled (here: the stamped one beside it, on a HOLD)."""
+    reg, name = _world(tmp_path, monkeypatch)
+    server = _server(reg, {"now": datetime.now(UTC)})
+    executor, client = _executor(_theta_entry(server, cid=LIVE_LEG), stale=False)
+    _restored(executor)
+    if mode == "hold":
+        reg.transition(name, version=1, expected="paper_active", to="deprecated", by="t")
+        server.maybe_reload()
+    restored = executor._tracked["restored-0"].signal
+    assert server.must_cancel(restored) is False
+    named = await executor.cancel_refused(server.must_cancel)
+    named += await executor.cancel_refused(server.must_cancel, contract_id=LIVE_LEG)
+    await executor.sweep_stale_orders(**server.sweep_gate())
+    assert "restored-0" not in named
+    assert executor._tracked["restored-0"].order.is_active
+    cancelled = [c.args[0] for c in client.cancel_order.await_args_list]
+    assert "restored-0" not in cancelled
+    assert cancelled == (["ord-0"] if mode == "hold" else [])
+    client.place_order.assert_not_called()
+
+
+def test_only_a_stamped_non_exit_weather_order_is_ever_named_for_cancel(
+    tmp_path, monkeypatch
+) -> None:
+    reg, name = _world(tmp_path, monkeypatch)
+    server = _server(reg, {"now": BEFORE})
+    stamped = _theta_entry(server)
+    unstamped = _theta_entry(server)
+    unstamped.metadata.pop(ts.THETA_SERVED_KEY)
+    other_theta = _theta_entry(server)
+    other_theta.metadata[ts.THETA_SERVED_KEY]["predictor_digest"] = "f" * 64
+    tagged_exit = _theta_entry(server, stop_loss=True)
+    assert [server.must_cancel(x) for x in (stamped, unstamped, other_theta, tagged_exit)] == [
+        False,
+        False,
+        True,  # positively a θ entry, of a θ no longer served
+        False,
+    ]
+    # The requote gate is the stricter one: an unstamped order is never placed again.
+    assert server.entry_allowed(unstamped) is False
+    reg.transition(name, version=1, expected="paper_active", to="deprecated", by="t")
+    server.maybe_reload()
+    assert [server.must_cancel(x) for x in (stamped, unstamped, tagged_exit)] == [
+        True,
+        False,
+        False,
+    ]
+
+
+async def test_a_cancel_predicate_that_raises_names_nothing(tmp_path, monkeypatch) -> None:
+    """``cancel_refused`` cancels only what it is TOLD to: a predicate fault keeps the order
+    (it may be an exit). The requote gate is the fail-closed one (no new order)."""
+    reg, _name = _world(tmp_path, monkeypatch)
+    server = _server(reg, {"now": BEFORE})
+    executor, client = _executor(_theta_entry(server))
+
+    def broken(_signal: Signal) -> bool:
+        raise RuntimeError("gate fault")
+
+    assert await executor.cancel_refused(broken) == []
+    client.cancel_order.assert_not_awaited()
+    assert await executor.sweep_stale_orders(entry_allowed=broken) == []
+    client.place_order.assert_not_called()  # stale, cancelled by its age, never requoted

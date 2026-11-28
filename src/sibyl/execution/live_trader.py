@@ -1636,16 +1636,18 @@ class LiveTrader:
         return fed
 
     async def _cancel_held_entries(self, contract_id: str | None = None) -> None:
-        """Cancel every resting order the θ serving state refuses (all contracts, or one),
-        never requoting it (RSI S3). Exits always stand. Fail-soft: a cancel that fails is
-        retried at the next check, and nothing here raises into the cycle."""
+        """Cancel every resting θ entry the serving state no longer allows (all contracts,
+        or one), never requoting it (RSI S3). Only a positively identified θ entry is
+        cancelled (``ThetaServer.must_cancel``): exits, and orders of unknown nature (one
+        restored from a checkpoint), stand. Fail-soft: a cancel that fails is retried at
+        the next check, and nothing here raises into the cycle."""
         if self._theta_server is None:
             return
         cancel = getattr(self._executor, "cancel_refused", None)
         if cancel is None:
             return
         try:
-            await cancel(self._theta_server.entry_allowed, contract_id=contract_id)
+            await cancel(self._theta_server.must_cancel, contract_id=contract_id)
         except Exception:
             logger.warning("weather θ serving: resting-order cancel failed", exc_info=True)
 
@@ -1655,7 +1657,8 @@ class LiveTrader:
         sweep's own behaviour, unchanged) without one."""
         if self._theta_server is None:
             return {}
-        return {"entry_allowed": self._theta_server.entry_allowed}
+        gate: dict[str, Any] = self._theta_server.sweep_gate()
+        return gate
 
     def _entry_attribution(self, signal: Any) -> dict[str, Any] | None:
         """The registry entry of the position an EXIT closes, whose attribution the exit

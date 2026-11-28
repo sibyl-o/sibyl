@@ -381,6 +381,15 @@ class TrackedOrder:
 # ---------------------------------------------------------------------------
 
 
+def _allows(gate: Callable[[Signal], bool], signal: Signal) -> bool:
+    """A requote gate's answer; a gate that raises allows nothing (no new order)."""
+    try:
+        return bool(gate(signal))
+    except Exception:  # noqa: BLE001 — a requote that cannot be judged is not placed
+        logger.warning("requote gate failed for %s; not requoted", signal.contract_id)
+        return False
+
+
 class TradeExecutor:
     """Manages order submission from signals to exchange orders.
 
@@ -784,15 +793,17 @@ class TradeExecutor:
         orderbooks: dict[str, OrderBook] | None = None,
         *,
         entry_allowed: Callable[[Signal], bool] | None = None,
+        must_cancel: Callable[[Signal], bool] | None = None,
     ) -> list[Order]:
         """Cancel and requote stale maker orders.
 
-        ``entry_allowed`` (RSI S3, the weather book's θ serving state): every ACTIVE
-        tracked order whose signal it refuses is cancelled now, stale or not, and never
-        requoted. A requote is a new order: it must clear the same serving state a new
-        entry does, so a HOLD (or a passed forecast cutoff) between placement and the
-        sweep ends the order instead of chasing it. The predicate answers True for an exit
-        (risk-reducing) and for everything it does not govern. ``None``: no such gate.
+        RSI S3, the weather book's θ serving state (both ``None``: no such gate):
+
+        - ``must_cancel``: every ACTIVE tracked order it names is cancelled now, stale or
+          not (:meth:`cancel_refused`), and is left out of the stale pass, so it is never
+          requoted, even when its cancel failed.
+        - ``entry_allowed``: a stale order is requoted only if it allows it. A requote is
+          a new order, so it must clear the same serving state a new entry does.
 
         Iterates tracked orders. For active orders with max_age_seconds > 0,
         checks if they've exceeded their timeout. When a
@@ -813,7 +824,7 @@ class TradeExecutor:
         replacements: list[Order] = []
 
         refused: set[str] = (
-            set(await self.cancel_refused(entry_allowed)) if entry_allowed is not None else set()
+            set(await self.cancel_refused(must_cancel)) if must_cancel is not None else set()
         )
 
         # Collect stale order IDs first to avoid mutating dict during iteration
@@ -878,6 +889,14 @@ class TradeExecutor:
                 )
                 continue
 
+            if entry_allowed is not None and not _allows(entry_allowed, stale.signal):
+                logger.warning(
+                    "Stale order %s on %s: not requoted (the serving state allows no new "
+                    "order on it)",
+                    order_id[:8],
+                    stale.signal.contract_id,
+                )
+                continue
             if stale.requote_count < stale.max_requotes:
                 requote_signal = self._build_requote_signal(stale)
                 if requote_signal is not None:
@@ -923,35 +942,47 @@ class TradeExecutor:
 
     async def cancel_refused(
         self,
-        entry_allowed: Callable[[Signal], bool],
+        must_cancel: Callable[[Signal], bool],
         *,
         contract_id: str | None = None,
     ) -> list[str]:
-        """Cancel every ACTIVE tracked order whose signal ``entry_allowed`` refuses (all
-        contracts, or ``contract_id``'s only). Returns the refused order ids. Nothing is
-        requoted. RSI S3: the weather book runs it the moment its serving state is read
-        (top of cycle) and again before a leg's own price sync, so a held θ entry cannot
-        fill within the cycle; the sweep runs it too. A predicate that raises refuses."""
-        refused: list[str] = []
+        """Cancel every ACTIVE tracked order ``must_cancel`` names (all contracts, or
+        ``contract_id``'s only). Returns the named order ids, whether or not the venue
+        confirmed the cancel. Nothing is requoted. RSI S3: the weather book runs it the
+        moment its serving state is read (top of cycle) and again before a leg's own price
+        sync, so a held θ entry cannot fill within the cycle; the sweep runs it too. A
+        predicate that raises names nothing: an order is cancelled here only when it is
+        positively one to cancel (an unknown one may be an exit)."""
+        named: list[str] = []
         for order_id, tracked in list(self._tracked.items()):
             if not tracked.order.is_active:
                 continue
             if contract_id is not None and tracked.signal.contract_id != contract_id:
                 continue
             try:
-                allowed = bool(entry_allowed(tracked.signal))
-            except Exception:  # noqa: BLE001 — an order that cannot be judged is cancelled
-                allowed = False
-            if allowed:
+                cancel = bool(must_cancel(tracked.signal))
+            except Exception:  # noqa: BLE001 — not positively named: kept, and said so
+                logger.warning("Order %s: the serving state could not judge it; kept", order_id[:8])
+                cancel = False
+            if not cancel:
                 continue
-            refused.append(order_id)
-            logger.warning(
-                "Order %s on %s no longer allowed by the serving state: cancelled, never requoted",
-                order_id[:8],
-                tracked.signal.contract_id,
-            )
-            await self.cancel_order(order_id)
-        return refused
+            named.append(order_id)
+            result = await self.cancel_order(order_id)
+            if result is not None:
+                logger.warning(
+                    "Order %s on %s no longer allowed by the serving state: cancelled, never "
+                    "requoted",
+                    order_id[:8],
+                    tracked.signal.contract_id,
+                )
+            else:
+                logger.warning(
+                    "Order %s on %s no longer allowed by the serving state: cancel FAILED, "
+                    "retried at the next check, never requoted",
+                    order_id[:8],
+                    tracked.signal.contract_id,
+                )
+        return named
 
     # -------------------------------------------------------------------
     # Internal submission

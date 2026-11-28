@@ -516,16 +516,22 @@ class ThetaServer:
 
     # ── resting orders ──────────────────────────────────────────────────────────────
 
+    def sweep_gate(self) -> dict[str, Any]:
+        """The executor sweep's two gates: ``entry_allowed`` (may a stale order be
+        REQUOTED?) and ``must_cancel`` (must a resting order be CANCELLED now?)."""
+        return {"entry_allowed": self.entry_allowed, "must_cancel": self.must_cancel}
+
     def entry_allowed(self, signal: Any) -> bool:
-        """Whether a RESTING or requoted order from ``signal`` may stand now: the gate the
-        executor's maker sweep applies (B1). A requote is a new order, so it is judged as
-        a new entry is: by the serving state of THIS cycle and the decision time.
+        """Whether an order from ``signal`` may be placed AGAIN now: the requote gate of the
+        executor's maker sweep (B1). A requote is a new order, so it is judged as a new
+        entry is: by the serving state of THIS cycle and the decision time.
 
         Always True for an exit (risk-reducing), for a contract outside weather, and in
-        INCUMBENT mode (the unchanged path). Otherwise a weather ENTRY stands only while
-        the θ that stamped it is still the one served and its event's forecast cutoff has
-        not passed: a HOLD, a θ swap, an unstamped entry under θ, or the cutoff cancels it,
-        never requoted. A fault answers False for an entry (fail closed)."""
+        INCUMBENT mode (the unchanged path). Otherwise a weather order is requoted only
+        when it is the served θ's own entry and its event's forecast cutoff has not
+        passed: on a HOLD, a θ swap, an unstamped order under θ, or past the cutoff it is
+        never requoted. A fault answers False (fail closed: no new order). Whether a
+        RESTING order is cancelled is :meth:`must_cancel`'s, a narrower question."""
         from sibyl.trading.signal import EXIT_METADATA_KEYS
 
         meta = getattr(signal, "metadata", None)
@@ -546,8 +552,27 @@ class ThetaServer:
             cutoff = _event_cutoff(contract_id)
             return cutoff is not None and self._clock() < cutoff
         except Exception:  # noqa: BLE001 — an entry that cannot be judged does not stand
-            logger.warning("weather θ serving: cannot judge a resting order; cancel", exc_info=True)
+            logger.warning("weather θ serving: cannot judge an order; no requote", exc_info=True)
             return False
+
+    def must_cancel(self, signal: Any) -> bool:
+        """Whether a RESTING order from ``signal`` must be cancelled now (``cancel_refused``,
+        at the top of the cycle, before each leg's price sync, and in the sweep).
+
+        Only a POSITIVELY identified θ entry is ever cancelled: a ``theta_served`` stamp
+        and no exit tag, that :meth:`entry_allowed` no longer allows (a HOLD, another θ
+        served, the event's cutoff passed). An order whose nature is unknown (no exit tag
+        and no θ stamp, e.g. one restored from a checkpoint with no metadata, which may be
+        an EXIT) is never cancelled here: cancelling a resting exit would leave the
+        position open, so the unknown case fails safe toward keeping it. Exits stand."""
+        from sibyl.trading.signal import EXIT_METADATA_KEYS
+
+        meta = getattr(signal, "metadata", None)
+        if not isinstance(meta, Mapping) or any(meta.get(k) for k in EXIT_METADATA_KEYS):
+            return False
+        if theta_stamp(meta) is None:
+            return False  # not positively a θ entry: never cancelled here
+        return not self.entry_allowed(signal)
 
     # ── the S3c capability file ─────────────────────────────────────────────────────
 
