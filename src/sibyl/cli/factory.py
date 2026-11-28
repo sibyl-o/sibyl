@@ -2026,6 +2026,54 @@ def _make_sports_refresher(domain: str) -> Callable[[], list[str]]:
     return _refresh
 
 
+def _make_economics_refresher() -> Callable[[], list[str]]:
+    """Build a sync economics-universe refresher for the refresh loop.
+
+    Same shape as :func:`_make_sports_refresher`: a fresh KalshiClient inside a fresh
+    event loop per call, the open markets of each series in
+    ``contract_generator.DISCOVERY_SERIES``, then ``select_paper_contracts``. Returns
+    [] on failure so the refresh loop keeps the previous universe.
+    """
+
+    def _refresh() -> list[str]:
+        import asyncio
+
+        from sibyl.domains.economics.contract_generator import (
+            DISCOVERY_SERIES,
+            select_paper_contracts,
+        )
+
+        async def _scan() -> list[dict]:
+            from sibyl.exchanges.kalshi.auth import KalshiAuth
+            from sibyl.exchanges.kalshi.client import KalshiClient
+
+            scan_client = KalshiClient(auth=KalshiAuth.from_env(), demo=False)
+            try:
+                markets: list[dict] = []
+                for series in DISCOVERY_SERIES:
+                    markets.extend(
+                        await scan_client.get_markets(series_ticker=series, status="open")
+                    )
+                return markets
+            finally:
+                try:
+                    await scan_client.close()
+                except Exception:
+                    pass
+
+        loop = asyncio.new_event_loop()
+        try:
+            markets = loop.run_until_complete(_scan())
+        except Exception:
+            logger.warning("Economics contract refresh failed", exc_info=True)
+            return []
+        finally:
+            loop.close()
+        return select_paper_contracts(markets)
+
+    return _refresh
+
+
 def _compose_contract_refreshers(
     refreshers: list[Callable[[], list[str]]],
 ) -> Callable[[], list[str]]:
@@ -2180,24 +2228,25 @@ def _auto_generate_contracts(
 
             refreshers.append(_make_refresher(crypto_price_service))
 
-    # Auto-generate economics contracts if enabled. Gated on
-    # tc.auto_generate_contracts like every other domain — pre-fix this branch
-    # appended unconditionally, flooding the curated paper_economics universe
-    # with strike-less event-level ids the settler can never resolve.
+    # Economics contracts: discovered from the venue's open markets and filtered to
+    # the series and strikes the book prices (domains/economics/contract_generator).
+    # Gated on tc.auto_generate_contracts like every other domain — pre-fix this
+    # branch appended strike-less event-level ids the settler can never resolve.
     if paper and "economics" in domain_names:
         auto_gen = tc.auto_generate_contracts
         if auto_gen or not contract_ids:
-            from sibyl.domains.economics.contract_generator import (
-                generate_paper_contracts as generate_econ_contracts,
-            )
-
-            econ_contracts = generate_econ_contracts()
+            econ_refresher = _make_economics_refresher()
+            econ_contracts = econ_refresher()
             if econ_contracts:
-                contract_ids = contract_ids + econ_contracts
+                # The curated config list may already carry some of them.
+                contract_ids = list(dict.fromkeys(contract_ids + econ_contracts))
                 logger.info(
-                    "Auto-generated %d economics paper contracts",
+                    "Discovered %d economics paper contracts on Kalshi",
                     len(econ_contracts),
                 )
+            # Wired even on an empty startup scan, so the refresh loop recovers and
+            # the universe follows the release calendar instead of freezing.
+            refreshers.append(econ_refresher)
 
     # Weather contracts: use real Kalshi contracts only (no synthetic)
     # Synthetic ForecastEx contracts disabled — they don't exist on Kalshi

@@ -55,13 +55,14 @@ poll_interval_seconds = 60.0    # 1 min poll — macro contracts don't need sub-
 checkpoint_path = "data/paper_economics_state.json"
 allocation_path = "data/allocation.json"
 empty_cycle_warn_threshold = 20
-auto_generate_contracts = false   # DISABLED: keep the curated list below. (Renamed from the
-                                  # inert `auto_discover_contracts` — not a schema field, so it
-                                  # gated nothing; the real TraderConfig field is
-                                  # auto_generate_contracts, which the economics generator branch
-                                  # in cli/factory now respects. Auto-discovery was pulling
-                                  # extreme-threshold contracts (T40000, T80000) the model can't
-                                  # evaluate meaningfully.)
+# Discover the universe from Kalshi at startup and every refresh
+# (domains/economics/contract_generator.select_paper_contracts): the nearest open event
+# of KXFEDDECISION / KXCPI / KXGDP / KXPAYROLLS, strikes checked against the venue's
+# strike_type and floor_strike, two-sided quotes only (a strike pinned at 0/100 has none).
+# The hand list below rotted: on 2026-11-28 the startup filter dropped 18 of its 25 as
+# past-dated, and with no refresher the book stayed on the other 7. It is kept as the
+# startup fallback when the scan fails; the first refresh replaces it.
+auto_generate_contracts = true
 contract_refresh_interval_seconds = 3600.0  # Re-scan every hour
 
 # Economics contract IDs — typical Kalshi macro contracts

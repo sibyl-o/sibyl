@@ -665,19 +665,19 @@ class TestContractRefresherWiring:
                 auto_generate_contracts=False,
             ),
         )
-        contract_ids, _ = _auto_generate_contracts(
+        contract_ids, refresher = _auto_generate_contracts(
             ["economics"], cfg, MagicMock(spec=[]), None, list(curated), True
         )
         assert contract_ids == curated  # gate off + curated list → nothing appended
+        assert refresher is None
 
     def test_economics_generation_runs_when_enabled(self, monkeypatch):
-        # The real generator returns [] until strike-ful generation exists (ADR-021:
-        # no unsettleable event-ticker fictions) — patch a sentinel so this test pins
-        # the GATING (enabled → generator output appended), not the generator output.
-        monkeypatch.setattr(
-            "sibyl.domains.economics.contract_generator.generate_paper_contracts",
-            lambda as_of=None: ["KXRATECUTCOUNT-26DEC31-T3"],
-        )
+        # The real refresher scans Kalshi — patch a sentinel so this test pins the
+        # GATING (enabled → discovery appended, refresher wired), not the scan.
+        def _refresher_factory():
+            return lambda: ["KXCPI-26NOV-T0.2", "KXFEDDECISION-26MAR-H0"]
+
+        monkeypatch.setattr("sibyl.cli.factory._make_economics_refresher", _refresher_factory)
         cfg = SibylConfig(
             risk=RiskConfig(bankroll_cents=50_000),
             domains={"economics": DomainConfig(enabled=True)},
@@ -687,18 +687,21 @@ class TestContractRefresherWiring:
                 auto_generate_contracts=True,
             ),
         )
-        contract_ids, _ = _auto_generate_contracts(
+        contract_ids, refresher = _auto_generate_contracts(
             ["economics"], cfg, MagicMock(spec=[]), None, ["KXFEDDECISION-26MAR-H0"], True
         )
-        assert "KXFEDDECISION-26MAR-H0" in contract_ids
-        assert "KXRATECUTCOUNT-26DEC31-T3" in contract_ids
+        # Curated ∪ discovered, the overlap once.
+        assert contract_ids == ["KXFEDDECISION-26MAR-H0", "KXCPI-26NOV-T0.2"]
+        # The refresher is wired, so the universe follows the venue instead of freezing.
+        assert refresher is not None
+        assert refresher() == ["KXCPI-26NOV-T0.2", "KXFEDDECISION-26MAR-H0"]
 
     def test_economics_generation_bootstraps_empty_universe(self, monkeypatch):
         """Same `auto_gen or not contract_ids` fallback as the other domains: an
         empty universe still bootstraps even with the gate off."""
         monkeypatch.setattr(
-            "sibyl.domains.economics.contract_generator.generate_paper_contracts",
-            lambda as_of=None: ["KXRATECUTCOUNT-26DEC31-T3"],
+            "sibyl.cli.factory._make_economics_refresher",
+            lambda: lambda: ["KXCPI-26NOV-T0.2"],
         )
         cfg = SibylConfig(
             risk=RiskConfig(bankroll_cents=50_000),
@@ -709,10 +712,57 @@ class TestContractRefresherWiring:
                 auto_generate_contracts=False,
             ),
         )
-        contract_ids, _ = _auto_generate_contracts(
+        contract_ids, refresher = _auto_generate_contracts(
             ["economics"], cfg, MagicMock(spec=[]), None, [], True
         )
-        assert "KXRATECUTCOUNT-26DEC31-T3" in contract_ids
+        assert contract_ids == ["KXCPI-26NOV-T0.2"]
+        assert refresher is not None
+
+    def test_the_economics_refresher_keeps_the_universe_on_a_failed_scan(self, monkeypatch):
+        """A scan that raises returns [], which the refresh loop reads as "keep the
+        previous universe" (as the sports refresher does)."""
+        from sibyl.cli.factory import _make_economics_refresher
+
+        def _boom(*_a, **_k):
+            raise RuntimeError("no credentials")
+
+        monkeypatch.setattr("sibyl.exchanges.kalshi.auth.KalshiAuth.from_env", _boom)
+        assert _make_economics_refresher()() == []
+
+    def test_the_economics_refresher_selects_from_every_discovery_series(self, monkeypatch):
+        from sibyl.cli.factory import _make_economics_refresher
+        from sibyl.domains.economics.contract_generator import DISCOVERY_SERIES
+
+        asked: list[str] = []
+
+        class _Client:
+            def __init__(self, **_k):
+                pass
+
+            async def get_markets(self, *, series_ticker, status):
+                asked.append(f"{series_ticker}:{status}")
+                if series_ticker != "KXCPI":
+                    return []
+                return [
+                    {
+                        "ticker": "KXCPI-26NOV-T0.2",
+                        "event_ticker": "KXCPI-26NOV",
+                        "status": "active",
+                        "strike_type": "greater",
+                        "floor_strike": 0.2,
+                        "yes_bid": 1,
+                        "yes_ask": 2,
+                        "close_time": "2026-12-10T13:29:00Z",
+                    }
+                ]
+
+            async def close(self):
+                pass
+
+        monkeypatch.setattr("sibyl.exchanges.kalshi.auth.KalshiAuth.from_env", lambda: None)
+        monkeypatch.setattr("sibyl.exchanges.kalshi.client.KalshiClient", _Client)
+        assert _make_economics_refresher()() == ["KXCPI-26NOV-T0.2"]
+        assert asked == [f"{s}:open" for s in DISCOVERY_SERIES]
 
     def test_refresh_interval_without_refresher_warns(self, caplog):
         """Configured-but-unwired refresh interval must log a WARNING."""
