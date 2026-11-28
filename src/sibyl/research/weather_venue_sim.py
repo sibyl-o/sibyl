@@ -44,6 +44,10 @@ from sibyl.research.weather_venue_spec import VENUE_PNL_GATE_V1, VenuePnlGateSpe
 #: value. The spec's ``design_delta_cents`` stays unset.
 PLANNING_DESIGN_DELTA_CENTS = 20
 
+#: Candidate lag-1 caps ρ₁*: each result reports the full rule's false-pass rate with the
+#: cap applied (a look whose measured lag-1 exceeds the cap, or is unmeasurable, fails).
+RHO1_CANDIDATES: tuple[float, ...] = (0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.8, 1.0)
+
 TRADERS: dict[str, tuple[int, int]] = {
     # name: (price paid, fee): the win rate is (price + fee) / 100.
     "favourite": (93, 1),
@@ -75,6 +79,8 @@ class SimResult:
     lag1_mean: float | None
     lag1_p95: float | None
     mean_lb_eb: float | None
+    #: ``(cap, false-pass rate of the full rule with that lag-1 cap)``, per candidate.
+    pass_full_by_cap: tuple[tuple[float, float], ...] = ()
 
 
 def _date_factor(rng: np.random.Generator, n: int, dependence: str, phi: float) -> np.ndarray:
@@ -178,6 +184,7 @@ def simulate(
     boots = spec.n_boot if n_boot is None else n_boot
     rng = np.random.default_rng(seed)
     t = e = both = full = 0
+    capped = [0] * len(RHO1_CANDIDATES)
     lags: list[float] = []
     lbs: list[float] = []
     for _ in range(reps):
@@ -192,6 +199,9 @@ def simulate(
         full += ok
         if lag is not None:
             lags.append(lag)
+            if ok:
+                for i, cap in enumerate(RHO1_CANDIDATES):
+                    capped[i] += lag <= cap
         if lb is not None:
             lbs.append(lb)
     lag_arr = np.asarray(lags)
@@ -206,6 +216,9 @@ def simulate(
         lag1_mean=float(lag_arr.mean()) if lags else None,
         lag1_p95=float(np.quantile(lag_arr, 0.95)) if lags else None,
         mean_lb_eb=float(np.mean(lbs)) if lbs else None,
+        pass_full_by_cap=tuple(
+            (cap, n / reps) for cap, n in zip(RHO1_CANDIDATES, capped, strict=True)
+        ),
     )
 
 

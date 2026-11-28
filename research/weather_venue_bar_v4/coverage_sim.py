@@ -55,6 +55,12 @@ def _row(r) -> str:  # noqa: ANN001 — a SimResult
     )
 
 
+def _capped(r) -> str:  # noqa: ANN001 — a SimResult
+    return "      full with lag-1 cap: " + "  ".join(
+        f"{cap:.1f}:{rate:.4f}" for cap, rate in r.pass_full_by_cap
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--reps", type=int, default=1000)
@@ -97,6 +103,7 @@ def main(argv: list[str] | None = None) -> int:
                 r = simulate(with_ar1(base, phi), reps=args.reps, seed=seed, n_boot=args.n_boot)
                 results.append(r)
                 print(_row(r), flush=True)
+                print(_capped(r), flush=True)
     print(f"elapsed {time.monotonic() - t0:.0f}s")
     if args.json:
         with open(args.json, "w", encoding="utf-8") as fh:

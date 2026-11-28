@@ -62,6 +62,8 @@ def test_control4_the_range_bound_stops_the_rare_favourite_buyer():
     r = sim.simulate(sim.SimDesign(40, 150, 10, "favourite", "iid"), reps=60, seed=1, n_boot=400)
     assert r.pass_t >= 0.3
     assert r.pass_eb == 0.0 and r.pass_both == 0.0 and r.pass_full == 0.0
+    assert [cap for cap, _ in r.pass_full_by_cap] == list(sim.RHO1_CANDIDATES)
+    assert all(rate <= r.pass_full for _, rate in r.pass_full_by_cap)
 
 
 def test_control4_grid_covers_the_amendments_points():
