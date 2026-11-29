@@ -1615,11 +1615,16 @@ class TestTheOrphanQueryPlansSerially:
         (orphan_sql,) = [q for q, _ in db.queries if "LEFT JOIN alpha_event_ledger" in q]
         return [" ".join(s.split()) for s in orphan_sql.split(";") if s.strip()]
 
-    def test_the_parallel_off_set_runs_in_the_same_execute_before_the_query(self):
+    def test_the_planner_sets_run_in_the_same_execute_before_the_query(self):
+        # No parallel workers (the 64 MB /dev/shm) and no nested loops (a per-ticker
+        # EXISTS cannot seek on `contract_id`: the crypto run never finished).
         statements = self._statements_of_the_orphan_query()
-        assert statements[0] == "SET LOCAL max_parallel_workers_per_gather = 0", statements
-        assert len(statements) == 2 and statements[1].startswith("SELECT DISTINCT"), statements
+        assert statements[:-1] == [
+            "SET LOCAL max_parallel_workers_per_gather = 0",
+            "SET LOCAL enable_nestloop = off",
+        ], statements
+        assert statements[-1].startswith("SELECT DISTINCT"), statements
 
-    def test_the_query_after_the_set_takes_exactly_the_two_parameters(self):
-        (_, select) = self._statements_of_the_orphan_query()
-        assert select.count("%s") == 2 and "%s" not in self._statements_of_the_orphan_query()[0]
+    def test_the_query_after_the_sets_takes_exactly_the_two_parameters(self):
+        *sets, select = self._statements_of_the_orphan_query()
+        assert select.count("%s") == 2 and not any("%s" in s for s in sets)
