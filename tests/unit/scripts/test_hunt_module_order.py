@@ -16,6 +16,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[3]
 BAD_ORDER = [
     "tests/unit/scripts/test_hunt_forward_look_daily.py",
@@ -40,6 +42,10 @@ sys.exit(int(pytest.main(
 """
 
 
+# The nested run is a whole pytest session in a fresh interpreter, and the global 60 s
+# timeout cut it off first under CI load (2026-11-29, three times). Just above the
+# subprocess's own 300 s, so a real hang surfaces as its TimeoutExpired.
+@pytest.mark.timeout(330)
 def test_the_look_reader_tests_pass_with_build_packets_split_in_two() -> None:
     assert all((REPO / f).is_file() for f in BAD_ORDER)
     run = subprocess.run(
