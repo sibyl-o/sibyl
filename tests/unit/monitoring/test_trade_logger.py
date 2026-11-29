@@ -6,6 +6,7 @@ import json
 import logging
 
 from sibyl.markets.base import Side
+from sibyl.monitoring import trade_logger
 from sibyl.monitoring.trade_logger import TradeLogger, TradeLoggerConfig, _JsonFormatter
 from sibyl.risk.kill_switch import KillSwitchEvent
 from sibyl.risk.risk_manager import RiskCheckResult
@@ -65,6 +66,15 @@ class TestInit:
             h for h in tl._logger.handlers if isinstance(h, logging.handlers.RotatingFileHandler)
         ]
         assert len(file_handlers) == 0
+
+    def test_reused_id_does_not_inherit_a_dead_loggers_file(self, tmp_path, monkeypatch):
+        """id() is recycled after collection; a new book must not write into the old one's file."""
+        monkeypatch.setattr(trade_logger, "id", lambda _obj: 1, raising=False)
+        first = TradeLogger(TradeLoggerConfig(log_dir=str(tmp_path)))
+        second = TradeLogger(TradeLoggerConfig(log_dir=""))
+        assert second._logger is first._logger
+        assert second._logger.handlers == []
+        assert first._handler.stream is None  # closed, not just detached
 
 
 # ============================================================

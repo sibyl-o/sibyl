@@ -87,6 +87,11 @@ class TradeLogger:
 
         # Create a dedicated logger (not root)
         self._logger = logging.getLogger(f"trade_logger.{id(self)}")
+        # id() is reused once an instance is collected, and loggers are never freed:
+        # drop whatever a dead TradeLogger left on this one.
+        for stale in list(self._logger.handlers):
+            self._logger.removeHandler(stale)
+            stale.close()
         self._logger.setLevel(logging.DEBUG)
         self._logger.propagate = False
         self._handler: _MonitoredRotatingHandler | None = None
