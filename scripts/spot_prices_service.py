@@ -127,7 +127,7 @@ async def run_once(client: Any, monitor: Any | None = None) -> int:
     """One poll-and-write cycle. Returns the number of prices written.
 
     On a total feed outage (Alpaca ``quotes/latest`` failing for ~every
-    symbol — typically a data-plan entitlement issue), the writer is SKIPPED
+    symbol — an auth, rate-limit or upstream failure), the writer is SKIPPED
     so the last-good ``spot_prices.json`` is preserved rather than clobbered
     with an empty payload that the OCaml options loop misreads as "no
     opportunities". The outage is recorded by `monitor`, which fires a

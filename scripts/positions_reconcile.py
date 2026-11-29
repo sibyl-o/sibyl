@@ -356,8 +356,47 @@ def exit_code_for(summary: dict[str, Any], drift: dict[str, Any], *, escalated: 
     return 42 if escalated else 0
 
 
+def escalation_for(summary: dict[str, Any], drift: dict[str, Any]) -> tuple[str, str, str] | None:
+    """``(event_type, severity, message)`` for a reconcile outcome, or None if clean.
+
+    Pure, so a test reaches the decision without a webhook. Two findings, two
+    incidents:
+
+    * a drift BREACH is a finding about the data (the ledger disagrees with the
+      broker): ``positions_reconcile_drift``, CRITICAL, whatever else happened;
+    * reconciler ERRORS with no breach mean the run could not read every broker
+      (chronically, the IBKR gateway is unreachable): nothing was found to be
+      wrong, the check just did not finish. ``positions_reconcile_error``,
+      WARNING. Until 2026-11-28 this case went out as a CRITICAL
+      ``positions_reconcile_drift`` with "0 drift breach(es)" in it, so every
+      gateway outage paged as ledger drift.
+
+    The error message names no reconciler (they are in ``details``): a member
+    name in the message is a member name in the incident signature, and the
+    set of failing reconcilers changing would open a new incident.
+    """
+    n_breaches = int(drift.get("n_breaches", 0) or 0)
+    n_errors = int(summary.get("total_errors", 0) or 0)
+    if n_breaches:
+        return (
+            "positions_reconcile_drift",
+            "critical",
+            f"positions-reconcile: {n_breaches} drift breach(es), {n_errors} error(s) "
+            "across broker reconcilers (live ledger may be diverging from broker truth)",
+        )
+    if n_errors:
+        return (
+            "positions_reconcile_error",
+            "warning",
+            f"positions-reconcile: {n_errors} reconciler error(s) and no drift breach — "
+            "the run could not read every broker, so it did not finish; the failing "
+            "reconcilers and their errors are in the details",
+        )
+    return None
+
+
 def _escalate(summary: dict[str, Any], drift: dict[str, Any]) -> bool:
-    """Fire a CRITICAL alert when reconcile finds drift breaches or errors.
+    """Alert when reconcile finds drift breaches or errors (see ``escalation_for``).
 
     Audit H8: only the daily reconciler (equities_alpaca) was watchdog'd; live
     Kalshi/IBKR/Public reconciled via an un-monitored cron whose worst case was a
@@ -367,19 +406,28 @@ def _escalate(summary: dict[str, Any], drift: dict[str, Any]) -> bool:
     iff anything was escalated (the caller exits non-zero so the monitored
     systemd unit reflects it).
     """
-    n_breaches = int(drift.get("n_breaches", 0) or 0)
-    n_errors = int(summary.get("total_errors", 0) or 0)
-    if n_breaches == 0 and n_errors == 0:
+    escalation = escalation_for(summary, drift)
+    if escalation is None:
         return False
+    event_type, severity, message = escalation
+    errored = [
+        {"reconciler": r.get("reconciler_name"), "errors": r.get("errors")}
+        for r in summary.get("reconcilers") or []
+        if isinstance(r, dict) and r.get("errors")
+    ]
     try:
         from sibyl.monitoring.webhooks import WebhookNotifier
 
         WebhookNotifier.from_env().notify_sync(
-            "positions_reconcile_drift",
-            f"positions-reconcile: {n_breaches} drift breach(es), {n_errors} error(s) "
-            "across broker reconcilers (live ledger may be diverging from broker truth)",
-            {"summary": summary, "drift": drift},
-            severity="critical",
+            event_type,
+            message,
+            {
+                "summary": summary,
+                "drift": drift,
+                "errored": errored,
+                "cash_unreadable": summary.get("cash_unreadable") or [],
+            },
+            severity=severity,
         )
     except Exception as exc:  # noqa: BLE001 — best-effort alerting, never block
         logger.warning("positions-reconcile escalation dispatch failed: %s", exc)

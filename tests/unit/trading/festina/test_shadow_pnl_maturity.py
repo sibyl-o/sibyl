@@ -79,12 +79,18 @@ class _TableCursor:
             key = tuple(params[-4:])
             row = self._t.rows[key]
             if "matured                = TRUE" in sql:
+                assert "entry_price_cents      = COALESCE(%s, entry_price_cents)" in sql
                 row.update(
                     matured=True,
                     exit_price_cents=params[0],
+                    benchmark_return_pct=params[1],
                     excess_return_pct=params[2],
                     hypothetical_pnl_cents=params[3],
                     net_pnl_cents=params[4],
+                    turnover_cost_cents=params[5],
+                    entry_price_cents=(
+                        row["entry_price_cents"] if params[6] is None else params[6]
+                    ),
                     updated_at=self._t.now,
                 )
             elif "SET updated_at = now()" in sql:
@@ -114,18 +120,22 @@ class _Table:
         verdict: str = "HOLD",
         *,
         retried: bool = False,
+        entry_price_cents: int | None = 15000,
     ) -> None:
-        """``retried``: an earlier sweep already stamped the row."""
+        """``retried``: an earlier sweep already stamped the row.
+        ``entry_price_cents=None`` is what every seed on gmk stored (2026-11-28)."""
         created = datetime(2026, 5, 26, 13, tzinfo=UTC)
         self.rows[(run_id, ticker, COHORT_FESTINA, horizon)] = {
             "entry_date": ENTRY,
-            "entry_price_cents": 15000,
+            "entry_price_cents": entry_price_cents,
             "verdict": verdict,
             "matured": False,
             "exit_price_cents": None,
+            "benchmark_return_pct": None,
             "excess_return_pct": None,
             "hypothetical_pnl_cents": None,
             "net_pnl_cents": None,
+            "turnover_cost_cents": None,
             "created_at": created,
             "updated_at": created + timedelta(days=60) if retried else created,
         }
@@ -276,6 +286,49 @@ class TestNoPriceRowStaysUnmatured:
         res = _shadow(t, _store(aapl_through=date(2026, 12, 31))).sweep(as_of=exit_date)
         assert res.priced == 1
         assert t.row(1, "AAPL", horizon=60)["excess_return_pct"] == pytest.approx(10.0)
+
+
+# ── the entry price and the net are filled at maturity (2026-11-28) ─────────
+
+
+class TestNetAtMaturity:
+    """gmk: entry_price_cents NULL on every row, so no row ever carried a net."""
+
+    def test_a_retried_row_matures_with_its_entry_price_and_net(self) -> None:
+        t = _Table()
+        t.seed(1, "AAPL", entry_price_cents=None)
+        store = _store(aapl_through=DUE - timedelta(days=3))
+        assert _shadow(t, store).mature(as_of=DUE) == 0
+        assert t.row(1, "AAPL")["entry_price_cents"] is None  # a retry fills nothing
+
+        store.frames["AAPL"] = _store(aapl_through=date(2026, 12, 31)).frames["AAPL"]
+        assert _shadow(t, store).mature(as_of=DUE + timedelta(days=1)) == 1
+        row = t.row(1, "AAPL")
+        assert row["entry_price_cents"] == 15000  # the 2026-05-26 close, the excess's T bar
+        assert row["benchmark_return_pct"] == pytest.approx(0.0)
+        assert row["hypothetical_pnl_cents"] == 100_000
+        assert row["exit_price_cents"] == 16500  # the excess's exit bar, 2026-06-25
+        assert row["turnover_cost_cents"] == 1_000  # 5 bp a side of $10k
+        assert row["net_pnl_cents"] == 100_000 - 1_000
+
+    def test_the_legs_entry_replaces_a_seeded_price(self) -> None:
+        t = _Table()
+        t.seed(1, "AAPL", entry_price_cents=14_900)
+        _shadow(t, _store(aapl_through=date(2026, 12, 31))).mature(as_of=DUE + timedelta(days=1))
+        assert t.row(1, "AAPL")["entry_price_cents"] == 15000
+
+    def test_a_row_closed_without_a_price_fills_nothing(self) -> None:
+        t = _Table()
+        t.seed(1, "BK", retried=True, entry_price_cents=None)
+        as_of = DUE + timedelta(days=sp.NO_PRICE_GIVE_UP_DAYS)
+        res = _shadow(t, _store(aapl_through=date(2026, 12, 31))).sweep(as_of=as_of)
+        assert dict(res.gave_up) == {"BK": 1}
+        row = t.row(1, "BK")
+        assert row["matured"] is True
+        assert row["entry_price_cents"] is None
+        assert row["benchmark_return_pct"] is None
+        assert row["turnover_cost_cents"] is None
+        assert row["net_pnl_cents"] is None
 
 
 # ── the bounded give-up: only an ENDED series, only after a retry ───────────

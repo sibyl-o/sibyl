@@ -1,5 +1,5 @@
 [Unit]
-Description=Runner disk/cache health probe + webhook on >80% utilization
+Description=Runner disk/cache health probe + webhook on >80%% utilization
 Documentation=file:/home/sibyl/sibyl/scripts/runner_disk_check.sh
 After=network-online.target
 

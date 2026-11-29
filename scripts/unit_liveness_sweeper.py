@@ -23,6 +23,26 @@ fails), and a LOUD log error when findings exist but the webhook notifier
 is unconfigured (an alerter that cannot deliver is the exact silence it
 exists to prevent).
 
+Only a STATE CHANGE pages. A critical alert (``SLACK_CHANNEL_PAGES``, an
+operator @-mention, and no webhook dedup) is sent only when the critical set
+GREW (a finding absent from the previous state) or a critical finding's page
+was never delivered. A persisting critical set re-alerts in Slack at WARNING
+after ``REALERT_SECONDS`` and is otherwise silent there. Until 2026-11-28
+every cooldown re-alert re-sent the critical set at critical, so a standing
+failed unit paged the operator again on every cooldown.
+
+What the system REMEMBERS is decided apart from what Slack is told. The
+incident ingress (the system of record) is driven directly on EVERY sweep, for
+every finding class present, at the FINDING severity; the Slack sends go out
+with the webhook stack's incident hook disabled
+(``incident_delivery.notifier_without_incident_hook``). So a failing unit
+keeps ONE open incident, at critical, with ``last_seen_at`` refreshed every
+15 minutes: the incident TTL (72 h) can never close it while it fails, and
+``REALERT_SECONDS`` only paces Slack reminders, whatever its value. (When
+Slack's severity also wrote the incident, a reminder interval above the TTL
+let the TTL close a still-failing unit's incident and the next reminder open a
+fresh one at WARNING.)
+
 Clearing is SCOPE-AWARE: a stored finding is only cleared (and recovery-
 noticed) when the query domain that produced it — ``(scope, kind)`` — was
 actually verified this sweep. A finding whose check couldn't run (e.g. any
@@ -31,7 +51,8 @@ forward unchanged, keeping its ``first_seen``/cooldown bookkeeping, and
 still re-alerts on the normal cooldown.
 
 Severity: failed unit = critical; stale timer = warning; user manager
-unreachable = critical.
+unreachable = critical. (A finding's severity is its class; the SEND severity
+of a re-alert is warning, see above.)
 
 State:  ``data/unit_sweeper_state.json``  (alert bookkeeping, delta source)
 Status: ``data/unit_sweeper_status.json`` (timestamp + counts + findings —
@@ -249,7 +270,11 @@ def _stale_timer_findings(run_cmd: RunCmd, *, user: bool) -> tuple[dict[str, dic
     """Timer-drift check for one scope. Returns (findings, query_ok)."""
     # Cadence inference is LIFTED from the weekly audit check rather than
     # re-implemented — one heuristic, two consumers.
-    from sibyl.auditing.checks.systemd import parse_passed_to_seconds, timer_interval_seconds
+    from sibyl.auditing.checks.systemd import (
+        parse_passed_to_seconds,
+        timer_activates_running_daemon,
+        timer_interval_seconds,
+    )
 
     scope = "user" if user else "system"
     res = run_cmd(_systemctl(user, "list-timers", "--all", "--no-legend", "--no-pager"))
@@ -283,6 +308,15 @@ def _stale_timer_findings(run_cmd: RunCmd, *, user: bool) -> tuple[dict[str, dic
         else:
             threshold_s = max(2 * cadence_s, TIMER_FLOOR_SECONDS)
         if ago_s >= threshold_s:
+            # Probed only for a timer that would be flagged: a boot kick for a
+            # running Restart=always daemon cannot fire while it runs.
+            if timer_activates_running_daemon(unit, user=user, run_cmd=run_cmd):
+                logger.info(
+                    "timer %s (%s): its Restart=always service is running; not stale",
+                    unit,
+                    scope,
+                )
+                continue
             key = f"stale_timer:{scope}:{unit}"
             findings[key] = _finding(
                 key=key,
@@ -379,16 +413,28 @@ def sweep(
 # Alerting — transition-based, mirrors scripts/paper_daemon_watchdog.py
 # ---------------------------------------------------------------------------
 
-# notify(message, details, severity) -> bool (True only when delivered)
+# notify(message, details, severity) -> bool (True only when delivered): SLACK.
 Notify = Callable[[str, dict[str, Any], str], bool]
+# record(message, details, severity) -> bool: the INCIDENT ingress, nothing else.
+Record = Callable[[str, dict[str, Any], str], bool]
+
+# The event type of every unit-liveness alert, in Slack and in the incident store
+# (in ALL_EVENT_TYPES, so the notifier's notify_events filter passes it).
+EVENT_TYPE = "system"
 
 
 def _default_notify(message: str, details: dict[str, Any], severity: str) -> bool:
-    """Fire the webhook; return True only when a real alert was dispatched."""
-    try:
-        from sibyl.monitoring.webhooks import WebhookNotifier, channel_for_severity
+    """Send to Slack only; return True only when a real alert was dispatched.
 
-        notifier = WebhookNotifier.from_env()
+    The notifier's own incident hook is disabled: it would record the event at
+    the SEND severity, and a reminder is sent at warning for a critical finding.
+    ``_default_record`` records the incident, at the finding severity.
+    """
+    try:
+        from sibyl.monitoring.incident_delivery import notifier_without_incident_hook
+        from sibyl.monitoring.webhooks import channel_for_severity
+
+        notifier = notifier_without_incident_hook()
         cfg = notifier.config
         has_channel = bool(
             channel_for_severity(severity) and os.environ.get("SLACK_BOT_TOKEN", "").strip()
@@ -405,28 +451,52 @@ def _default_notify(message: str, details: dict[str, Any], severity: str) -> boo
                 message,
             )
             return False
-        # Event type "system" is in ALL_EVENT_TYPES so the notifier's
-        # notify_events filter passes it; severity carries the routing.
-        return bool(notifier.notify_sync("system", message, details=details, severity=severity))
+        return bool(notifier.notify_sync(EVENT_TYPE, message, details=details, severity=severity))
     except Exception:  # noqa: BLE001 — SAFETY: alerting is best-effort, never fatal
         logger.warning("unit-sweeper webhook failed", exc_info=True)
         return False
 
 
-def _alert_is_due(prev_entry: dict[str, Any] | None, now: datetime) -> bool:
-    """New finding, failed prior send, or cooldown expired → due."""
-    if prev_entry is None:
-        return True
+def _default_record(message: str, details: dict[str, Any], severity: str) -> bool:
+    """Record (or refresh) the incident for one finding class, at its severity."""
+    try:
+        from sibyl.monitoring.incident_delivery import record_incident
+
+        return record_incident(EVENT_TYPE, message, details, severity)
+    except Exception:  # noqa: BLE001 — SAFETY: the sweep must never crash on a record
+        logger.warning("unit-sweeper incident record failed", exc_info=True)
+        return False
+
+
+# Why a finding alerts this sweep (see `_alert_reason`). Only the first two are
+# STATE CHANGES the operator has not been told about, so only they may page.
+REASON_NEW = "new"
+REASON_UNSENT = "unsent"
+REASON_REALERT = "realert"
+_PAGE_REASONS = frozenset({REASON_NEW, REASON_UNSENT})
+
+
+def _alert_reason(prev_entry: Any, now: datetime) -> str | None:
+    """Why this finding alerts this sweep, or None while it is in cooldown.
+
+    - ``new``: absent from the previous state, so the failing set GREW.
+    - ``unsent``: known, but no delivered alert is on record (the previous send
+      failed, or its stamp cannot be read), so the operator was never told.
+    - ``realert``: known, delivered, and last alerted ``REALERT_SECONDS`` ago.
+    """
+    if not isinstance(prev_entry, dict):
+        return REASON_NEW
     last = prev_entry.get("last_alert_at")
     if not last:
-        return True  # previous send failed/undeliverable — keep trying
+        return REASON_UNSENT  # previous send failed/undeliverable — keep trying
     try:
-        return (now - datetime.fromisoformat(last)).total_seconds() >= REALERT_SECONDS
+        age_s = (now - datetime.fromisoformat(last)).total_seconds()
     except (ValueError, TypeError):
         # Corrupt state (garbage string, wrong type, naive/aware mismatch)
-        # must never crash the sweep — treat the alert as due.
-        logger.warning("corrupt last_alert_at in state (%r) — treating alert as due", last)
-        return True
+        # must never crash the sweep. Delivery is unproven, so it is unsent.
+        logger.warning("corrupt last_alert_at in state (%r) — treating alert as unsent", last)
+        return REASON_UNSENT
+    return REASON_REALERT if age_s >= REALERT_SECONDS else None
 
 
 _SEVERITY_ORDER = {"critical": 0, "warning": 1}
@@ -439,11 +509,23 @@ def apply_alert_policy(
     notify: Notify,
     *,
     verified: frozenset[tuple[str, str]] | None = None,
+    record: Record | None = None,
 ) -> dict[str, Any]:
     """Send new/cooldown alerts + recovery notices; return the new state.
 
+    - ``record`` (the incident ingress) is called on EVERY sweep for every
+      finding class present, at the FINDING severity, whether or not Slack is
+      told anything: it keeps the class's incident open and refreshed for as
+      long as the finding persists. ``notify`` (Slack) is called only for due
+      findings. ``record=None`` records nothing (pure-policy callers/tests).
+
     - NEW findings (not in the previous state) alert immediately.
     - PERSISTING findings re-alert only after ``REALERT_SECONDS``.
+    - A CRITICAL batch is sent at critical only when one of its triggering
+      findings is new or was never delivered (``_PAGE_REASONS``). A batch of
+      re-alerts alone is sent at WARNING: the set did not change, so it must
+      not page. The message keeps the critical header (`N critical
+      finding(s)`), so it lands on the same incident signature as the page.
     - Whichever findings TRIGGER a send, the message REPORTS the complete
       current set for that severity (``details["findings"]``), with the
       triggering subset under ``details["triggering"]``. Only that subset
@@ -497,18 +579,20 @@ def apply_alert_policy(
                 summary=entry.get("summary") or key,
             )
 
-    due = [k for k in sorted(effective) if _alert_is_due(prev_findings.get(k), now)]
+    reasons = {k: _alert_reason(prev_findings.get(k), now) for k in sorted(effective)}
+    due = [k for k, reason in reasons.items() if reason is not None]
 
-    # Batch one message per severity actually present among due findings —
-    # critical first, then warning, then anything else (a future severity
-    # value must never silently skip batching).
+    # One message per severity PRESENT — critical first, then warning, then
+    # anything else (a future severity value must never silently skip
+    # batching). Every present class is recorded; only a class with due
+    # findings is sent to Slack.
     alerted: set[str] = set()
-    due_severities = sorted(
-        {effective[k]["severity"] for k in due},
+    present_severities = sorted(
+        {effective[k]["severity"] for k in effective},
         key=lambda s: (_SEVERITY_ORDER.get(s, len(_SEVERITY_ORDER)), s),
     )
     sorted_effective = sorted(effective)  # hoisted: stable order, sorted once
-    for severity in due_severities:
+    for severity in present_severities:
         batch = [k for k in due if effective[k]["severity"] == severity]
         # `due` decides WHETHER to alert; it must NOT decide WHAT the alert
         # says. Report the COMPLETE current set for this severity.
@@ -555,7 +639,25 @@ def apply_alert_policy(
         # `triggering`, not `new`: `batch` is the DUE set, which is new findings
         # PLUS 6h re-alerts PLUS failed-send retries. Calling it "new" would be
         # factually wrong for two of those three cases.
-        if notify(message, {"findings": reported, "triggering": batch}, severity):
+        #
+        # The SEND severity is a separate decision from the finding severity:
+        # a critical batch with no new or undelivered finding is a reminder of
+        # an unchanged set, sent at warning (no page channel, no @-mention).
+        # The header above keeps the FINDING severity on purpose, so the
+        # reminder and the page share one incident signature (the incident's
+        # severity only ever escalates, so the reminder bumps it, never
+        # downgrades it).
+        changed = [k for k in batch if reasons[k] in _PAGE_REASONS]
+        details = {"findings": reported, "triggering": batch, "changed": changed}
+        # System of record first, at the FINDING severity, on every sweep.
+        if record is not None:
+            record(message, details, severity)
+        if not batch:
+            continue
+        send_severity = severity
+        if severity == "critical" and not changed:
+            send_severity = "warning"
+        if notify(message, details, send_severity):
             alerted.update(batch)
 
     # Recovery notices are NOT fire-and-forget: keys whose send failed
@@ -649,11 +751,13 @@ def run_once(
     state_path: Path | None = None,
     status_path: Path | None = None,
     notify: Notify | None = None,
+    record: Record | None = None,
     now: datetime | None = None,
 ) -> int:
     state_path = state_path or STATE_PATH
     status_path = status_path or STATUS_PATH
     notify = notify or _default_notify
+    record = record or _default_record
     now = now or datetime.now(UTC)
 
     findings, verified, ran_any = sweep(run_cmd)
@@ -668,7 +772,7 @@ def run_once(
         return 1
 
     new_state = apply_alert_policy(
-        findings, _load_state(state_path), now, notify, verified=verified
+        findings, _load_state(state_path), now, notify, verified=verified, record=record
     )
     _write_json(state_path, new_state)
     _write_json(status_path, _build_status(findings, True, now))

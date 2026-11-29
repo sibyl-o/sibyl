@@ -880,6 +880,11 @@ class KillSwitchInvestigatorSubscriber:
             except json.JSONDecodeError:
                 continue
             if domain is not None:
+                # logs/trading/trades.jsonl is shared by every book without its own log_dir.
+                # Rows written since TradeLoggerConfig.domain carry data.domain, so another
+                # book's rows are dropped here (the 2026-11-04 NHL packet carried the bankrupt
+                # MLB book's equity snapshots, #2763). Older rows carry none and are kept:
+                # excluding them would empty every packet, since none named a domain before.
                 rec_domain = rec.get("domain") or (rec.get("data") or {}).get("domain") or ""
                 if rec_domain and str(rec_domain).lower() != domain:
                     continue

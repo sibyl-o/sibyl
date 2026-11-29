@@ -704,6 +704,9 @@
   "src/sibyl/positions/balances.py": {
     "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file — or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
   },
+  "src/sibyl/research/crypto_train_determinations.py": {
+    "note": "Landed in #2757 with no mention; several open sibling PRs add one to src/sibyl/research/README.md, so the pager PR baselines it instead of editing the same lines. Drop this entry once one of them lands."
+  },
   "src/sibyl/research/retrain_consumer.py": {
     "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file — or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
   },

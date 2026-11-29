@@ -15,6 +15,7 @@ Why this lives here rather than in `src/sibyl/domains/equities/`:
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 from zoneinfo import ZoneInfo
@@ -44,6 +45,30 @@ class _PriceStore(Protocol):
 
     def load_prices(self, ticker: str) -> Any:  # pandas DataFrame at runtime
         ...
+
+
+@dataclass(frozen=True)
+class ForwardLegs:
+    """The legs behind one excess return: the ticker's two bars and both returns.
+
+    ``excess`` is exactly what :func:`excess_forward_return` returns; a caller
+    that also needs the entry or exit close or the benchmark return (the shadow
+    P&L sweep) reads them here instead of re-deriving the bars, so the prices it
+    stores are the ones the excess was measured from.
+    ``ticker_exit_close / ticker_entry_close - 1 == ticker_return``.
+    """
+
+    ticker_entry_close: float
+    ticker_exit_close: float
+    ticker_return: float
+    benchmark_return: float
+    # The ticker's T and T+H bar keys (UTC midnights, the store's convention).
+    entry_bar: datetime
+    exit_bar: datetime
+
+    @property
+    def excess(self) -> float:
+        return self.ticker_return - self.benchmark_return
 
 
 def excess_forward_return(
@@ -77,6 +102,31 @@ def excess_forward_return(
         Excess arithmetic return: `(ticker_close_T+H / ticker_close_T) -
         (benchmark_close_T+H / benchmark_close_T)`. None if any of the
         four prices are unavailable within the slippage tolerance.
+    """
+    legs = forward_return_legs(
+        store,
+        ticker,
+        benchmark,
+        observed_at,
+        horizon_days,
+        max_slippage_days=max_slippage_days,
+    )
+    return None if legs is None else legs.excess
+
+
+def forward_return_legs(
+    store: _PriceStore,
+    ticker: str,
+    benchmark: str,
+    observed_at: datetime,
+    horizon_days: int,
+    *,
+    max_slippage_days: int = MAX_SLIPPAGE_DAYS,
+) -> ForwardLegs | None:
+    """:func:`excess_forward_return`'s computation, returning its legs.
+
+    Same arguments, same bars, same None cases; the excess is
+    ``ForwardLegs.excess``.
     """
     if horizon_days <= 0:
         raise ValueError(f"horizon_days must be positive, got {horizon_days}")
@@ -121,9 +171,14 @@ def excess_forward_return(
         )
         return None
 
-    stock_return = p_h_stock / p_t_stock - 1.0
-    bench_return = p_h_bench / p_t_bench - 1.0
-    return stock_return - bench_return
+    return ForwardLegs(
+        ticker_entry_close=p_t_stock,
+        ticker_exit_close=p_h_stock,
+        ticker_return=p_h_stock / p_t_stock - 1.0,
+        benchmark_return=p_h_bench / p_t_bench - 1.0,
+        entry_bar=t_stock,
+        exit_bar=h_stock,
+    )
 
 
 def forward_window(observed_at: datetime, horizon_days: int) -> tuple[datetime, datetime]:

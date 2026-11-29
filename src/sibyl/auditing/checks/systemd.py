@@ -97,6 +97,10 @@ def _timer_interval_seconds(
 
     Heuristic-only — doesn't simulate the calendar grammar. Recognises:
       - ``daily``, ``hourly``, ``weekly``, ``monthly``, ``yearly`` keywords
+      - ``*-*-08..14`` (a day-of-month RANGE) → monthly, checked before the
+        weekday rule: ``Sun *-*-08..14 04:00`` is the second Sunday of the month,
+        not a weekly timer; ``*-*-01,15`` (a LIST of days) → 30 days / entries
+      - ``*-01,04,07,10-01`` (a month LIST) → 365 days / number of months
       - ``Mon``, ``Tue``, ... weekday → weekly
       - ``*-MM-DD HH:MM`` (specific month + day) → yearly (~365d)
       - ``*-*-DD HH:MM`` (specific day-of-month) → monthly (~30d)
@@ -132,6 +136,23 @@ def _timer_interval_seconds(
     m_oncal = re.search(r"OnCalendar=([^;}]+)", full)
     out = m_oncal.group(1) if m_oncal else full
     lower = out.lower()
+    # A day-of-month range or list fires about once a month whatever weekday
+    # word precedes it. The weekday rule below read the borg restore drills
+    # (`Sun *-*-08..14 04:00:00 UTC`, monthly) as weekly, so every drill was
+    # "stale" two weeks after it ran.
+    m_dom = re.search(r"\*-\*-(\d{1,2}(?:\.\.\d{1,2}|,\d{1,2})[\d.,]*)", out)
+    if m_dom:
+        days = m_dom.group(1).split(",")
+        if all(d.isdigit() for d in days):
+            # `*-*-01,15`: one fire per listed day, so a semi-monthly timer is
+            # judged against ~15 days, not a month.
+            return (30 // len(days)) * 86400
+        return 30 * 86400
+    # A month list (`*-01,04,07,10-01 03:00:00`, a quarterly job) matched no rule
+    # and fell to the caller's blanket 2-day threshold.
+    m_months = re.search(r"\*-(\d{1,2}(?:,\d{1,2})+)-\d{1,2}\b", out)
+    if m_months:
+        return (365 // len(m_months.group(1).split(","))) * 86400
     if "weekly" in lower or any(
         d in lower for d in ("mon ", "tue ", "wed ", "thu ", "fri ", "sat ", "sun ")
     ):
@@ -155,6 +176,71 @@ def _timer_interval_seconds(
     if m:
         return int(m.group(1)) * 60
     return None
+
+
+def _show_properties(
+    unit: str,
+    props: tuple[str, ...],
+    *,
+    user: bool,
+    run_cmd: Callable[[list[str]], Any] | None,
+) -> dict[str, str]:
+    cmd = ["systemctl", *(["--user"] if user else []), "show"]
+    for prop in props:
+        cmd += ["-p", prop]
+    cmd.append(unit)
+    try:
+        if run_cmd is not None:
+            result = run_cmd(cmd)
+        else:
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+    except Exception:
+        return {}
+    if getattr(result, "returncode", 0) != 0:
+        return {}
+    out: dict[str, str] = {}
+    for line in (result.stdout or "").splitlines():
+        key, sep, value = line.partition("=")
+        if sep and key in props:
+            out[key] = value.strip()
+    return out
+
+
+def _timer_activates_running_daemon(
+    unit: str,
+    *,
+    user: bool = True,
+    run_cmd: Callable[[list[str]], Any] | None = None,
+) -> bool:
+    """True when ``unit`` (a timer) triggers a ``Restart=always`` daemon that is
+    running now, so the timer's age measures the daemon's uptime.
+
+    systemd holds a timer in its ``running`` state while the unit it started is
+    active, and re-arms it only when that unit deactivates. A timer that kicks a
+    long-running daemon at boot (``sibyl-memory-pressure.timer``:
+    ``OnBootSec=1m`` + ``OnUnitInactiveSec=5m``; ``sibyl-paper-futures.timer``,
+    whose ``OnCalendar`` shows ``next_elapse=(null)`` on gmk while the daemon
+    runs) therefore never fires again while the daemon is healthy, and its
+    "last fired" age grows with uptime. Such a timer is not stale; it has
+    nothing to do.
+
+    Narrow on purpose: the service must be ``Restart=always`` AND
+    ``active (running)``. A oneshot mid-run is ``activating``, and a
+    ``RemainAfterExit=`` oneshot is ``active (exited)``: a timer stuck behind
+    either is a real stall and stays judged. Any read failure answers False
+    (judge the timer as before).
+    """
+    target = _show_properties(unit, ("Unit",), user=user, run_cmd=run_cmd).get("Unit")
+    if not target:
+        return False
+    svc = _show_properties(
+        target, ("ActiveState", "SubState", "Restart"), user=user, run_cmd=run_cmd
+    )
+    return (
+        svc.get("ActiveState") == "active"
+        and svc.get("SubState") == "running"
+        and svc.get("Restart") == "always"
+    )
 
 
 @register_check(
@@ -200,7 +286,7 @@ def check_systemd_timer_drift() -> Finding:
         else:
             threshold_days = max(2, int(2 * interval_s / 86400))
 
-        if age_days >= threshold_days:
+        if age_days >= threshold_days and not _timer_activates_running_daemon(unit):
             suspicious.append(f"{unit} (quiet {age_days}d, threshold {threshold_days}d)")
 
     if suspicious:
@@ -239,3 +325,4 @@ def check_systemd_timer_drift() -> Finding:
 
 parse_passed_to_seconds = _parse_passed_to_seconds
 timer_interval_seconds = _timer_interval_seconds
+timer_activates_running_daemon = _timer_activates_running_daemon

@@ -431,11 +431,19 @@ def _audit_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 
 @pytest.fixture
 def serves(monkeypatch: pytest.MonkeyPatch) -> None:
-    """S3d's world: the weather book serves the registry's tiers, so the constant
-    serving interlock no longer refuses Edge A."""
+    """S3d's world, stated: the weather book serves paper_active (the shipped
+    ``SERVED_TIERS`` since RSI S3), so the serving interlock does not refuse Edge A."""
     from sibyl.domains.weather import serving
 
-    monkeypatch.setattr(serving, "SERVES_REGISTRY_PRODUCTION", True)
+    monkeypatch.setattr(serving, "SERVED_TIERS", frozenset({"paper_active"}))
+
+
+@pytest.fixture
+def serves_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The world before S3d: the weather book serves no registry tier."""
+    from sibyl.domains.weather import serving
+
+    monkeypatch.setattr(serving, "SERVED_TIERS", frozenset())
 
 
 def _run(
@@ -671,10 +679,9 @@ def test_s_a_later_run_acts_on_the_first_record_not_the_recompute(
             _R(lc.FAIL_SUPERIORITY, look1=True, sha=SHA_B),
             now=LOOK1_AT + timedelta(days=1),
         )
-    assert _status(registry, THETA) == "shadow_production"
     s = result["shadow"]
-    assert s["decision"] == "hold", s  # the PASS ladder, held by the serving interlock
-    assert s["code"] == "serving_interlock", s
+    # The first record (PASS) is what is acted on: the PASS ladder runs to Edge A.
+    assert (s["decision"], s["code"]) == ("advanced", "edge_a"), s
     assert s["look1_drift"] == {
         "first": {
             "outcome": "PASS",
@@ -688,7 +695,7 @@ def test_s_a_later_run_acts_on_the_first_record_not_the_recompute(
         },
     }
     assert db.store[_key()] == before
-    assert _status(registry, THETA) == "shadow_production"
+    assert _status(registry, THETA) == "paper_active"  # never revoked on the recompute
     assert any(
         r.levelno == logging.WARNING and "look1_drift" in r.getMessage() for r in caplog.records
     )
@@ -796,11 +803,11 @@ def test_s_edge_a_ladder_names_the_first_failing_step(
     assert registry.get(THETA).status != "production"  # type: ignore[union-attr]
 
 
-def test_s_edge_a_is_held_by_the_serving_interlock_until_s3d(
-    registry: ModelRegistry, tmp_path: Path, state_path: Path
+def test_s_edge_a_is_held_when_the_book_does_not_serve_paper_active(
+    registry: ModelRegistry, tmp_path: Path, state_path: Path, serves_nothing: None
 ) -> None:
-    """Step (5), the constant: until S3d the weather book serves its pinned model_dir, so
-    a PASS with every other step met still holds."""
+    """Step (5), the capability: a book that does not serve paper_active (the world before
+    S3d) holds a PASS with every other step met."""
     _world(registry, tmp_path)
     db = _Db(LOOK1_AT)
     _prereg(db)
@@ -808,7 +815,44 @@ def test_s_edge_a_is_held_by_the_serving_interlock_until_s3d(
     result = _run(registry, tmp_path, db, _pre_look1())
     s = result["shadow"]
     assert (s["decision"], s["code"]) == ("hold", "serving_interlock"), s
+    assert "paper_active not served" in s["reason"]
     assert _status(registry, THETA) == "shadow_production"
+
+
+def test_s_edge_a_advances_only_under_the_familys_registration_lock(
+    registry: ModelRegistry, tmp_path: Path, state_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """RSI S3 (the shipped capability): Edge A's one conditional transition carries the
+    family's registration lock, taken before the row locks (``transition(lock_keys=)``).
+    A registry that writes only under that lock advances; the PG statement order is
+    pinned in tests/unit/models/test_registry_transition.py and on real PG."""
+    from sibyl.research.weather_predictor import FAMILY_TAG
+
+    _world(registry, tmp_path)
+    db = _Db(LOOK1_AT)
+    _prereg(db)
+    _seed(db, "PASS")
+    real = registry.transition
+    calls: list[dict[str, Any]] = []
+
+    def locked_only(model_id: str, **kw: Any) -> bool:
+        calls.append(kw)
+        if FAMILY_TAG not in kw.get("lock_keys", ()):
+            return False  # no family lock: never written
+        return bool(real(model_id, **kw))
+
+    monkeypatch.setattr(registry, "transition", locked_only)
+    result = _run(registry, tmp_path, db, _pre_look1())
+    s = result["shadow"]
+    assert (s["decision"], s["code"]) == ("advanced", "edge_a"), s
+    assert _status(registry, THETA) == "paper_active"
+    (kw,) = calls
+    assert (kw["expected"], kw["to"], kw["require_tier_empty"]) == (
+        "shadow_production",
+        "paper_active",
+        True,
+    )
+    assert kw["lock_keys"] == (FAMILY_TAG,)
 
 
 def test_s_edge_a_transition_refused_is_a_named_hold(
@@ -1170,7 +1214,9 @@ def test_a_look1_recompute_is_recorded_once_and_the_first_record_stands(
     )
     row = db.store[_key()]
     assert (row["outcome"], row["event_set_sha256"]) == ("PASS", SHA_A)
-    assert _status(registry, THETA) == "shadow_production"
+    # The first run's PASS took Edge A (RSI S3 serves paper_active); the drifted FAIL
+    # recompute never revokes it: Lane P acts on the first record and holds.
+    assert _status(registry, THETA) == "paper_active"
 
 
 # ═══ Dry run (PENDING tau's answer, S3a2_PLAN Q3) ══════════════════════════════
@@ -1272,7 +1318,8 @@ def test_the_s33_timeline_edge_a_on_nov_2_and_never_a_production_write(
             assert p["readiness"]["layer0"]["code"] == "layer0_no_round_after_entry"
         else:
             assert p["readiness"]["round"]["round_at"] == (FLIP + timedelta(weeks=3)).isoformat()
-            assert p["readiness"]["ready"] is False  # served is S3c's: still a HOLD
+            # served is the book's S3c capability file; there is none here: not ready
+            assert p["readiness"]["ready"] is False
     assert _status(registry, THETA) == "paper_active"
 
 

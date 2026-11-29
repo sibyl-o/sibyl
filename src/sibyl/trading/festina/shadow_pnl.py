@@ -26,7 +26,31 @@ The hypothetical PnL assumes equal-weight by verdict bucket:
 
 The weight is multiplied by the excess return to produce per-ticker
 hypothetical PnL in cents (notional $10,000 per +1 unit; the constant
-``_NOTIONAL_PER_UNIT_CENTS`` controls scale).
+``_NOTIONAL_PER_UNIT_CENTS`` controls scale). So ``hypothetical_pnl_cents``
+is a WEIGHTED P&L, ``weight × excess × notional``: a +10% excess on an EXIT
+row is −$1,000, not +$1,000. ``excess_return_pct`` is the unweighted ticker
+return minus the benchmark return, and ``benchmark_return_pct`` that
+benchmark return, both in percent.
+
+Prices and costs
+----------------
+The run seeds its rows before the entry day's close exists, so the seed's
+``entry_price_cents`` is normally NULL. At maturity the sweep writes the entry
+and exit prices from the two bars the excess return is measured from
+(:class:`~sibyl.trading.festina.forward_returns.ForwardLegs`), so
+``exit / entry - 1`` is the excess's ticker leg, including on a weekend or
+holiday entry date whose T bar is the prior close. The cost is
+``EQUITY_COST_BPS_PER_SIDE`` (5 bp) on each side of the position, the equities
+paper book's assumption; ``net_pnl_cents`` is the weighted P&L minus it.
+``scripts/festina_shadow_backfill_entry.py`` fills rows that matured before
+this (2026-11-28) through :meth:`FestinaShadowPnL.price_row`. Of those, the
+revised rows of the weekend/holiday runs 86, 87, 89 (782 of 21,154) keep the
+old sweep's exit, from another bar than the excess, with a NULL entry; the
+backfill's provenance file lists them (``stored_exit_from_other_bar``).
+
+Prices are the store's closes when the row is written: split- and
+dividend-adjusted as of then, so a later re-ingest can move a ticker's levels
+without changing the stored excess or prices.
 """
 
 from __future__ import annotations
@@ -47,9 +71,10 @@ from sibyl.civil import Basis, civil_day
 from sibyl.db import SibylDatabase, get_db
 from sibyl.trading.festina.forward_returns import (
     MAX_SLIPPAGE_DAYS,
+    ForwardLegs,
     _load_date_close,
     _snap_forward,
-    excess_forward_return,
+    forward_return_legs,
     forward_window,
 )
 
@@ -74,6 +99,15 @@ COHORT_V7_BASELINE = "equities_v7_baseline"
 # Default benchmark for excess-return computation. Same as the existing
 # backfill default in `forward_returns.py`.
 DEFAULT_BENCHMARK = "SPY"
+
+# The modeled cost per side of a hypothetical position, in basis points of its
+# notional: the equities paper book's own assumption, so the shadow net and v7's
+# paper P&L are net of the same cost. ``EquitiesValueStrategyConfig
+# .round_trip_cost_bps`` (src/sibyl/config/schema.py:526, "per-side cost",
+# 5.0 in every configs/paper_equities*.toml) is charged on each fill, buy and
+# sell, by ``EquitiesValueTrader._cost`` (src/sibyl/trading/equities_value.py:840).
+# So a round trip costs 10 bp. Pinned to both by test.
+EQUITY_COST_BPS_PER_SIDE = 5.0
 
 # Verdict → weight. Trim/exit are encoded as negative sizes because a
 # Festina TRIM/EXIT verdict means "reduce/close the long" — relative to
@@ -331,19 +365,74 @@ class _PriceStore(Protocol):
         ...
 
 
+@dataclass(frozen=True)
+class RowEconomics:
+    """What the maturity sweep writes for one priced row (money in cents,
+    returns in percent). Entry, exit and excess come from one ``ForwardLegs``:
+    ``exit / entry - 1`` is the ticker leg of ``excess_return_pct``, to the
+    cent rounding of the two prices."""
+
+    entry_price_cents: int
+    exit_price_cents: int
+    benchmark_return_pct: float
+    excess_return_pct: float
+    hypothetical_pnl_cents: int
+    turnover_cost_cents: int
+    net_pnl_cents: int
+
+
+def modeled_cost_cents(verdict: str | None) -> int:
+    """The modeled round-trip cost of one row's position, in cents.
+
+    ``EQUITY_COST_BPS_PER_SIDE`` on each side of a ``|weight| ×
+    _NOTIONAL_PER_UNIT_CENTS`` position: $10 on a HOLD/WATCH/EXIT row, $2.50 on
+    a TRIM. It does not depend on the price, so a row needs no entry price to
+    carry a cost or a net.
+    """
+    weight = VERDICT_WEIGHTS.get(verdict or "HOLD", 0.0)
+    return int(round(2 * EQUITY_COST_BPS_PER_SIDE * abs(weight) * _NOTIONAL_PER_UNIT_CENTS / 1e4))
+
+
+def row_economics(legs: ForwardLegs, verdict: str | None) -> RowEconomics:
+    """One row's P&L from its forward-return legs.
+
+    The entry and exit prices are the ticker's closes on the two bars the
+    excess return was measured from. The weighted P&L is
+    ``VERDICT_WEIGHTS[verdict] × excess × _NOTIONAL_PER_UNIT_CENTS``; the net
+    is that minus :func:`modeled_cost_cents` (Lever 1, piece b: the hypothetical
+    cohorts are not broker fills, so a modeled round-trip cost is the haircut).
+    """
+    weight = VERDICT_WEIGHTS.get(verdict or "HOLD", 0.0)
+    hypothetical_pnl_cents = int(round(weight * legs.excess * _NOTIONAL_PER_UNIT_CENTS))
+    turnover_cost_cents = modeled_cost_cents(verdict)
+    return RowEconomics(
+        entry_price_cents=int(round(legs.ticker_entry_close * 100)),
+        exit_price_cents=int(round(legs.ticker_exit_close * 100)),
+        benchmark_return_pct=legs.benchmark_return * 100.0,
+        excess_return_pct=legs.excess * 100.0,
+        hypothetical_pnl_cents=hypothetical_pnl_cents,
+        turnover_cost_cents=turnover_cost_cents,
+        net_pnl_cents=hypothetical_pnl_cents - turnover_cost_cents,
+    )
+
+
 class FestinaShadowPnL:
     """Seed + mature hypothetical-P&L rows for Festina runs.
 
     Two operations:
 
     - :meth:`seed_run` writes one row per (ticker, cohort, horizon) at
-      run time, capturing the entry close price. The composite cohort
-      covers every ticker the run scored; the v7-baseline cohort covers
-      the top-20 by v7 model rank (if provided via ``baseline_tickers``).
+      run time, with the entry close price when the store already holds it
+      (normally it does not: the run precedes its entry day's close). The
+      composite cohort covers every ticker the run scored; the v7-baseline
+      cohort covers the top-20 by v7 model rank (if provided via
+      ``baseline_tickers``).
 
     - :meth:`mature` walks rows where ``entry_date + horizon_days`` has
-      passed and ``matured = FALSE``, fills in the exit-price + excess
-      return + hypothetical-PnL, then flips the flag. A row it cannot
+      passed and ``matured = FALSE``, fills in the entry and exit prices (the
+      closes the excess was measured from) + excess return + benchmark
+      return + hypothetical-PnL + modeled cost + net, then flips the flag.
+      A row it cannot
       price stays unmatured and is retried until its series is shown to
       have ended (see ``NO_PRICE_GIVE_UP_DAYS``). Idempotent — safe to
       invoke daily.
@@ -535,21 +624,14 @@ class FestinaShadowPnL:
             cohort,
             horizon_days,
             entry_date,
-            entry_cents,
+            _entry_cents,
             verdict,
             retried_before,
         ) in pending:
             observed_at = _utc_midnight(entry_date)
             reason: str | None = None
             try:
-                excess = excess_forward_return(
-                    self.store,
-                    ticker,
-                    self._benchmark,
-                    observed_at,
-                    horizon_days,
-                    max_slippage_days=MAX_SLIPPAGE_DAYS,
-                )
+                econ = self.price_row(ticker, entry_date, horizon_days, verdict)
             except Exception as exc:  # noqa: BLE001
                 logger.warning(
                     "festina mature: excess return failed for %s (run_id=%d): %s",
@@ -557,10 +639,10 @@ class FestinaShadowPnL:
                     run_id,
                     exc,
                 )
-                excess, reason = None, "read_error"
+                econ, reason = None, "read_error"
 
             exit_date = entry_date + timedelta(days=horizon_days)
-            if excess is None:
+            if econ is None:
                 last_bar: date | None = None
                 if reason is None:
                     reason, last_bar = self._no_price_reason(
@@ -576,54 +658,23 @@ class FestinaShadowPnL:
             else:
                 result.priced += 1
 
-            # Exit price — best-effort; row matures even if we can only
-            # compute excess return (the benchmark-adjusted view), since
-            # that's the primary attribution signal.
-            exit_cents = self._close_price_cents(ticker, exit_date)
-
-            weight = VERDICT_WEIGHTS.get(verdict or "HOLD", 0.0)
-            hypothetical_pnl_cents: int | None
-            if excess is None:
-                hypothetical_pnl_cents = None
+            # A priced row's entry and exit are the excess's own bars. A row
+            # closed without a price writes NULL economics, a best-effort exit
+            # (the first close on or after its exit date) and keeps whatever
+            # entry the seed stored (the UPDATE COALESCEs it).
+            if econ is None:
+                exit_cents = self._close_price_cents(ticker, exit_date)
             else:
-                hypothetical_pnl_cents = int(round(weight * excess * _NOTIONAL_PER_UNIT_CENTS))
-
-            # Net-of-cost haircut (Lever 1, piece b). The hypothetical
-            # cohorts are NOT 1:1 with broker fills (seeded from close
-            # prices at run time), so a *modeled* round-trip cost is the
-            # honest haircut. cost_model_for is a per-share cost; we size
-            # it as a FRACTION of the position notional (entry-relative
-            # bps) and apply it round-trip, scaled by |weight| so a
-            # TRIM/EXIT (smaller position) pays proportionally less.
-            net_pnl_cents: int | None
-            turnover_cost_cents: int | None
-            if hypothetical_pnl_cents is None or not entry_cents:
-                net_pnl_cents = None
-                turnover_cost_cents = None
-            else:
-                from sibyl.execution.strategy_cost_presets import cost_model_for
-
-                cm = cost_model_for("us_equity", price_cents=entry_cents)
-                # per_side_cost_cents is the one-way slippage+fee per share.
-                cost_fraction = cm.per_side_cost_cents(entry_cents) / entry_cents  # ≈ 1bp one-way
-                turnover_cost_cents = int(
-                    round(2 * cost_fraction * abs(weight) * _NOTIONAL_PER_UNIT_CENTS)
-                )
-                net_pnl_cents = hypothetical_pnl_cents - turnover_cost_cents
-
-            # benchmark_return_pct is the SPY return component; cheap to
-            # recompute if we have the SPY series, but the existing
-            # helper only returns the difference. Store excess only; the
-            # benchmark column stays NULL on this pass and can be filled
-            # by a follow-up sweep if the operator wants it.
+                exit_cents = econ.exit_price_cents
             updates.append(
                 (
                     exit_cents,
-                    None,  # benchmark_return_pct — populated by a separate task
-                    excess if excess is None else float(excess) * 100.0,  # store percent
-                    hypothetical_pnl_cents,
-                    net_pnl_cents,
-                    turnover_cost_cents,
+                    econ.benchmark_return_pct if econ else None,
+                    econ.excess_return_pct if econ else None,
+                    econ.hypothetical_pnl_cents if econ else None,
+                    econ.net_pnl_cents if econ else None,
+                    econ.turnover_cost_cents if econ else None,
+                    econ.entry_price_cents if econ else None,
                     run_id,
                     ticker,
                     cohort,
@@ -646,6 +697,7 @@ class FestinaShadowPnL:
                                 hypothetical_pnl_cents = %s,
                                 net_pnl_cents          = %s,
                                 turnover_cost_cents    = %s,
+                                entry_price_cents      = COALESCE(%s, entry_price_cents),
                                 matured                = TRUE,
                                 updated_at             = now()
                             WHERE run_id       = %s
@@ -682,6 +734,29 @@ class FestinaShadowPnL:
         return result
 
     # ─── Helpers ──────────────────────────────────────────────
+
+    def price_row(
+        self, ticker: str, entry_date: date, horizon_days: int, verdict: str | None
+    ) -> RowEconomics | None:
+        """The economics the sweep writes for one row, or None if unpriceable.
+
+        The single pricing path: the sweep and
+        ``scripts/festina_shadow_backfill_entry.py`` both call it. A store read
+        error propagates (the sweep retries the row).
+        """
+        legs = self.legs(ticker, entry_date, horizon_days)
+        return None if legs is None else row_economics(legs, verdict)
+
+    def legs(self, ticker: str, entry_date: date, horizon_days: int) -> ForwardLegs | None:
+        """The forward-return legs ``price_row`` prices a row from."""
+        return forward_return_legs(
+            self.store,
+            ticker,
+            self._benchmark,
+            _utc_midnight(entry_date),
+            horizon_days,
+            max_slippage_days=MAX_SLIPPAGE_DAYS,
+        )
 
     def _no_price_reason(
         self,
@@ -739,31 +814,24 @@ class FestinaShadowPnL:
 
 
 def net_summary(db: SibylDatabase | None = None) -> dict[str, Any]:
-    """Gross→net attribution over matured ``festina_composite`` rows (Lever 1, b).
+    """Gross→net attribution over matured ``festina_composite`` rows, PER HORIZON
+    (Lever 1, b).
 
-    The net columns (``net_pnl_cents`` / ``turnover_cost_cents``) were added
-    in migration 038 and are populated only for rows matured *after* that
-    deploy — so the gross/net sums are taken over the subset where
-    ``net_pnl_cents IS NOT NULL`` (apples-to-apples; older rows have no net).
+    The 30/60/90-day rows of one (run, ticker) are overlapping hypothetical
+    positions in the same name, so a sum across horizons counts one position up
+    to three times: each horizon is reported on its own. Sums are over the rows
+    that carry a net (``net_pnl_cents IS NOT NULL``), apples-to-apples.
 
-    Returns a dict with:
+    Returns ``n_net`` (rows with a net, all horizons; zero means no data) and
+    ``by_horizon``: one dict per horizon, ascending, with ``horizon_days``,
+    ``n_net``, ``gross_cents`` (Σ weighted P&L), ``net_cents``, ``cost_cents``
+    (Σ modeled cost) and ``cost_drag_pct`` (cost / |gross| × 100, 0.0 if gross
+    is 0).
 
-    - ``n_net``         — count of matured rows that carry a net P&L
-    - ``gross_cents``   — Σ hypothetical_pnl_cents over those rows
-    - ``net_cents``     — Σ net_pnl_cents
-    - ``cost_cents``    — Σ turnover_cost_cents (the modeled haircut)
-    - ``cost_drag_pct`` — cost_cents / |gross_cents| × 100 (0.0 if gross == 0)
-
-    Fail-open: returns a zeroed dict on any DB error — a read-only readout
-    must never crash its caller.
+    Fail-open: returns ``{"n_net": 0, "by_horizon": []}`` on any DB error — a
+    read-only readout must never crash its caller.
     """
-    zero = {
-        "n_net": 0,
-        "gross_cents": 0,
-        "net_cents": 0,
-        "cost_cents": 0,
-        "cost_drag_pct": 0.0,
-    }
+    zero: dict[str, Any] = {"n_net": 0, "by_horizon": []}
     try:
         if db is None:
             db = get_db()
@@ -771,31 +839,34 @@ def net_summary(db: SibylDatabase | None = None) -> dict[str, Any]:
             with conn.cursor() as cur:
                 cur.execute(
                     """
-                    SELECT
-                        count(*) FILTER (WHERE net_pnl_cents IS NOT NULL) AS n_net,
-                        COALESCE(SUM(hypothetical_pnl_cents)
-                                 FILTER (WHERE net_pnl_cents IS NOT NULL), 0) AS gross_cents,
-                        COALESCE(SUM(net_pnl_cents), 0) AS net_cents,
-                        COALESCE(SUM(turnover_cost_cents), 0) AS cost_cents
+                    SELECT horizon_days,
+                           count(*) AS n_net,
+                           COALESCE(SUM(hypothetical_pnl_cents), 0) AS gross_cents,
+                           COALESCE(SUM(net_pnl_cents), 0) AS net_cents,
+                           COALESCE(SUM(turnover_cost_cents), 0) AS cost_cents
                     FROM festina_shadow_pnl
-                    WHERE matured = TRUE AND cohort = %s
+                    WHERE matured = TRUE AND cohort = %s AND net_pnl_cents IS NOT NULL
+                    GROUP BY horizon_days
+                    ORDER BY horizon_days
                     """,
                     (COHORT_FESTINA,),
                 )
-                row = cur.fetchone()
+                rows = cur.fetchall()
     except Exception as exc:  # noqa: BLE001 — fail-open read for the operator readout
         logger.warning("net_summary read failed: %s", exc)
         return zero
 
-    if not row:
-        return zero
-    gross_cents = int(row[1] or 0)
-    cost_cents = int(row[3] or 0)
-    cost_drag_pct = (cost_cents / abs(gross_cents) * 100.0) if gross_cents else 0.0
-    return {
-        "n_net": int(row[0] or 0),
-        "gross_cents": gross_cents,
-        "net_cents": int(row[2] or 0),
-        "cost_cents": cost_cents,
-        "cost_drag_pct": cost_drag_pct,
-    }
+    by_horizon = []
+    for h, n, gross, net, cost in rows or []:
+        gross_cents, cost_cents = int(gross or 0), int(cost or 0)
+        by_horizon.append(
+            {
+                "horizon_days": int(h),
+                "n_net": int(n or 0),
+                "gross_cents": gross_cents,
+                "net_cents": int(net or 0),
+                "cost_cents": cost_cents,
+                "cost_drag_pct": (cost_cents / abs(gross_cents) * 100.0) if gross_cents else 0.0,
+            }
+        )
+    return {"n_net": sum(b["n_net"] for b in by_horizon), "by_horizon": by_horizon}

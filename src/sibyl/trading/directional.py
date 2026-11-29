@@ -63,6 +63,10 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+#: ``domains.weather.theta_serving.THETA_SERVED_KEY``, spelled here so the strategy does not
+#: import the weather package (a test pins the two equal).
+THETA_SERVED_KEY = "theta_served"
+
 
 def compute_touchable_edge(model_prob_cents: int, bid_cents: int, ask_cents: int) -> int:
     """Signed gross edge vs the TOUCHABLE price (quote-fix, panel-mandated).
@@ -619,6 +623,11 @@ class DirectionalStrategy(TradingStrategy):
         # in _get_prediction is the entire enable/disable switch.
         self._shadow_forecaster: Any = None
 
+        # RSI S3: the weather book's θ serving sidecar
+        # (``domains/weather/theta_serving.py``). None unless LiveTrader.set_theta_server()
+        # attaches one; with none, or in its INCUMBENT mode, nothing below changes.
+        self._theta_server: Any = None
+
         # Prediction quality gate — pre-signal quality chokepoint.
         # Callers may inject a custom gate (e.g. permissive thresholds for
         # backtesting where options NaN ratios are structurally expected).
@@ -788,6 +797,15 @@ class DirectionalStrategy(TradingStrategy):
         """
         self._shadow_forecaster = forecaster
 
+    def set_theta_server(self, server: Any) -> bool:
+        """Attach (or detach, with ``None``) the weather θ serving sidecar (RSI S3). It
+        reads the incumbent's prediction through ``_get_prediction``, the number this
+        strategy acts on. Returns True: this strategy applies what it serves."""
+        self._theta_server = server
+        if server is not None:
+            server.bind_predictor(self._get_prediction)
+        return True
+
     def update_bankroll(self, equity_cents: int) -> None:
         """Update live bankroll for Kelly sizing from current equity."""
         if equity_cents > 0:
@@ -858,6 +876,21 @@ class DirectionalStrategy(TradingStrategy):
         if prediction.confidence is None or prediction.confidence <= 0.0:
             logger.debug("%s: skipped (confidence=%s)", contract_id, prediction.confidence)
             return []
+
+        # RSI S3: a served weather θ. None is the incumbent, unchanged. Otherwise the leg
+        # prices with θ's P(YES), or keeps the incumbent's for EXITS only and takes no new
+        # entry (a HOLD, an unquoted leg, past the forecast cutoff). A fault holds too.
+        entries_allowed = True
+        if self._theta_server is not None:
+            try:
+                served = self._theta_server.serve(contract_id, prediction)
+            except Exception:  # noqa: BLE001 — fail closed: exits only on this leg
+                logger.exception("%s: θ serving failed; no new entry", contract_id)
+                served = None
+                entries_allowed = False
+            if served is not None:
+                prediction = served.prediction
+                entries_allowed = bool(served.entries_allowed)
 
         # PIN filter: block entries when informed trading probability is high
         if self._config.use_pin_filter and self._pin_model is not None:
@@ -1000,6 +1033,10 @@ class DirectionalStrategy(TradingStrategy):
         )
         if exit_signal is not None:
             return [exit_signal]
+
+        if not entries_allowed:
+            logger.debug("%s: no new entry (weather θ serving holds this leg)", contract_id)
+            return []
 
         # Cooldown check (only for entries)
         if not self._check_cooldown(contract_id):
@@ -1834,6 +1871,11 @@ class DirectionalStrategy(TradingStrategy):
             "tte_years": out.get("tte_years"),
             "top_features": out.get("top_features", {}),
         }
+        # RSI S3: a served θ's identity and the incumbent's P(YES) for this leg (P(YES),
+        # not side-relative), so the ledger attributes the row to θ and keeps both numbers.
+        theta = out.get(THETA_SERVED_KEY)
+        if isinstance(theta, dict):
+            meta[THETA_SERVED_KEY] = dict(theta)
 
         # Enrich with cross-exchange data when available
         if contract_id and self._contract_registry is not None:

@@ -89,6 +89,10 @@ KNOWN_ATTESTATIONS: frozenset[str] = frozenset(
     {
         "weather.partition_cell_mass",  # weather/model.py, the placed-cell return only
         "nfl.moneyline_ticker_team",  # nfl/model.py, moneyline via is_home only
+        # weather/theta_serving.py (RSI S3): a served θ's output for a priced leg is the
+        # family's P(YES) of that leg's cell, a transform of the incumbent's placed-cell
+        # mass (above) and the leg's own YES mid, renormalised over the event's partition.
+        "weather.logit_blend_theta_cell",
     }
 )
 

@@ -2413,11 +2413,25 @@ class TestTcaCommand:
             }
         ]
         net = {
-            "n_net": 3,
-            "gross_cents": 100_000,
-            "net_cents": 99_700,
-            "cost_cents": 300,
-            "cost_drag_pct": 0.3,
+            "n_net": 5,
+            "by_horizon": [
+                {
+                    "horizon_days": 30,
+                    "n_net": 3,
+                    "gross_cents": 100_000,
+                    "net_cents": 99_700,
+                    "cost_cents": 300,
+                    "cost_drag_pct": 0.3,
+                },
+                {
+                    "horizon_days": 90,
+                    "n_net": 2,
+                    "gross_cents": -40_000,
+                    "net_cents": -42_000,
+                    "cost_cents": 2_000,
+                    "cost_drag_pct": 5.0,
+                },
+            ],
         }
         runner = CliRunner()
         with (
@@ -2435,19 +2449,16 @@ class TestTcaCommand:
         assert "Realized fill costs" in out
         assert "87" in out  # run_id
         assert "turnover" in out.lower()
-        # Table B — gross→net attribution.
+        # Table B — gross→net attribution, one row per horizon, never summed.
         assert "net" in out.lower()
         assert "cost drag" in out.lower()
+        assert "30d" in out and "90d" in out
+        assert "+1,000.00" in out and "-400.00" in out
+        assert "+600.00" not in out  # the cross-horizon sum
 
     def test_empty_shows_friendly_note(self):
         runner = CliRunner()
-        empty_net = {
-            "n_net": 0,
-            "gross_cents": 0,
-            "net_cents": 0,
-            "cost_cents": 0,
-            "cost_drag_pct": 0.0,
-        }
+        empty_net = {"n_net": 0, "by_horizon": []}
         with (
             patch(
                 "sibyl.trading.festina.fill_costs.FestinaFillCostRepository.recent_summary",

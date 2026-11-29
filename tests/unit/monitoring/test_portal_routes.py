@@ -3147,26 +3147,29 @@ class TestFestinaShadowPnlNetSeries:
     def test_net_series_and_back_compat_gross(self, client, monkeypatch):
         d1 = datetime(2026, 6, 1, tzinfo=UTC).date()
         d2 = datetime(2026, 6, 8, tzinfo=UTC).date()
-        # (run_id, ticker, entry_date, hypothetical_pnl_cents,
-        #  excess_return_pct, net_pnl_cents, turnover_cost_cents).
-        # Newest-first (endpoint reverses). Row d2 has a populated net;
-        # row d1 has NULL net (older cohort) → contributes gross only.
+        # One row per run, newest first (the endpoint plots oldest first):
+        # (run_id, entry_date, n_rows, matured_n, priced_n, weighted_pnl,
+        #  mean_excess_pct, net_n, net_pnl, turnover_cost, gross_for_net).
+        # Run 88 carries a net; run 87 (matured before the net) has none.
         rows = [
-            (88, "MSFT", d2, 50_000, 2.0, 49_800, 200),
-            (87, "AAPL", d1, 30_000, 1.5, None, None),
+            (88, d2, 3, 3, 3, 50_000, 2.0, 3, 49_800, 200, 50_000),
+            (87, d1, 2, 2, 2, 30_000, 1.5, 0, 0, 0, 0),
         ]
         monkeypatch.setattr("sibyl.db.get_db", lambda: self._fake_db(rows))
 
         body = client.get("/api/portal/festina/shadow-pnl?horizon=90").json()
 
-        # Gross series unchanged: both rows present, cumulative = 80_000.
-        assert len(body["series"]) == 2
-        assert body["cumulative_excess_cents"] == 80_000
+        # Gross series: both runs, cumulative = 80_000.
+        assert [p["run_id"] for p in body["series"]] == [87, 88]
+        assert body["cumulative_weighted_pnl_cents"] == 80_000
+        assert body["cumulative_excess_cents"] == 80_000  # the legacy name, same value
         assert body["profitable"] is True
-        # Net series: only the row with a non-NULL net.
+        assert body["series"][0]["net_pnl_cents"] is None  # no net on run 87
+        # Net series: only the run with a net.
         assert len(body["net_series"]) == 1
         net0 = body["net_series"][0]
-        assert net0["ticker"] == "MSFT"
+        assert net0["run_id"] == 88
+        assert net0["net_n"] == 3
         assert net0["net_pnl_cents"] == 49_800
         assert net0["turnover_cost_cents"] == 200
         assert net0["cumulative_net_cents"] == 49_800
