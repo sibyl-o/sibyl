@@ -21,8 +21,8 @@ deliberately stopped (that silence is the paper-daemon watchdog's business, not
 the promotion's). It only bounces what is already serving.
 
 BOTH systemd scopes are attempted. The repo ships some paper units system-scope
-(mlb) and others user-scope (nhl/nfl), with crypto in both — the same scope
-drift the 2026-07-30 watchdog fix had to absorb. Trying both is simpler and
+(mlb, retired 2026-11-28) and others user-scope (nfl), with crypto in both — the
+same scope drift the 2026-07-30 watchdog fix had to absorb. Trying both is simpler and
 safer than encoding a per-unit scope map that silently rots.
 
 Fail-soft, always. A restart failure must never wedge or reverse a promotion:
@@ -48,8 +48,8 @@ logger = logging.getLogger(__name__)
 # Only PAPER serving units: the live crypto book is hardcode-pinned to a
 # model_dir (never a registry sentinel), so no live-capital path is touched here.
 SERVING_UNITS: dict[str, tuple[str, ...]] = {
-    "mlb": ("sibyl-paper-mlb.service",),
-    "nhl": ("sibyl-paper-nhl.service",),
+    # mlb and nhl are absent: their paper books were RETIRED 2026-11-28 (operator
+    # decision; monitoring.books.RETIRED_BOOKS), so a promotion there bounces nothing.
     "nfl": ("sibyl-paper-nfl.service",),
     "crypto": ("sibyl-paper-crypto.service",),
     "economics": ("sibyl-paper-economics.service",),

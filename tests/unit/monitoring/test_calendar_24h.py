@@ -54,18 +54,18 @@ def client(project_root: Path, monkeypatch: pytest.MonkeyPatch):
 def test_settlements_in_24h_window(client, project_root: Path) -> None:
     soon = (datetime.now(UTC) + timedelta(hours=6)).isoformat()
     far = (datetime.now(UTC) + timedelta(hours=48)).isoformat()
-    (project_root / "data" / "paper_mlb_state.json").write_text(
+    (project_root / "data" / "paper_economics_state.json").write_text(
         json.dumps(
             {
                 "tracked_orders": [
                     {
-                        "contract_id": "KXMLB-A",
+                        "contract_id": "KXCPI-A",
                         "expires_at": soon,
                         "side": "yes",
                         "quantity": 2,
                     },
                     {
-                        "contract_id": "KXMLB-B",
+                        "contract_id": "KXCPI-B",
                         "expires_at": far,  # outside 24h window
                         "side": "yes",
                         "quantity": 1,
@@ -80,8 +80,8 @@ def test_settlements_in_24h_window(client, project_root: Path) -> None:
     settlements = body["settlements"]
     # Only the soon contract should be included.
     assert len(settlements) == 1
-    assert settlements[0]["contract_id"] == "KXMLB-A"
-    assert settlements[0]["domain"] == "mlb"
+    assert settlements[0]["contract_id"] == "KXCPI-A"
+    assert settlements[0]["domain"] == "economics"
     assert 0 < settlements[0]["hours_to_expiry"] < 24
 
 
@@ -92,7 +92,7 @@ def test_settlements_missing_files_yields_empty(client) -> None:
 
 
 def test_settlements_handles_corrupt_state_json(client, project_root: Path) -> None:
-    (project_root / "data" / "paper_nhl_state.json").write_text("{not json")
+    (project_root / "data" / "paper_futures_state.json").write_text("{not json")
     resp = client.get("/api/portal/calendar/24h")
     body = resp.json()
     # Corrupt file should not raise — just contribute no entries.

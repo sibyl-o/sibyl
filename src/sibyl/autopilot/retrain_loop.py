@@ -64,6 +64,7 @@ from sibyl.autopilot.retrain_freeze import (
     freeze_from,
     parse_retrain_freeze,
 )
+from sibyl.autopilot.season_gate import season_decision
 from sibyl.domains.crypto.offline_gate import evaluate_crypto_offline_gate
 
 if TYPE_CHECKING:
@@ -801,14 +802,25 @@ def _detect_new_model_id(
     train_output: str,
     registry: ModelRegistry,
     pre_known_ids: set[str],
+    *,
+    expected_model_id: str | None = None,
 ) -> str | None:
     """Discover the newly-registered model ID after a training run.
 
     Strategy:
+      0. The row named for the dir the trainer was told to write (``expected_model_id``,
+         the registry's model_id is the dir name), when it is new and filed under
+         ``domain``. Before the 2026-11-28 mislabel fix an nhl candidate in
+         ``sibyl_autopilot_nhl_<ts>`` was filed under nfl, so step 2 never saw it and
+         NHL read "no new model entry found" every week.
       1. Scan the trainer's stdout/stderr for ``<domain>_v<N>[suffix]``.
       2. Otherwise, diff the registry against ``pre_known_ids`` and
          return the first new entry that matches the domain.
     """
+    if expected_model_id and expected_model_id not in pre_known_ids:
+        expected = registry.get(expected_model_id)
+        if expected is not None and expected.domain == domain:
+            return expected_model_id
     for match in _MODEL_ID_RE.findall(train_output):
         match_str: str = match
         if match_str.startswith(f"{domain}_v") and registry.get(match_str) is not None:
@@ -1699,6 +1711,7 @@ def run_once(
     timeout_seconds: int = 21_600,
     now: datetime | None = None,
     db: Any = None,
+    season_check: Any = None,
 ) -> RetrainOutcome:
     """Train a candidate, evaluate, and (maybe) promote to shadow.
 
@@ -1712,6 +1725,8 @@ def run_once(
         audit_path: override the default audit-trail path.
         timeout_seconds: training subprocess timeout.
         now: clock override for deterministic tests.
+        season_check: ``(domain, now) -> SeasonDecision | None`` override of
+            :func:`sibyl.autopilot.season_gate.season_decision` (tests).
     """
     if domain not in _VALID_DOMAINS:
         msg = f"Unknown domain '{domain}'. Must be one of {_VALID_DOMAINS}"
@@ -1747,6 +1762,21 @@ def run_once(
             domain,
             outcome.reason,
         )
+        _append_audit(
+            audit,
+            {"event": "autopilot_retrain", "ts": outcome.timestamp, **outcome.to_dict()},
+        )
+        return outcome
+
+    # The seasonality gate (operator decision 2026-11-28; the policy is season_gate's): a
+    # sports domain with nothing settled in 14 days and nothing scheduled in 7, or a
+    # schedule that cannot be read, trains nothing and the audit trail says why. The
+    # trainer and the registration refuse too: a gate here alone would be silently partial.
+    season = (season_check or season_decision)(domain, now)
+    if season is not None and season.refused:
+        outcome.decision = season.decision
+        outcome.reason = season.message
+        logger.warning("autopilot retrain %s: %s", domain, outcome.reason)
         _append_audit(
             audit,
             {"event": "autopilot_retrain", "ts": outcome.timestamp, **outcome.to_dict()},
@@ -1828,7 +1858,9 @@ def run_once(
 
         # ── Step 2: discover new model ID ──────────────────────────────
         train_output = (train_result.stdout or "") + "\n" + (train_result.stderr or "")
-        detected = _detect_new_model_id(domain, train_output, registry, pre_known_ids)
+        detected = _detect_new_model_id(
+            domain, train_output, registry, pre_known_ids, expected_model_id=output_dir.name
+        )
         if detected is None:
             outcome.decision = "train_failed"
             outcome.reason = "Trainer succeeded but no new model entry found in registry"

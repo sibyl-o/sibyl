@@ -32,8 +32,6 @@ UNITS = (
     "playbook-resolver",
     "incident-sweep",
     "nfl-props-backfill",
-    "mlb-on-completion",
-    "nhl-on-completion",
 )
 
 

@@ -86,16 +86,16 @@ def _status_json(out: io.StringIO) -> dict[str, dict[str, Any]]:
 
 
 def test_a_capped_live_book_prints_no_week_or_month_number(root: Path, out: io.StringIO):
-    _write(root, "nhl", _tracker(_rows(10_000, 6.9 * DAY, end_s=time.time() - 30)))
-    nhl = _status_json(out)["nhl"]
+    _write(root, "economics", _tracker(_rows(10_000, 6.9 * DAY, end_s=time.time() - 30)))
+    nhl = _status_json(out)["economics"]
     assert nhl["wk_pnl_cents"] is None and nhl["mo_pnl_cents"] is None
     assert nhl["wk_coverage"]["label"] == "6.9 d of 7"
     assert nhl["mo_coverage"]["label"] == "6.9 d of 30"
 
 
 def test_a_dead_book_prints_no_zero(root: Path, out: io.StringIO):
-    _write(root, "nhl", _tracker(_rows(500, 20 * DAY, end_s=time.time() - 35 * DAY)))
-    nhl = _status_json(out)["nhl"]
+    _write(root, "economics", _tracker(_rows(500, 20 * DAY, end_s=time.time() - 35 * DAY)))
+    nhl = _status_json(out)["economics"]
     assert nhl["wk_pnl_cents"] is None and nhl["mo_pnl_cents"] is None
     assert nhl["wk_coverage"]["label"] == "data ends 35.0 d ago"
     assert nhl["mo_coverage"]["label"] == "data ends 35.0 d ago"
@@ -135,14 +135,14 @@ def test_a_ledgers_week_and_month_run_on_its_whole_nav_series_by_its_own_cadence
 
 
 def test_the_table_prints_the_coverage_never_a_number(root: Path, out: io.StringIO):
-    _write(root, "nhl", _tracker(_rows(10_000, 6.9 * DAY, end_s=time.time() - 30)))
-    _write(root, "mlb", _tracker(_rows(500, 20 * DAY, end_s=time.time() - 35 * DAY)))
+    _write(root, "economics", _tracker(_rows(10_000, 6.9 * DAY, end_s=time.time() - 30)))
+    _write(root, "futures", _tracker(_rows(500, 20 * DAY, end_s=time.time() - 35 * DAY)))
     result = runner.invoke(paper_app, ["status"])
     assert result.exit_code == 0, result.output
     lines = {
         line.split("│")[1].strip(): line for line in out.getvalue().splitlines() if "│" in line
     }
-    nhl, mlb = lines["NHL"], lines["MLB"]
+    nhl, mlb = lines["Economics"], lines["Futures"]  # NHL, MLB until 11-28
     assert "— 6.9 d of 7" in nhl and "— 6.9 d of 30" in nhl
     assert "$99.99" not in nhl  # the capped book's Wk == Mo, the defect R1 exists to fix
     assert mlb.count("— data ends 35.0 d ago") == 2

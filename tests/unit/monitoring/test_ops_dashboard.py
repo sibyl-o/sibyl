@@ -38,7 +38,8 @@ def reader(project_root: Path, tmp_path: Path) -> DashboardDataReader:
 # The default books the version-numbered calls write. These were invented crypto-era
 # ``paper_state_v<N>.json`` files; since B1 a book is a row of the book table
 # (sibyl.monitoring.books), so the fixture writes real book files instead.
-_VERSION_FILES = {11: "paper_mlb_state.json", 12: "paper_nhl_state.json"}
+# mlb and nhl were these two until their books retired (2026-11-28).
+_VERSION_FILES = {11: "paper_futures_state.json", 12: "paper_weather_ensemble_state.json"}
 
 
 def _write_paper_state(
@@ -107,8 +108,8 @@ class TestReadPaperStates:
         states = reader.read_paper_states()
         assert len(states) == 2
         # The book table's display order; a tracker book's version is its key.
-        assert states[0]["version"] == "mlb"
-        assert states[1]["version"] == "nhl"
+        assert states[0]["version"] == "futures"
+        assert states[1]["version"] == "weather_ensemble"
         assert states[0]["total_pnl_cents"] == 50_000
         assert states[0]["win_rate"] == 60.0
         assert states[1]["total_pnl_cents"] == -20_000
@@ -122,13 +123,14 @@ class TestReadPaperStates:
         """A file that exists and does not decode is never "no file" (R1 fold-6): it
         was silently dropped, so a NAV recorded without it read as whole."""
         _write_paper_state(project_root / "data", 11, trade_count=5)
-        (project_root / "data" / "paper_nhl_state.json").write_text("{bad json")
+        (project_root / "data" / "paper_weather_ensemble_state.json").write_text("{bad json")
 
         states = {s["book"]: s for s in reader.read_paper_states()}
-        assert sorted(states) == ["mlb", "nhl"]
-        assert "state_unreadable" not in states["mlb"]
-        assert states["nhl"]["state_unreadable"] == "state unreadable (StateUndecodable)"
-        assert "equity_cents" not in states["nhl"]
+        assert sorted(states) == ["futures", "weather_ensemble"]
+        assert "state_unreadable" not in states["futures"]
+        bad = states["weather_ensemble"]
+        assert bad["state_unreadable"] == "state unreadable (StateUndecodable)"
+        assert "equity_cents" not in bad
 
     def test_pnl_percentage(self, reader: DashboardDataReader, project_root: Path):
         _write_paper_state(project_root / "data", 11, realized_pnl_cents=50_000)
@@ -1055,7 +1057,7 @@ class TestAPI:
         assert r.status_code == 200
         data = r.json()
         assert len(data) == 1
-        assert data[0]["version"] == "mlb"
+        assert data[0]["version"] == "futures"
 
     def test_models_empty(self, client):
         r = client.get("/api/models")
@@ -1236,17 +1238,18 @@ class TestUniversalDiscovery:
         assert econ[0]["label"] == "Economics"
         assert econ[0]["trade_count"] == 12
 
-    def test_discovers_nhl_state(self, reader: DashboardDataReader, project_root: Path):
+    def test_a_retired_books_state_is_not_discovered(
+        self, reader: DashboardDataReader, project_root: Path
+    ):
+        """NHL was discovered here until its book retired (2026-11-28); its file stays
+        on gmk and is never a row."""
         _write_paper_state(
             project_root / "data",
             0,
             filename="paper_nhl_state.json",
             trade_count=30,
         )
-        states = reader.read_paper_states()
-        nhl = [s for s in states if s["domain"] == "nhl"]
-        assert len(nhl) == 1
-        assert nhl[0]["label"] == "NHL"
+        assert [s for s in reader.read_paper_states() if s["domain"] == "nhl"] == []
 
     def test_discovers_vrp_state(self, reader: DashboardDataReader, project_root: Path):
         _write_paper_state(
@@ -1320,7 +1323,7 @@ class TestUniversalDiscovery:
         assert dx[0]["greeks_snapshot"]["delta"] == 0.5
 
     def test_mixed_discovery(self, reader: DashboardDataReader, project_root: Path):
-        # MLB
+        # Futures
         _write_paper_state(project_root / "data", 11, trade_count=100)
         # Economics domain
         _write_paper_state(
@@ -1339,7 +1342,7 @@ class TestUniversalDiscovery:
         states = reader.read_paper_states()
         assert len(states) == 3
         domains = {s["domain"] for s in states}
-        assert domains == {"mlb", "economics", "vrp"}
+        assert domains == {"futures", "economics", "vrp"}
 
     def test_kill_switch_normalization_triggered(
         self, reader: DashboardDataReader, project_root: Path
@@ -1360,12 +1363,12 @@ class TestUniversalDiscovery:
         _write_paper_state(
             project_root / "data",
             0,
-            filename="paper_nhl_state.json",
+            filename="paper_weather_ensemble_state.json",
             kill_switch={"active": True},
         )
         states = reader.read_paper_states()
-        nhl = [s for s in states if s["domain"] == "nhl"]
-        assert nhl[0]["kill_switch_active"] is True
+        ens = [s for s in states if s["book"] == "weather_ensemble"]
+        assert ens[0]["kill_switch_active"] is True
 
     def test_kill_switch_not_triggered(self, reader: DashboardDataReader, project_root: Path):
         _write_paper_state(
@@ -1387,9 +1390,9 @@ class TestUniversalDiscovery:
     ):
         _write_paper_state(project_root / "data", 11)
         states = reader.read_paper_states()
-        assert states[0]["domain"] == "mlb"
-        assert states[0]["label"] == "MLB"
-        assert states[0]["book"] == "mlb"
+        assert states[0]["domain"] == "futures"
+        assert states[0]["label"] == "Futures"
+        assert states[0]["book"] == "futures"
 
     def test_weather_version_gets_weather_domain(
         self, reader: DashboardDataReader, project_root: Path
@@ -1413,7 +1416,7 @@ class TestUniversalDiscovery:
         )
         status = reader.read_status()
         assert "by_domain" in status
-        assert status["by_domain"]["mlb"]["pnl_cents"] == 5000
+        assert status["by_domain"]["futures"]["pnl_cents"] == 5000
         assert status["by_domain"]["economics"]["pnl_cents"] == 2000
 
     def test_mm_economics_extras(self, reader: DashboardDataReader, project_root: Path):
@@ -1481,7 +1484,7 @@ class TestProcessHealth:
         result = reader.read_process_health()
         assert result["total"] >= 1
         # Recently written → alive
-        procs = [p for p in result["processes"] if p["label"] == "MLB"]
+        procs = [p for p in result["processes"] if p["label"] == "Futures"]
         assert len(procs) == 1
         assert procs[0]["alive"] is True
 
@@ -1492,17 +1495,17 @@ class TestProcessHealth:
         # Clear cache so re-read picks up new mtime
         reader._cache.clear()
         result = reader.read_process_health()
-        procs = [p for p in result["processes"] if p["label"] == "MLB"]
+        procs = [p for p in result["processes"] if p["label"] == "Futures"]
         assert len(procs) == 1
         assert procs[0]["alive"] is False
 
     def test_pid_file_found(self, reader: DashboardDataReader, project_root: Path):
         _write_paper_state(project_root / "data", 11)
         # Write a PID file — use PID 1 which always exists on Linux
-        pid_file = project_root / "data" / "paper_mlb_pid"
+        pid_file = project_root / "data" / "paper_futures_pid"
         pid_file.write_text("1")
         result = reader.read_process_health()
-        procs = [p for p in result["processes"] if p["label"] == "MLB"]
+        procs = [p for p in result["processes"] if p["label"] == "Futures"]
         assert procs[0]["pid"] == 1
         assert procs[0]["alive"] is True
 

@@ -105,14 +105,14 @@ def test_picks_most_recent_when_multiple_live_entries(tmp_path: Path) -> None:
     """If a domain has both a fresh production and an older shadow, picks fresh."""
     reg = _registry(
         {
-            "model_id": "mlb_old",
-            "domain": "mlb",
+            "model_id": "economics_old",
+            "domain": "economics",
             "status": "production",
             "trained_at": _STALE,
         },
         {
-            "model_id": "mlb_new",
-            "domain": "mlb",
+            "model_id": "economics_new",
+            "domain": "economics",
             "status": "shadow_production",
             "trained_at": _FRESH,
         },
@@ -121,16 +121,16 @@ def test_picks_most_recent_when_multiple_live_entries(tmp_path: Path) -> None:
     p.write_text(json.dumps(reg))
     with patch("sibyl.auditing.checks.domains._REGISTRY_PATH", p):
         findings = check_per_domain_live_model_recent()
-    mlb = next(f for f in findings if f.detail.get("domain") == "mlb")
-    assert mlb.ok is True
-    assert mlb.detail["model_id"] == "mlb_new"
+    economics = next(f for f in findings if f.detail.get("domain") == "economics")
+    assert economics.ok is True
+    assert economics.detail["model_id"] == "economics_new"
 
 
 def test_unparseable_trained_at_warns(tmp_path: Path) -> None:
     reg = _registry(
         {
-            "model_id": "nhl_v1",
-            "domain": "nhl",
+            "model_id": "nfl_v1",
+            "domain": "nfl",
             "status": "production",
             "trained_at": "not-a-date",
         },
@@ -139,9 +139,9 @@ def test_unparseable_trained_at_warns(tmp_path: Path) -> None:
     p.write_text(json.dumps(reg))
     with patch("sibyl.auditing.checks.domains._REGISTRY_PATH", p):
         findings = check_per_domain_live_model_recent()
-    nhl = next(f for f in findings if f.detail.get("domain") == "nhl")
-    assert nhl.ok is False
-    assert "unparseable" in nhl.summary
+    nfl = next(f for f in findings if f.detail.get("domain") == "nfl")
+    assert nfl.ok is False
+    assert "unparseable" in nfl.summary
 
 
 def test_live_statuses_constant() -> None:
@@ -151,3 +151,8 @@ def test_live_statuses_constant() -> None:
     assert _LIVE_STATUSES == frozenset(
         {"production", "shadow_production", "paper_active", "candidate"}
     )
+
+
+def test_retired_books_are_not_audited() -> None:
+    """mlb and nhl stopped retraining by decision; a staleness warning for them is noise."""
+    assert not {"mlb", "nhl"} & set(_DOMAINS)

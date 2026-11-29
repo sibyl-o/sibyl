@@ -108,9 +108,9 @@ torch comes from the `pytorch-rocm` index on linux; **several DL modules still c
 
 ## Stats (GENERATED anchors — `just stats-fix`, never hand-edit)
 
-- `deploy/`: 511 systemd units (237 system + 274 user), post-receive hook, 3 bootstraps. See `deploy/README.md`.
+- `deploy/`: 513 systemd units (233 system + 280 user), post-receive hook, 3 bootstraps. See `deploy/README.md`.
 
-- ~1371 Python src + 85 R (r_strategies/, 37 discoverable + 3 retired + shared helper) + 7 SQL + 6 Stan + 255 OCaml + 511 deploy units, ~492K LOC src, 72 alembic migrations
+- ~1413 Python src + 85 R (r_strategies/, 37 discoverable + 3 retired + shared helper) + 7 SQL + 6 Stan + 255 OCaml + 513 deploy units, ~530K LOC src, 74 alembic migrations
 
 ## Documentation sync
 

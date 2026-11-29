@@ -37,29 +37,25 @@ max_drawdown_pct = 20.0
 name = "gamma_scalp"
 runner = "ocaml"
 domain = "options"
-status = "active"
+status = "excluded"
+reason = "KILLED 2026-11-28 (operator decision) on its pre-registered kill criterion: data/research/kill_recommendations.json (generated 2026-11-28T14:41:04Z) recommends the kill, sleeve drawdown 6706650c = 670.7% of the $10k base > the 20% floor, PSR 6.7e-15 (~0) over 16 daily obs. Excluding it shrinks the active options family family_size counts for multiple testing (11 -> 9)."
 thesis = "Long-gamma book on liquid names scalps realized vol against theta paid when realized > implied."
 benchmark = "long ATM straddle held to expiry (Phase-5); PSR vs zero-return until then"
 cost_model = "NBBO-mid booking when the log line carries both quotes (W2-A; single-leg only), limit-price fallback; $0 Alpaca options commissions; phantom-cancel bias documented above; net-of-cost: spy_option preset (1.5% half-spread, $0 commission) debited at booking (Phase-5 W1); :sim series"
 min_sample = 30
 kill_criteria = "PSR < 0.2 after 60 daily obs, or sleeve drawdown > 20% of the $10k base -> disable unit, flip row to excluded with reason"
-psr_floor = 0.2
-kill_min_obs = 60
-max_drawdown_pct = 20.0
 
 [[strategy]]
 name = "butterfly"
 runner = "ocaml"
 domain = "options"
-status = "active"
+status = "excluded"
+reason = "KILLED 2026-11-28 (operator decision) on its pre-registered kill criterion: data/research/kill_recommendations.json (generated 2026-11-28T14:41:04Z) recommends the kill, sleeve drawdown 3579250c = 357.9% of the $10k base > the 20% floor, PSR 1.6e-23 (~0) over 7 daily obs. Excluding it shrinks the active options family family_size counts for multiple testing (11 -> 9)."
 thesis = "Short-vol defined-risk butterflies harvest the smile's body-vs-wings premium on index ETFs."
 benchmark = "short ATM iron butterfly held to expiry (Phase-5); PSR vs zero-return until then"
 cost_model = "NBBO-mid booking when the log line carries both quotes (W2-A; single-leg only), limit-price fallback; $0 Alpaca options commissions; phantom-cancel bias documented above; net-of-cost: spy_option preset (1.5% half-spread, $0 commission) debited at booking (Phase-5 W1); :sim series"
 min_sample = 30
 kill_criteria = "PSR < 0.2 after 60 daily obs, or sleeve drawdown > 20% of the $10k base -> disable unit, flip row to excluded with reason"
-psr_floor = 0.2
-kill_min_obs = 60
-max_drawdown_pct = 20.0
 
 [[strategy]]
 name = "collar"

@@ -359,9 +359,11 @@ Both trader services include:
 
 ### Batch-job CPU priority (`Nice=`) — a ceiling is not a priority
 
-Batch/oneshot units are niced (25 at `Nice=10`, 4 at `Nice=15`, 4 at `Nice=5`,
-and **1 at `Nice=0`**). The one exception is the gotcha:
-`sibyl-retrain-mlb.service` sits at `Nice=0` with `TimeoutStartSec=14400`.
+Batch/oneshot units are niced (23 at `Nice=10`, 4 at `Nice=15`, 4 at `Nice=5`,
+and **1 at `Nice=0`**, from `grep -h '^Nice=' deploy/systemd*/*` on 2026-11-28). The
+one exception is the gotcha: `sibyl-retrain-nfl.service` sits at `Nice=0` (#1852's
+precedent). It was set first on `sibyl-retrain-mlb.service` (`Nice=0`,
+`TimeoutStartSec=14400`), which was retired on 2026-11-28.
 
 On 2026-08-16 that retrain hit its 2h `TimeoutStartSec` having consumed only
 1h46m CPU across the 2h wall — 88% of ONE core — because 12 RSI null shards were

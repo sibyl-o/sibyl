@@ -13,8 +13,32 @@ from rich.table import Table
 console = Console()
 
 
+def _season_gate(domain: str, what: str) -> None:
+    """The seasonality gate (:mod:`sibyl.autopilot.season_gate`) at a training or
+    registration boundary. A sports domain with nothing settled in the last 14 days and
+    nothing scheduled in the next 7 exits ``EXIT_OUT_OF_SEASON`` (75: an expected skip,
+    which the scheduled units declare as success); a schedule that cannot be read exits 1
+    (a fault: fail closed, and loud). A domain with no season passes."""
+    from sibyl.autopilot.season_gate import EXIT_OUT_OF_SEASON, OutOfSeason, guard_in_season
+
+    try:
+        guard_in_season(domain)
+    except OutOfSeason as exc:
+        console.print(f"Refusing to {what} {domain}: {exc}", style="red", markup=False)
+        code = 1 if exc.decision.error is not None else EXIT_OUT_OF_SEASON
+        raise typer.Exit(code) from exc
+
+
 def _auto_register_model(output_dir: str, domain: str, metrics: dict) -> None:
-    """Register a newly trained model in the registry as experimental."""
+    """Register a newly trained model in the registry as experimental, under ``domain``.
+
+    ``domain`` is the caller's, and it is the row's: the caller ran that trainer. The
+    scanner can only infer one from the artifact, and before 2026-11-28 it filed every
+    model whose metadata named none and whose dir began with no domain under nfl (27 of
+    50 ``sibyl_autopilot_*`` rows on gmk were mlb or nhl). Out of season a sports model
+    is not registered at all (:func:`_season_gate`, before anything is scanned).
+    """
+    _season_gate(domain, "register a model for")
     try:
         from sibyl.models.registry import ModelRegistry, _scan_model_dir
 
@@ -26,6 +50,14 @@ def _auto_register_model(output_dir: str, domain: str, metrics: dict) -> None:
         # experimental default (ADR-011 Phase 1). One dir → no such race.
         entry = _scan_model_dir(Path(output_dir))
         if entry is not None:
+            if entry.domain != domain:
+                console.print(
+                    f"registry: {entry.model_id} scanned as domain {entry.domain!r}; "
+                    f"registering it under {domain!r}, the domain its trainer ran for",
+                    style="yellow",
+                    markup=False,
+                )
+                entry.domain = domain
             existing = registry.get(entry.model_id)
             if existing is None:
                 entry.status = "experimental"
@@ -159,6 +191,9 @@ def _train_bayesian(
         TrainingRefused,
         guard_training_output,
     )
+
+    # The seasonality gate: R/Stan runs up to 2 h, so refuse before it, not at registration.
+    _season_gate(domain, "train (Bayesian)")
 
     if domain in SERVING_BOOK_CONFIGS:
         try:
@@ -296,8 +331,11 @@ def _train_all_bayesian(test_mode: bool = False) -> None:
     Invoked via ``sibyl train bayesian`` (the ``domain`` argument doubles as the
     selector; ``--bayesian-test`` runs every domain in fast synthetic mode).
     """
+    from sibyl.autopilot.season_gate import EXIT_OUT_OF_SEASON
+
     domains = list(_BAYESIAN_SCRIPTS)
     failures: list[str] = []
+    skipped: list[str] = []
     for dom in domains:
         console.print(f"\n[bold]── Bayesian: {dom} ──[/]")
         try:
@@ -305,7 +343,10 @@ def _train_all_bayesian(test_mode: bool = False) -> None:
         except typer.Exit as exc:
             # _train_bayesian raises typer.Exit(1) on a per-domain failure
             # (missing Rscript, non-convergence export skip, etc.). Keep going.
-            if exc.exit_code not in (0, None):
+            # An out-of-season sports domain (the seasonality gate) is a skip.
+            if exc.exit_code == EXIT_OUT_OF_SEASON:
+                skipped.append(dom)
+            elif exc.exit_code not in (0, None):
                 failures.append(dom)
                 console.print(f"[red]Bayesian training failed for {dom}[/]")
     if failures:
@@ -314,7 +355,9 @@ def _train_all_bayesian(test_mode: bool = False) -> None:
             f"failed: {', '.join(failures)}[/]"
         )
         raise typer.Exit(1)
-    console.print(f"[green]Bayesian (all): trained {len(domains)} domain(s)[/]")
+    trained = len(domains) - len(skipped)
+    note = f"; skipped out of season: {', '.join(skipped)}" if skipped else ""
+    console.print(f"[green]Bayesian (all): trained {trained} domain(s){note}[/]")
 
 
 def _generate_weather_test_csv(path: str) -> None:
@@ -561,6 +604,7 @@ def _train_mlb(
     tune: bool = False,
 ) -> None:
     """Train MLB XGBoost model."""
+    _season_gate("mlb", "train")
     from sibyl.domains.mlb.db import MLBDatabase
     from sibyl.domains.mlb.trainer import MLBModelTrainer
 
@@ -661,6 +705,7 @@ def _train_nhl(
     tune: bool = False,
 ) -> None:
     """Train NHL XGBoost model."""
+    _season_gate("nhl", "train")
     from sibyl.domains.nhl.db import NHLDatabase
     from sibyl.domains.nhl.trainer import NHLModelTrainer
 
@@ -1440,6 +1485,9 @@ def train_impl(
         valid = "nfl, crypto, mlb, nhl, weather, equities, economics"
         console.print(f"[red]Unknown domain: {domain}. Valid: {valid}[/]")
         raise typer.Exit(1)
+
+    # THE NFL TRAINING BOUNDARY (no _train_nfl: the path is inline here).
+    _season_gate("nfl", "train")
 
     season_list = [int(s.strip()) for s in seasons.split(",")]
 

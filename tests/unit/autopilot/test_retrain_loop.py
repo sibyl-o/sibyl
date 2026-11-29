@@ -2100,7 +2100,7 @@ class TestEconomicsCandidateOutputDir:
             return _make_completed(returncode=1, stderr="stop here")
 
         cfg = AutopilotConfig(audit_path=str(audit_path))
-        run_once("nfl", cfg, tmp_registry, train_runner=fake_runner)
+        run_once("nfl", cfg, tmp_registry, train_runner=fake_runner, season_check=lambda *_: None)
         out_flag = captured["cmd"][captured["cmd"].index("--output") + 1]
         assert "sibyl_autopilot_nfl_" in out_flag
 

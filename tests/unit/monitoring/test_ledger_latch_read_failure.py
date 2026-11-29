@@ -22,7 +22,8 @@ and ``books.LatchUnreadable`` (the file exists and cannot be read as a checkpoin
 The must-survive controls (GREEN on main, kept green): a halted ledger checkpoint is day 0
 and listed; an armed one is measured; equities_252d and the Alpaca snapshot
 (LATCH_UNPERSISTED) stay clean with latch None; the gmk census of 2026-10-17 (19 rows,
-NHL the one halt) reads exactly as measured.
+NHL the one halt) reads as measured, less the mlb and nhl books retired on 2026-11-28,
+whose files (NHL's latched) are never read as a book or a halt.
 """
 
 from __future__ import annotations
@@ -366,7 +367,7 @@ def test_own_latch_keeps_its_three_outcomes(project_root):
     assert own_latch(by_key["equities_30d"], data, None) is False
     assert own_latch(by_key["equities_252d"], data, True) is None  # its config sets none
     for latch in (True, False, None):
-        assert own_latch(by_key["nhl"], data, latch) is latch
+        assert own_latch(by_key["futures"], data, latch) is latch
 
 
 def test_the_other_own_latch_readers_survive_an_unreadable_checkpoint(client, project_root):
@@ -399,7 +400,7 @@ def test_strategies_reads_an_unreadable_checkpoint_of_a_book_with_no_state(clien
     rows = {r["strategy"]: r for r in client.get("/api/strategies").json()["strategies"]}
     assert rows["paper_equities_60d"]["state"] == "state file missing"
     assert rows["paper_equities_60d"]["kill_switch_status"] == "unknown"
-    assert "paper_equities_30d" in rows and "paper_nhl" in rows
+    assert "paper_equities_30d" in rows and "paper_futures" in rows
 
 
 # ── GREEN on main, must stay green ──────────────────────────────────────────
@@ -480,11 +481,11 @@ def test_a_tripped_book_beside_an_unreadable_checkpoint_is_still_listed(client, 
     _ledger(project_root)
     _checkpoint(project_root, "[]")
     body: dict[str, Any] = {"initial_equity_cents": 100_000, "cash_cents": 100_000}
-    body["kill_switch"] = _ks(triggered=True, domain="nhl")
-    (project_root / "data" / "paper_nhl_state.json").write_text(json.dumps(body))
+    body["kill_switch"] = _ks(triggered=True, domain="futures")
+    (project_root / "data" / "paper_futures_state.json").write_text(json.dumps(body))
     out = _halts(client)
     assert (out["available"], out["unread_books"]) == (False, ["equities_30d"])
-    assert [h["strategy"] for h in out["halts"]] == ["NHL"]
+    assert [h["strategy"] for h in out["halts"]] == ["Futures"]
 
 
 # ── gmk census 2026-10-17 (orchestrator's read): 19 rows, NHL the one halt ─────
@@ -513,11 +514,18 @@ _GMK_2026_10_17: dict[str, bool | None] = {
 }
 
 
-def _gmk_shape(root: Path) -> None:
-    """Every registered book's file in its writer's shape, latched as gmk read them."""
-    from sibyl.monitoring.books import BOOKS, LEDGER, OCAML
+#: Retired since the census (2026-11-28). Their files stay on gmk, NHL's latched.
+_RETIRED_SINCE = ("mlb", "nhl")
 
-    for book in BOOKS:
+
+def _gmk_shape(root: Path) -> None:
+    """Every registered book's file in its writer's shape, latched as gmk read them,
+    and the files of the books retired since, as they were (NHL latched)."""
+    from sibyl.monitoring.books import BOOKS, LEDGER, OCAML, RETIRED_BOOKS
+
+    retired = [b for b in RETIRED_BOOKS if b.key in _RETIRED_SINCE]
+    assert len(retired) == len(_RETIRED_SINCE)
+    for book in (*BOOKS, *retired):
         if book.state_file is None:
             continue  # nfl: its config sets no checkpoint, so no row
         path = root / book.state_file
@@ -547,12 +555,15 @@ def _gmk_shape(root: Path) -> None:
 
 
 def test_the_gmk_2026_10_17_census_reads_as_measured(client, project_root, push_snapshot):
+    """As measured, less the books retired since: NHL's latched file is still on disk,
+    and a retired book is neither a row nor a halt."""
     _gmk_shape(project_root)
     rows = _rows(project_root)
-    assert {k: r["kill_switch_latch"] for k, r in rows.items()} == _GMK_2026_10_17
+    want = {k: v for k, v in _GMK_2026_10_17.items() if k not in _RETIRED_SINCE}
+    assert {k: r["kill_switch_latch"] for k, r in rows.items()} == want
     assert not any(r.get("state_unreadable") for r in rows.values())
     body = _halts(client)
-    assert (body["available"], body["count"]) == (True, 1)
-    assert [h["strategy"] for h in body["halts"]] == ["NHL"]
+    assert (body["available"], body["count"]) == (True, 0)
+    assert body["halts"] == []
     snap = push_snapshot(project_root)
-    assert (snap["halt_count"], snap["halt_unread_books"]) == (1, [])
+    assert (snap["halt_count"], snap["halt_unread_books"]) == (0, [])

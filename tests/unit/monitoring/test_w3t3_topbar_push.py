@@ -142,8 +142,8 @@ class TestComputeTopbarSnapshot:
     def test_halt_count_from_kill_switches(self) -> None:
         reader = _FakeReader(
             rows=[
-                _book_row("nhl", tripped=True),
-                _book_row("mlb", tripped=False),
+                _book_row("futures", tripped=True),
+                _book_row("economics", tripped=False),
                 _book_row("weather_v2", tripped=True),
             ]
         )
@@ -167,7 +167,7 @@ class TestComputeTopbarSnapshot:
         assert result["halt_count"] == 2
 
     def test_zero_halts_when_all_inactive(self) -> None:
-        reader = _FakeReader(rows=[_book_row("mlb", tripped=False)])
+        reader = _FakeReader(rows=[_book_row("economics", tripped=False)])
         import sibyl.monitoring.portal_routes as pr
 
         orig_nav = pr._NAV_CACHE

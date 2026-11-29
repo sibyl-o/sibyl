@@ -323,9 +323,9 @@ def _now_rows(n: int, span_s: float) -> list[dict]:
 class TestPaperTradingRows:
     def test_a_capped_book_has_no_week_or_month_and_says_why(self, client: Any, root: Path):
         hist = _now_rows(10_000, 6.9 * DAY)
-        _write(root, "nhl", _tracker(hist))
+        _write(root, "futures", _tracker(hist))
         rows = {r["domain"]: r for r in client.get("/api/portal/paper_trading").json()["rows"]}
-        nhl = rows["nhl"]
+        nhl = rows["futures"]
         assert nhl["wk_pnl_cents"] is None and nhl["mo_pnl_cents"] is None
         assert nhl["mo_coverage"]["label"] == "6.9 d of 30"
         assert nhl["wk_coverage"]["label"] == "6.9 d of 7"
@@ -342,41 +342,41 @@ class TestPaperTradingRows:
         assert econ["mo_coverage"]["label"] == "30 d"
 
     def test_the_hero_totals_never_add_an_uncovered_book_as_zero(self, client: Any, root: Path):
-        _write(root, "nhl", _tracker(_now_rows(10_000, 6.9 * DAY)))
+        _write(root, "futures", _tracker(_now_rows(10_000, 6.9 * DAY)))
         _write(root, "economics", _tracker(_now_rows(30 * 24 + 2, (30 * 24 + 1) * 3_600.0)))
         summary = client.get("/api/portal/paper_trading").json()["summary"]
         assert summary["total_mo_pnl_cents"] is None
-        assert summary["mo_uncovered"] == ["NHL"]
+        assert summary["mo_uncovered"] == ["Futures"]
         assert summary["total_wk_pnl_cents"] is None
 
     def test_a_dead_book_is_named_never_added_as_zero(self, client: Any, root: Path):
         """Repro (a) through the route: a book whose data ended 35 d ago read
         covered with Wk = Mo = 0 and entered both hero totals."""
-        _write(root, "nhl", _tracker(_rows(300, 5 * DAY, end_s=time.time() - 35 * DAY)))
+        _write(root, "futures", _tracker(_rows(300, 5 * DAY, end_s=time.time() - 35 * DAY)))
         _write(root, "economics", _tracker(_now_rows(30 * 24 + 2, (30 * 24 + 1) * 3_600.0)))
         body = client.get("/api/portal/paper_trading").json()
-        nhl = {r["domain"]: r for r in body["rows"]}["nhl"]
+        nhl = {r["domain"]: r for r in body["rows"]}["futures"]
         assert nhl["wk_pnl_cents"] is None and nhl["mo_pnl_cents"] is None
         assert nhl["mo_coverage"]["label"] == "data ends 35.0 d ago"
         assert body["summary"]["total_wk_pnl_cents"] is None
         assert body["summary"]["total_mo_pnl_cents"] is None
-        assert body["summary"]["wk_uncovered"] == ["NHL"]
-        assert body["summary"]["mo_uncovered"] == ["NHL"]
+        assert body["summary"]["wk_uncovered"] == ["Futures"]
+        assert body["summary"]["mo_uncovered"] == ["Futures"]
         assert nhl["metrics_coverage"]["label"] == "5.0 d, data ends 35.0 d ago"
 
     def test_a_capped_dead_book_has_no_month(self, client: Any, root: Path):
         """Repro (b) through the route."""
-        _write(root, "nhl", _tracker(_rows(10_000, 6.9 * DAY, end_s=time.time() - 25 * DAY)))
+        _write(root, "futures", _tracker(_rows(10_000, 6.9 * DAY, end_s=time.time() - 25 * DAY)))
         nhl = {r["domain"]: r for r in client.get("/api/portal/paper_trading").json()["rows"]}[
-            "nhl"
+            "futures"
         ]
         assert nhl["mo_pnl_cents"] is None
         assert nhl["mo_coverage"]["label"] == "data ends 25.0 d ago"
 
     def test_max_dd_and_sharpe_state_their_span(self, client: Any, root: Path):
-        _write(root, "nhl", _tracker(_now_rows(10_000, 6.9 * DAY)))
+        _write(root, "futures", _tracker(_now_rows(10_000, 6.9 * DAY)))
         nhl = {r["domain"]: r for r in client.get("/api/portal/paper_trading").json()["rows"]}[
-            "nhl"
+            "futures"
         ]
         assert nhl["metrics_coverage"]["label"] == "6.9 d, older samples dropped"
         assert nhl["metrics_coverage"]["truncated"] is True
@@ -451,12 +451,12 @@ class TestRelabel:
         from sibyl.monitoring import ops_dashboard
         from sibyl.monitoring.ops_dashboard import DashboardDataReader
 
-        _write(root, "nhl", _tracker(_now_rows(100, 3 * DAY)))
+        _write(root, "futures", _tracker(_now_rows(100, 3 * DAY)))
         reader = DashboardDataReader(root, cache_ttl_s=3_600.0)
-        first = {s["book"]: s for s in reader.read_paper_states()}["nhl"]["metrics_coverage"]
+        first = {s["book"]: s for s in reader.read_paper_states()}["futures"]["metrics_coverage"]
         real = time.time
         monkeypatch.setattr(ops_dashboard.time, "time", lambda: real() + DAY)
-        later = {s["book"]: s for s in reader.read_paper_states()}["nhl"]["metrics_coverage"]
+        later = {s["book"]: s for s in reader.read_paper_states()}["futures"]["metrics_coverage"]
         assert first["label"] == "3.0 d" and first["stopped"] is False
         assert later["label"] == "3.0 d, data ends 1.0 d ago" and later["stopped"] is True
 
@@ -468,9 +468,11 @@ class TestRiskSeries:
         hist = _now_rows(10_000, 6.9 * DAY)
         # A dip so a Sortino would exist if the window were covered.
         hist[5_000]["equity_cents"] -= 5_000
-        _write(root, "nhl", _tracker(hist))
+        _write(root, "futures", _tracker(hist))
         _reset_risk_series_cache()
-        row = {e["strategy"]: e for e in _compute_risk_series(root, days=30)["strategies"]}["nhl"]
+        row = {e["strategy"]: e for e in _compute_risk_series(root, days=30)["strategies"]}[
+            "futures"
+        ]
         assert row["sortino_30d"] is None
         assert row["coverage"]["label"] == "6.9 d of 30"
         assert row["coverage"]["truncated"] is True
@@ -481,9 +483,11 @@ class TestRiskSeries:
         hist = _now_rows(9_000, 29 * DAY)  # under the cap: the book's whole life
         for i in range(0, 9_000, 7):
             hist[i]["equity_cents"] -= 3  # downside, so the ratio is defined
-        _write(root, "nhl", _tracker(hist))
+        _write(root, "futures", _tracker(hist))
         _reset_risk_series_cache()
-        row = {e["strategy"]: e for e in _compute_risk_series(root, days=30)["strategies"]}["nhl"]
+        row = {e["strategy"]: e for e in _compute_risk_series(root, days=30)["strategies"]}[
+            "futures"
+        ]
         assert row["coverage"]["covered"] is True
         assert row["sortino_30d"] is not None
 
@@ -495,9 +499,11 @@ class TestRiskSeries:
         hist = _now_rows(9_000, 29 * DAY)
         for i in range(0, 9_000, 7):
             hist[i]["equity_cents"] -= 3
-        _write(root, "nhl", _tracker(hist))
+        _write(root, "futures", _tracker(hist))
         _reset_risk_series_cache()
-        row = {e["strategy"]: e for e in _compute_risk_series(root, days=30)["strategies"]}["nhl"]
+        row = {e["strategy"]: e for e in _compute_risk_series(root, days=30)["strategies"]}[
+            "futures"
+        ]
         assert row["sortino_30d"] is not None
         assert row["coverage"]["label"] == "29.0 d of 30"
         assert row["coverage"]["whole_window"] is False
@@ -508,9 +514,11 @@ class TestRiskSeries:
         hist = _rows(10_000, 6.9 * DAY, end_s=time.time() - 25 * DAY)
         for i in range(0, 10_000, 7):
             hist[i]["equity_cents"] -= 3
-        _write(root, "nhl", _tracker(hist))
+        _write(root, "futures", _tracker(hist))
         _reset_risk_series_cache()
-        row = {e["strategy"]: e for e in _compute_risk_series(root, days=30)["strategies"]}["nhl"]
+        row = {e["strategy"]: e for e in _compute_risk_series(root, days=30)["strategies"]}[
+            "futures"
+        ]
         assert row["sortino_30d"] is None
         assert row["coverage"]["label"] == "data ends 25.0 d ago"
 
@@ -678,7 +686,7 @@ class TestABadTsTakesNoReaderDown:
         # A healthy fleet beside them (#2583: a required book with no checkpoint is unread,
         # so only a fully read set has a count).
         seed_registry(root)
-        _write(root, "nhl", _tracker(_with_bad(_now_rows(300, 12 * DAY), variant)))
+        _write(root, "futures", _tracker(_with_bad(_now_rows(300, 12 * DAY), variant)))
         econ = _tracker(_now_rows(300, 12 * DAY))
         econ["kill_switch"] = {"triggered": True, "reason": "test halt"}
         _write(root, "economics", econ)
@@ -700,25 +708,30 @@ class TestABadTsTakesNoReaderDown:
         At a pinned clock (fold-3 MUST 3): the rows are built from it, so whether a bad
         ts reads as a date depends on the instant, never on when the suite runs."""
         clean = _rows(300, 12 * DAY, end_s=frozen_clock - 1)
-        _write(root, "nhl", _tracker(_with_bad(clean, variant), equity=clean[-1]["equity_cents"]))
+        _write(
+            root, "futures", _tracker(_with_bad(clean, variant), equity=clean[-1]["equity_cents"])
+        )
         _write(root, "economics", _tracker(_rows(300, 12 * DAY, end_s=frozen_clock - 1)))
         body = client.get("/api/portal/paper_trading").json()
         assert "error" not in body
         rows = {r["domain"]: r for r in body["rows"]}
-        assert sorted(rows) == ["economics", "nhl"]
+        assert sorted(rows) == ["economics", "futures"]
         # The bad row is unparseable: NHL's week reads as its clean history's.
-        assert rows["nhl"]["wk_coverage"]["label"] == "7 d"
-        assert isinstance(rows["nhl"]["wk_pnl_cents"], int)
+        assert rows["futures"]["wk_coverage"]["label"] == "7 d"
+        assert isinstance(rows["futures"]["wk_pnl_cents"], int)
         trading = client.get("/api/trading")
         assert trading.status_code == 200
-        assert sorted(s["domain"] for s in trading.json()) == ["economics", "nhl"]
+        assert sorted(s["domain"] for s in trading.json()) == ["economics", "futures"]
         series = client.get("/api/portal/risk/series?days=30")
         assert series.status_code == 200
-        assert sorted(s["strategy"] for s in series.json()["strategies"]) == ["economics", "nhl"]
+        assert sorted(s["strategy"] for s in series.json()["strategies"]) == [
+            "economics",
+            "futures",
+        ]
         metrics = client.get("/metrics")
         assert set(re.findall(r'heartbeat_age_seconds\{[^}]*book="([^"]+)"', metrics.text)) == {
             "economics",
-            "nhl",
+            "futures",
         }
 
 
@@ -782,8 +795,8 @@ class TestCliRowIsThePortalRow:
         from sibyl.cli.paper_cli import _state_to_row
         from sibyl.monitoring.ops_dashboard import DashboardDataReader
 
-        _write(root, "nhl", _tracker(_rows(10_000, 6.9 * DAY, end_s=time.time() - 30)))
-        _write(root, "mlb", _tracker(_rows(500, 20 * DAY, end_s=time.time() - 35 * DAY)))
+        _write(root, "futures", _tracker(_rows(10_000, 6.9 * DAY, end_s=time.time() - 30)))
+        _write(root, "vrp", _tracker(_rows(500, 20 * DAY, end_s=time.time() - 35 * DAY)))
         _write(root, "economics", _tracker(_now_rows(30 * 24 + 2, (30 * 24 + 1) * 3_600.0)))
         _write(root, "equities_30d", _ledger(200, 40 * DAY, end_s=time.time() - 3 * 3_600))
         portal = {r["book"]: r for r in client.get("/api/portal/paper_trading").json()["rows"]}
@@ -803,8 +816,8 @@ class TestCliRowIsThePortalRow:
                         key,
                         field,
                     )
-        assert portal["NHL"]["wk_coverage"]["label"] == "6.9 d of 7"
-        assert portal["MLB"]["mo_coverage"]["label"] == "data ends 35.0 d ago"
+        assert portal["Futures"]["wk_coverage"]["label"] == "6.9 d of 7"
+        assert portal["VRP Harvest"]["mo_coverage"]["label"] == "data ends 35.0 d ago"
         assert portal["Equities 30d"]["mo_coverage"]["label"] == "30 d"
 
 
@@ -884,32 +897,33 @@ class TestIsoTsIsBounded:
 #: made read_paper_states raise, so /api/portal/halts/active answered no halts at all,
 #: kill switches and halt files alike. (book key, field, value, the parse's error class)
 UNREADABLE: dict[str, tuple[str, str | None, Any, str]] = {
-    "tracker_equity_none": ("nhl", "equity_cents", None, "TypeError"),
-    "tracker_equity_str": ("nhl", "equity_cents", "123", "TypeError"),
-    "tracker_equity_nan": ("nhl", "equity_cents", float("nan"), "ValueError"),
+    "tracker_equity_none": ("futures", "equity_cents", None, "TypeError"),
+    "tracker_equity_str": ("futures", "equity_cents", "123", "TypeError"),
+    "tracker_equity_nan": ("futures", "equity_cents", float("nan"), "ValueError"),
     "ledger_nav_not_a_number": ("equities_30d", "nav", "abc", "ValueError"),
     "ledger_row_not_a_dict": ("equities_30d", None, "x", "AttributeError"),
     # Fold-4 F3 (m01): an error class outside TypeError / ValueError / AttributeError.
     "ledger_nav_overflow": ("equities_30d", "nav", 1e308, "OverflowError"),
 }
-BOOK_KEYS = ["economics", "equities_30d", "nhl"]
+BOOK_KEYS = ["economics", "equities_30d", "futures"]
 HALTED = ["Economics", "manual_test"]
 
 
 def _books_with(root: Path, variant: str | None, *, nhl_halted: bool = False) -> None:
-    """NHL (a tracker), Economics (a tracker, its kill switch TRIGGERED), Equities 30d (a
-    value ledger) and a manual halt file; ``variant`` puts one bad value in one book."""
+    """Futures (a tracker; NHL until its 2026-11-28 retirement), Economics (a tracker, its
+    kill switch TRIGGERED), Equities 30d (a value ledger) and a manual halt file;
+    ``variant`` puts one bad value in one book."""
     now = time.time()
     hist = _rows(300, 12 * DAY, end_s=now - 60)
     ledger = _ledger(200, 40 * DAY, end_s=now - 3 * 3_600)
     if variant is not None:
         key, field, value, _cls = UNREADABLE[variant]
-        rows = hist if key == "nhl" else ledger["nav_history"]
+        rows = hist if key == "futures" else ledger["nav_history"]
         mid = len(rows) // 2
         rows[mid] = value if field is None else {**rows[mid], field: value}
     nhl = _tracker(hist, equity=hist[-1]["equity_cents"])
     nhl["kill_switch"] = {"triggered": nhl_halted}
-    _write(root, "nhl", nhl)
+    _write(root, "futures", nhl)
     econ = _tracker(_rows(300, 12 * DAY, end_s=now - 60))
     econ["kill_switch"] = {"triggered": True, "reason": "test halt"}
     _write(root, "economics", econ)
@@ -988,10 +1002,10 @@ class TestOneUnreadableBookTakesNoOtherDown:
         _books_with(root, variant, nhl_halted=True)
         assert _halted(client.get("/api/portal/halts/active").json()) == [
             "Economics",
-            "NHL",
+            "Futures",
             "manual_test",
         ]
-        nhl = {s["book"]: s for s in client.get("/api/trading").json()}["nhl"]
+        nhl = {s["book"]: s for s in client.get("/api/trading").json()}["futures"]
         assert nhl["state_unreadable"]
         assert nhl["kill_switch_status"] == "HALTED"
 
@@ -1012,13 +1026,15 @@ class TestOneUnreadableBookTakesNoOtherDown:
 
     def test_a_latch_that_cannot_be_read_is_unknown(self, client: Any, root: Path):
         _books_with(root, "tracker_equity_none")
-        state = json.loads((root / "data" / "paper_nhl_state.json").read_text())
+        state = json.loads((root / "data" / "paper_futures_state.json").read_text())
         del state["kill_switch"]
-        (root / "data" / "paper_nhl_state.json").write_text(json.dumps(state))
-        nhl = {s["book"]: s for s in client.get("/api/trading").json()}["nhl"]
+        (root / "data" / "paper_futures_state.json").write_text(json.dumps(state))
+        nhl = {s["book"]: s for s in client.get("/api/trading").json()}["futures"]
         assert nhl["kill_switch_status"] == "unknown"
         assert nhl["kill_switch_latch"] is None
-        row = {r["book"]: r for r in client.get("/api/portal/paper_trading").json()["rows"]}["NHL"]
+        row = {r["book"]: r for r in client.get("/api/portal/paper_trading").json()["rows"]}[
+            "Futures"
+        ]
         assert row["kill_switch_status"] == "unknown"
         assert row["state_unreadable"] == "state unreadable (TypeError)"
 
@@ -1028,11 +1044,15 @@ class TestOneUnreadableBookTakesNoOtherDown:
         from sibyl.monitoring.ops_dashboard import DashboardDataReader
 
         _books_with(root, "tracker_equity_str")
-        nhl = {s["book"]: s for s in DashboardDataReader(root).read_paper_states()}["nhl"]
+        nhl = {s["book"]: s for s in DashboardDataReader(root).read_paper_states()}["futures"]
         for field in ("equity_cents", "total_pnl_cents", "trade_count", "open_positions"):
             assert field not in nhl, field
         assert nhl["pnl_history"] == []
-        assert nhl["domain"] == "nhl" and nhl["label"] == "NHL" and nhl["cadence"] == CONTINUOUS
+        assert (
+            nhl["domain"] == "futures"
+            and nhl["label"] == "Futures"
+            and nhl["cadence"] == CONTINUOUS
+        )
         assert nhl["metrics_coverage"]["label"] == "no samples"
 
     def test_paper_trading_names_an_unreadable_book_and_never_adds_it(
@@ -1044,7 +1064,7 @@ class TestOneUnreadableBookTakesNoOtherDown:
         _books_with(root, "tracker_equity_none")
         body = client.get("/api/portal/paper_trading").json()
         rows = {r["book"]: r for r in body["rows"]}
-        nhl = rows["NHL"]
+        nhl = rows["Futures"]
         for key in (
             "bankroll_cents",
             "nav_cents",
@@ -1064,7 +1084,7 @@ class TestOneUnreadableBookTakesNoOtherDown:
             assert rows[book]["state_unreadable"] is None
             assert isinstance(rows[book]["nav_cents"], int) and rows[book]["nav_cents"] > 0
         summary = body["summary"]
-        assert summary["unreadable"] == ["NHL"]
+        assert summary["unreadable"] == ["Futures"]
         assert summary["total_nav_cents"] is None
         assert summary["total_day_pnl_cents"] is None
         assert summary["n_books"] == 3
@@ -1231,7 +1251,9 @@ class TestTradingScalarsAreParsedOnce:
         from sibyl.monitoring.portal_routes import _reset_live_composite_cache
 
         hist = _now_rows(300, 12 * DAY)
-        _write(root, "nhl", _tracker([*hist, {**bad, "equity_cents": hist[-1]["equity_cents"]}]))
+        _write(
+            root, "futures", _tracker([*hist, {**bad, "equity_cents": hist[-1]["equity_cents"]}])
+        )
         ledger = _ledger(60, 40 * DAY, end_s=time.time() - 3 * 3_600)
         navs = ledger["nav_history"]
         navs[0] = {**navs[0], **bad}
@@ -1241,7 +1263,7 @@ class TestTradingScalarsAreParsedOnce:
         for path in ("/api/trading", "/api/portal/live", "/api/portal/equities-horizons"):
             assert client.get(path).status_code == 200, path
         trading = {s["book"]: s for s in client.get("/api/trading").json()}
-        assert trading["nhl"]["last_pnl_ts"] is None
+        assert trading["futures"]["last_pnl_ts"] is None
         assert trading["equities_30d"]["started_at"] is None
         (horizon,) = client.get("/api/portal/equities-horizons").json()["horizons"]
         assert horizon["started_at"] is None
@@ -1316,14 +1338,14 @@ class TestTheUnreadableRowIsIsolated:
         from sibyl.monitoring.ops_dashboard import DashboardDataReader
 
         _books_with(root, None)
-        (root / "data" / "paper_nhl_state.json").write_text(DEEP_NEST)
+        (root / "data" / "paper_futures_state.json").write_text(DEEP_NEST)
         states = {s["book"]: s for s in DashboardDataReader(root).read_paper_states()}
         assert sorted(states) == BOOK_KEYS
-        nhl = states["nhl"]
+        nhl = states["futures"]
         assert nhl["state_unreadable"] == "state unreadable (RecursionError)"
         # The latch re-read reads what it can (the file's age), never raises again.
         assert isinstance(nhl["state_age_s"], float) and 0 <= nhl["state_age_s"] < 600
-        assert nhl["file"] == "paper_nhl_state.json"
+        assert nhl["file"] == "paper_futures_state.json"
         assert nhl["kill_switch_status"] == "unknown"
         assert _halted(client.get("/api/portal/halts/active").json()) == HALTED
 
@@ -1334,10 +1356,10 @@ class TestTheUnreadableRowIsIsolated:
         from sibyl.monitoring.ops_dashboard import DashboardDataReader
 
         _books_with(root, "tracker_equity_str")
-        path = root / "data" / "paper_nhl_state.json"
+        path = root / "data" / "paper_futures_state.json"
         then = time.time() - 4_000
         os.utime(path, (then, then))
-        nhl = {s["book"]: s for s in DashboardDataReader(root).read_paper_states()}["nhl"]
+        nhl = {s["book"]: s for s in DashboardDataReader(root).read_paper_states()}["futures"]
         assert nhl["state_unreadable"] == "state unreadable (TypeError)"
         assert 3_990 <= nhl["state_age_s"] <= 4_100
 
@@ -1355,7 +1377,7 @@ class TestTheUnreadableRowIsIsolated:
         _books_with(root, "tracker_equity_str", nhl_halted=True)
         states = {s["book"]: s for s in DashboardDataReader(root).read_paper_states()}
         assert sorted(states) == BOOK_KEYS
-        nhl = states["nhl"]
+        nhl = states["futures"]
         assert nhl["state_unreadable"] == "state unreadable (TypeError)"
         assert nhl["kill_switch_latch"] is None and nhl["kill_switch_status"] == "unknown"
         assert nhl["state_age_s"] is None and nhl["pnl_history"] == []
@@ -1449,7 +1471,7 @@ class TestNoConsumerCountsAnUnreadableBookAsZero:
         result = CliRunner().invoke(paper_cli.paper_app, ["status"])
         assert result.exit_code == 0, result.output
         text = buf.getvalue()
-        nhl = next(line for line in text.splitlines() if "│ NHL" in line)
+        nhl = next(line for line in text.splitlines() if "│ Futures" in line)
         assert "unreadable" in nhl and "$0.00" not in nhl
         # The Pos cell of an unreadable book is a dash: never "None", never a 0 (fold-5 P3).
         header = next(
@@ -1462,7 +1484,7 @@ class TestNoConsumerCountsAnUnreadableBookAsZero:
         econ_cells = [c.strip() for c in econ_line.split("│")]
         assert econ_cells[cols.index("Pos")] == "0", econ_line
         assert "$0.00" in econ_line and "unreadable" not in econ_line, econ_line
-        assert "Total NAV: — (unreadable: NHL)" in text
+        assert "Total NAV: — (unreadable: Futures)" in text
 
     def test_a_partial_nav_is_marked_and_never_recorded(
         self, root: Path, monkeypatch: pytest.MonkeyPatch
@@ -1481,9 +1503,9 @@ class TestNoConsumerCountsAnUnreadableBookAsZero:
         assert navmod.record_snapshot(whole) is True and len(inserts) == 1  # the control
         _books_with(root, "tracker_equity_str")
         part = navmod.compute_snapshot(DashboardDataReader(root).read_paper_states())
-        assert part.unreadable_books == ["NHL"] and part.partial is True
+        assert part.unreadable_books == ["Futures"] and part.partial is True
         assert part.to_dict()["partial"] is True
-        assert "NHL" not in part.breakdown["paper"]
+        assert "Futures" not in part.breakdown["paper"]
         assert part.paper_equity_cents < whole.paper_equity_cents
         assert navmod.record_snapshot(part) is False
         assert len(inserts) == 1
@@ -1518,7 +1540,7 @@ class TestNoConsumerCountsAnUnreadableBookAsZero:
         _books_with(root, "tracker_equity_str")
         assert mod._record_nav_snapshot() is False
         assert len(inserts) == 1
-        assert "[nav] snapshot skipped: partial (unreadable: NHL)" in capsys.readouterr().out
+        assert "[nav] snapshot skipped: partial (unreadable: Futures)" in capsys.readouterr().out
 
     def test_a_partial_total_is_never_a_days_loss(
         self, root: Path, monkeypatch: pytest.MonkeyPatch
@@ -1542,7 +1564,7 @@ class TestNoConsumerCountsAnUnreadableBookAsZero:
         reader = DashboardDataReader(root)
         portal_routes._reset_nav_cache()
         part = portal_routes._read_portfolio_nav(reader, curve=False)
-        assert part["partial"] is True and part["unreadable_books"] == ["NHL"]
+        assert part["partial"] is True and part["unreadable_books"] == ["Futures"]
         assert part["day_pnl_source"] == "paper"
         assert part["day_pnl_cents"] == part["paper_day_pnl_cents"]
         portal_routes._reset_nav_cache()
@@ -1571,9 +1593,10 @@ class TestNoConsumerCountsAnUnreadableBookAsZero:
             "open_positions",
         ):
             assert eq[key] is None, key
-        assert traders["NHL"]["state_unreadable"] is None
+        assert traders["Futures"]["state_unreadable"] is None
         assert (
-            isinstance(traders["NHL"]["equity_cents"], int) and traders["NHL"]["equity_cents"] > 0
+            isinstance(traders["Futures"]["equity_cents"], int)
+            and traders["Futures"]["equity_cents"] > 0
         )
 
     def test_a_readable_horizon_keeps_its_numbers(self, client: Any, root: Path):
@@ -1588,12 +1611,12 @@ class TestNoConsumerCountsAnUnreadableBookAsZero:
         from sibyl.push.pnl_digest import build_message
 
         _books_with(root, "tracker_equity_str")
-        assert client.get("/api/status").json()["unreadable_books"] == ["nhl"]
+        assert client.get("/api/status").json()["unreadable_books"] == ["futures"]
         msg = build_message(DashboardDataReader(root).read_paper_states())
         assert msg is not None
         _title, body = msg
         assert "across 2 books (partial: 1 unreadable)" in body
-        assert "unreadable: NHL" in body.splitlines()
+        assert "unreadable: Futures" in body.splitlines()
         _books_with(root, None)
         assert client.get("/api/status").json()["unreadable_books"] == []
 
@@ -1603,7 +1626,7 @@ class TestNoConsumerCountsAnUnreadableBookAsZero:
         from sibyl.push.pnl_digest import build_message
 
         ok = {"label": "Crypto", "equity_cents": 100_000, "total_pnl_cents": 250}
-        bad = {"label": "NHL", "state_unreadable": "state unreadable (TypeError)"}
+        bad = {"label": "Futures", "state_unreadable": "state unreadable (TypeError)"}
         whole = build_message([ok])
         assert whole is not None and whole[0] == "📊 Sibyl P&L: +$2.50"
         part = build_message([ok, bad])
@@ -1619,7 +1642,7 @@ class TestNoConsumerCountsAnUnreadableBookAsZero:
 
         msg = build_message(
             [
-                {"label": "NHL", "state_unreadable": "state unreadable (TypeError)"},
+                {"label": "Futures", "state_unreadable": "state unreadable (TypeError)"},
                 {"book": "mlb", "state_unreadable": "state unreadable (ValueError)"},
             ]
         )
@@ -1628,7 +1651,7 @@ class TestNoConsumerCountsAnUnreadableBookAsZero:
         assert title == "📊 Sibyl P&L: unknown (2 unreadable)"
         assert body.splitlines() == [
             "NAV unknown: every book unreadable (2)",
-            "unreadable: NHL, mlb",
+            "unreadable: Futures, mlb",
         ]
         assert "$" not in title and "$" not in body
 
@@ -1821,7 +1844,10 @@ class TestThePaperTradingPageExecuted:
         assert eq["nav_cents"] == "unreadable"
         assert eq["day_pnl_cents"] == "—"
         assert eq["n_positions"] == "—" and eq["trade_count"] == "—"
-        assert books["NHL"]["nav_cents"].startswith("+$") and books["NHL"]["n_positions"] == "0"
+        assert (
+            books["Futures"]["nav_cents"].startswith("+$")
+            and books["Futures"]["n_positions"] == "0"
+        )
         h30 = next(h for h in out["horizons"] if h["horizon_days"] == "30d")
         assert h30["equity_cents"] == "unreadable" and h30["open_positions"] == "—"
 
@@ -1833,7 +1859,7 @@ class TestAReadableZeroIsZero:
         from sibyl.positions import nav as navmod
 
         monkeypatch.setattr(navmod, "_live_aggregates", lambda: (0, 0, 0, 0, {}, 0, 0))
-        state = {"label": "NHL", "equity_cents": 0, "pnl_history": []}
+        state = {"label": "Futures", "equity_cents": 0, "pnl_history": []}
         assert navmod.compute_snapshot([state]).paper_equity_cents == 0
         assert _state_to_row(state)["nav_cents"] == 0
 
@@ -1849,7 +1875,7 @@ class TestAReadableZeroIsZero:
         with caplog.at_level(logging.WARNING, logger="sibyl.monitoring.ops_dashboard"):
             DashboardDataReader(root).read_paper_states()
         assert any(
-            r.getMessage().startswith("read_paper_states: nhl state unreadable (TypeError)")
+            r.getMessage().startswith("read_paper_states: futures state unreadable (TypeError)")
             for r in caplog.records
         )
 
@@ -1862,11 +1888,11 @@ class TestAReadableZeroIsZero:
 #: Each was silently dropped (no row, no marker), so the recorded NAV was partial and a
 #: ledger book's own halt vanished. (book key, the file's bytes, the reader's error class)
 TORN: dict[str, tuple[str, str, str]] = {
-    "tracker_truncated": ("nhl", "half", "StateUndecodable"),
+    "tracker_truncated": ("futures", "half", "StateUndecodable"),
     "ledger_truncated": ("equities_30d", "half", "StateUndecodable"),
-    "tracker_empty": ("nhl", "empty", "StateUndecodable"),
-    "tracker_not_utf8": ("nhl", "not_utf8", "UnicodeDecodeError"),
-    "tracker_not_a_dict": ("nhl", "list", "StateUndecodable"),
+    "tracker_empty": ("futures", "empty", "StateUndecodable"),
+    "tracker_not_utf8": ("futures", "not_utf8", "UnicodeDecodeError"),
+    "tracker_not_a_dict": ("futures", "list", "StateUndecodable"),
     "ledger_not_a_dict": ("equities_30d", "list", "StateUndecodable"),
 }
 
@@ -1930,18 +1956,18 @@ RISK_BAD_FILE: dict[str, tuple[str, Any]] = {
         ),
     ),
     "tracker_position_valued_inf": (
-        "nhl",
+        "futures",
         lambda st: st.__setitem__(
             "positions", {"AAA": 3, "ZZZ": {"market_value_cents": float("inf")}}
         ),
     ),
     # Fold-7 panel X10: the tracker boundary is of any class, not only OverflowError.
     "tracker_position_fills_not_a_list": (  # TypeError
-        "nhl",
+        "futures",
         lambda st: st.__setitem__("positions", {"ZZZ": {"quantity": 1, "fills_fifo": 7}}),
     ),
     "tracker_position_quantity_nan": (  # ValueError
-        "nhl",
+        "futures",
         lambda st: st.__setitem__(
             "positions", {"ZZZ": {"quantity": float("nan"), "price_cents": 5}}
         ),
@@ -1952,10 +1978,10 @@ RISK_BAD_FILE: dict[str, tuple[str, Any]] = {
 #: StateUndecodable, a nested LiveTrader checkpoint beside a readable ledger, a torn
 #: OCaml checkpoint, and a non-finite number the row's arithmetic cannot convert.
 LLM_BAD_FILE: dict[str, tuple[str, Any]] = {
-    "tracker_not_utf8": ("nhl", "not_utf8"),
-    "tracker_nested": ("nhl", NESTED),
+    "tracker_not_utf8": ("futures", "not_utf8"),
+    "tracker_nested": ("futures", NESTED),
     "tracker_realized_inf": (
-        "nhl",
+        "futures",
         lambda st: st.__setitem__("realized_pnl_cents", float("inf")),
     ),
     "ledger_checkpoint_nested": ("equities_30d", ("checkpoint", NESTED)),
@@ -2011,8 +2037,8 @@ class TestATornStateFileIsUnreadable:
         from sibyl.monitoring.ops_dashboard import DashboardDataReader
 
         _books_with(root, None, nhl_halted=True)
-        _tear(root, "nhl", "half")
-        nhl = {s["book"]: s for s in DashboardDataReader(root).read_paper_states()}["nhl"]
+        _tear(root, "futures", "half")
+        nhl = {s["book"]: s for s in DashboardDataReader(root).read_paper_states()}["futures"]
         assert nhl["state_unreadable"] == "state unreadable (StateUndecodable)"
         assert nhl["kill_switch_status"] == "unknown" and nhl["kill_switch_latch"] is None
 
@@ -2067,7 +2093,7 @@ class TestATornStateFileIsUnreadable:
         dx = {s["book"]: s for s in states}["dx"]
         assert dx["state_unreadable"] == "state unreadable (StateUndecodable)"
 
-    @pytest.mark.parametrize("key", ["nhl", "equities_30d"])
+    @pytest.mark.parametrize("key", ["futures", "equities_30d"])
     def test_a_torn_file_makes_the_nav_partial_and_never_recorded(
         self, root: Path, monkeypatch: pytest.MonkeyPatch, key: str
     ):
@@ -2098,10 +2124,10 @@ class TestATornStateFileIsUnreadable:
         if os.geteuid() == 0:
             pytest.skip("root reads a mode-000 file")
         _books_with(root, None)
-        path = root / "data" / "paper_nhl_state.json"
+        path = root / "data" / "paper_futures_state.json"
         path.chmod(0)
         try:
-            nhl = {s["book"]: s for s in DashboardDataReader(root).read_paper_states()}["nhl"]
+            nhl = {s["book"]: s for s in DashboardDataReader(root).read_paper_states()}["futures"]
             assert nhl["state_unreadable"] == "state unreadable (StateUndecodable)"
         finally:
             path.chmod(0o644)
@@ -2114,16 +2140,16 @@ class TestATornStateFileIsUnreadable:
         from sibyl.monitoring.ops_dashboard import DashboardDataReader
 
         _books_with(root, None)
-        path = root / "data" / "paper_nhl_state.json"
+        path = root / "data" / "paper_futures_state.json"
         good = path.read_bytes()
         reader = DashboardDataReader(root)
         reader._cache_ttl_s = 0.0
-        _tear(root, "nhl", "half")
-        assert {s["book"]: s for s in reader.read_paper_states()}["nhl"]["state_unreadable"]
+        _tear(root, "futures", "half")
+        assert {s["book"]: s for s in reader.read_paper_states()}["futures"]["state_unreadable"]
         path.write_bytes(good)
         later = time.time() + 5
         os.utime(path, (later, later))
-        nhl = {s["book"]: s for s in reader.read_paper_states()}["nhl"]
+        nhl = {s["book"]: s for s in reader.read_paper_states()}["futures"]
         assert "state_unreadable" not in nhl and isinstance(nhl["equity_cents"], int)
 
     def test_the_llm_tool_says_unreadable_and_never_raises(self, client: Any, root: Path):
@@ -2131,9 +2157,9 @@ class TestATornStateFileIsUnreadable:
 
         _books_with(root, None)
         _tear(root, "equities_30d", "half")
-        _tear(root, "nhl", "half")
+        _tear(root, "futures", "half")
         rows = {r["name"]: r for r in llm_tools.list_active_strategies()}
-        for key in ("equities_30d", "nhl"):
+        for key in ("equities_30d", "futures"):
             assert rows[key]["state"] == "state unreadable", key
             assert rows[key]["open_positions"] is None and rows[key]["day_pnl_usd"] is None
         assert rows["economics"]["armed"] is False and "state" not in rows["economics"]
@@ -2178,14 +2204,14 @@ class TestATornStateFileIsUnreadable:
 
         monkeypatch.setattr(books_mod, "daily_loss_cutout", _cutout)
         _books_with(root, None)
-        _edit(root, "nhl", lambda st: st.__setitem__("probe_raise", True))
+        _edit(root, "futures", lambda st: st.__setitem__("probe_raise", True))
         rows = {r["name"]: r for r in llm_tools.list_active_strategies()}
-        row = rows["nhl"]
+        row = rows["futures"]
         assert row["state"] == "state unreadable", row
         assert row["armed"] is None and row["kill_switch_status"] == "unknown", row
         assert row["halt_label"] is None, row
         assert row["open_positions"] is None and row["day_pnl_usd"] is None
-        assert [k for k, r in rows.items() if r.get("state") == "state unreadable"] == ["nhl"]
+        assert [k for k, r in rows.items() if r.get("state") == "state unreadable"] == ["futures"]
         assert rows["economics"]["armed"] is False and "state" not in rows["economics"]
 
 
@@ -2212,7 +2238,7 @@ class TestNoOtherSurfaceReadsAnUnreadableBookAsZero:
 
         _books_with(root, None if variant == "torn" else variant)
         if variant == "torn":
-            _tear(root, "nhl", "half")
+            _tear(root, "futures", "half")
         body, _ = metrics_mod.render_metrics(DashboardDataReader(root), root)
         text = body.decode()
         for family, label in (
@@ -2222,7 +2248,7 @@ class TestNoOtherSurfaceReadsAnUnreadableBookAsZero:
             ("sibyl_gross_exposure_usd", "book"),
             ("sibyl_unsized_positions_count", "book"),
         ):
-            assert _series(text, family, label, "nhl") == [], family
+            assert _series(text, family, label, "futures") == [], family
             assert _series(text, family, label, "economics"), family  # the control
 
     @pytest.mark.parametrize("variant", [None, "ledger_nav_not_a_number"])
@@ -2244,7 +2270,7 @@ class TestNoOtherSurfaceReadsAnUnreadableBookAsZero:
 
     @pytest.mark.parametrize(
         ("variant", "excluded"),
-        [(None, []), ("tracker_equity_str", ["nhl"]), ("ledger_truncated", ["equities_30d"])],
+        [(None, []), ("tracker_equity_str", ["futures"]), ("ledger_truncated", ["equities_30d"])],
     )
     def test_the_risk_report_names_a_book_left_out_of_var(
         self, client: Any, root: Path, variant: str | None, excluded: list[str]
@@ -2285,11 +2311,11 @@ class TestNoOtherSurfaceReadsAnUnreadableBookAsZero:
         ("key", "field", "priced", "raising", "domain", "cents"),
         [
             (
-                "nhl",
+                "futures",
                 "positions",
                 {"AAA": {"market_value_cents": 500}},
                 {"ZZZ": {"market_value_cents": float("inf")}},
-                "nhl",
+                "futures",
                 500,
             ),
             (
@@ -2350,7 +2376,7 @@ class TestNoOtherSurfaceReadsAnUnreadableBookAsZero:
         )
         _edit(
             root,
-            "nhl",
+            "futures",
             lambda st: st.__setitem__("positions", {"AAA": {"market_value_cents": 500}}),
         )
         _edit(
@@ -2365,11 +2391,14 @@ class TestNoOtherSurfaceReadsAnUnreadableBookAsZero:
         _write(root, "equities_60d", later)
         body = client.get("/api/risk-report").json()
         assert body["excluded_from_var"] == ["economics", "equities_30d"]
-        assert body["domain_exposure"] == {"nhl": 500, "equities": 5_000}
+        assert body["domain_exposure"] == {"futures": 500, "equities": 5_000}
 
     @pytest.mark.parametrize(
         ("key", "field", "unpriced"),
-        [("nhl", "positions", {"AAA": 3}), ("equities_30d", "holdings", {"AAA": {"shares": 10}})],
+        [
+            ("futures", "positions", {"AAA": 3}),
+            ("equities_30d", "holdings", {"AAA": {"shares": 10}}),
+        ],
     )
     def test_a_readable_books_unpriced_positions_are_listed(
         self, client: Any, root: Path, key: str, field: str, unpriced: dict[str, Any]

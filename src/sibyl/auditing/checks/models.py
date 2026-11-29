@@ -203,9 +203,9 @@ _MODEL_DIR_SENTINELS = frozenset(
     {"@production", "registry", "registry:production", "@paper_active"}
 )
 
+# mlb and nhl are absent: their paper books were RETIRED 2026-11-28 (operator decision;
+# monitoring.books.RETIRED_BOOKS), and a retired book's config wiring serves nothing.
 _SPORTS_PAPER_UNITS = {
-    "mlb": "sibyl-paper-mlb.service",
-    "nhl": "sibyl-paper-nhl.service",
     "nfl": "sibyl-paper-nfl.service",
 }
 

@@ -13,6 +13,10 @@ Group=sibyl
 Environment=HOME=/home/sibyl
 Environment="PATH=/home/sibyl/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 Type=oneshot
+# 75 = sibyl.autopilot.season_gate.EXIT_OUT_OF_SEASON: `sibyl train nfl` refuses an
+# off-season train (nothing settled in 14 days, nothing scheduled in 7) and that is a
+# clean skip, not a failure. An unreadable schedule exits 1, which still fails the unit.
+SuccessExitStatus=0 75
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
 ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl train nfl --output /home/sibyl/sibyl/models/game_outcome_v2
