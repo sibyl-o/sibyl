@@ -710,6 +710,18 @@ class WeatherPredictionModel(PredictionModel):
 
         lo_cut, hi_cut = cuts
 
+        # Abstain when the forecast sits within 2°F of a cell boundary. NWS (our source)
+        # and Kalshi's settlement source (TWC at CLIMDW/CLIDEN/CLILAX/CLIMIA) disagree by
+        # 1-2°F near edges; parser.py:278-282 measures a 17.6% per-contract error rate in
+        # that zone. A NO position on a `between` bracket entered 0.7°F above its upper cut
+        # becomes a full loss when the settlement station reads 1.5°F lower.
+        _NEAR_EDGE_F = 2.0
+        _fc = float(corrected_temp)
+        if lo_cut is not None and abs(_fc - lo_cut) < _NEAR_EDGE_F:
+            return self._no_prediction("near_edge_station_risk")
+        if hi_cut is not None and abs(_fc - hi_cut) < _NEAR_EDGE_F:
+            return self._no_prediction("near_edge_station_risk")
+
         # The survival values come from ONE PAVA-pooled ladder built over the event's
         # cuts, memoized per (event, snapshot) — the same seam the strike ladder used,
         # moved to the points the cells are actually bounded by. Pooling matters here:
