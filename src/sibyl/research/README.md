@@ -93,32 +93,13 @@ file-backed RAG index over Sibyl's decision history.
   row), after the whole listed partition was finalized and recorded with no failed INSERT;
   until then it is asked again. Driven by
   `scripts/crypto_capture_determinations.py` (unit `sibyl-crypto-determinations`, not enabled).
-  Its TRAIN mode is `crypto_train_determinations.py` (#2757): the same transcription, asked of
-  the venue's historical endpoint for TRAIN events, written as FILES under the split's TRAIN
-  root (`determinations/`), never to `venue_determination`, so 0c's R2 has an independent
-  verdict to compare the backfill against.
-
-- `crypto_train_determinations.py` (#2757) is that capture's TRAIN mode, for R2's reality check
-  on TRAIN: the venue's own verdicts for TRAIN events, asked of
-  `GET /trade-api/v2/historical/markets?event_ticker=…` (every other URL refused) and
-  transcribed by the forward capture's path. It writes FILES under the split's TRAIN root
-  (`<train root>/determinations/`), never Postgres, and refuses a date range outside TRAIN.
-  Driven by `scripts/crypto_train_determinations.py`.
-
-- `crypto_train_determinations.py` (#2757) is that capture's TRAIN mode: the venue's own
-  verdict for TRAIN events, asked through `GET /historical/markets?event_ticker=…` (every
-  other URL refused) and transcribed by the forward capture's own path, written as FILES
-  under the split's TRAIN root (`<train root>/determinations/`), never Postgres, so 0c's R2
-  check has an independent capture to compare the backfill with. Driven by
+  Its TRAIN mode is `crypto_train_determinations.py` (#2757): the same transcription for TRAIN
+  events, asked of `GET /historical/markets?event_ticker=…` (every other URL refused) and
+  written as FILES under the split's TRAIN root (`<train root>/determinations/`), never to
+  `venue_determination`, with that table's exact columns plus `split_sha256` and
+  `role = "train"`, so 0c's R2 has an independent verdict to compare the backfill against. A
+  date inside the holdout or on an excluded day is refused. Driven by
   `scripts/crypto_train_determinations.py`.
-
-- `crypto_train_determinations.py` is that capture's TRAIN mode (#2757): the venue's own
-  verdict for TRAIN events, which settled before the archive cutoff, asked of
-  `GET /historical/markets?event_ticker=…` and transcribed by the forward capture's own path
-  (the independence 0c's R2 check needs). Rows go to FILES under the split's TRAIN root
-  (`<train root>/determinations/`), never Postgres, with `venue_determination`'s exact
-  columns plus `split_sha256` and `role = "train"`; a date inside the holdout or on an
-  excluded day is refused. Driven by `scripts/crypto_train_determinations.py`.
 
 - `crypto_backfill.py` (#2724, #2731; throughput: archive-first listing by the venue cutoff and live batch candles, both byte-identical to the per-event paths); `--signed`: read-only GETs signed by a GET-only `GetSigner` at 4 req/s, a startup `/account/limits` + `/account/endpoint_costs` check, a hard stop on 401/403 backfills settled KXBTC/KXETH hourly events for the
   hunt's TRAIN data: each event's FULL ladder (venue strike fields, result, settlement) from

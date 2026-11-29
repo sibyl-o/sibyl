@@ -40,6 +40,30 @@ Purpose: a solo operator's cross-area timeline (infra ⇄ ops ⇄ models ⇄ mat
 be pasted into LLM conversations as context. Ask it questions like "what was I doing in
 mid-June" or "when did the equities rebaseline happen".
 
+## 2026-11-23 → 2026-11-29
+
+> Partial: written 2026-11-29 from that day's session only. The weeks 10-26 → 11-22 are not yet written; the next /sync fills them from git history.
+
+**areas:** ops, infra, monitoring, risk, models, ci, docs
+
+**shipped:**
+- Pager signal: state-change paging, PG-first incident closes, wait-for-PG at boot (#2769); kill-switch bot findings (#2768); soupsieve 4.0 (#2765).
+- Festina shadow P&L: entry price, benchmark and net at maturity (#2770), backfilled on gmk (21,154 rows).
+- RSI S3: the weather book can serve the registry's paper_active θ, flag off (#2771).
+- TradeLogger drops a dead instance's handlers on id reuse (#2772); the release-gate venue-settled query plans without nested loops (#2773).
+- Autopilot prune: MLB/NHL books and retrains retired, season gate, registry re-filing (#2774); paper-book correctness: ruin trip with an operator-only clear, futures fills, economics universe, Fed codes (#2775).
+
+**decisions:**
+- MLB and NHL paper books retired with their retrains (operator decision 2026-11-28, #2774).
+- The GitHub incident token will not be rotated (operator, 2026-11-29); the projection stays on, since its flag gates the whole sweep.
+
+**incidents:**
+- 11-26 utility outage: gmk powered off and stayed off until 11-28; nothing paged. It is now on a UPS outlet; no NUT client yet.
+- Release Gate Sync cancelled nightly since at least 11-05 (a per-ticker probe through the wrong index); fixed in #2773.
+- The IB Gateway paper login has failed since 11-06: the account has no paper user.
+
+**state:** gmk at `96d04c6f` (both batches deployed 2026-11-29); paper books nfl, economics, equities, weather active; no domain live-routed.
+
 ## 2026-10-19 → 2026-10-25
 
 > Partial: written on branch `claude/nfl-sign-convention-2026-10-25` before it had a PR, and

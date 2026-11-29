@@ -105,6 +105,13 @@ narrative (6 changes + new endpoints/pages + WAD footers) is in
     drawdown / daily-loss trip resets through #2501's
     `scripts/paper_killswitch_daily_reset.py`, which keeps every other trip for an
     operator and never reads a `.halted` file; the rest is an operator decision.
+  - A **ruin** latch (equity at or below `(1 - max_ruin_loss_pct)` of the book's `[risk]`
+    bankroll, paper-book correctness 2026-11-28) is refused the same way: `clear_halt`
+    raises `RuinClearRefused` unless `acknowledge_ruin` is set, and only the CLI sets it
+    (`sibyl kill-switches clear <book> --ruin`). The dashboard asks `ruin_clear_refusal`
+    BEFORE its cooldown (a refused clear spends no rate limit) and answers 409; Slack and
+    the halt scrubber refuse too. A ruin clear only re-arms the latch: the book's next
+    boot re-checks its equity and trips again unless it is back above the floor.
   - **Quiet windows are checked at the spawn, with look-ahead** (round 1): on entry
     AND again immediately before safe-merge / `gh run rerun` is spawned, refusing too
     when `now + worst case` (merge 90 s `MERGE_WORST_CASE`, rerun 30 s
