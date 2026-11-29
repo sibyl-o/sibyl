@@ -599,6 +599,15 @@ class TestTheLedgerQueryIsThePopulation:
             "D.REQUESTED_TICKER AND NOT COALESCE(O.IS_BACKTEST, FALSE))"
         ) in sql
 
+    def test_the_orphan_query_plans_without_nested_loops(self):
+        # A per-ticker EXISTS probe cannot seek on `contract_id`: the crypto run never
+        # finished. LOCAL, in the same execute as the SELECT, so the pool is unaffected.
+        sql = " ".join(_mod()._VENUE_SETTLED_SQL.upper().split())
+        assert sql.startswith(
+            "SET LOCAL MAX_PARALLEL_WORKERS_PER_GATHER = 0; "
+            "SET LOCAL ENABLE_NESTLOOP = OFF; SELECT DISTINCT"
+        )
+
     def test_the_orphan_clause_touches_no_other_query(self):
         # Must-survive control: F3 narrows the informational orphan count ONLY. The
         # denominator (`_LEDGER_SQL`) and the freshness read stay as they were.
