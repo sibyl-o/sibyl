@@ -652,3 +652,25 @@ def test_a_preregistration_failure_records_the_database_s_error_not_just_its_wra
     cause = evidence["cause"]
     assert (cause["exc_type"], cause["pgcode"]) == ("_PgCode", "42501")
     assert "permission denied" in cause["message"]
+
+
+def test_the_flip_takes_the_familys_registration_lock(tmp_path, monkeypatch):
+    """RSI S3: the flip passes the family's registration lock, the key the budgeted
+    registration holds, so a flip and a registration of the family serialise; the
+    canary's Edge A passes the same key (one lock order, ``registry.transition``)."""
+    from sibyl.research.weather_predictor import FAMILY_TAG
+
+    wp, t, reg, specs = _v3_tour(tmp_path, monkeypatch, {(0.5, 0.5): _good25()})
+    (spec,) = specs.values()
+    seen: list[dict[str, Any]] = []
+
+    class _Recording(_TxRegistry):
+        def transition(self, model_id: str, *, then: Any = None, **kw: Any) -> bool:
+            seen.append(kw)
+            return super().transition(model_id, then=then, **kw)
+
+    d = _decide(t, _Recording(reg))[spec.name]
+    assert d.promoted is True, d.reason
+    (kw,) = seen
+    assert kw["lock_keys"] == (FAMILY_TAG,)
+    assert kw["require_tier_empty"] is True

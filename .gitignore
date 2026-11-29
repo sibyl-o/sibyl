@@ -248,6 +248,8 @@ tools/*/uv.lock
 /data/risk/
 /data/tournament/
 /data/validation/
+# RSI S3c: the weather book's serving capability file (theta_serving.py)
+/data/serving/
 /data/supervisor_digest.json
 /data/research/sec_raw/
 /data/research/sec_extractions/

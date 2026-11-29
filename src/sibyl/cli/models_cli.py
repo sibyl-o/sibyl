@@ -235,12 +235,13 @@ _SERVING_TIERS = frozenset({"production", "paper_active"})
 
 
 def _warn_weather_not_served(domain: str, model_id: str, to_status: str) -> None:
-    """Loudly name what a manual weather serving-tier promote does NOT do (RSI S2').
+    """Loudly name what a manual weather promote into an UNSERVED tier does NOT do.
 
-    The operator's command is an explicit override and proceeds as given: the autopilot
-    is what refuses these writes (``retrain_loop._weather_serving_interlock``). Until RSI
-    S3 makes the weather book serve the registry's row, the book keeps trading its pinned
-    ``model_dir``, so the registry will name a model the book does not trade.
+    RSI S2', per tier since RSI S3. The operator's command is an explicit override and
+    proceeds as given: the autopilot is what refuses these writes
+    (``retrain_loop._weather_serving_interlock``). The weather book serves its pinned
+    ``model_dir`` and the registry's paper_active θ (``serving.SERVED_TIERS``), never the
+    production row, so a promote into production names a model the book does not trade.
     """
     if (domain or "").lower() != "weather" or to_status not in _SERVING_TIERS:
         return
@@ -249,10 +250,11 @@ def _warn_weather_not_served(domain: str, model_id: str, to_status: str) -> None
     try:
         from sibyl.domains.weather import serving
 
-        # The interlock's reading: only a literal True is the capability.
-        if serving.SERVES_REGISTRY_PRODUCTION is True:
-            return
+        # The interlock's reading: exactly a frozenset of tier names, holding this tier.
+        tiers = serving.SERVED_TIERS
         consequence = str(serving.NOT_SERVED_CONSEQUENCE)
+        if isinstance(tiers, frozenset) and to_status in tiers:
+            return
     except Exception as exc:  # noqa: BLE001 — every fault is a warning here, never a stop
         consequence = (
             f"serving capability unreadable ({type(exc).__name__}: {exc}): treated as NOT "

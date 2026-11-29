@@ -135,6 +135,13 @@ class WeatherStrategyWrapper(TradingStrategy):
     ) -> list[Any]:
         return await self._child.generate_cycle_signals(positions, equity_cents)
 
+    def set_theta_server(self, server: Any) -> bool:
+        """Forward the θ serving sidecar (RSI S3) to the child that prices. True only when
+        the child applies it: a child without the hook would trade the incumbent while the
+        book reported θ served, so the factory refuses that book."""
+        hook = getattr(self._child, "set_theta_server", None)
+        return bool(hook(server)) if callable(hook) else False
+
     def update_bankroll(self, equity_cents: int) -> None:
         self._child.update_bankroll(equity_cents)
 

@@ -163,26 +163,11 @@ def weather_live_comparison(
         )
     if row.status == "deprecated" and not for_reproduction:
         return f"RETIRED: {challenger_id!r} was retired"
-    digest = str((row.metrics or {}).get("config_hash") or "")
-    predictor = committed.get(digest)
-    if not digest or predictor is None:
-        return (
-            f"FAIL-CLOSED digest {str(digest)[:16]!r} of {challenger_id!r} is not one the "
-            "committed family reproduces: the running code cannot serve this θ"
-        )
-    try:
-        recomputed = wp.predictor_digest(predictor)
-    except (wp.PredictorOutputError, ValueError) as exc:
-        return f"FAIL-CLOSED predictor spec: {exc}"
-    if recomputed != digest or wp.challenger_name(recomputed) != challenger_id:
-        return (
-            f"FAIL-CLOSED predictor digest mismatch: registered {str(digest)[:16]!r} under "
-            f"{challenger_id!r}, the running code computes {recomputed[:16]!r} "
-            f"({wp.challenger_name(recomputed)!r})"
-        )
-    problem = wp.family_row_problem(rows, challenger_id, digest)
-    if problem is not None:
-        return f"UNREGISTERED: {problem}"
+    # The θ the running code can run, as the book's serving path resolves it (RSI S3).
+    found = wp.committed_predictor(rows, committed, challenger_id)
+    if isinstance(found, str):
+        return found
+    digest, predictor = found
     if incumbent_id != wp.PARENT_MODEL_ID:
         return (
             f"FAIL-CLOSED the frozen incumbent {incumbent_id!r} is not the family's parent "

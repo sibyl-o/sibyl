@@ -528,6 +528,60 @@ def test_two_require_tier_empty_writers_are_serialised_by_the_tier_lock_on_real_
     assert holders == [{"model_id": a}]
 
 
+def test_lock_keys_queue_a_transition_behind_the_family_registration_lock_on_real_pg(
+    sdb: Any,
+) -> None:
+    """RSI S3, FORCED: another connection holds the weather family's registration lock,
+    exactly as ``register_counted(lock_key=FAMILY_TAG)`` holds it while it reads every row.
+    A transition with ``lock_keys=(FAMILY_TAG,)`` (Edge A's, the flip's) is OBSERVED waiting
+    on an advisory lock before it has run any other statement: no source-row read, no row
+    lock. When the holder commits it proceeds and moves."""
+    from sibyl.models.registry import ModelRegistry, _advisory_key
+    from sibyl.research.weather_predictor import FAMILY_TAG
+
+    a = _uid("theta_lk")
+    _register(sdb, a, "shadow_production")
+    seen: list[str] = []
+    results: dict[str, Any] = {}
+    pids: list[int] = []
+    holder = sdb._connect()
+    threads: list[threading.Thread] = []
+    try:
+        with holder.cursor() as cur:
+            cur.execute("SELECT pg_advisory_xact_lock(%s)", (_advisory_key(FAMILY_TAG),))
+        threads.append(
+            _transition_in_thread(
+                sdb,
+                seen.append,
+                results,
+                a,
+                pids=pids,
+                expected="shadow_production",
+                to="paper_active",
+                require_tier_empty=True,
+                lock_keys=(FAMILY_TAG,),
+            )
+        )
+        for _ in range(400):
+            if pids:
+                break
+            threading.Event().wait(0.05)
+        assert pids, "the transition never opened its transaction"
+        waited = _waits_on_the_advisory_lock(sdb, pids[0])
+        seen_while_held = list(seen)
+    finally:
+        holder.commit()
+        holder.close()
+        for th in threads:
+            th.join(60)
+    assert waited, "the transition was never seen waiting on the family lock"
+    assert seen_while_held == [], seen_while_held
+    assert results == {a: True}, results
+    assert seen[0].startswith("SELECT pg_advisory_xact_lock(%s)"), seen
+    assert seen[1].startswith("SELECT domain FROM model_registry"), seen
+    assert ModelRegistry(backend="pg", db=sdb).get(a).status == "paper_active"
+
+
 def test_a_writer_bypassing_transition_is_refused_by_the_index_on_real_pg(sdb: Any) -> None:
     """FORCED: A (a transition() into weather paper_active) is paused right after its tier
     check saw it empty. A writer that bypasses transition() (a raw UPDATE, as promote() or

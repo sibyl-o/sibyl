@@ -586,7 +586,7 @@ def test_a_p_yes_of_zero_is_labelled_p_yes():
     # The names the domain models emit, pinned at the model by
     # tests/unit/domains/{weather/test_model_cell_probability,nfl/test_model}.py. This is
     # the other half of the chain: the ledger ACCEPTS exactly those names' bases.
-    ["weather.partition_cell_mass", "nfl.moneyline_ticker_team"],
+    ["weather.partition_cell_mass", "nfl.moneyline_ticker_team", "weather.logit_blend_theta_cell"],
 )
 def test_each_traced_attestation_is_accepted_by_the_writer(attestation):
     from sibyl.learning.prob_convention import directional_basis
@@ -607,10 +607,16 @@ def test_the_registry_membership_is_exactly_the_traced_set():
     registry must be a deliberate edit to this test, reviewed against the measurement."""
     from sibyl.learning.prob_convention import KNOWN_ATTESTATIONS, KNOWN_BASES
 
-    assert set(KNOWN_ATTESTATIONS) == {"weather.partition_cell_mass", "nfl.moneyline_ticker_team"}
+    assert set(KNOWN_ATTESTATIONS) == {
+        "weather.partition_cell_mass",
+        "nfl.moneyline_ticker_team",
+        # RSI S3: the served θ's cell (weather/theta_serving.py), traced in its tests.
+        "weather.logit_blend_theta_cell",
+    }
     assert {basis: label.value for basis, label in KNOWN_BASES.items()} == {
         "writer:directional/weather.partition_cell_mass": "p_yes",
         "writer:directional/nfl.moneyline_ticker_team": "p_yes",
+        "writer:directional/weather.logit_blend_theta_cell": "p_yes",
         "writer:weather_baseline/cell_memo": "p_yes",
         "writer:equities_slate/rank_only_nan": "not_probability",
     }

@@ -4366,6 +4366,8 @@ class WeatherTournament(Tournament):
                 ReasonCode.TRANSITION_REFUSED,
                 f"{model_id}: version {version!r} is not an integer >= 0; nothing moved",
             )
+        from sibyl.research.weather_predictor import FAMILY_TAG
+
         backend = getattr(registry, "_backend", None)
         flip: dict[str, Any] = {
             "version": version,
@@ -4374,6 +4376,8 @@ class WeatherTournament(Tournament):
             "require_tier_empty": True,
             "by": "auto:tournament",
             "reason": str(reason),
+            # RSI S3: the family's registration lock first, the canary's Edge A order.
+            "lock_keys": (FAMILY_TAG,),
         }
         trial_id: int | None = None
         if backend == "pg":
