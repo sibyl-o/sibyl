@@ -1,8 +1,8 @@
 """Per-domain ingestion-to-model wiring check (Phase B #3).
 
-For each of the 7 supported domains, verifies the ingestion-to-model
-pipeline is healthy from the perspective of three signals available
-off-host via the registry:
+For each audited domain (``_DOMAINS``; mlb and nhl were retired 2026-11-28),
+verifies the ingestion-to-model pipeline is healthy from the perspective of
+three signals available off-host via the registry:
 
   * A model with status in {production, shadow_production, candidate}
     exists for the domain

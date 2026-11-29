@@ -17,6 +17,28 @@
 
 ## Per-Session Changelog
 
+### 2026-11-29 — after the 11-26 outage: two deploy batches, the Festina backfill, and four breakages found on the way
+
+The ops audit after gmk was found powered off (utility outage 11-26) produced eight PRs, all merged and deployed today. MERGED and DEPLOYED are stated separately below, each with the gmk HEAD it landed at.
+
+**Batch 1, merged 17:00Z, deployed 18:10Z at `7bb2aab4`** (deploy-local exit 0, smoke 496 passed, 32 user + 10 system units restarted): #2765 soupsieve, #2768 kill-switch bot findings, #2769 pager signal (state-change paging, PG-first incident closes, wait-for-PG at boot), #2770 Festina shadow P&L, #2771 RSI S3 θ serving (flag off).
+- Festina backfill applied: 21,154 of 21,154 matured rows filled; exit price corrected on 1,426. Composite net at 10 bp: 30d +$111,155.99, 60d +$82,661.01, 90d −$105,289.44 (the horizons overlap; never sum them). A second dry run: 0 of 21,154 left.
+- Incidents: `SIBYL_INCIDENTS_GITHUB` gates the WHOLE sweep (it exits 3 before any close), so the projection was left on despite the rejected token. PG closes now land (open incidents 17 → 13 within three hours); the token failure is one `incident_projection_failed` warning.
+
+**Batch 2, deployed 20:50Z at `96d04c6f`**: #2772, #2773, #2774 (autopilot prune: MLB/NHL books and retrains retired), #2775 (paper-book correctness: ruin trip and its operator-only clear).
+- The watchdog was stopped and the retired books disabled BEFORE the pull: a tick that sees a retired unit running latches it as re-armed. After: re-armed none; 4 books expected, all active.
+- Registry: 28 of 1,182 rows re-filed (9 mlb, 19 nhl; none serving) and 8 deprecated (3 test fixtures, 5 dead `/tmp` paths). Production rows unchanged.
+- `sibyl-retrain-equities` and `sibyl-pretrain-equities` timers re-enabled (system scope); the missed weekly retrain started at once.
+
+**Found on the way:**
+- #2772: `TradeLogger` keyed its logger on `id(self)`; a recycled id inherited a dead instance's file handler. It surfaced as an intermittent unit-test failure.
+- #2773: Release Gate Sync had been cancelled at its 15-minute timeout every night since at least 11-05. The crypto venue-settled query probed `alpha_event_ledger` per ticker through an index led by other columns; the 11-29 orphan ran over 90 minutes. With nested loops off: 1.8 s.
+- The retired NHL book left `/tmp/sibyl-heartbeat-nhl`, and `heartbeat_watcher` failed every minute on it; the file was removed. Retiring a book that heartbeats needs that step.
+- #2775's integration job caught a test parametrized over every trip reason with no path for the new `ruin`.
+- CI on gmk: with a Nightly and five PR runs at once (load up to 65), shards hit the 35-minute and the OCaml job its 20-minute timeout; reruns passed. main CI at `7bb2aab4` failed only `tz-utc`, on one test's 60 s timeout (11.9 s alone).
+
+**Left for the operator:** the v4 forward capture latched `STOPPED` on one IEM ConnectTimeout (11-29 05:37Z; remove `data/v4_forward/capture/STOPPED` to resume); an orphaned release-gate check from 15:58Z; the IBKR login has no paper user (the gateway is stopped); codex login and the six hunt panel keys on gmk; `SIBYL_UNIT_SWEEPER_REALERT_S` back to 86400 once paging is quiet.
+
 ### 2026-09-05 — the parked follow-ups batch: Sunday re-stagger, atomic checkpoints, and a two-signature A9 collision surfaced
 
 Operator "do all" on the parked queue. Two panel-reviewed PRs (MERGED ≠ DEPLOYED — gmk state called out per item) plus the discoveries that fell out of the recon:

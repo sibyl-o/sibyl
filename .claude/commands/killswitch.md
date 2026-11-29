@@ -24,6 +24,13 @@ Operator-acked clear of one strategy's halt flag, then verify it doesn't re-trip
 ```bash
 uv run sibyl kill-switches clear <strategy> --reason "<why>"
 ```
+Stop the book's unit first: a running trader rewrites its checkpoint from memory.
+A weather book is refused outright (`WeatherClearRefused`, every clear path). A `ruin`
+latch is refused without `--ruin`
+(`uv run sibyl kill-switches clear <strategy> --reason "<why>" --ruin`), and only this
+CLI can pass it; the book's next boot re-checks its equity and trips again unless it is
+back above the ruin floor.
+
 After clearing, re-run `list` to confirm `active`. If it immediately re-halts,
 the underlying drawdown is still breached — do NOT loop-clear; investigate.
 
