@@ -81,7 +81,7 @@ THETA_SERVED_KEY = "theta_served"
 CONFIG_KEY = "serve_registry_theta"
 CAPABILITY_PATH_KEY = "serving_capability_path"
 #: The paper weather book's capability file, relative to the repo root (every unit runs
-#: there: ``WorkingDirectory=/home/sibyl/sibyl``).
+#: there: each unit's ``WorkingDirectory`` is the checkout).
 DEFAULT_CAPABILITY_PATH = Path("data/serving/paper_weather.json")
 CAPABILITY_SCHEMA = 1
 #: A capability file older than this says nothing about what is served now. The book
