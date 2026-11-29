@@ -29,6 +29,7 @@ import sys
 
 from sibyl.monitoring.incident_github import GitHubClient
 from sibyl.monitoring.incident_reconcile import (
+    ProjectionTally,
     run_close_sweep,
     run_reconcile,
     run_supersede_sweep,
@@ -98,6 +99,48 @@ def _log_unknown_event_types(store: IncidentStore) -> None:
     )
 
 
+def _report_projection_health(tally: ProjectionTally) -> None:
+    """Record whether this sweep's GitHub closes worked, as an incident.
+
+    Every close lands in PG first, so a broken GitHub projection (a rejected
+    ``SIBYL_INCIDENTS_GH_TOKEN``) no longer leaves incidents stuck open, and
+    would otherwise be visible only as a journal warning while the unit stays
+    green. Any failed close records a WARNING ``incident_projection_failed``
+    straight into the ingress (one incident: the message has no member names);
+    a sweep that attempted closes and saw none fail sends its recovery, which
+    schedules the close. A sweep that attempted none says nothing. Never fails
+    the oneshot (a failed unit would page through the liveness sweeper) and
+    never raises.
+    """
+    try:
+        from sibyl.monitoring.incident_delivery import record_incident
+        from sibyl.monitoring.webhooks import (
+            EVENT_INCIDENT_PROJECTION_FAILED,
+            EVENT_INCIDENT_PROJECTION_RECOVERED,
+        )
+
+        attempted = tally.ok + tally.failed
+        details = {"failed": tally.failed, "attempted": attempted}
+        if tally.failed:
+            record_incident(
+                EVENT_INCIDENT_PROJECTION_FAILED,
+                f"incident sweep: {tally.failed} of {attempted} GitHub issue close(s) failed "
+                "this sweep; the incidents are closed in PG and reconcile re-closes their "
+                "issues once GitHub answers (check SIBYL_INCIDENTS_GH_TOKEN)",
+                details,
+                "warning",
+            )
+        elif attempted:
+            record_incident(
+                EVENT_INCIDENT_PROJECTION_RECOVERED,
+                f"incident sweep: {attempted} GitHub issue close(s) succeeded this sweep",
+                details,
+                "info",
+            )
+    except Exception:  # noqa: BLE001 — observability must never fail a completed sweep
+        logger.warning("incident sweep: projection-health report failed", exc_info=True)
+
+
 def main() -> int:
     try:
         if not (_truthy("SIBYL_INCIDENTS_ENABLED") and _truthy("SIBYL_INCIDENTS_GITHUB")):
@@ -124,13 +167,17 @@ def main() -> int:
             store = IncidentStore()
             stability_s = _window_env("SIBYL_INCIDENTS_STABILITY_S", _DEFAULT_STABILITY_S)
             ttl_s = _window_env("SIBYL_INCIDENTS_TTL_S", _DEFAULT_TTL_S)
-            closed = run_close_sweep(store, client, stability_seconds=stability_s)
-            ttl_closed = run_ttl_close_sweep(store, client, ttl_seconds=ttl_s)
+            tally = ProjectionTally()
+            closed = run_close_sweep(store, client, stability_seconds=stability_s, tally=tally)
+            ttl_closed = run_ttl_close_sweep(store, client, ttl_seconds=ttl_s, tally=tally)
             # Retire liveness incidents subsumed by a broader failed-unit set
             # BEFORE reconcile, so a superseded row is not handed an issue in the
             # same pass that closes it.
-            superseded = run_supersede_sweep(store, client)
-            stats = run_reconcile(store, client)
+            superseded = run_supersede_sweep(store, client, tally=tally)
+            try:
+                stats = run_reconcile(store, client, tally=tally)
+            finally:
+                _report_projection_health(tally)
             logger.info(
                 "incident sweep done: closed=%d ttl_closed=%d superseded=%d reconcile=%s",
                 closed,

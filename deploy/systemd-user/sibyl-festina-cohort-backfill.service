@@ -7,4 +7,8 @@ Wants=network-online.target
 Type=oneshot
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
+# Boot race (2026-11-28): wait for the sibyl-db-1 container's Postgres. At user
+# scope After=network-online.target orders nothing, so this unit ran before
+# PG was up and failed on 127.0.0.1:5432 Connection refused. Bounded: 180 s.
+ExecStartPre=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/wait_for_pg.py
 ExecStart=/home/sibyl/sibyl/scripts/festina_source_stats_on_cohort_mature.sh

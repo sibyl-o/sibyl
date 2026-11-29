@@ -52,9 +52,8 @@ DEFAULT_CRITICAL_THRESHOLD = 4  # >= this many outage cycles -> RED + critical w
 
 # A poll cycle counts as a feed OUTAGE when the fraction of requested symbols
 # that returned a usable price falls below this. One delisted/halted ticker
-# leaves the fraction ~1.0 (tolerated); a feed-wide entitlement/auth failure
-# (e.g. a free-tier IEX-only key hitting SIP-only ``quotes/latest`` -> 403/422
-# for every symbol) drops it to ~0 (loud). 0.10 == "at least 90% of symbols
+# leaves the fraction ~1.0 (tolerated); a feed-wide failure (auth, rate limit,
+# an upstream 5xx) drops it to ~0 (loud). 0.10 == "at least 90% of symbols
 # failed this cycle".
 DEFAULT_OUTAGE_FRACTION = 0.10
 
@@ -362,13 +361,19 @@ class FeedHealthMonitor:
     def _compose_alert(self, prev: str, new: str) -> tuple[str, str]:
         s = self._status
         if new == STATE_RED:
+            # Say what was OBSERVED, not a guessed cause. This text used to blame
+            # "the data-plan entitlement (free tier is IEX-only)", but the spot
+            # client sends no `feed` param, and sibyl-spot-prices-service's journal
+            # for 2026-11-01..28 holds 487 rate-limit backoffs and no 403 or 422,
+            # so the guess pointed the operator the wrong way. The monitor sees
+            # only counts; the HTTP status is in the feed's journal.
             return (
                 f"Market-data feed DOWN: {self.feed_name} — "
                 f"{s.consecutive_outages} consecutive outage cycles "
                 f"({s.last_received}/{s.last_requested} symbols returned a price). "
-                "Downstream options/covered-call loop is starved; check the "
-                "Alpaca data-plan entitlement (free tier is IEX-only — SIP "
-                "quotes/latest 403/422s).",
+                "Downstream options/covered-call loop is starved. The cause is not "
+                "classified here: the feed's journal has the HTTP status of the "
+                "failing requests.",
                 "critical",
             )
         if new == STATE_YELLOW:
