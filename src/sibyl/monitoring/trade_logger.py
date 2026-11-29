@@ -40,6 +40,10 @@ class TradeLoggerConfig:
     log_dir: str = "logs/trading"
     max_file_size_mb: int = 50
     rotate_count: int = 10
+    #: The writing book's domain, stamped into every record's ``data`` so a reader of a
+    #: shared log (logs/trading, the default log_dir many books share) can attribute a row.
+    #: None, or a multi-domain "a,b" book, stamps nothing.
+    domain: str | None = None
 
 
 class _JsonFormatter(logging.Formatter):
@@ -128,6 +132,10 @@ class TradeLogger:
                     data[key] = ctx[key]
         except Exception:
             pass  # structlog not configured or unavailable
+
+        book_domain = self.config.domain
+        if book_domain and "," not in book_domain and "domain" not in data:
+            data["domain"] = book_domain
 
         record = self._logger.makeRecord(
             name=self._logger.name,
