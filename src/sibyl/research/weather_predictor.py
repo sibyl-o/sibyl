@@ -56,8 +56,9 @@ a loser in a fresh state is optional stopping.
 NOT HERE (and why):
 - RSI PR-3b owns the paired gate and the unlatch. A challenger registered here can be
   scored, but ``WeatherTournament``'s latch still refuses every promotion.
-- PR-7 owns serving the transform. Registry statuses change nothing served: the
-  weather plugin loads its pinned ``model_dir`` (``cli/factory.py``).
+- Serving the transform is RSI S3's (``domains/weather/theta_serving.py``): an opted-in
+  book serves the paper_active θ through :func:`committed_predictor` and
+  :func:`predict_event`, and keeps loading its pinned parent as ``model_dir``.
 """
 
 from __future__ import annotations
@@ -675,6 +676,42 @@ def family_row_problem(rows: dict[str, ModelEntry], name: str, digest: str) -> s
             "register_weather_challenger"
         )
     return None
+
+
+def committed_predictor(
+    rows: dict[str, ModelEntry], committed: dict[str, dict[str, Any]], model_id: str
+) -> tuple[str, dict[str, Any]] | str:
+    """``(digest, predictor)`` for the family row ``model_id``, or why the running code
+    cannot run it: the θ by ``metrics.config_hash`` among the committed family's predictors
+    (:func:`family_predictors`), never from the row's hyperparams, with the digest
+    recomputed and the row's name and registration checked.
+
+    ``rows`` and ``committed`` are PRE-FETCHED (one registry read) and the row must be in
+    ``rows``. No I/O. Shared by the live gate (``weather_live_gate``) and the book's
+    serving path (``domains.weather.theta_serving``, RSI S3), so what the gate confirms
+    and what the book serves are one θ by construction."""
+    row = rows[model_id]
+    digest = str((row.metrics or {}).get("config_hash") or "")
+    predictor = committed.get(digest)
+    if not digest or predictor is None:
+        return (
+            f"FAIL-CLOSED digest {str(digest)[:16]!r} of {model_id!r} is not one the "
+            "committed family reproduces: the running code cannot serve this θ"
+        )
+    try:
+        recomputed = predictor_digest(predictor)
+    except (PredictorOutputError, ValueError) as exc:
+        return f"FAIL-CLOSED predictor spec: {exc}"
+    if recomputed != digest or challenger_name(recomputed) != model_id:
+        return (
+            f"FAIL-CLOSED predictor digest mismatch: registered {str(digest)[:16]!r} under "
+            f"{model_id!r}, the running code computes {recomputed[:16]!r} "
+            f"({challenger_name(recomputed)!r})"
+        )
+    problem = family_row_problem(rows, model_id, digest)
+    if problem is not None:
+        return f"UNREGISTERED: {problem}"
+    return digest, predictor
 
 
 def committed_digests() -> frozenset[str]:

@@ -160,3 +160,21 @@ class TestMonitorStateMachine:
         assert mon.status.consecutive_outages == 1
         assert mon.state == STATE_GREEN
         assert notifier.calls == []
+
+
+def test_down_alert_states_what_was_observed_not_a_guessed_cause(tmp_path: Path) -> None:
+    """The RED text used to blame the Alpaca data-plan entitlement. The spot client
+    sends no `feed` param and the observed failures were rate limits, so the
+    alert must report counts and point at the journal, never guess."""
+    from sibyl.monitoring.feed_health import STATE_RED, FeedHealthMonitor
+
+    mon = FeedHealthMonitor("alpaca_spot", state_path=tmp_path / "h.json")
+    mon._status.consecutive_outages = 4
+    mon._status.last_received = 0
+    mon._status.last_requested = 300
+    msg, severity = mon._compose_alert("yellow", STATE_RED)
+    assert severity == "critical"
+    assert "4 consecutive outage cycles (0/300 symbols returned a price)" in msg
+    lower = msg.lower()
+    assert "entitlement" not in lower and "iex" not in lower
+    assert "journal" in lower

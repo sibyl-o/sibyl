@@ -140,19 +140,19 @@ class TestPnLFamily:
             "positions": {},
             "pnl_history": [],
         }
-        (project_root / "data" / "paper_nhl_state.json").write_text(json.dumps(state))
+        (project_root / "data" / "paper_futures_state.json").write_text(json.dumps(state))
         body = _render(book_reader, project_root)
         # Counter exposition uses the _total suffix in the sample line.
-        line = _line_for(body, 'sibyl_realized_pnl_usd_total{strategy="nhl"}')
+        line = _line_for(body, 'sibyl_realized_pnl_usd_total{strategy="futures"}')
         assert line is not None
         assert "75" in line.split(" ")[-1]
 
     def test_drawdown_zero_when_history_empty(self, book_reader, project_root: Path):
         state = {"positions": {}, "pnl_history": []}
-        (project_root / "data" / "paper_mlb_state.json").write_text(json.dumps(state))
+        (project_root / "data" / "paper_economics_state.json").write_text(json.dumps(state))
         body = _render(book_reader, project_root)
         # Either the family is declared without a sample, or the sample is 0.
-        line = _line_for(body, 'sibyl_drawdown_usd{strategy="mlb"}')
+        line = _line_for(body, 'sibyl_drawdown_usd{strategy="economics"}')
         if line is not None:
             assert line.endswith(" 0.0") or line.endswith(" 0")
 
@@ -229,11 +229,11 @@ class TestAccountNav:
 
     def test_missing_fields_default_zero(self, book_reader, project_root: Path):
         # Only cash present, no equity/initial/pnl → NAV = $0 (cash excluded).
-        (project_root / "data" / "paper_nhl_state.json").write_text(
+        (project_root / "data" / "paper_futures_state.json").write_text(
             json.dumps({"cash_cents": 20000})
         )
         body = _render(book_reader, project_root)
-        line = _line_for(body, 'sibyl_account_nav_usd{book="nhl",domain="nhl"}')
+        line = _line_for(body, 'sibyl_account_nav_usd{book="futures",domain="futures"}')
         assert line is not None
         assert line.endswith(" 0.0") or line.endswith(" 0")
 

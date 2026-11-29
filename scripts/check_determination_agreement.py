@@ -902,8 +902,16 @@ SELECT determination_id, requested_ticker, venue_ticker, venue_result, venue_sta
 # and putconn rolls its transaction back: a SET sent as its own call would be undone (or
 # land on another connection) before this query ran. LOCAL ends it with this transaction,
 # so nothing leaks into the pool. psycopg2 returns the last statement's rows.
+#
+# No nested loops (2026-11-29). The planner expects almost no ticker to survive the
+# anti-join, then runs the EXISTS once per survivor through
+# `alpha_event_ledger_natural_key`, where `contract_id` is the third column, so each
+# probe reads the whole index. Crypto (329k determinations, 2.06M ledger rows) ran
+# 87 minutes without finishing, and Release Gate Sync hit its 15-minute timeout
+# every night. Measured on gmk with this setting: 1.8 s. It changes the plan only.
 _VENUE_SETTLED_SQL = """
 SET LOCAL max_parallel_workers_per_gather = 0;
+SET LOCAL enable_nestloop = off;
 SELECT DISTINCT d.requested_ticker
   FROM venue_determination d
   LEFT JOIN alpha_event_ledger l

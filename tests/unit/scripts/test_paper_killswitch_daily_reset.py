@@ -672,11 +672,22 @@ def test_every_book_unit_is_a_repo_unit_that_names_its_config_and_domain():
 
 def test_every_basis_domain_has_a_book():
     """Both directions, from what the repo's units run: a calendar with no book is a
-    halt nobody clears; a book with no calendar is an error every hour."""
+    halt nobody clears; a book with no calendar is an error every hour. A domain whose
+    book is RETIRED is accounted for by its declaration, never by silence."""
     domains = {M._flag(_repo_unit_argv(u), "--domain") for u in M.BOOK_UNITS}
-    assert domains == set(_DOMAIN_BASIS), (
-        f"unvisited={set(_DOMAIN_BASIS) - domains}, undeclared={domains - set(_DOMAIN_BASIS)}"
+    retired = set(M.RETIRED_BOOK_DOMAINS)
+    assert not domains & retired, f"a retired domain is still visited: {domains & retired}"
+    assert domains | retired == set(_DOMAIN_BASIS), (
+        f"unvisited={set(_DOMAIN_BASIS) - domains - retired}, "
+        f"undeclared={domains - set(_DOMAIN_BASIS)}"
     )
+
+
+def test_the_mlb_and_nhl_books_are_retired_with_a_dated_reason():
+    for unit in ("sibyl-paper-mlb.service", "sibyl-paper-nhl.service"):
+        assert unit not in M.BOOK_UNITS
+    for domain in ("mlb", "nhl"):
+        assert "2026-11-28" in M.RETIRED_BOOK_DOMAINS[domain]
 
 
 def test_the_ensemble_and_the_commodity_book_are_visited():
@@ -707,8 +718,6 @@ def test_main_hands_each_book_the_day_on_its_own_calendar(tmp_path, monkeypatch)
         "sibyl-paper-crypto.service": "2026-09-09@VENUE_UTC",
         "sibyl-paper-economics.service": "2026-09-08@KALSHI_ET",
         "sibyl-paper-nfl.service": "2026-09-08@KALSHI_ET",
-        "sibyl-paper-nhl.service": "2026-09-08@KALSHI_ET",
-        "sibyl-paper-mlb.service": "2026-09-08@KALSHI_ET",
         "sibyl-paper-weather.service": "2026-09-08@KALSHI_ET",
         "sibyl-paper-weather-ensemble.service": "2026-09-08@KALSHI_ET",
         "sibyl-paper-equities.service": "2026-09-08@NYSE_SESSION",

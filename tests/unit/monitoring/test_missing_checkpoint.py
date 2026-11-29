@@ -20,7 +20,8 @@ row at all (zero rows while required books exist is a failed read, never zero bo
 
 Must-survive (GREEN before and after): ``nfl`` and the retired books never make C4
 unmeasured; an equities horizon with only its residual snapshot reads as before; the full
-registry read clean stays measured, and the gmk census shape (NHL halted) still lists 1.
+registry read clean stays measured, and the gmk census shape (one book halted: NHL when
+measured, futures here since NHL retired 2026-11-28) still lists 1.
 """
 
 from __future__ import annotations
@@ -41,14 +42,13 @@ push_snapshot = _ledger_tests.push_snapshot
 _c4 = _ledger_tests._c4
 _halts = _ledger_tests._halts
 
-#: The 19 books that must have a checkpoint (the registry at fc9e0a1e8 minus nfl).
+#: The 17 books that must have a checkpoint (the registry at fc9e0a1e8 minus nfl, and minus
+#: mlb and nhl, retired 2026-11-28).
 REQUIRED = (
     "economics",
     "mm_economics",
     "futures",
     "futures_commodity",
-    "mlb",
-    "nhl",
     "weather_v2",
     "weather_ensemble",
     "vrp",
@@ -199,11 +199,11 @@ def test_an_unpriced_ledger_with_no_residual_snapshot_is_no_state_never_no_row(p
 
 def test_the_missing_row_claims_nothing_it_could_not_read(project_root):
     seed_registry(project_root)
-    (project_root / _book("mlb").state_file).unlink()
-    row = _rows(project_root)["mlb"]
-    reason = "checkpoint file absent (data/paper_mlb_state.json)"
+    (project_root / _book("economics").state_file).unlink()
+    row = _rows(project_root)["economics"]
+    reason = "checkpoint file absent (data/paper_economics_state.json)"
     assert (row["state_missing"], row["state_unreadable"]) == (reason, reason)
-    assert (row["book"], row["label"], row["venue"]) == ("mlb", "MLB", "paper")
+    assert (row["book"], row["label"], row["venue"]) == ("economics", "Economics", "paper")
     assert (row["kill_switch_latch"], row["kill_switch_active"]) == (None, False)
     for absent in ("equity_cents", "total_pnl_cents", "open_positions", "trade_count"):
         assert absent not in row
@@ -212,7 +212,7 @@ def test_the_missing_row_claims_nothing_it_could_not_read(project_root):
 def test_a_halt_beside_a_missing_book_is_still_day_zero_and_listed(
     client, project_root, monkeypatch
 ):
-    seed_registry(project_root, halted=("nhl",))
+    seed_registry(project_root, halted=("futures",))
     (project_root / _book("vrp").state_file).unlink()
     c4 = _c4(client, project_root, monkeypatch)
     assert (c4["any_halt_active"], c4["days"], c4["ready"], c4["n_triggered"]) == (
@@ -224,7 +224,7 @@ def test_a_halt_beside_a_missing_book_is_still_day_zero_and_listed(
     assert c4["reason"].endswith("book checkpoint(s) not read: vrp")
     body = _halts(client)
     assert (body["available"], body["unread_books"]) == (False, ["vrp"])
-    assert [h["strategy"] for h in body["halts"]] == ["NHL"]
+    assert [h["strategy"] for h in body["halts"]] == ["Futures"]
 
 
 # ── the consumers: a required book with no row at all ──────────────────────────
@@ -379,10 +379,10 @@ def test_a_halted_book_whose_checkpoint_is_missing_is_listed_and_named(
 
 
 def test_the_gmk_census_shape_still_lists_its_one_halt(client, project_root, push_snapshot):
-    seed_registry(project_root, halted=("nhl",))
+    seed_registry(project_root, halted=("futures",))
     body = _halts(client)
     assert (body["available"], body["count"]) == (True, 1)
-    assert [h["strategy"] for h in body["halts"]] == ["NHL"]
+    assert [h["strategy"] for h in body["halts"]] == ["Futures"]
     snap = push_snapshot(project_root)
     assert (snap["halt_count"], snap["halt_unread_books"]) == (1, [])
 
@@ -416,17 +416,17 @@ def test_the_default_reader_every_other_consumer_reads_is_unchanged(project_root
     book has no row, an absent ledger checkpoint is latch None and readable, and nothing
     carries ``state_missing``. Every row both readers emit is the same row."""
     seed_registry(project_root)
-    (project_root / _book("mlb").state_file).unlink()
+    (project_root / _book("economics").state_file).unlink()
     (project_root / _book("equities_30d").kill_switch_file).unlink()
     (project_root / _book("equities_90d").state_file).write_text(json.dumps({"nav_history": []}))
     default = _rows(project_root, missing=False)
     halt = _rows(project_root)
-    assert sorted(default) == sorted(set(REQUIRED) - {"mlb", "equities_90d"})
+    assert sorted(default) == sorted(set(REQUIRED) - {"economics", "equities_90d"})
     assert not any("state_missing" in r for r in default.values())
     row = default["equities_30d"]
     assert (row["kill_switch_latch"], row.get("state_unreadable")) == (None, None)
     assert {k for k, r in halt.items() if "state_missing" in r} == {
-        "mlb",
+        "economics",
         "equities_30d",
         "equities_90d",
     }
@@ -448,6 +448,6 @@ def test_a_book_that_requires_no_checkpoint_is_never_missing_one(project_root):
         assert not (project_root / book.state_file).exists()
         assert missing_checkpoint(book, project_root) is None
     # ...while a required one in the same empty data/ is.
-    assert missing_checkpoint(_book("mlb"), project_root) == (
-        "checkpoint file absent (data/paper_mlb_state.json)"
+    assert missing_checkpoint(_book("economics"), project_root) == (
+        "checkpoint file absent (data/paper_economics_state.json)"
     )

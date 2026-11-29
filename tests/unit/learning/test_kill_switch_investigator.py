@@ -1375,3 +1375,46 @@ class TestPrUrlWriteback:
         # simulates the underlying write failing — handle() must still succeed.
         result = sub.handle(trip_id=442, payload=_trip_payload(), domain="crypto")
         assert result.status == "pr_opened"
+
+
+class TestTailTradeLogDomainFilter:
+    """_tail_trade_log on the shared log, in TradeLogger's own record shape (#2763)."""
+
+    def _sub(self, tmp_path: Path, trade_log: Path) -> KillSwitchInvestigatorSubscriber:
+        repo = tmp_path / "repo"
+        repo.mkdir(exist_ok=True)
+        artifact = tmp_path / "artifacts"
+        artifact.mkdir(exist_ok=True)
+        sub, _, _ = _make_subscriber(repo=repo, artifact_dir=artifact, trade_log=trade_log)
+        return sub
+
+    def _write(self, tmp_path: Path, domains: list[str | None]) -> Path:
+        from sibyl.monitoring.trade_logger import TradeLogger, TradeLoggerConfig
+
+        log_dir = tmp_path / "logs"
+        keep = []  # hold every logger: TradeLogger names its logger by id(self)
+        for d in domains:
+            tl = TradeLogger(TradeLoggerConfig(log_dir=str(log_dir), domain=d))
+            keep.append(tl)
+            tl.log_equity_snapshot(
+                equity_cents=5, realized_pnl_cents=-99_995, unrealized_pnl_cents=0, trade_count=711
+            )
+            for h in tl._logger.handlers:
+                h.flush()
+                h.close()
+        return log_dir / "trades.jsonl"
+
+    def test_another_books_stamped_rows_are_dropped(self, tmp_path: Path) -> None:
+        trade_log = self._write(tmp_path, ["mlb", "nhl"])
+        rows = self._sub(tmp_path, trade_log)._tail_trade_log("nhl")
+        assert [r["data"]["domain"] for r in rows] == ["nhl"]
+
+    def test_unstamped_legacy_rows_are_kept(self, tmp_path: Path) -> None:
+        # Before the stamp no row named a domain; excluding them would empty every packet.
+        trade_log = self._write(tmp_path, [None, "nhl"])
+        rows = self._sub(tmp_path, trade_log)._tail_trade_log("nhl")
+        assert len(rows) == 2
+
+    def test_no_domain_returns_everything(self, tmp_path: Path) -> None:
+        trade_log = self._write(tmp_path, ["mlb", None])
+        assert len(self._sub(tmp_path, trade_log)._tail_trade_log(None)) == 2

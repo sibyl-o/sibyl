@@ -192,7 +192,7 @@ class TestMetricsEndpoint:
             "pnl_history": [],
         }
         # A live book's file (B1: the invented paper_state_v11.json is no book).
-        (project_root / "data" / "paper_mlb_state.json").write_text(json.dumps(state))
+        (project_root / "data" / "paper_economics_state.json").write_text(json.dumps(state))
         r = client.get("/metrics")
         assert r.status_code == 200
         # read_paper_states populates open_positions; total == 2 here.

@@ -594,6 +594,10 @@ class NHLModelTrainer:
         spread_rmse = metrics["spread_rmse"]
         total_rmse = metrics["total_rmse"]
         metadata = {
+            # The registry scanner reads this first; without it a model in a dir
+            # named for no domain (the autopilot's sibyl_autopilot_nhl_<ts>) was
+            # filed by the scanner's fallback (2026-11-28 mislabel fix).
+            "domain": "nhl",
             "train_seasons": seasons,
             "val_season": val_season,
             "n_train": len(X_train),

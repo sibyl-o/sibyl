@@ -63,3 +63,16 @@ def test_service_restarts_ibgateway() -> None:
     execstart = _parse(SERVICE)["Service"]["ExecStart"]
     assert "restart" in execstart
     assert "ibgateway.service" in execstart
+
+
+def test_saturday_guard_escapes_the_weekday_format() -> None:
+    """systemd expands `%u` to the user name before bash runs, so `date +%u`
+    must be written `date +%%u`. Unescaped, the guard compared "sibyl" to 6,
+    errored, and skipped the restart every day (seen 2026-11-28)."""
+    text = SERVICE.read_text()
+    conditions = [
+        ln for ln in text.splitlines() if ln.startswith("ExecCondition=") and "date" in ln
+    ]
+    assert len(conditions) == 1, conditions
+    assert "date -u +%%u" in conditions[0]
+    assert "+%u" not in conditions[0].replace("%%u", "")

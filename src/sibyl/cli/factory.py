@@ -874,6 +874,20 @@ def create_domain_plugin(
         from sibyl.domains.weather.plugin import WeatherDomainPlugin
 
         domain_cfg = config.domains.get("weather")
+        raw_dir = domain_cfg.model_dir if domain_cfg else ""
+        if raw_dir == "@paper_active":
+            # A weather paper_active row is a θ of the weather_logit_blend family: a
+            # transform of the parent's cells, with no model artifact. Its directory holds
+            # params.json only, so loading it as a model_dir would price nothing and say
+            # nothing (#2389's class). The book serves a θ through
+            # domains.weather.theta_serving (RSI S3), never through model_dir.
+            raise ValueError(
+                "config model_dir='@paper_active' for domain 'weather': a weather "
+                "paper_active θ has no model artifact; pin the parent (model_dir) and set "
+                "[domains.weather] serve_registry_theta = true to serve it (RSI S3)"
+            )
+        # RSI S3 B3 (#2389): resolve a registry sentinel before the model sees it.
+        model_dir = _resolve_model_dir("weather", raw_dir)
         forecast_svc = None
         if domain_cfg:
             cache_dir = domain_cfg.extra.get(
@@ -887,11 +901,11 @@ def create_domain_plugin(
             forecast_svc = WeatherForecastService(cache_dir=cache_dir)
 
         weather_plugin = WeatherDomainPlugin(
-            model_dir=domain_cfg.model_dir if domain_cfg else "",
+            model_dir=model_dir,
             forecast_service=forecast_svc,
         )
         if domain_cfg:
-            weather_plugin.configure({"model_dir": domain_cfg.model_dir, **domain_cfg.extra})
+            weather_plugin.configure({"model_dir": model_dir, **domain_cfg.extra})
         return weather_plugin
 
     if domain == "equities":
@@ -3732,7 +3746,7 @@ def create_live_trader(
     bankroll = config.risk.bankroll_cents
     pnl_tracker = PnLTracker(initial_equity_cents=bankroll)
     drawdown_monitor = DrawdownMonitor(initial_equity_cents=bankroll)
-    trade_logger = TradeLogger(TradeLoggerConfig(log_dir=config.monitoring.log_dir))
+    trade_logger = TradeLogger(TradeLoggerConfig(log_dir=config.monitoring.log_dir, domain=domain))
     from sibyl.monitoring.incident_hook import get_ingress as _get_incident_ingress
 
     _incident_ingress = _get_incident_ingress()
@@ -4343,7 +4357,59 @@ def create_live_trader(
                 "ShadowForecaster wiring failed; shadow predictions disabled", exc_info=True
             )
 
+    _wire_theta_serving(trader, config, domain_names, paper=paper)
     return trader
+
+
+def _wire_theta_serving(
+    trader: Any, config: SibylConfig, domain_names: list[str], *, paper: bool
+) -> None:
+    """RSI S3: attach the weather θ serving sidecar when ``[domains.weather]`` opts in
+    (``serve_registry_theta = true``, a literal true). The book then serves the registry's
+    paper_active θ of the weather_logit_blend family, the incumbent while that tier is
+    empty, and HOLDs new weather entries whenever it cannot tell which.
+
+    Refused at boot (ValueError), never silently skipped: a LIVE book (θ is a paper tier),
+    and a book whose strategy cannot apply the sidecar (it would trade the incumbent while
+    its capability file said θ). A registry that cannot be read here is NOT a refusal: the
+    sidecar starts in HOLD and reads it again every cycle.
+    """
+    from sibyl.domains.weather import theta_serving
+
+    wcfg = config.domains.get("weather")
+    if "weather" not in domain_names or wcfg is None:
+        return
+    if wcfg.extra.get(theta_serving.CONFIG_KEY) is not True:
+        return
+    if not paper:
+        raise ValueError(
+            f"[domains.weather] {theta_serving.CONFIG_KEY} = true on a LIVE book: a weather θ "
+            "is served from paper_active, a paper-only tier (ADR-011)"
+        )
+    if getattr(trader, "_strategy_selector", None) is not None:
+        # A contextual selector routes contracts to arms that never see the sidecar, so a
+        # HOLD or an unquoted leg would not stop their entries.
+        raise ValueError(
+            f"[domains.weather] {theta_serving.CONFIG_KEY} = true with a strategy selector: "
+            "its arms do not apply a served θ"
+        )
+    from sibyl.models.registry import ModelRegistry
+
+    server = theta_serving.ThetaServer(
+        registry_factory=ModelRegistry,
+        capability_path=wcfg.extra.get(
+            theta_serving.CAPABILITY_PATH_KEY, theta_serving.DEFAULT_CAPABILITY_PATH
+        ),
+    )
+    if not trader.set_theta_server(server):
+        raise ValueError(
+            f"[domains.weather] {theta_serving.CONFIG_KEY} = true, but strategy "
+            f"{getattr(trader._strategy, 'name', type(trader._strategy).__name__)!r} cannot "
+            "apply a served θ (only directional, under the weather wrapper, does)"
+        )
+    # The first read now: a θ configured but unresolvable starts the book in HOLD.
+    server.maybe_reload()
+    logger.info("weather θ serving wired: %s (%s)", server.mode.value, server.resolution.reason)
 
 
 def create_arb_trader(

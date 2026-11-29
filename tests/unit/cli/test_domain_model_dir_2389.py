@@ -74,16 +74,6 @@ def _cfg(domain: str, model_dir: str) -> SibylConfig:
     )
 
 
-def _weather_is_e2s(domain: str) -> Any:
-    # Weather still passes model_dir raw: RSI S3's B3, owned by the e2 lane. STRICT, so
-    # the day weather resolves the sentinel this marker fails and must be removed.
-    if domain != "weather":
-        return domain
-    return pytest.param(
-        domain, marks=pytest.mark.xfail(strict=True, reason="RSI S3 B3 (e2): weather is raw")
-    )
-
-
 # ── RED on 7ae3149cd ─────────────────────────────────────────────────────────────────
 
 
@@ -110,7 +100,7 @@ def test_the_economics_book_loads_the_registrys_bayesian_expert(tmp_path, monkey
     assert model._bayesian_expert is expert  # type: ignore[attr-defined]
 
 
-@pytest.mark.parametrize("domain", [_weather_is_e2s(d) for d in DOMAINS])
+@pytest.mark.parametrize("domain", DOMAINS)
 def test_no_domain_hands_a_sentinel_to_its_plugin_unresolved(domain, tmp_path, monkeypatch):
     """The class, not the instance: whichever branch a domain takes, its plugin holds
     the path the registry resolved, never the sentinel."""
@@ -123,7 +113,7 @@ def test_no_domain_hands_a_sentinel_to_its_plugin_unresolved(domain, tmp_path, m
     assert set(registry.asked) == {domain}, "the domain's OWN production model"
 
 
-@pytest.mark.parametrize("domain", [_weather_is_e2s(d) for d in DOMAINS])
+@pytest.mark.parametrize("domain", DOMAINS)
 def test_a_sentinel_that_resolves_to_nothing_refuses_to_boot(domain, tmp_path, monkeypatch):
     """Through ``create_domain_registry``, the boot path: a loud refusal, never a book
     running without its domain behind an "Unknown domain" warning."""
@@ -148,8 +138,8 @@ def test_a_live_config_following_the_registry_refuses_to_boot(domain, monkeypatc
 
 # ── the review's round-1 fold ────────────────────────────────────────────────────────
 
-#: Every domain whose branch resolves the sentinel (weather is still raw: RSI S3 B3, e2).
-RESOLVING = tuple(d for d in DOMAINS if d != "weather")
+#: Every domain whose branch resolves the sentinel (weather since RSI S3 B3).
+RESOLVING = DOMAINS
 
 
 def _outage(exc: BaseException, where: str) -> Any:
@@ -248,3 +238,17 @@ def test_control_a_pinned_path_is_passed_through_and_the_registry_never_read(
     _registry_is_never_read(monkeypatch)
     plugin = create_domain_plugin(domain, _cfg(domain, "models/pinned_v1"))
     assert plugin._model_dir == "models/pinned_v1"  # type: ignore[attr-defined]
+
+
+# ── RSI S3 B3: weather resolves the sentinel, and refuses @paper_active ──────────────
+
+
+def test_weather_refuses_to_load_a_paper_active_theta_as_its_model_dir(tmp_path, monkeypatch):
+    """A weather paper_active row is a θ: a transform with no model artifact (its
+    directory holds params.json). Loading it as model_dir would price nothing, silently,
+    the #2389 class. The boot refuses, naming the serving path, before the registry is
+    read."""
+    monkeypatch.chdir(tmp_path)
+    _registry_is_never_read(monkeypatch)
+    with pytest.raises(ValueError, match="serve_registry_theta"):
+        create_domain_registry(_cfg("weather", "@paper_active"), ["weather"])

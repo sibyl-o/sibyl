@@ -45,7 +45,10 @@ Type=oneshot
 # date -u +%u: Mon=1 .. Sat=6, Sun=7. Non-zero exit on Saturday →
 # systemd records the start as SKIPPED (condition), not failed; no
 # dashboard red.
-ExecCondition=/usr/bin/bash -c '[ "$(date -u +%u)" -ne 6 ]'
+# `%%u`, not `%u`: systemd expands `%u` to the USER NAME before bash runs, so
+# the test read `[ "sibyl" -ne 6 ]`, bash said "integer expression expected",
+# and the restart was skipped EVERY day, not just Saturdays (fixed 2026-11-28).
+ExecCondition=/usr/bin/bash -c '[ "$(date -u +%%u)" -ne 6 ]'
 
 # Guard 2 — only restart a gateway that is currently up. If it is
 # already down for another reason, no-op rather than start it (same

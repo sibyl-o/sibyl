@@ -28,10 +28,11 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 UNIT_DIR = REPO_ROOT / "deploy" / "systemd"
 SCRIPT = REPO_ROOT / "scripts" / "retrain_sports_weekly.sh"
 
+# sibyl-retrain-{mlb,nhl} were retired 2026-11-28 (deploy/SYSTEM_UNITS_TRIAGE.md Skip
+# table); sibyl-retrain-nfl runs the same retrain_sports_weekly.sh and carries the contract.
 RETRAIN_UNITS = [
     "sibyl-autopilot-retrain.service",
-    "sibyl-retrain-mlb.service",
-    "sibyl-retrain-nhl.service",
+    "sibyl-retrain-nfl.service",
 ]
 
 UV_ABS = "/home/sibyl/.local/bin/uv"
@@ -93,7 +94,7 @@ def test_uv_invoked_by_absolute_path(service: list[str]) -> None:
     bare ``uv`` resolves against PATH and exited 127 under root."""
     for execstart in _directive(service, "ExecStart"):
         if "uv run" not in execstart:
-            continue  # mlb/nhl call the script, which resolves uv itself
+            continue  # nfl calls the script, which resolves uv itself
         residual = execstart.replace(f"{UV_ABS} run", "")
         assert "uv run" not in residual, f"bare `uv` in ExecStart: {execstart!r} — use {UV_ABS}"
 

@@ -230,7 +230,7 @@ def test_readable_books_with_no_persisted_latch_are_no_halt_through_the_reader(
         "data/paper_copy_trader_state.json",
     ):
         _book(project_root, rel, None)
-    _book(project_root, "data/paper_nhl_state.json", _ks_block(peak=120_000, current=101_000))
+    _book(project_root, "data/paper_futures_state.json", _ks_block(peak=120_000, current=101_000))
     from sibyl.monitoring.books import BROKER_PAPER, PAPER
     from sibyl.monitoring.ops_dashboard import DashboardDataReader
 
@@ -242,7 +242,7 @@ def test_readable_books_with_no_persisted_latch_are_no_halt_through_the_reader(
     assert not any(r.get("state_unreadable") for r in rows)
     body = _halts(client)
     assert body["available"] is True and body["count"] == 1
-    assert [h["strategy"] for h in body["halts"]] == ["NHL"]
+    assert [h["strategy"] for h in body["halts"]] == ["Futures"]
 
 
 # ── the helper over hand-built rows: the reader's own field shapes ──────────
@@ -270,6 +270,13 @@ _GMK_2026_10_17 = {
         False,
     ),
     **dict.fromkeys(("mm_economics", "vrp", "copy_trader", "equities", "equities_252d"), None),
+}
+#: The census's shape on today's registry: mlb and nhl retired on 2026-11-28, so the
+#: reader no longer emits them, and NHL's one halt is carried by futures (a tracker book).
+_RETIRED_SINCE = ("mlb", "nhl")
+_GMK_SHAPE = {
+    **{k: v for k, v in _GMK_2026_10_17.items() if k not in _RETIRED_SINCE},
+    "futures": True,
 }
 
 
@@ -327,14 +334,15 @@ def collect(monkeypatch: pytest.MonkeyPatch) -> Any:
     return run
 
 
-def test_gmk_2026_10_17_shape_is_available_with_exactly_nhl(collect):
-    """Must-survive: today's gmk state. Five READABLE books carry latch None; treating that
-    as unread would blank the halts surface on gmk permanently."""
-    rows = [_row(k, v) for k, v in _GMK_2026_10_17.items()]
-    assert len(rows) == 19
+def test_gmk_2026_10_17_shape_is_available_with_exactly_one_halt(collect):
+    """Must-survive: the gmk state of 2026-10-17 (19 rows, NHL the one halt), on today's
+    registry (17 rows, futures the one halt). Five READABLE books carry latch None;
+    treating that as unread would blank the halts surface on gmk permanently."""
+    rows = [_row(k, v) for k, v in _GMK_SHAPE.items()]
+    assert len(_GMK_2026_10_17) == 19 and len(rows) == 17
     body, reader = collect(rows)
     assert body["available"] is True and body["count"] == 1
-    assert [h["strategy"] for h in body["halts"]] == ["NHL"]
+    assert [h["strategy"] for h in body["halts"]] == ["Futures"]
 
 
 def test_both_venues_are_read(collect):
@@ -346,13 +354,13 @@ def test_both_venues_are_read(collect):
 
 
 def test_an_unreadable_book_is_named_and_count_is_none(collect):
-    rows = [_row(k, v) for k, v in _GMK_2026_10_17.items() if k != "vrp"]
+    rows = [_row(k, v) for k, v in _GMK_SHAPE.items() if k != "vrp"]
     rows.append(_row("vrp", None, state_unreadable="state unreadable (OSError)"))
     body, _ = collect(rows)
     assert body["available"] is False and body["count"] is None
     assert body["unread_books"] == ["vrp"] and "vrp" in body["error"]
     # the known halt is still listed
-    assert [h["strategy"] for h in body["halts"]] == ["NHL"]
+    assert [h["strategy"] for h in body["halts"]] == ["Futures"]
 
 
 def test_an_unreadable_book_with_an_armed_latch_is_still_unread(collect):
@@ -374,8 +382,8 @@ def test_an_unreadable_tripped_book_is_a_halt_and_available(collect):
     "rows",
     [
         None,
-        {"nhl": _row("nhl", False)},
-        (_row("nhl", False),),
+        {"futures": _row("futures", False)},
+        (_row("futures", False),),
         "rows",
     ],
     ids=["None", "dict", "tuple", "str"],
@@ -819,7 +827,7 @@ def test_the_topbar_push_keeps_a_measured_state(project_root, push_snapshot):
         project_root, "data/paper_state_weather_v2.json", _ks_block(peak=101_000, current=100_500)
     )
     assert push_snapshot(project_root)["halt_count"] == 0
-    _book(project_root, "data/paper_nhl_state.json", _ks_block(peak=120_000, current=101_000))
+    _book(project_root, "data/paper_futures_state.json", _ks_block(peak=120_000, current=101_000))
     snap = push_snapshot(project_root)
     assert (snap["halt_count"], snap["halts_known"], snap["halt_unread_books"]) == (1, 1, [])
 
@@ -942,7 +950,7 @@ def test_every_halt_the_pre_2582_rule_listed_is_still_listed(client, project_roo
     from sibyl.monitoring.decision_support import list_active_halts
     from sibyl.monitoring.ops_dashboard import DashboardDataReader
 
-    _book(project_root, "data/paper_nhl_state.json", _ks_block(peak=120_000, current=101_000))
+    _book(project_root, "data/paper_futures_state.json", _ks_block(peak=120_000, current=101_000))
     _book(
         project_root, "data/paper_state_weather_v2.json", _ks_block(peak=101_000, current=100_500)
     )
@@ -953,7 +961,7 @@ def test_every_halt_the_pre_2582_rule_listed_is_still_listed(client, project_roo
     old = {(h.strategy, h.halt_type) for h in list_active_halts(paper_states=old_rows)}
     body = _halts(client)
     new = {(h["strategy"], h["halt_type"]) for h in body["halts"]}
-    assert old == {("NHL", "auto"), ("Copy trader", "cutout")}
+    assert old == {("Futures", "auto"), ("Copy trader", "cutout")}
     assert old <= new and len(new - old) == 1 and body["available"] is True
     (extra,) = new - old
     assert extra[1] == "auto"  # the dx checkpoint, the only broker-paper book here

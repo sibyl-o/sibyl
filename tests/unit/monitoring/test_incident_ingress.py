@@ -323,6 +323,9 @@ def test_recovery_pairs_are_full_clear_semantics():
         # ... and single_look_paper_unstuck only on a run whose weather paper_active lane
         # is NOT stuck; at most one paper_active θ per domain, so the same (RSI S3a-2a).
         "single_look_paper_stuck",
+        # scripts/incident_sweep.py fires incident_projection_recovered only on a sweep
+        # that attempted GitHub closes and saw none fail (no domain, one fault).
+        "incident_projection_failed",
     }
     assert set(policy.RECOVERY_PAIRS) == FULL_CLEAR_CONFIRMED, (
         "RECOVERY_PAIRS gained an entry whose recovery semantics have not "

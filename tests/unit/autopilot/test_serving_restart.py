@@ -36,7 +36,7 @@ class TestRestartSemantics:
             calls.append(argv)
             return _ok()
 
-        try_restart_serving("mlb", runner=runner)
+        try_restart_serving("nfl", runner=runner)
         assert calls, "no systemctl call was made"
         for argv in calls:
             assert "try-restart" in argv
@@ -63,31 +63,32 @@ class TestRestartSemantics:
             calls.append(argv)
             return _ok()
 
-        out = try_restart_serving("nhl", runner=runner)
+        out = try_restart_serving("economics", runner=runner)
         assert [c[0] for c in calls] == ["systemctl", "sudo"], "second scope was skipped"
         assert out.restarted == [
-            "sibyl-paper-nhl.service (systemctl)",
-            "sibyl-paper-nhl.service (sudo)",
+            "sibyl-paper-economics.service (systemctl)",
+            "sibyl-paper-economics.service (sudo)",
         ], "each scope that actually bounced must be recorded separately"
 
     def test_falls_back_to_system_scope(self):
-        """mlb ships system-scope while nhl/nfl are user-scope — trying both
-        absorbs that drift rather than encoding a map that rots."""
+        """The repo ships paper units in both scopes (mlb was system-scope, nfl is
+        user-scope) — trying both absorbs that drift rather than encoding a map
+        that rots."""
         calls: list[list[str]] = []
 
         def runner(argv, **kw):
             calls.append(argv)
             return _ok(0 if argv[0] == "sudo" else 1)
 
-        out = try_restart_serving("mlb", runner=runner)
-        assert out.restarted == ["sibyl-paper-mlb.service (sudo)"]
+        out = try_restart_serving("nfl", runner=runner)
+        assert out.restarted == ["sibyl-paper-nfl.service (sudo)"]
         assert [c[0] for c in calls] == ["systemctl", "sudo"]
         assert "-n" in calls[1], "sudo must be non-interactive"
 
     def test_both_scopes_failing_is_not_an_error(self):
         """A stopped-or-absent unit in both scopes is normal (that silence is
         the paper-daemon watchdog's job, not the promotion's)."""
-        out = try_restart_serving("nfl", runner=lambda argv, **kw: _ok(1))
+        out = try_restart_serving("economics", runner=lambda argv, **kw: _ok(1))
         assert out.restarted == []
         assert out.errors == []
 
@@ -112,9 +113,18 @@ class TestNeverWedgesAPromotion:
     def test_env_kill_switch(self, monkeypatch):
         monkeypatch.setenv("SIBYL_PROMOTION_RESTART", "0")
         calls = []
-        out = try_restart_serving("mlb", runner=lambda argv, **kw: calls.append(argv) or _ok())
+        out = try_restart_serving("nfl", runner=lambda argv, **kw: calls.append(argv) or _ok())
         assert calls == []
         assert "disabled" in (out.skipped_reason or "")
+
+    @pytest.mark.parametrize("domain", ["mlb", "nhl"])
+    def test_a_retired_book_is_never_bounced(self, domain):
+        """mlb and nhl were retired 2026-11-28: a promotion there restarts nothing."""
+        assert domain not in SERVING_UNITS
+        calls = []
+        out = try_restart_serving(domain, runner=lambda argv, **kw: calls.append(argv) or _ok())
+        assert calls == [] and out.restarted == []
+        assert "no serving unit mapped" in (out.skipped_reason or "")
 
     def test_unmapped_domain_is_skipped_not_failed(self):
         """equities is deliberately absent — its serving is operator-pinned by
@@ -134,20 +144,20 @@ class TestHostMutationGuard:
     machine just as completely as raising."""
 
     def test_refuses_real_systemctl_under_pytest(self):
-        out = try_restart_serving("mlb")  # no runner= injected
+        out = try_restart_serving("nfl")  # no runner= injected
         assert out.restarted == []
         assert "pytest" in (out.skipped_reason or "")
 
     def test_refusal_is_recorded_never_silent(self):
         """The whole point of refuse-over-raise is that it stays visible."""
-        out = try_restart_serving("mlb")
+        out = try_restart_serving("nfl")
         assert out.skipped_reason, "a refusal with no recorded reason is silent"
 
     def test_guard_does_not_fire_when_a_runner_is_injected(self):
-        out = try_restart_serving("mlb", runner=lambda argv, **kw: _ok())
+        out = try_restart_serving("nfl", runner=lambda argv, **kw: _ok())
         assert out.restarted == [
-            "sibyl-paper-mlb.service (systemctl)",
-            "sibyl-paper-mlb.service (sudo)",
+            "sibyl-paper-nfl.service (systemctl)",
+            "sibyl-paper-nfl.service (sudo)",
         ]
 
 
@@ -163,7 +173,7 @@ class TestPromotionBoundaryNeverReversesAPromotion:
     """
 
     def test_returns_a_plain_dict_so_callers_touch_nothing_that_can_raise(self):
-        out = restart_after_promotion("mlb", dry_run=True)
+        out = restart_after_promotion("nfl", dry_run=True)
         assert isinstance(out, dict)
         assert out["skipped_reason"] == "dry_run"
 
@@ -185,7 +195,7 @@ class TestPromotionBoundaryNeverReversesAPromotion:
             raise boom
 
         monkeypatch.setattr(mod, "try_restart_serving", explode)
-        out = mod.restart_after_promotion("mlb")
+        out = mod.restart_after_promotion("nfl")
         assert "restart_error" in out, "the failure must be recorded, never silent"
 
     def test_sports_promotion_imports_the_boundary_not_the_raw_helper(self):
@@ -206,5 +216,5 @@ class TestPromotionBoundaryNeverReversesAPromotion:
         """Ordering matters: dry-run is reported as dry_run, not as the
         pytest refusal — the distinction keeps the audit line honest about WHY
         nothing was restarted."""
-        out = try_restart_serving("mlb", dry_run=True)
+        out = try_restart_serving("nfl", dry_run=True)
         assert out.skipped_reason == "dry_run"

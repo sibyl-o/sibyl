@@ -6,6 +6,7 @@ import json
 import logging
 
 from sibyl.markets.base import Side
+from sibyl.monitoring import trade_logger
 from sibyl.monitoring.trade_logger import TradeLogger, TradeLoggerConfig, _JsonFormatter
 from sibyl.risk.kill_switch import KillSwitchEvent
 from sibyl.risk.risk_manager import RiskCheckResult
@@ -65,6 +66,15 @@ class TestInit:
             h for h in tl._logger.handlers if isinstance(h, logging.handlers.RotatingFileHandler)
         ]
         assert len(file_handlers) == 0
+
+    def test_reused_id_does_not_inherit_a_dead_loggers_file(self, tmp_path, monkeypatch):
+        """id() is recycled after collection; a new book must not write into the old one's file."""
+        monkeypatch.setattr(trade_logger, "id", lambda _obj: 1, raising=False)
+        first = TradeLogger(TradeLoggerConfig(log_dir=str(tmp_path)))
+        second = TradeLogger(TradeLoggerConfig(log_dir=""))
+        assert second._logger is first._logger
+        assert second._logger.handlers == []
+        assert first._handler.stream is None  # closed, not just detached
 
 
 # ============================================================
@@ -358,3 +368,28 @@ class TestJsonFormat:
         assert "timestamp" in parsed
         assert "event" in parsed
         assert "data" in parsed
+
+
+class TestDomainStamp:
+    """A shared log is attributable only if each row names its book (#2763)."""
+
+    def _rows(self, tmp_path, book_domain, snap):
+        import json
+
+        from sibyl.monitoring.trade_logger import TradeLogger, TradeLoggerConfig
+
+        tl = TradeLogger(TradeLoggerConfig(log_dir=str(tmp_path), domain=book_domain))
+        tl._log(20, "custom", dict(snap))
+        for h in tl._logger.handlers:
+            h.flush()
+        return [json.loads(line) for line in (tmp_path / "trades.jsonl").read_text().splitlines()]
+
+    def test_single_domain_is_stamped(self, tmp_path):
+        assert self._rows(tmp_path, "nhl", {"x": 1})[0]["data"] == {"x": 1, "domain": "nhl"}
+
+    def test_existing_domain_is_not_overwritten(self, tmp_path):
+        assert self._rows(tmp_path, "nhl", {"domain": "weather"})[0]["data"]["domain"] == "weather"
+
+    def test_multi_domain_and_none_stamp_nothing(self, tmp_path):
+        assert "domain" not in self._rows(tmp_path / "a", "nfl,nhl", {"x": 1})[0]["data"]
+        assert "domain" not in self._rows(tmp_path / "b", None, {"x": 1})[0]["data"]

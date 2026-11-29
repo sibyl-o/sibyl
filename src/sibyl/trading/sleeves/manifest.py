@@ -206,7 +206,14 @@ def family_size(rows: list[ManifestRow], *, domain: str) -> int:
     The family = the pre-registered ACTIVE hypotheses in the SAME
     domain/tournament — tournaments (and thus selection) are per-domain, so
     PSR's n_trials must deflate over the domain's selection set, regardless
-    of runner (options = 11 today: 10 OCaml arms + vrp_harvest_paper;
-    futures = 1: futures_tsmom_mop). Never below 1.
+    of runner (futures = 1: futures_tsmom_mop). Never below 1.
+
+    options = 9 since 2026-11-28: 8 OCaml arms + vrp_harvest_paper. It was 11 (10 OCaml
+    arms + vrp_harvest_paper) until gamma_scalp and butterfly were flipped to excluded on
+    their pre-registered kill criterion (drawdown > 20% of the $10k base). That LOWERS the
+    deflation of every later PSR point against the wave's 11, though the survivors were
+    selected from 11: a seam in the PSR series at 2026-11-28 (and in control_1n, which
+    averages the active family). The decision look's n_trials is frozen separately
+    (``scripts/generate_decision_look.py`` N_TRIALS_AT_PREREGISTRATION_FREEZE = 12).
     """
     return max(1, len([r for r in get_active(rows) if r.domain == domain]))

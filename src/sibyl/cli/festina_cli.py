@@ -1143,7 +1143,8 @@ def tca(
     Prints two tables: (A) realized fill costs from ``festina_fill_costs`` (one
     rollup row per recent run — turnover, modeled cost, realized slippage) and
     (B) the gross→net shadow attribution from ``festina_shadow_pnl`` (how much
-    the modeled round-trip cost drags the hypothetical P&L). Money rendered in
+    the modeled round-trip cost drags the hypothetical P&L), one row per horizon:
+    the 30/60/90-day rows of one name overlap, so they are never summed. Money rendered in
     dollars. Fully fail-open — both reads return benign empties on any error so
     a missing/empty table just prints the friendly "no data yet" note rather
     than crashing the readout.
@@ -1161,13 +1162,7 @@ def tca(
         net = net_summary()
     except Exception as exc:  # noqa: BLE001 — fail-open; never wedge the readout
         console.print(f"[yellow]tca: shadow-pnl read skipped ({exc})[/]")
-        net = {
-            "n_net": 0,
-            "gross_cents": 0,
-            "net_cents": 0,
-            "cost_cents": 0,
-            "cost_drag_pct": 0.0,
-        }
+        net = {"n_net": 0, "by_horizon": []}
 
     if not fill_rows and not net.get("n_net"):
         console.print(
@@ -1203,20 +1198,23 @@ def tca(
         )
     console.print(cost_table)
 
-    # (B) Shadow gross→net attribution.
-    net_table = Table(title="Shadow attribution gross→net")
+    # (B) Shadow gross→net attribution, one row per horizon (never summed).
+    net_table = Table(title="Shadow attribution gross→net (festina_composite, per horizon)")
+    net_table.add_column("horizon", justify="right")
     net_table.add_column("matured-net rows", justify="right")
     net_table.add_column("gross $", justify="right")
     net_table.add_column("− turnover cost $", justify="right")
     net_table.add_column("= net $", justify="right")
     net_table.add_column("cost drag %", justify="right")
-    net_table.add_row(
-        str(net.get("n_net", 0)),
-        f"{net.get('gross_cents', 0) / 100:+,.2f}",
-        f"{net.get('cost_cents', 0) / 100:+,.2f}",
-        f"{net.get('net_cents', 0) / 100:+,.2f}",
-        f"{net.get('cost_drag_pct', 0.0):.2f}",
-    )
+    for h in net.get("by_horizon", []):
+        net_table.add_row(
+            f"{h.get('horizon_days')}d",
+            str(h.get("n_net", 0)),
+            f"{h.get('gross_cents', 0) / 100:+,.2f}",
+            f"{h.get('cost_cents', 0) / 100:+,.2f}",
+            f"{h.get('net_cents', 0) / 100:+,.2f}",
+            f"{h.get('cost_drag_pct', 0.0):.2f}",
+        )
     console.print(net_table)
 
 

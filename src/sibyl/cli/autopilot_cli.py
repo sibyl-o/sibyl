@@ -45,6 +45,19 @@ def _resolve_domains(domain: str | None, all_domains: bool) -> list[str]:
     return [domain]
 
 
+def _resolve_domain_list(domains: list[str] | None, all_domains: bool) -> list[str]:
+    """``--domain`` repeated (``--domain crypto --domain nfl``) or ``--all``: each name is
+    validated as :func:`_resolve_domains` does, in the order given, once each."""
+    if all_domains or not domains:
+        return _resolve_domains(None, all_domains)
+    out: list[str] = []
+    for d in domains:
+        for resolved in _resolve_domains(d, False):
+            if resolved not in out:
+                out.append(resolved)
+    return out
+
+
 def _load_config(
     config_path: str | None, dry_run_override: bool, *, required: bool = False
 ) -> AutopilotConfig:
@@ -107,7 +120,9 @@ def _render_outcome_row(table: Table, outcome: RetrainOutcome) -> None:
 
 @autopilot_app.command("retrain")
 def retrain_cmd(
-    domain: str | None = typer.Option(None, "--domain", "-d", help="Single domain to retrain"),
+    domain: list[str] = typer.Option(  # noqa: B008 - typer idiom
+        None, "--domain", "-d", help="Domain to retrain (repeatable: -d crypto -d nfl)"
+    ),
     all_domains: bool = typer.Option(False, "--all", help="Retrain every configured domain"),
     dry_run: bool = typer.Option(False, "--dry-run", help="Skip registry mutations"),
     config: str | None = typer.Option(
@@ -119,7 +134,7 @@ def retrain_cmd(
     from sibyl.models.registry import ModelRegistry
 
     cfg = _load_config(config, dry_run, required=True)
-    domains = _resolve_domains(domain, all_domains)
+    domains = _resolve_domain_list(domain, all_domains)
     registry = ModelRegistry()
 
     table = Table(title=f"Autopilot retrain ({'DRY RUN' if cfg.dry_run else 'LIVE'})")

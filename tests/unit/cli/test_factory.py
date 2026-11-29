@@ -289,6 +289,11 @@ class TestCreateLiveTrader:
         assert trader._trade_logger is not None
         assert trader._alert_manager is not None
 
+    def test_trade_logger_names_the_books_domain(self):
+        # The shared trade log is attributable only if every book stamps its domain (#2763).
+        trader = create_live_trader(_cfg(), paper=True)
+        assert trader._trade_logger.config.domain == "nfl"
+
 
 class TestCryptoBootstrapRecovery:
     """Tests for crypto paper trading bootstrap failure handling.

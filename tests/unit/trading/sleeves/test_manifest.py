@@ -120,9 +120,9 @@ _REPO_ROOT = Path(__file__).resolve().parents[4]
 def test_checked_in_manifest_loads():
     rows = load_manifest(_REPO_ROOT / DEFAULT_MANIFEST_PATH)
     active = get_active(rows)
-    assert len(active) == 12, [r.name for r in active]
+    assert len(active) == 10, [r.name for r in active]
     excluded = [r for r in rows if r.status == "excluded"]
-    assert len(excluded) == 5, [r.name for r in excluded]
+    assert len(excluded) == 7, [r.name for r in excluded]
     assert all(r.reason for r in excluded)
 
 
@@ -131,8 +131,6 @@ def test_checked_in_manifest_first_wave_names():
     active = {r.name for r in get_active(rows)}
     assert active == {
         "dispersion",
-        "gamma_scalp",
-        "butterfly",
         "collar",
         "protective_put",
         "iron_condor",
@@ -150,6 +148,9 @@ def test_checked_in_manifest_first_wave_names():
         "market_maker",
         "options_composite",
         "ratio_spread",
+        # Killed 2026-11-28 on their pre-registered kill criterion (drawdown > 20%).
+        "gamma_scalp",
+        "butterfly",
     }
 
 
@@ -158,7 +159,9 @@ def test_checked_in_manifest_family_sizes():
     multiple-testing deflation uses (n_trials). Update DELIBERATELY when the
     wave changes — a silent change here silently re-scales every PSR point."""
     rows = load_manifest(_REPO_ROOT / DEFAULT_MANIFEST_PATH)
-    assert family_size(rows, domain="options") == 11  # 10 OCaml arms + vrp_harvest_paper
+    # 8 OCaml arms + vrp_harvest_paper: 11 until gamma_scalp and butterfly were killed
+    # (2026-11-28), which shrank the family every PSR point deflates by.
+    assert family_size(rows, domain="options") == 9
     assert family_size(rows, domain="futures") == 1  # futures_tsmom_mop
 
 
@@ -167,7 +170,7 @@ def test_control_1n_is_not_a_manifest_row_so_family_size_cannot_count_it():
     must never appear there — the 1/N benchmark is not a hypothesis."""
     rows = load_manifest(_REPO_ROOT / DEFAULT_MANIFEST_PATH)
     assert "control_1n" not in {r.name for r in rows}
-    assert family_size(rows, domain="options") == 11  # unchanged by the control
+    assert family_size(rows, domain="options") == 9  # unchanged by the control
 
 
 # --- Task-4 review rider R1: reserved-name guard (control_1n collision) ---
@@ -219,7 +222,7 @@ def test_kill_fields_bad_types_fail_closed(tmp_path):
 
 
 def test_checked_in_manifest_kill_fields_backfilled():
-    """Drift gate: the 12 active rows carry typed fields matching THEIR OWN prose.
+    """Drift gate: the 10 active rows carry typed fields matching THEIR OWN prose.
     The two Python rows' prose has NO drawdown clause — the typed field must not
     invent one."""
     rows = load_manifest(_REPO_ROOT / DEFAULT_MANIFEST_PATH)
@@ -227,7 +230,7 @@ def test_checked_in_manifest_kill_fields_backfilled():
     assert all(r.psr_floor == 0.2 for r in active)
     assert all(r.kill_min_obs == 60 for r in active)
     ocaml_rows = [r for r in active if r.runner == "ocaml"]
-    assert len(ocaml_rows) == 10
+    assert len(ocaml_rows) == 8
     assert all(r.max_drawdown_pct == 20.0 for r in ocaml_rows)
     python_rows = [r for r in active if r.runner == "python"]
     assert {r.name for r in python_rows} == {"vrp_harvest_paper", "futures_tsmom_mop"}

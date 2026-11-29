@@ -31,13 +31,12 @@ _LIVE_STATUSES = frozenset({"production", "shadow_production", "paper_active", "
 _TRAIN_STALENESS_DAYS = 30
 
 # Domains the audit promises to verify. Equities + crypto are the
-# load-bearing ones; the rest are paper-only today (ADR-004 §7).
+# load-bearing ones; the rest are paper-only today (ADR-004 §7). mlb and nhl are
+# not listed: their books and retrains were retired 2026-11-28.
 _DOMAINS: tuple[str, ...] = (
     "equities",
     "crypto",
     "nfl",
-    "mlb",
-    "nhl",
     "weather",
     "economics",
 )

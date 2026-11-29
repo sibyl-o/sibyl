@@ -170,14 +170,21 @@ BOOK_UNITS = (
     "sibyl-paper-crypto.service",
     "sibyl-paper-economics.service",
     "sibyl-paper-nfl.service",
-    "sibyl-paper-nhl.service",
-    "sibyl-paper-mlb.service",
     "sibyl-paper-weather.service",
     "sibyl-paper-weather-ensemble.service",
     "sibyl-paper-equities.service",
     "sibyl-paper-futures.service",
     "sibyl-paper-futures-commodity.service",
 )
+
+#: Books RETIRED from this job, by domain, with the reason. A retired book's unit is
+#: stopped and disabled, so the job would skip it as inactive every hour anyway; the
+#: entry makes the retirement a declaration, and keeps its calendar's domain accounted
+#: for (test_every_basis_domain_has_a_book). Re-arm by moving the unit back to BOOK_UNITS.
+RETIRED_BOOK_DOMAINS: dict[str, str] = {
+    "mlb": "sibyl-paper-mlb.service retired 2026-11-28 (operator decision; monitoring.books)",
+    "nhl": "sibyl-paper-nhl.service retired 2026-11-28 (operator decision; monitoring.books)",
+}
 
 #: The trip reasons a daily PAPER recovery may clear: the limits a new day resets.
 #: Everything else (manual, ledger divergence, a supervisor pause, velocity, errors,

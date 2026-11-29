@@ -64,6 +64,7 @@ from sibyl.autopilot.retrain_freeze import (
     freeze_from,
     parse_retrain_freeze,
 )
+from sibyl.autopilot.season_gate import season_decision
 from sibyl.domains.crypto.offline_gate import evaluate_crypto_offline_gate
 
 if TYPE_CHECKING:
@@ -801,14 +802,25 @@ def _detect_new_model_id(
     train_output: str,
     registry: ModelRegistry,
     pre_known_ids: set[str],
+    *,
+    expected_model_id: str | None = None,
 ) -> str | None:
     """Discover the newly-registered model ID after a training run.
 
     Strategy:
+      0. The row named for the dir the trainer was told to write (``expected_model_id``,
+         the registry's model_id is the dir name), when it is new and filed under
+         ``domain``. Before the 2026-11-28 mislabel fix an nhl candidate in
+         ``sibyl_autopilot_nhl_<ts>`` was filed under nfl, so step 2 never saw it and
+         NHL read "no new model entry found" every week.
       1. Scan the trainer's stdout/stderr for ``<domain>_v<N>[suffix]``.
       2. Otherwise, diff the registry against ``pre_known_ids`` and
          return the first new entry that matches the domain.
     """
+    if expected_model_id and expected_model_id not in pre_known_ids:
+        expected = registry.get(expected_model_id)
+        if expected is not None and expected.domain == domain:
+            return expected_model_id
     for match in _MODEL_ID_RE.findall(train_output):
         match_str: str = match
         if match_str.startswith(f"{domain}_v") and registry.get(match_str) is not None:
@@ -1444,30 +1456,39 @@ def _live_gate_config(domain_cfg: _DomainConfig) -> Any:
     )
 
 
-def _weather_serving_interlock(domain: str) -> str | None:
-    """Why an AUTOMATIC weather write into a serving tier is refused, or None.
+def _weather_serving_interlock(domain: str, tier: str) -> str | None:
+    """Why an AUTOMATIC weather write into serving ``tier`` is refused, or None.
 
-    RSI S2' (panel ruling 2026-09-26). The weather book serves its pinned ``model_dir``,
-    not the registry's ``production`` or ``paper_active`` weather row, so promoting a
-    weather model into either would make the registry name one model while the book
-    trades another. Until RSI S3 makes the book serve the registry's row
-    (:data:`sibyl.domains.weather.serving.SERVES_REGISTRY_PRODUCTION`), the autopilot
-    HOLDS instead of writing: the live verdict is still computed and archived with the
+    RSI S2' (panel ruling 2026-09-26), per tier since RSI S3. The weather book serves its
+    pinned ``model_dir`` and, since S3, the registry's ``paper_active`` θ
+    (``domains.weather.theta_serving``); never its ``production`` row. A write into a tier
+    the book does not serve (:data:`sibyl.domains.weather.serving.SERVED_TIERS`) would make
+    the registry name one model while the book trades another, so the autopilot HOLDS
+    instead of writing: the live verdict is still computed and archived with the
     decision, and nothing moves. The operator's manual ``sibyl model promote`` is not
-    refused; it warns (``cli.models_cli``). No lock is taken: while this refuses, no
-    automatic weather serving-tier write exists to race. S3 must take the family's
-    registration lock when it lifts this.
+    refused; it warns (``cli.models_cli``). The one automatic write into a served tier,
+    the single-look canary's Edge A (shadow → paper_active), takes the family's
+    registration lock (``registry.transition(lock_keys=(FAMILY_TAG,))``), as the
+    tournament's flip does.
     """
     if (domain or "").lower() != "weather":
         return None
     # FAIL-CLOSED: a capability that cannot be read is not a capability. Any fault in
-    # reading it (an import, a missing attribute) holds instead of proceeding.
+    # reading it (an import, a missing attribute, a value that is not exactly a frozenset
+    # of tier names) holds instead of proceeding. Both attributes are read first, so a
+    # module missing either is unreadable whichever tier is asked about.
     try:
         from sibyl.domains.weather import serving
 
-        if serving.SERVES_REGISTRY_PRODUCTION is True:
+        tiers = serving.SERVED_TIERS
+        consequence = serving.NOT_SERVED_CONSEQUENCE
+        if (
+            isinstance(tiers, frozenset)
+            and all(isinstance(t, str) for t in tiers)
+            and tier in tiers
+        ):
             return None
-        return f"WEATHER SERVING INTERLOCK (RSI S3 not deployed): {serving.NOT_SERVED_CONSEQUENCE}"
+        return f"WEATHER SERVING INTERLOCK ({tier} not served): {consequence}"
     except Exception as exc:  # noqa: BLE001 — every fault holds
         return (
             f"WEATHER SERVING INTERLOCK (capability unreadable, held): {type(exc).__name__}: {exc}"
@@ -1690,6 +1711,7 @@ def run_once(
     timeout_seconds: int = 21_600,
     now: datetime | None = None,
     db: Any = None,
+    season_check: Any = None,
 ) -> RetrainOutcome:
     """Train a candidate, evaluate, and (maybe) promote to shadow.
 
@@ -1703,6 +1725,8 @@ def run_once(
         audit_path: override the default audit-trail path.
         timeout_seconds: training subprocess timeout.
         now: clock override for deterministic tests.
+        season_check: ``(domain, now) -> SeasonDecision | None`` override of
+            :func:`sibyl.autopilot.season_gate.season_decision` (tests).
     """
     if domain not in _VALID_DOMAINS:
         msg = f"Unknown domain '{domain}'. Must be one of {_VALID_DOMAINS}"
@@ -1738,6 +1762,21 @@ def run_once(
             domain,
             outcome.reason,
         )
+        _append_audit(
+            audit,
+            {"event": "autopilot_retrain", "ts": outcome.timestamp, **outcome.to_dict()},
+        )
+        return outcome
+
+    # The seasonality gate (operator decision 2026-11-28; the policy is season_gate's): a
+    # sports domain with nothing settled in 14 days and nothing scheduled in 7, or a
+    # schedule that cannot be read, trains nothing and the audit trail says why. The
+    # trainer and the registration refuse too: a gate here alone would be silently partial.
+    season = (season_check or season_decision)(domain, now)
+    if season is not None and season.refused:
+        outcome.decision = season.decision
+        outcome.reason = season.message
+        logger.warning("autopilot retrain %s: %s", domain, outcome.reason)
         _append_audit(
             audit,
             {"event": "autopilot_retrain", "ts": outcome.timestamp, **outcome.to_dict()},
@@ -1819,7 +1858,9 @@ def run_once(
 
         # ── Step 2: discover new model ID ──────────────────────────────
         train_output = (train_result.stdout or "") + "\n" + (train_result.stderr or "")
-        detected = _detect_new_model_id(domain, train_output, registry, pre_known_ids)
+        detected = _detect_new_model_id(
+            domain, train_output, registry, pre_known_ids, expected_model_id=output_dir.name
+        )
         if detected is None:
             outcome.decision = "train_failed"
             outcome.reason = "Trainer succeeded but no new model entry found in registry"
@@ -1874,7 +1915,9 @@ def run_once(
         _log_mlflow(outcome, cand_entry, None)
         return outcome
 
-    serving_refusal = _weather_serving_interlock(domain) if prod_entry is None else None
+    serving_refusal = (
+        _weather_serving_interlock(domain, "production") if prod_entry is None else None
+    )
     if serving_refusal is not None:
         logger.warning("autopilot retrain: %s held: %s", domain, serving_refusal)
         outcome.decision = "no_production_held"
@@ -2382,9 +2425,19 @@ def canary_check(
         }
         return _emit(result)
 
-    # RSI S2': no automatic weather write into a serving tier until the book serves the
-    # registry (S3). Checked here once and applied at every serving write below.
-    serving_refusal = _weather_serving_interlock(domain)
+    # RSI S2': no automatic weather write into a tier the book does not serve (per tier
+    # since S3). Checked here once and applied at every serving write below: Edge A writes
+    # paper_active, the empty-slot fill and the graduation write production.
+    serving_refusal = _weather_serving_interlock(domain, "production")
+    # This generic Edge A is an unlocked ``promote``. Weather's runs only in the single-look
+    # canary (a conditional transition under the family lock), so it is refused here even
+    # though the book serves paper_active: unreachable today, never silently allowed.
+    edge_a_refusal = (
+        "WEATHER SERVING INTERLOCK (generic Edge A): weather's paper_active advance runs "
+        "only in the single-look canary, under the family's registration lock"
+        if (domain or "").lower() == "weather"
+        else _weather_serving_interlock(domain, "paper_active")
+    )
     if prod is None and serving_refusal is not None:
         logger.warning("autopilot canary: %s held: %s", domain, serving_refusal)
         result = {
@@ -2457,14 +2510,14 @@ def canary_check(
             precomputed_lc = _compute_live_confirmation(
                 registry, db, domain, source, domain_cfg, live_confirmation_fn, now=now
             )
-        if precomputed_lc is not None and precomputed_lc.passed and serving_refusal is not None:
+        if precomputed_lc is not None and precomputed_lc.passed and edge_a_refusal is not None:
             # The verdict is archived with the hold; the registry does not move.
             logger.warning(
                 "autopilot canary: %s %s passed live confirm (%s) but is held: %s",
                 domain,
                 source.model_id,
                 precomputed_lc.verdict,
-                serving_refusal,
+                edge_a_refusal,
             )
             result = {
                 "decision": "hold",
@@ -2476,7 +2529,7 @@ def canary_check(
                 "reason": (
                     f"shadow {source.model_id} passed live confirm "
                     f"({precomputed_lc.verdict}) — NOT advanced to paper_active: "
-                    f"{serving_refusal}"
+                    f"{edge_a_refusal}"
                 ),
                 "live_confirmation": precomputed_lc.to_dict(),
                 "live_gate_mode": domain_cfg.live_gate_mode,

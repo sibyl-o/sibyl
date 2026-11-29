@@ -121,7 +121,11 @@ def test_daemon_fires_subscriber_on_kill_switch_notify(
         assert packet["domain"] == synthetic_domain
         assert packet["trace_id"] == "intgrtest"
 
-        # The LLM stub should have been called exactly once.
+        # The LLM stub should have been called exactly once. handle() writes the packet
+        # BEFORE it calls the LLM, so the artifact appearing does not mean the call has
+        # happened yet: under runner load the assert raced the handler thread (0 == 1).
+        while time.monotonic() < deadline and not llm_calls:
+            time.sleep(0.05)
         assert len(llm_calls) == 1
         # The response file uses `<trip_id>.response.md` naming.
         response_files = sorted(tmp_artifact_dir.glob("*.response.md"))

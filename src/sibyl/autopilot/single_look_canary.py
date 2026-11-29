@@ -505,6 +505,7 @@ def _move(
     code: str,
     dry_run: bool,
     require_tier_empty: bool = False,
+    lock_keys: tuple[str, ...] = (),
 ) -> bool:
     """The lane's one conditional transition. A dry run moves nothing and says it would."""
     if dry_run:
@@ -518,6 +519,7 @@ def _move(
             require_tier_empty=require_tier_empty,
             by=WRITTEN_BY,
             reason=code,
+            lock_keys=lock_keys,
         )
     )
 
@@ -533,6 +535,7 @@ def _moved(
     to: str,
     dry_run: bool,
     require_tier_empty: bool = False,
+    lock_keys: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """``decision`` when the transition wrote (or a dry run would try it), else the
     named HOLD ``transition_refused``: the source moved or the tier is taken."""
@@ -544,6 +547,7 @@ def _moved(
         code=code,
         dry_run=dry_run,
         require_tier_empty=require_tier_empty,
+        lock_keys=lock_keys,
     ):
         return {"decision": decision, "code": code, "moved_to": to, "reason": reason}
     logger.warning(
@@ -715,9 +719,9 @@ def _readiness(
     report["production_is_parent"] = (
         production is not None and production.model_id == PARENT_MODEL_ID
     )
-    # served == θ is S3c's per-book capability file; until it exists it is unknown.
-    report["served"] = None
-    report["served_note"] = "S3c not deployed: no serving capability file to read"
+    # served == θ: the weather book's S3c capability file (RSI S3), read-only. True only
+    # when a fresh file names exactly this θ; None when there is no file to read.
+    report["served"], report["served_note"] = _served(theta, now=now)
     report["ready"] = bool(
         report["round"]
         and report["round"]["beats_parent"]
@@ -725,6 +729,23 @@ def _readiness(
         and report["served"] is True
     )
     return report
+
+
+#: The weather book's S3c capability file the readiness report reads; None is
+#: ``theta_serving.DEFAULT_CAPABILITY_PATH`` (both units run from the repo root).
+SERVING_CAPABILITY_PATH: Any = None
+
+
+def _served(theta: ModelEntry, *, now: datetime) -> tuple[bool | None, str]:
+    """Whether the weather book serves ``theta`` now, from its capability file, and why.
+    A fault reading it is "not served", never an exception: the report informs only."""
+    try:
+        from sibyl.domains.weather import theta_serving
+
+        capability = theta_serving.read_capability(SERVING_CAPABILITY_PATH)
+        return theta_serving.served_matches(capability, theta, now=now)
+    except Exception as exc:  # noqa: BLE001 — a read-only report never raises
+        return False, f"serving capability unreadable: {type(exc).__name__}: {exc}"
 
 
 # ── Lane S: source = the shadow θ (§3.2) ───────────────────────────────────────
@@ -1098,10 +1119,11 @@ def _edge_a(
     dry_run: bool,
 ) -> dict[str, Any]:
     """F == PASS: the Edge A ladder. The FIRST failing step is named; the last step is the
-    conditional ``shadow_production → paper_active`` with ``require_tier_empty``."""
+    conditional ``shadow_production → paper_active`` with ``require_tier_empty``, under the
+    family's registration lock (``lock_keys``)."""
     from sibyl.autopilot import retrain_loop as rl
     from sibyl.autopilot.weather_layer0 import Layer0Hold, weather_layer0_snapshot
-    from sibyl.research.weather_predictor import PARENT_MODEL_ID
+    from sibyl.research.weather_predictor import FAMILY_TAG, PARENT_MODEL_ID
 
     def hold(code: str, reason: str, **extra: Any) -> dict[str, Any]:
         return {"decision": "hold", "code": code, "reason": f"{theta.model_id}: {reason}", **extra}
@@ -1140,7 +1162,7 @@ def _edge_a(
             "operator-only)",
             layer0=layer0,
         )
-    refusal = rl._weather_serving_interlock(domain)
+    refusal = rl._weather_serving_interlock(domain, LANE_P)
     if refusal is not None:
         return hold("serving_interlock", f"look-1 PASS; {refusal}", layer0=layer0)
     return {
@@ -1154,6 +1176,9 @@ def _edge_a(
             to=LANE_P,
             dry_run=dry_run,
             require_tier_empty=True,
+            # The family's registration lock, taken before the row locks (RSI S3): the
+            # move into the served tier and a registration of the family serialise.
+            lock_keys=(FAMILY_TAG,),
         ),
         "layer0": layer0,
     }

@@ -140,6 +140,8 @@ class _PgDb:
         self.statements: list[str] = []
         #: the advisory-lock keys taken.
         self.locks: list[str] = []
+        #: the bigint advisory keys taken (register_counted's and lock_keys' form).
+        self.key_locks: list[int] = []
 
     @contextmanager
     def transaction(self) -> Any:
@@ -184,6 +186,9 @@ class _PgCursor:
         self.c.db.statements.append(kind or q[:40])
         if q.startswith("SELECT pg_advisory_xact_lock(hashtext(%s))"):
             self.c.db.locks.append(params[0])
+        elif q.startswith("SELECT pg_advisory_xact_lock(%s)"):
+            # register_counted's form: a bigint key (_advisory_key of a lock name).
+            self.c.db.key_locks.append(params[0])
         elif q.startswith("SELECT domain FROM model_registry"):
             mid, status, version = params
             r = rows.get(mid)
@@ -508,3 +513,72 @@ def test_json_a_log_that_cannot_be_appended_after_the_save_persisted_the_move(
     assert ModelRegistry(path=reg._path, backend="json").get("theta_b").status == "deprecated"
     assert any("PERSISTED" in r.getMessage() and "could not be appended" in r.getMessage()
                for r in caplog.records)  # fmt: skip
+
+
+# ── RSI S3: lock_keys, the family's registration lock BEFORE every row lock ──────────────
+
+
+def test_pg_lock_keys_are_taken_first_in_register_counteds_form() -> None:
+    """Edge A and the tournament flip pass the family's registration lock. It is taken
+    FIRST, before the source row's FOR UPDATE, as register_counted takes it (the same
+    bigint key), so a tier move and a budgeted registration of the family serialise in ONE
+    order: family lock, source row, tier lock, tier rows."""
+    from sibyl.models.registry import _advisory_key
+    from sibyl.research.weather_predictor import FAMILY_TAG
+
+    reg, db = _pg(_rows())
+    assert _move(reg, "theta_a", expected="shadow_production", to="paper_active",
+                 require_tier_empty=True, lock_keys=(FAMILY_TAG,))  # fmt: skip
+    assert db.statements == ["lock", "source", "lock", "holder", "update", "log"]
+    assert db.key_locks == [_advisory_key(FAMILY_TAG)]
+    assert db.locks == ["model_registry_tier:weather:paper_active"]
+
+
+def test_pg_several_lock_keys_are_taken_once_each_in_sorted_order() -> None:
+    """One order for every caller, whatever order it lists them in: no two transitions can
+    take two keys in opposite orders."""
+    from sibyl.models.registry import _advisory_key
+
+    reg, db = _pg(_rows())
+    assert _move(reg, "theta_a", expected="shadow_production", to="deprecated",
+                 lock_keys=("zeta", "alpha", "zeta"))  # fmt: skip
+    assert db.key_locks == [_advisory_key("alpha"), _advisory_key("zeta")]
+    assert db.statements == ["lock", "lock", "source", "update", "log"]
+
+
+def test_pg_register_counted_takes_the_same_key_as_lock_keys() -> None:
+    """The point of the key: register_counted's lock name and transition's lock_keys hash
+    to ONE advisory lock."""
+    import inspect
+
+    from sibyl.models import registry as registry_mod
+
+    src = inspect.getsource(registry_mod.ModelRegistry.register_counted)
+    assert "pg_advisory_xact_lock(%s)" in src and "_advisory_key(lock_key)" in src
+    src = inspect.getsource(registry_mod.ModelRegistry._pg_transition)
+    assert "_advisory_key(key)" in src
+
+
+def test_pg_a_refused_transition_still_released_its_lock_keys_with_the_rollback() -> None:
+    """A refusal is a rollback: the xact lock goes with it, and nothing moved."""
+    from sibyl.research.weather_predictor import FAMILY_TAG
+
+    reg, db = _pg(_rows())
+    assert _move(reg, "theta_a", expected="experimental", to="paper_active",
+                 lock_keys=(FAMILY_TAG,)) is False  # fmt: skip
+    assert db.statements == ["lock", "source"]
+    assert db.rows["theta_a"]["status"] == "shadow_production" and db.log == []
+
+
+def test_pg_control_no_key_lock_without_lock_keys() -> None:
+    reg, db = _pg(_rows())
+    assert _move(reg, "theta_a", expected="shadow_production", to="deprecated")
+    assert db.key_locks == []
+
+
+def test_json_lock_keys_are_accepted_and_the_move_is_best_effort(reg: ModelRegistry) -> None:
+    from sibyl.research.weather_predictor import FAMILY_TAG
+
+    assert _move(reg, "theta_a", expected="shadow_production", to="paper_active",
+                 require_tier_empty=True, lock_keys=(FAMILY_TAG,))  # fmt: skip
+    assert reg.get("theta_a").status == "paper_active"

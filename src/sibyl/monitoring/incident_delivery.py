@@ -10,7 +10,11 @@ whose incident is TTL-excluded (quiet is not recovery), so a lost recovery orpha
 - the hook's exceptions are swallowed.
 
 So :func:`deliver` sends to Slack with the webhook stack's hook disabled and drives the
-incident ingress itself, reporting each side (:class:`Delivery`). And a producer decides
+incident ingress itself, reporting each side (:class:`Delivery`). Its two halves are public
+for a producer whose page and record differ (``scripts/unit_liveness_sweeper.py``: a standing
+failure is RECORDED at its finding severity on every sweep, and only REMINDED in Slack, at
+warning, now and then): :func:`notifier_without_incident_hook` for the Slack side and
+:func:`record_incident` for the ingress side. And a producer decides
 from :func:`latest_incident`, never from a local memory of what it sent (#2427 round 3:
 the incident store is the truth): whether the fault's latest incident is active, whether
 its close is scheduled, how it closed, and what it was last paged for.
@@ -47,37 +51,50 @@ def _no_hook(*_: Any, **__: Any) -> None:
     """The webhook stack's incident hook, disabled: :func:`deliver` drives the ingress."""
 
 
+def notifier_without_incident_hook() -> Any:
+    """A ``WebhookNotifier`` from the environment whose incident hook is disabled: what it
+    sends reaches Slack only, and the caller records the incident itself. (``from_env``
+    otherwise attaches the ingress, which would record the event at the SEND severity.)"""
+    from sibyl.monitoring.webhooks import WebhookNotifier
+
+    return WebhookNotifier.from_env(incident_hook=_no_hook)
+
+
+def record_incident(event_type: str, message: str, details: dict[str, Any], severity: str) -> bool:
+    """Drive the incident ingress with one event, nothing else. False when incidents are
+    disabled or unreachable, or the ingress raised (logged at WARNING)."""
+    from sibyl.monitoring import incident_hook
+    from sibyl.monitoring.incident_ingress import extract_entity
+
+    if not incident_hook.incidents_enabled():
+        return False
+    ingress = incident_hook.get_ingress()
+    if ingress is None:
+        logger.warning("incident delivery: incidents are enabled but unreachable")
+        return False
+    try:
+        ingress.handle(
+            event_type=event_type,
+            message=message,
+            severity=severity,
+            domain=details.get("domain"),
+            entity=extract_entity(details),
+            details=details,
+        )
+    except Exception:  # noqa: BLE001 — reported as not reached; the store decides again
+        logger.warning("incident delivery: the ingress raised on %s", event_type, exc_info=True)
+        return False
+    return True
+
+
 def deliver(event_type: str, message: str, details: dict[str, Any], severity: str) -> Delivery:
     """Send one event to Slack and to the incident ingress. ``incident`` is False when
     incidents are disabled or unreachable, or the ingress raised (logged at WARNING); a
     Slack error propagates."""
-    from sibyl.monitoring import incident_hook
-    from sibyl.monitoring.incident_ingress import extract_entity
-    from sibyl.monitoring.webhooks import WebhookNotifier
-
-    slack = WebhookNotifier.from_env(incident_hook=_no_hook).notify_sync(
+    slack = notifier_without_incident_hook().notify_sync(
         event_type, message, details, severity=severity
     )
-    incident = False
-    if incident_hook.incidents_enabled():
-        ingress = incident_hook.get_ingress()
-        if ingress is None:
-            logger.warning("incident delivery: incidents are enabled but unreachable")
-        else:
-            try:
-                ingress.handle(
-                    event_type=event_type,
-                    message=message,
-                    severity=severity,
-                    domain=details.get("domain"),
-                    entity=extract_entity(details),
-                    details=details,
-                )
-                incident = True
-            except Exception:  # noqa: BLE001 — reported as not reached; the store decides again
-                logger.warning(
-                    "incident delivery: the ingress raised on %s", event_type, exc_info=True
-                )
+    incident = record_incident(event_type, message, details, severity)
     return Delivery(slack=bool(slack), incident=incident)
 
 

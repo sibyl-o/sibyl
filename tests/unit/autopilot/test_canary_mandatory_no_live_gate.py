@@ -14,8 +14,8 @@ These drive ``canary_check`` (what ``sibyl-autopilot-canary.timer`` runs, via
 ``sibyl autopilot canary --all``) and ``run_once`` (``sibyl autopilot retrain
 --all``), not the helpers alone. Each non-control test fails on the pre-fix code.
 
-SINCE RSI S2' (2026-09-26) weather IS live-gated, and its serving-tier writes are held
-by the weather serving interlock until RSI S3. No real domain is "served from the
+SINCE RSI S2' (2026-09-26) weather IS live-gated, and its writes into a tier the book
+does not serve are held by the weather serving interlock (production, since RSI S3). No real domain is "served from the
 registry, with no live gate" any more, but the guard this file pins still stands for
 the next one. So weather STANDS IN for that domain here: the autouse fixture below
 removes it from ``LIVE_GATE_DOMAINS`` and declares its book serves the registry, for
@@ -63,7 +63,8 @@ def _weather_stands_in_for_an_ungated_served_domain(monkeypatch: pytest.MonkeyPa
     from sibyl.domains.weather import serving
 
     monkeypatch.setattr(lc_mod, "LIVE_GATE_DOMAINS", lc_mod.LIVE_GATE_DOMAINS - {"weather"})
-    monkeypatch.setattr(serving, "SERVES_REGISTRY_PRODUCTION", True)
+    # A domain served from EVERY registry tier: weather itself serves paper_active only.
+    monkeypatch.setattr(serving, "SERVED_TIERS", frozenset({"paper_active", "production"}))
 
 
 @pytest.fixture
