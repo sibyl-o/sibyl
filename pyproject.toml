@@ -85,7 +85,7 @@ openclaw = [
     # >=1.28.1: clears GHSA-vj7q-gjh5-988w (WebSocket Host/Origin), GHSA-jpw9-pfvf-9f58
     # + GHSA-hvrp-rf83-w775 (HTTP transport auth/task handlers). Sibyl's MCP servers are
     # stdio-only so the HTTP/WS paths are unreachable, but keep the floor patched.
-    "mcp>=1.28.1",
+    "mcp>=1.30.0",
     "python-multipart>=0.0.32",
     "lancedb>=0.33.0",
     "pyarrow>=25.0.0",
