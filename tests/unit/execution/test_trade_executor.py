@@ -1033,3 +1033,66 @@ class TestExitReplaceSafety:
         # now or next cycle, the tracker must not hold the dead order.
         assert first.order_id not in executor._tracked
         assert second is None  # filled ⇒ fills-defer applies — no same-cycle submit
+
+
+# ============================================================
+# The 99¢ buy cap is a binary-contract bound, not a universal one
+# ============================================================
+
+
+class TestBuyCapIsBinaryOnly:
+    """gmk journal 2026-11-28: "paper_place: … buy 1@99¢ on MESZ26 (mid=723900 …)".
+    The cap read a ``max_price_cents`` attribute nothing set, so every futures buy was
+    an unfillable 99¢ limit. It now applies only to a contract the client prices as a
+    1-99¢ binary."""
+
+    def test_a_binary_buy_is_still_capped_at_99(self):
+        assert CostModel(slippage_cents=5).adjusted_price(97, Side.YES, binary=True) == 99
+
+    def test_a_real_dollar_buy_is_not_capped(self):
+        model = CostModel(slippage_cents=1)
+        assert model.adjusted_price(723_900, Side.BUY, binary=False) == 723_901
+
+    def test_a_real_dollar_sell_keeps_the_one_cent_floor(self):
+        assert CostModel(slippage_cents=5).adjusted_price(3, Side.SELL, binary=False) == 1
+
+    async def _submit(self, client, signal: Signal) -> Order:
+        executor = TradeExecutor(client, config=ExecutorConfig(cost_model=CostModel()))
+        (order,) = await executor.submit_signals([signal])
+        return order
+
+    async def test_a_futures_buy_on_the_paper_client_is_priced_at_the_mark_and_fills(self):
+        from sibyl.markets.paper_client import PaperMarketClient
+
+        client = PaperMarketClient(initial_balance_cents=10_000_000)
+        # As the futures feed registers it: real-dollar, zero spread (bid=ask=mid).
+        client.register_contract(
+            "MESZ26", mid_price_cents=723_900, real_dollar=True, half_spread_cents=0
+        )
+        order = await self._submit(
+            client, _signal("MESZ26", side=Side.BUY, price_cents=723_900, quantity=1)
+        )
+        assert order.price_cents == 723_901
+        assert order.status == OrderStatus.FILLED
+
+    async def test_a_binary_buy_on_the_paper_client_is_still_capped(self):
+        from sibyl.markets.paper_client import PaperMarketClient
+
+        client = PaperMarketClient(initial_balance_cents=100_000)
+        client.register_contract("KXMLBGAME-26NOV28NYYBOS-NYY", mid_price_cents=97)
+        order = await self._submit(
+            client, _signal("KXMLBGAME-26NOV28NYYBOS-NYY", price_cents=99, quantity=1)
+        )
+        assert order.price_cents == 99
+
+    async def test_a_client_with_no_price_model_is_treated_as_binary(self):
+        client = _mock_client()  # spec=MarketClient: no is_real_dollar at all
+        order = await self._submit(client, _signal(price_cents=99, quantity=1))
+        assert order.price_cents == 99
+
+    async def test_a_mock_client_cannot_lift_the_cap(self):
+        """Only a literal True from ``is_real_dollar`` lifts it."""
+        client = MagicMock()
+        client.place_order = AsyncMock(side_effect=lambda o: _filled_order(o))
+        order = await self._submit(client, _signal(price_cents=99, quantity=1))
+        assert order.price_cents == 99

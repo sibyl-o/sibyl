@@ -710,6 +710,50 @@ let test_views_split_on_an_unparseable_row () =
        (stale_latch_decision ~restored_reason:(Some gmk_trip_reason)
           ~positions:evidence))
 
+(* [startup_position_line]: one named line per startup row. The count alone was
+   the whole record for 42 days (#1848). *)
+let startup_position_line = Sibyl_trading.Preflight.startup_position_line
+
+let test_line_names_a_counted_short_put () =
+  let open Sibyl_contract.Instrument in
+  let put =
+    Option
+      { underlying = "AAPL"
+      ; strike_cents = 15_000
+      ; option_type = Put
+      ; style = American
+      ; expiry = Date.of_string "2026-12-18"
+      ; multiplier = 100
+      ; exchange = Alpaca
+      }
+  in
+  Alcotest.(check string) "short put, counted"
+    "startup position AAPL-20261218-150-P asset_class=us_option qty=2 side=short (counted)"
+    (startup_position_line
+       ( Some { instrument = put; quantity = -2; avg_price_cents = 310; unrealized_pnl_cents = 0 }
+       , Some "us_option" ))
+
+let test_line_names_uncounted_stock () =
+  let open Sibyl_contract.Instrument in
+  let stock =
+    Future
+      { underlying = "MSFT"; expiry = Perpetual; multiplier = 1; tick_size_cents = 1
+      ; exchange = Alpaca }
+  in
+  Alcotest.(check string) "long stock, not counted"
+    "startup position MSFT-PERP asset_class=us_equity qty=100 side=long (not counted: us_equity)"
+    (startup_position_line
+       ( Some { instrument = stock; quantity = 100; avg_price_cents = 41_000; unrealized_pnl_cents = 0 }
+       , Some "us_equity" ))
+
+let test_line_shows_an_unparsed_row_as_counted () =
+  Alcotest.(check string) "unparsed option, counted"
+    "startup position <instrument did not parse> asset_class=us_option qty=? side=? (counted)"
+    (startup_position_line (None, Some "us_option"));
+  Alcotest.(check string) "no asset class, counted"
+    "startup position <instrument did not parse> asset_class=<none> qty=? side=? (counted)"
+    (startup_position_line (None, None))
+
 let () =
   Alcotest.run "preflight_positions"
     [ ( "verdict"
@@ -813,6 +857,12 @@ let () =
             test_evidence_mixed_parsed_and_unparseable
         ; Alcotest.test_case "missing_asset_class_holds" `Quick
             test_evidence_missing_asset_class_holds
+        ] )
+    ; ( "startup_position_line"
+      , [ Alcotest.test_case "counted_short_put" `Quick test_line_names_a_counted_short_put
+        ; Alcotest.test_case "uncounted_stock" `Quick test_line_names_uncounted_stock
+        ; Alcotest.test_case "unparsed_row_counted" `Quick
+            test_line_shows_an_unparsed_row_as_counted
         ] )
     ; ( "startup_views"
       , [ Alcotest.test_case "disagree_on_a_failed_read" `Quick

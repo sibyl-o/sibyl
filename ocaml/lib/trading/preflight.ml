@@ -81,6 +81,27 @@ let manages_asset_class (ac : string option) : bool =
 let flattenable_asset_class (ac : string option) : bool =
   Option.equal String.equal ac (Some "us_option")
 
+(** One operator-facing line for one startup broker row, so a trip names what
+    it counted rather than only how many ("pre-flight: 2 unaccounted startup
+    positions" was the whole record for 42 days, #1848). [pos] is [None] when
+    the instrument did not parse: the row still counts toward the trip (see
+    [manages_asset_class]), but the parsed view carries no symbol to show. *)
+let startup_position_line
+      ((pos : Sibyl_contract.Instrument.position option), (ac : string option))
+  : string =
+  let what, qty, side =
+    match pos with
+    | None -> ("<instrument did not parse>", "?", "?")
+    | Some { Sibyl_contract.Instrument.instrument; quantity; _ } ->
+      ( Sibyl_contract.Instrument.instrument_to_string instrument
+      , Int.to_string (Int.abs quantity)
+      , if quantity > 0 then "long" else if quantity < 0 then "short" else "flat" )
+  in
+  sprintf "startup position %s asset_class=%s qty=%s side=%s (%s)" what
+    (Option.value ac ~default:"<none>")
+    qty side
+    (if manages_asset_class ac then "counted" else "not counted: us_equity")
+
 (** Asset-class-scoped [position_verdict] for the Alpaca CSP wheel, which runs
     on a SHARED paper account alongside the equities sleeve. The equities sleeve
     labels its holdings "us_equity"; the wheel only manages options ("us_option").

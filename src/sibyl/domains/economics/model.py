@@ -129,9 +129,12 @@ _RULE_BASED_TARGET_UNIT: dict[str, str] = {
 # pricing path has been verified to price the event the venue settles. EMPTY on
 # purpose (#2594 step 3):
 #
-# * ``H{N>0}`` and ``C{N}``: the parser maps every ``H`` to "hold" (the venue's H25 is
-#   "a Hike of 25bps") and sets ``basis_points = N*25`` (C25 -> 625), so the hike/cut
-#   paths price a different event.
+# * ``H{N>0}`` and ``C{N}``: until 2026-11-28 the parser mapped every ``H`` to "hold"
+#   (the venue's H25 is "a Hike of 25bps") and set ``basis_points = N*25`` (C25 -> 625),
+#   so the hike/cut paths priced a different event. The parser now reads the venue's
+#   terms, but the hike/cut paths have never been checked against the event they now
+#   receive (the ``basis_points >= 50`` halving was written for the old scale), so they
+#   stay unverified.
 # * ``H0``: the hold branch does not read ``basis_points``, but it does not read the
 #   meeting either. ``_predict_fed_decision`` has no month input and the FedWatch blend
 #   reads the SOONEST meeting, so every meeting's H0 gets one price. On gmk
@@ -370,7 +373,8 @@ class EconomicsPredictionModel(PredictionModel):
             if code not in _VERIFIED_FED_DECISION_CODES:
                 return (
                     f"fed_decision_code_unverified code={code} "
-                    "(#2594: H{N>0}/C{N} parse to the wrong event; H0 is meeting-blind)"
+                    "(#2594: the hike/cut paths are unverified on the venue's terms; H0 is "
+                    "meeting-blind)"
                 )
         for gated_id in ids:
             contract_unit = settlement_unit(gated_id)

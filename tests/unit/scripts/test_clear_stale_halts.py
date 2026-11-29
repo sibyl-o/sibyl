@@ -189,3 +189,26 @@ class TestPaperStateImportPath:
         ):
             result = scrubber._load_paper_states()
         assert result == []
+
+
+class TestRuinLatchIsKept:
+    def test_an_old_ruin_latch_is_skipped_not_cleared(self, scrubber):
+        """However stale, a ruin latch is the operator's (`--ruin`), never the scrubber's."""
+        from sibyl.monitoring.strategy_kill_switch import RuinClearRefused
+
+        halt = _make_halt(strategy="MLB", age_s=72 * 3600, reason="ruin")
+        with (
+            patch.object(scrubber, "_load_paper_states", return_value=[]),
+            patch("sibyl.monitoring.decision_support.list_active_halts", return_value=[halt]),
+            patch.object(scrubber, "_fetch_recent_risk_events", return_value={}),
+            patch(
+                "sibyl.monitoring.strategy_kill_switch.clear_halt",
+                side_effect=RuinClearRefused("refused: ruin"),
+            ),
+            patch.object(scrubber, "_write_lesson") as wl,
+        ):
+            n_cleared, n_skipped, decisions = scrubber.scrub()
+
+        assert (n_cleared, n_skipped) == (0, 1)
+        assert decisions[0]["skip_reason"] == "ruin_latch"
+        wl.assert_not_called()

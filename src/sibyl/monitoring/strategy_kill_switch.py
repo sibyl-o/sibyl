@@ -205,6 +205,52 @@ def weather_clear_refusal(strategy: str) -> str | None:
     )
 
 
+class RuinClearRefused(RuntimeError):
+    """:func:`clear_halt` refused a ``ruin`` latch it was not told to clear."""
+
+
+def _ruin_latched(paper_state_path: Path | None) -> bool:
+    """Whether the checkpoint holds a kill switch latched for ``ruin``.
+
+    An unreadable checkpoint reads as not latched here; the clear below then fails on
+    it as before, logged, without clearing anything.
+    """
+    from sibyl.risk.kill_switch import RUIN_REASON
+
+    if paper_state_path is None:
+        return False
+    try:
+        state = json.loads(paper_state_path.read_text())
+    except (OSError, ValueError):
+        return False
+    ks = state.get("kill_switch") if isinstance(state, dict) else None
+    if not isinstance(ks, dict):
+        return False
+    return bool(ks.get("triggered")) and ks.get("trigger_reason") == RUIN_REASON
+
+
+def _ruin_refusal_text(strategy: str) -> str:
+    return (
+        f"refused: {strategy!r} is latched for 'ruin' (equity at or below "
+        "(1 - max_ruin_loss_pct) x its [risk] bankroll). The daily reset never clears "
+        "it; an operator may, with `sibyl kill-switches clear "
+        f"{strategy} --ruin`, and the book's next boot re-checks its equity against "
+        "the bankroll."
+    )
+
+
+def ruin_clear_refusal(strategy: str) -> str | None:
+    """Why :func:`clear_halt` refuses ``strategy`` without ``acknowledge_ruin``, or None.
+
+    The dashboard asks this BEFORE its clear cooldown, as it asks
+    :func:`weather_clear_refusal`, so a refusal is a 409 every time and spends no rate
+    limit. :func:`clear_halt` asks it again itself: it stays the choke point.
+    """
+    if not _ruin_latched(_resolve_paper_state_path(strategy)):
+        return None
+    return _ruin_refusal_text(strategy)
+
+
 def is_halted(strategy: str) -> bool:
     return _halt_path(strategy).exists()
 
@@ -231,7 +277,9 @@ def halt_file(strategy: str, reason: str) -> None:
     logger.warning("kill-switch tripped: %s — %s", strategy, reason)
 
 
-def clear_halt(strategy: str, reason: str = "operator_cleared") -> bool:
+def clear_halt(
+    strategy: str, reason: str = "operator_cleared", *, acknowledge_ruin: bool = False
+) -> bool:
     """Clear an active halt — handles both halt-file and auto-halt sources.
 
     Sibyl has two halt sources, only one of which used to be cleared here:
@@ -251,28 +299,45 @@ def clear_halt(strategy: str, reason: str = "operator_cleared") -> bool:
     Raises :class:`WeatherClearRefused` for a weather book (:data:`WEATHER_BOOKS`, or any
     identifier that says "weather") before touching any file: this is the one choke
     point every clear path goes through (PR-S).
+
+    Raises :class:`RuinClearRefused`, also before touching any file, when the book's
+    kill switch is latched for ``ruin`` and ``acknowledge_ruin`` is not set. Only the
+    operator CLI sets it (``sibyl kill-switches clear <book> --ruin``); the dashboard,
+    Slack and the stale-halt scrubber never do. A ruin clear only re-arms the latch: the
+    book's next boot runs ``KillSwitch.check_ruin`` on its equity against the
+    ``[risk]`` bankroll, and trips again unless the equity is back above the floor.
     """
     refusal = weather_clear_refusal(strategy)
     if refusal is not None:
         logger.warning("kill-switch clear refused: %s — %s", strategy, refusal)
         raise WeatherClearRefused(refusal)
-    cleared_anything = False
+    from sibyl.risk.kill_switch import RUIN_REASON
 
-    # 1. Halt file (manual halts).
-    path = _halt_path(strategy)
-    if path.exists():
-        archived = path.parent / f"{strategy}.cleared.{int(datetime.now(UTC).timestamp())}"
-        path.rename(archived)
-        cleared_anything = True
-        logger.info("kill-switch halt-file cleared: %s — %s", strategy, reason)
-
-    # 2. paper_state.kill_switch.triggered (auto-halts).
     paper_state_path = _resolve_paper_state_path(strategy)
+    ruin = _ruin_latched(paper_state_path)
+    if ruin and not acknowledge_ruin:
+        why = _ruin_refusal_text(strategy)
+        logger.warning("kill-switch clear refused: %s — %s", strategy, why)
+        raise RuinClearRefused(why)
+    cleared_anything = False
+    # Set when the checkpoint turned ruin-latched between the check above and the read
+    # below (a running trader's save): nothing is written, and the clear is refused.
+    late_ruin = False
+
+    # The checkpoint goes FIRST, so its ruin re-check runs before any side effect: a clear
+    # refused there must not have archived the halt file already (round-3 review).
+    # 1. paper_state.kill_switch.triggered (auto-halts).
     if paper_state_path is not None:
         try:
             state = json.loads(paper_state_path.read_text())
             ks = state.get("kill_switch") or {}
-            if bool(ks.get("triggered")):
+            if (
+                bool(ks.get("triggered"))
+                and ks.get("trigger_reason") == RUIN_REASON
+                and not acknowledge_ruin
+            ):
+                late_ruin = True
+            elif bool(ks.get("triggered")):
                 ks["triggered"] = False
                 ks["cleared_at"] = datetime.now(UTC).isoformat()
                 ks["cleared_reason"] = reason
@@ -292,12 +357,33 @@ def clear_halt(strategy: str, reason: str = "operator_cleared") -> bool:
                     paper_state_path.name,
                     reason,
                 )
+                if ruin:
+                    logger.warning(
+                        "RUIN latch cleared by operator acknowledgment: %s (%s) — %s. The "
+                        "book's next boot re-checks its equity against the [risk] bankroll "
+                        "and trips again unless it is back above the floor.",
+                        strategy,
+                        paper_state_path.name,
+                        reason,
+                    )
         except Exception:
             logger.warning(
                 "failed to clear paper_state kill_switch for %s",
                 strategy,
                 exc_info=True,
             )
+    if late_ruin:
+        why = _ruin_refusal_text(strategy)
+        logger.warning("kill-switch clear refused: %s — %s", strategy, why)
+        raise RuinClearRefused(why)
+
+    # 2. Halt file (manual halts).
+    path = _halt_path(strategy)
+    if path.exists():
+        archived = path.parent / f"{strategy}.cleared.{int(datetime.now(UTC).timestamp())}"
+        path.rename(archived)
+        cleared_anything = True
+        logger.info("kill-switch halt-file cleared: %s — %s", strategy, reason)
 
     return cleared_anything
 

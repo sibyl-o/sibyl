@@ -5428,6 +5428,9 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
     ) -> dict[str, Any]:
         """Clear an active kill switch (operator override).
 
+        Refused (409) for a ``ruin`` latch, which only the CLI's ``--ruin``
+        acknowledgment clears; asked before the rate limit as well, so it spends none.
+
         Refused (409) for a weather book (``check_r3.BOOKS``). ``clear_halt`` itself
         refuses one for every caller (PR-S); this endpoint asks the same
         ``weather_clear_refusal`` first only so the refusal comes before the rate limit
@@ -5443,11 +5446,18 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 status_code=400,
                 detail="strategy must be alphanumeric + _-.; max 64 chars",
             )
-        from sibyl.monitoring.strategy_kill_switch import weather_clear_refusal
+        from sibyl.monitoring.strategy_kill_switch import (
+            ruin_clear_refusal,
+            weather_clear_refusal,
+        )
 
         weather_refusal = weather_clear_refusal(strategy)
         if weather_refusal is not None:
             raise HTTPException(status_code=409, detail=weather_refusal)
+        # Asked before the cooldown too, so a refused ruin clear spends no rate limit.
+        ruin_refusal = ruin_clear_refusal(strategy)
+        if ruin_refusal is not None:
+            raise HTTPException(status_code=409, detail=ruin_refusal)
         cooldown = _check_halt_cooldown(strategy, "clear")
         if cooldown is not None:
             raise HTTPException(
@@ -5457,9 +5467,13 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             )
         try:
             from sibyl.monitoring.audit_trail import AuditTrail
-            from sibyl.monitoring.strategy_kill_switch import clear_halt
+            from sibyl.monitoring.strategy_kill_switch import RuinClearRefused, clear_halt
 
-            cleared = clear_halt(strategy, reason)
+            try:
+                cleared = clear_halt(strategy, reason)
+            except RuinClearRefused as exc:
+                # A ruin latch is cleared only by the CLI's --ruin acknowledgment.
+                raise HTTPException(status_code=409, detail=str(exc)) from None
             try:
                 AuditTrail.get_instance().log_operator_override(
                     override_type="kill_switch_manual",
@@ -5472,6 +5486,8 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 {"event": "kill_switch_change", "strategy": strategy, "halted": False}
             )
             return {"ok": True, "strategy": strategy, "cleared": cleared}
+        except HTTPException:
+            raise
         except Exception as exc:  # noqa: BLE001
             logger.exception("clear failed")
             return {"ok": False, "error": _safe_error(exc)}

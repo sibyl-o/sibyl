@@ -1329,6 +1329,7 @@ def kill_switch_config(risk: Any) -> Any:
         rolling_realized_loss_enabled=risk.rolling_realized_loss_enabled,
         rolling_realized_loss_window_days=risk.rolling_realized_loss_window_days,
         max_rolling_realized_loss_pct=risk.max_rolling_realized_loss_pct,
+        max_ruin_loss_pct=risk.max_ruin_loss_pct,
     )
 
 

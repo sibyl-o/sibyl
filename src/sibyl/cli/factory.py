@@ -1709,6 +1709,7 @@ def create_risk_manager(
             rolling_realized_loss_enabled=risk.rolling_realized_loss_enabled,
             rolling_realized_loss_window_days=risk.rolling_realized_loss_window_days,
             max_rolling_realized_loss_pct=risk.max_rolling_realized_loss_pct,
+            max_ruin_loss_pct=risk.max_ruin_loss_pct,
         ),
         enforce_feature_health=risk.enforce_feature_health,
         enforce_kill_switch=risk.enforce_kill_switch,
@@ -2039,6 +2040,81 @@ def _make_sports_refresher(domain: str) -> Callable[[], list[str]]:
     return _refresh
 
 
+def _economics_strikes_per_event(config: SibylConfig) -> int:
+    """``[domains.economics] strikes_per_event``, or the module default.
+
+    Raises at startup, rather than trading a universe nobody asked for, when the key is
+    set to anything but a positive integer.
+    """
+    from sibyl.domains.economics.contract_generator import STRIKES_PER_EVENT
+
+    dcfg = config.domains.get("economics")
+    value = dcfg.extra.get("strikes_per_event", STRIKES_PER_EVENT) if dcfg else STRIKES_PER_EVENT
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(
+            f"[domains.economics] strikes_per_event must be a positive integer, got {value!r}"
+        )
+    return value
+
+
+def _make_economics_refresher(
+    strikes_per_event: int | None = None,
+) -> Callable[[], list[str]]:
+    """Build a sync economics-universe refresher for the refresh loop.
+
+    Same shape as :func:`_make_sports_refresher`: a fresh KalshiClient inside a fresh
+    event loop per call, the open markets of each series in
+    ``contract_generator.DISCOVERY_SERIES`` (with the venue's ``custom_strike``), then
+    ``select_paper_contracts``, at most ``strikes_per_event`` per event (default
+    ``contract_generator.STRIKES_PER_EVENT``). Returns [] on failure so the refresh loop
+    keeps the previous universe.
+    """
+
+    def _refresh() -> list[str]:
+        import asyncio
+
+        from sibyl.domains.economics.contract_generator import (
+            DISCOVERY_SERIES,
+            STRIKES_PER_EVENT,
+            select_paper_contracts,
+        )
+
+        async def _scan() -> list[dict]:
+            from sibyl.exchanges.kalshi.auth import KalshiAuth
+            from sibyl.exchanges.kalshi.client import KalshiClient
+
+            scan_client = KalshiClient(auth=KalshiAuth.from_env(), demo=False)
+            try:
+                markets: list[dict] = []
+                for series in DISCOVERY_SERIES:
+                    markets.extend(
+                        await scan_client.get_markets(
+                            series_ticker=series, status="open", with_custom_strike=True
+                        )
+                    )
+                return markets
+            finally:
+                try:
+                    await scan_client.close()
+                except Exception:
+                    pass
+
+        loop = asyncio.new_event_loop()
+        try:
+            markets = loop.run_until_complete(_scan())
+        except Exception:
+            logger.warning("Economics contract refresh failed", exc_info=True)
+            return []
+        finally:
+            loop.close()
+        return select_paper_contracts(
+            markets,
+            strikes_per_event=STRIKES_PER_EVENT if strikes_per_event is None else strikes_per_event,
+        )
+
+    return _refresh
+
+
 def _compose_contract_refreshers(
     refreshers: list[Callable[[], list[str]]],
 ) -> Callable[[], list[str]]:
@@ -2193,24 +2269,25 @@ def _auto_generate_contracts(
 
             refreshers.append(_make_refresher(crypto_price_service))
 
-    # Auto-generate economics contracts if enabled. Gated on
-    # tc.auto_generate_contracts like every other domain — pre-fix this branch
-    # appended unconditionally, flooding the curated paper_economics universe
-    # with strike-less event-level ids the settler can never resolve.
+    # Economics contracts: discovered from the venue's open markets and filtered to
+    # the series and strikes the book prices (domains/economics/contract_generator).
+    # Gated on tc.auto_generate_contracts like every other domain — pre-fix this
+    # branch appended strike-less event-level ids the settler can never resolve.
     if paper and "economics" in domain_names:
         auto_gen = tc.auto_generate_contracts
         if auto_gen or not contract_ids:
-            from sibyl.domains.economics.contract_generator import (
-                generate_paper_contracts as generate_econ_contracts,
-            )
-
-            econ_contracts = generate_econ_contracts()
+            econ_refresher = _make_economics_refresher(_economics_strikes_per_event(config))
+            econ_contracts = econ_refresher()
             if econ_contracts:
-                contract_ids = contract_ids + econ_contracts
+                # The curated config list may already carry some of them.
+                contract_ids = list(dict.fromkeys(contract_ids + econ_contracts))
                 logger.info(
-                    "Auto-generated %d economics paper contracts",
+                    "Discovered %d economics paper contracts on Kalshi",
                     len(econ_contracts),
                 )
+            # Wired even on an empty startup scan, so the refresh loop recovers and
+            # the universe follows the release calendar instead of freezing.
+            refreshers.append(econ_refresher)
 
     # Weather contracts: use real Kalshi contracts only (no synthetic)
     # Synthetic ForecastEx contracts disabled — they don't exist on Kalshi
@@ -3095,6 +3172,20 @@ def _restore_checkpoint(
                     plan.ledger_equity_cents / 100,
                     plan.reason,
                 )
+
+        # Ruin is measured against the bankroll, so it needs no desync to be in hand:
+        # check it on the reconciled equity now, for the same reason as above (cycle 1
+        # checks signals before its own mark-to-market update).
+        ruin_event = risk_mgr.kill_switch.check_ruin(
+            int(pnl_tracker.total_equity_cents),
+            positions_open=len(pnl_tracker.open_position_ids),
+        )
+        if ruin_event is not None:
+            logger.critical(
+                "Kill switch tripped at boot on the reconciled equity: %r. Only an "
+                "operator reset clears a ruin trip; the daily paper reset does not.",
+                ruin_event,
+            )
 
         # Restore tracked orders from checkpoint
         if aux.get("tracked_orders"):

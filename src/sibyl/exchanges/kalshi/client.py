@@ -691,6 +691,7 @@ class KalshiClient(MarketClient):
         tickers: list[str] | None = None,
         limit: int = 100,
         with_rules: bool = False,
+        with_custom_strike: bool = False,
     ) -> list[dict]:
         """List markets with optional filters.
 
@@ -702,6 +703,7 @@ class KalshiClient(MarketClient):
             limit: Max results per page (Kalshi max 200)
             with_rules: Also return ``rules_primary``/``rules_secondary`` verbatim
                 (opt-in; see :func:`parse_market_listing`)
+            with_custom_strike: Also return the venue's ``custom_strike`` (opt-in)
 
         Returns:
             List of parsed market listing dicts.
@@ -725,7 +727,11 @@ class KalshiClient(MarketClient):
             data = await self._request("GET", "/markets", params=params)
 
             for mkt in data.get("markets", []):
-                markets.append(parse_market_listing(mkt, with_rules=with_rules))
+                markets.append(
+                    parse_market_listing(
+                        mkt, with_rules=with_rules, with_custom_strike=with_custom_strike
+                    )
+                )
 
             cursor = data.get("cursor")
             if not cursor or not data.get("markets"):

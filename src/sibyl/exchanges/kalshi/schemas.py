@@ -761,8 +761,15 @@ def _opt_text(data: dict, field: str) -> str | None:
     return val if isinstance(val, str) else None
 
 
-def parse_market_listing(data: dict, *, with_rules: bool = False) -> dict:
+def parse_market_listing(
+    data: dict, *, with_rules: bool = False, with_custom_strike: bool = False
+) -> dict:
     """Convert Kalshi market JSON to a lightweight dict for scanning.
+
+    ``with_custom_strike=True`` adds ``custom_strike``: the venue's own outcome terms for
+    a ``custom`` strike (``KXFEDDECISION-…-H25`` -> ``{"Hike": "25"}``), a copy of the
+    dict, or ``None`` when absent or not an object. OPT-IN for the same reason as
+    ``with_rules``; only the economics universe discovery asks for it.
 
     ``with_rules=True`` adds ``rules_primary`` and ``rules_secondary``, verbatim (see
     :func:`_opt_text`). It is OPT-IN, and the default output is pinned byte-identical to
@@ -813,6 +820,9 @@ def parse_market_listing(data: dict, *, with_rules: bool = False) -> dict:
     if with_rules:
         listing["rules_primary"] = _opt_text(data, "rules_primary")
         listing["rules_secondary"] = _opt_text(data, "rules_secondary")
+    if with_custom_strike:
+        custom = data.get("custom_strike")
+        listing["custom_strike"] = dict(custom) if isinstance(custom, dict) else None
     return listing
 
 

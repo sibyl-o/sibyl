@@ -70,6 +70,10 @@ class RiskConfig:
     rolling_realized_loss_enabled: bool = False
     rolling_realized_loss_window_days: int = 5
     max_rolling_realized_loss_pct: float = 0.07  # 7% over window → kill switch
+    # Ruin: equity <= (1 - this) x bankroll_cents → kill switch "ruin". A FRACTION.
+    # Measured against the bankroll, which no rebase moves; not cleared by the
+    # daily paper reset.
+    max_ruin_loss_pct: float = 0.50
     max_position_per_contract: int = 200
     max_total_exposure_pct: float = 0.50  # 50% of bankroll max exposed
     max_position_pct: float = 0.0  # Per-contract position limit (0 = auto: exposure/num_contracts)

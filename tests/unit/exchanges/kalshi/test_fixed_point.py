@@ -2623,3 +2623,24 @@ def test_get_market_with_rules_reaches_the_parser_and_the_default_does_not():
 
     assert asyncio.run(run(with_rules=True))["rules_primary"] == body["market"]["rules_primary"]
     assert "rules_primary" not in asyncio.run(run())
+
+
+def test_with_custom_strike_adds_only_the_venues_outcome_terms():
+    """Opt-in, like ``with_rules``: the default stays the frozen shape, and the flag adds
+    exactly ``custom_strike``, a copy of the venue's object (KXFEDDECISION-…-H25 read
+    ``{"Hike": "25"}`` on 2026-11-28), or None when the venue sent none or a non-object."""
+    raw = _venue("markets_open_kxhighny.json")["markets"][0]
+    frozen = _FROZEN_DEFAULT_LISTING[raw["ticker"]]
+    assert "custom_strike" not in parse_market_listing(raw)
+    got = parse_market_listing(raw, with_custom_strike=True)
+    assert set(got) - set(frozen) == {"custom_strike"}
+    assert got["custom_strike"] is None  # a weather bracket carries no custom strike
+    terms = {"Hike": "25"}
+    got = parse_market_listing({**raw, "custom_strike": terms}, with_custom_strike=True)
+    assert got["custom_strike"] == terms and got["custom_strike"] is not terms
+    assert (
+        parse_market_listing({**raw, "custom_strike": "25"}, with_custom_strike=True)[
+            "custom_strike"
+        ]
+        is None
+    )

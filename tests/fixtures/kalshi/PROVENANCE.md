@@ -25,6 +25,29 @@ best YES bid (0.0100 x 371.38) is the market's `yes_bid_dollars` / `yes_bid_size
 its best NO bid (0.9800 x 28.00) gives the market's `yes_ask_dollars` 0.0200 /
 `yes_ask_size_fp` 28.00. The tests use that agreement as a reality-contact check.
 
+## `venue_20261128_kxfeddecision/`: VENUE BYTES
+
+Fetched 2026-11-28 ~21:42Z from the PUBLIC `https://api.elections.kalshi.com/trade-api/v2`
+(no auth), saved byte-identical (`cmp`), for #2594 (the economics parser read every
+KXFEDDECISION `H` code as a hold):
+
+| file | request | what it shows |
+|---|---|---|
+| `markets_settled_kxfeddecision.json` | `GET /markets?series_ticker=KXFEDDECISION&status=settled&limit=200` | the 26OCT meeting, 5 markets: H0 `yes`, every other code `no`, `expiration_value` "Fed maintains rate" |
+| `historical_markets_kxfeddecision_26sep.json` | `GET /historical/markets?event_ticker=KXFEDDECISION-26SEP&limit=50` | the 26SEP meeting, a HIKE: `expiration_value` "Hike 25bps", H25 `yes`, H0 `no` |
+| `historical_markets_kxfeddecision_26jul.json` | `GET /historical/markets?event_ticker=KXFEDDECISION-26JUL&limit=50` | the 26JUL meeting: H0 `yes` |
+
+Every market carries `strike_type` `custom` and a `custom_strike` per code: H0 `{"Hike": "0"}`,
+H25 `{"Hike": "25"}`, H26 `{"Hike": ">25"}`, C25 `{"Cut": "25"}`, C26 `{"Cut": ">25"}`.
+`tests/unit/domains/economics/test_parser.py::TestParseFedDecisionOnVenueBytes` re-derives
+these sha256:
+
+| file | sha256 |
+|---|---|
+| `markets_settled_kxfeddecision.json` | `a52f1d28dfbdc0c019fce8d72a2dffdcb8cdd5bed09b5da2ca60179721975399` |
+| `historical_markets_kxfeddecision_26sep.json` | `ce86134ed829d397f11b21ab809391a93ffb66434a6804df72ef75783a5d4e98` |
+| `historical_markets_kxfeddecision_26jul.json` | `6a0c2355f319c6f77e9b86f1d044b2263f6a802cde50e191c0e236ab44926a5d` |
+
 ## `spec_shaped/`: SPEC-SHAPED, NOT VENUE BYTES
 
 The account holds nothing, so no order, fill or position could be captured.

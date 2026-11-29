@@ -75,6 +75,10 @@ def test_kill_switch_trip_triggers_state(reason: str) -> None:
     elif reason == "consecutive_errors":
         for _ in range(cfg.max_consecutive_errors + 1):
             ks.record_error()
+    elif reason == "ruin":
+        # At the floor of the bankroll it was built with: (1 - max_ruin_loss_pct, 0.50) x 100,000.
+        ks.update_equity(50_000)
+        assert ks.last_trigger_reason == "ruin"
     elif reason in {"velocity_losing_streak", "velocity_low_sharpe", "rolling_realized_loss"}:
         # These need full PnL history to fire; skip the trip-mechanism test
         # for now and only assert the layer-mapping exists. Real coverage is

@@ -7,6 +7,7 @@ from rich.console import Console
 from rich.table import Table
 
 from sibyl.monitoring.strategy_kill_switch import (
+    RuinClearRefused,
     WeatherClearRefused,
     check_all,
     clear_halt,
@@ -65,12 +66,23 @@ def list_cmd() -> None:
 def clear_cmd(
     strategy: str = typer.Argument(..., help="Strategy name (e.g. put_write, funding_harvest)"),
     reason: str = typer.Option("operator_cleared", "--reason"),
+    ruin: bool = typer.Option(
+        False,
+        "--ruin",
+        help=(
+            "Acknowledge clearing a 'ruin' latch (equity at or below the ruin floor of the "
+            "book's [risk] bankroll). Refused without it. The book's next boot re-checks "
+            "its equity and trips again unless it is back above the floor."
+        ),
+    ),
 ) -> None:
     """Clear a strategy's halt flag. Operator ack required. A weather book is refused
-    (``clear_halt`` itself refuses it; the message names the path to use instead)."""
+    (``clear_halt`` itself refuses it; the message names the path to use instead), and
+    so is a ``ruin`` latch without ``--ruin``. Stop the book's unit first: a running
+    trader rewrites its checkpoint from memory."""
     try:
-        ok = clear_halt(strategy, reason=reason)
-    except WeatherClearRefused as exc:
+        ok = clear_halt(strategy, reason=reason, acknowledge_ruin=ruin)
+    except (WeatherClearRefused, RuinClearRefused) as exc:
         console.print(f"[red]{exc}[/]")
         raise typer.Exit(1) from None
     if ok:

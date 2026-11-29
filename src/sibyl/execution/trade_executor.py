@@ -49,6 +49,9 @@ logger = logging.getLogger(__name__)
 
 MAX_BATCH_SIZE = 20  # Kalshi batch limit
 
+#: The top of a 1-99¢ binary (Kalshi-style) contract, where price = probability.
+BINARY_MAX_PRICE_CENTS = 99
+
 
 # ---------------------------------------------------------------------------
 # Cost model — slippage + exchange fees
@@ -79,7 +82,7 @@ class CostModel:
         """Round-trip cost in cents (entry + exit)."""
         return 2 * self.per_side_cost_cents(price_cents)
 
-    def adjusted_price(self, price_cents: int, side: Side) -> int:
+    def adjusted_price(self, price_cents: int, side: Side, *, binary: bool = True) -> int:
         """Limit price adjusted for expected slippage by intent.
 
         When BUYING (YES, NO, or BUY): add slippage — willing to pay more to fill.
@@ -91,15 +94,18 @@ class CostModel:
         Equities/spot:
           - BUY  = purchasing asset → add slippage (pay more)
           - SELL = selling asset    → subtract slippage (receive less)
+
+        ``binary`` caps a buy at 99¢, the top of a 1-99¢ binary contract. A
+        real-dollar instrument (``binary=False``) has no such cap: the old cap,
+        read from a ``max_price_cents`` attribute nothing ever set, turned every
+        futures buy into an unfillable 99¢ limit ("buy 1@99¢ on MESZ26
+        (mid=723900)", gmk journal 2026-11-28).
         """
         if side == Side.SELL:
             return max(1, price_cents - self.slippage_cents)
-        else:
-            # YES, NO, and BUY are all buy-intent: add slippage.
-            # Exec C4: Use max_price (default 99 for prediction markets,
-            # higher for equities/crypto) instead of hardcoded 99.
-            max_price = getattr(self, "max_price_cents", 99)
-            return min(max_price, price_cents + self.slippage_cents)
+        # YES, NO, and BUY are all buy-intent: add slippage.
+        bumped = price_cents + self.slippage_cents
+        return min(BINARY_MAX_PRICE_CENTS, bumped) if binary else bumped
 
     def fee_cents(self, fill_price_cents: int, quantity: int) -> int:
         """Total fee for a fill (fixed + percentage, per contract)."""
@@ -430,6 +436,18 @@ class TradeExecutor:
         # Concurrency control
         self._semaphore = asyncio.Semaphore(self._config.max_concurrent_orders)
 
+    def _is_binary(self, contract_id: str) -> bool:
+        """Whether ``contract_id`` prices as a 1-99¢ binary contract.
+
+        Read from the client's own price model for the contract: the paper client's
+        ``real_dollar`` registration, the fact the boot restore seed also keys on
+        (``factory._restore_checkpoint``). A client that carries no price model is
+        treated as a binary venue, which is what every order was clamped as before.
+        Only a literal ``True`` counts, so a mock client cannot lift the cap.
+        """
+        is_real_dollar = getattr(self._client, "is_real_dollar", None)
+        return not (callable(is_real_dollar) and is_real_dollar(contract_id) is True)
+
     # -------------------------------------------------------------------
     # Backpressure
     # -------------------------------------------------------------------
@@ -521,6 +539,7 @@ class TradeExecutor:
                 order.price_cents = self._cost_model.adjusted_price(
                     order.price_cents,
                     order.side,
+                    binary=self._is_binary(order.contract_id),
                 )
             orders.append(order)
 
@@ -752,7 +771,8 @@ class TradeExecutor:
         For BUY/YES: increment price (willing to pay more).
         For SELL/NO: decrement price (willing to accept less).
 
-        Returns None if improved price would be out of bounds [1, 99].
+        Returns None if improved price would be out of bounds: [1, 99] for a
+        binary contract, >= 1 for a real-dollar one.
         """
         increment = tracked.requote_aggression_cents * (tracked.requote_count + 1)
         # For sells, "more aggressive" means lowering the price
@@ -765,7 +785,9 @@ class TradeExecutor:
         else:
             new_price = tracked.signal.price_cents + increment
 
-        if new_price < 1 or new_price > 99:
+        if new_price < 1 or (
+            new_price > BINARY_MAX_PRICE_CENTS and self._is_binary(tracked.signal.contract_id)
+        ):
             return None
 
         # Build a new signal with improved price, stripping maker metadata

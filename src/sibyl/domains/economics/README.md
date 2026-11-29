@@ -75,15 +75,16 @@ FRED series used (17): DFF, DGS10, DGS2, VIXCLS, DTWEXBGS, ICSA, CCSA, MANEMP, I
 | `KXFEDCOMBO-{YY}{MON}-{CHG}-T{N}` | fed_combo | `KXFEDCOMBO-26MAR-0-T0` |
 | `KXLCPIMAXYOY-{YY}-P{VALUE}` | cpi_max_yoy | `KXLCPIMAXYOY-27-P3.5` |
 
-Direction: `T` = above, `B` = below. Fed decision actions: `H` = hold, `C` = cut, `I` = hike (N × 25bp). Fed combo: rate change (N × 25bp, signed) + dissent threshold. CPI max YoY: annual ceiling exceedance. Generic fallback catches any unrecognized suffix.
+Direction: `T` = above, `B` = below. Fed decision codes, as the venue states them (`custom_strike`, fixture `tests/fixtures/kalshi/venue_20261128_kxfeddecision/`): `H0` = hold ("Hike 0bps", "Fed maintains rate"), `H{N}` = hike N bps, `C{N}` = cut N bps, and N = 25k+1 is ">25k" (`H26` = hike >25bps); `I` appears on no listed market and reads as a hike. Until 2026-11-28 the parser read every `H` as a hold and N as N × 25bp (#2594); the model still refuses every Fed code. Fed combo: rate change (N × 25bp, signed) + dissent threshold. CPI max YoY: annual ceiling exceedance. Generic fallback catches any unrecognized suffix.
 
 ## Contract Generator
 
-`generate_paper_contracts()` creates Kalshi-format contract IDs for upcoming macro events (90-day horizon):
-- Year-end rate cut count: `KXRATECUTCOUNT-{YY}DEC31`
-- Monthly CPI: `KXCPI-{YY}{MON}`
-- Monthly payrolls: `KXPAYROLLS-{YY}{MON}`
-- Quarterly GDP: `KXGDP-{YY}Q{N}`
+`select_paper_contracts(markets)` picks the paper universe from the venue's own open listings (`cli/factory._make_economics_refresher` scans them at startup and every `contract_refresh_interval_seconds`). Nothing is synthesized:
+- series KXFEDDECISION, KXCPI, KXGDP, KXPAYROLLS only (`DISCOVERY_SERIES`); KXRATECUTCOUNT is "Exactly N" on the venue, KXFEDCOMBO / KXLCPIMAXYOY have no settler
+- the ticker parses as its series' type (drops the venue's negative strikes, which the parser cannot sign)
+- a `-T` strike matches the venue's `strike_type` (`greater`) and `floor_strike`; a KXFEDDECISION outcome is one of the five codes in `FED_DECISION_TERMS` with the venue's `custom_strike` for it (listings fetched `with_custom_strike=True`)
+- a two-sided quote, and the nearest open event per series (`EVENTS_PER_SERIES`)
+- at most `strikes_per_event` per event (`[domains.economics]`, default `STRIKES_PER_EVENT` = 3), nearest the money: one event's strikes are one bet. The risk layer already holds the whole book in ONE correlation group (`economics`: its metadata has no `asset`/`team`), so the cap bounds how many ways one event is priced, not the exposure limit
 
 ## Data Sources
 
@@ -119,7 +120,7 @@ Direction: `T` = above, `B` = below. Fed decision actions: `H` = hold, `C` = cut
 | `parser.py` | `EconomicsContractParser` -- 7 indicator patterns + generic fallback (10 prefixes) |
 | `model.py` | `EconomicsPredictionModel` -- rule-based + Bayesian blend, distribution model, fed_decision/fed_combo/cpi_max_yoy |
 | `features.py` | `EconomicsFeatureExtractor` -- 57 features across 12 groups |
-| `contract_generator.py` | `generate_paper_contracts()` -- upcoming macro event IDs |
+| `contract_generator.py` | `select_paper_contracts()` -- the paper universe, from the venue's open listings |
 | `release_calendar.py` | `expected_release_date()` / `resolution_date()` -- when a contract's outcome is determined; one schedule for the settler and the live trader's past-date universe filter |
 | `venue_terms.py` | `published_value()` / `venue_outcome()` / `pricing_threshold()` / `published_cpi_change()` -- the venue's settlement TERMS (a `-T` strike is strict on the published value; `KXRATECUTCOUNT -T{N}` is exactly N), shared by the FRED reader's agreement check and the model's cut-point (#2533) |
 | `bayesian_expert.py` | `EconomicsBayesianExpert` -- regime-switching Stan model, online updating |

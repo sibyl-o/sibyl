@@ -313,6 +313,41 @@ def test_a_refused_clear_spends_no_rate_limit(client, project_root):
         assert r.status_code == 409
 
 
+# ── clear-killswitch: a ruin latch is refused (only the CLI's --ruin clears one) ──────
+
+
+def _seed_ruin(data: Path) -> Path:
+    path = data / "paper_mlb_state.json"
+    path.write_text(json.dumps({
+        "kill_switch": {"triggered": True, "trigger_reason": "ruin", "current_equity_cents": 5},
+        "kill_switch_active": True,
+    }))  # fmt: skip
+    return path
+
+
+@pytest.mark.parametrize("strategy", ["mlb", "MLB", "paper_mlb", "Mlb"])
+def test_a_ruin_latch_clear_is_refused_and_nothing_is_written(client, project_root, strategy):
+    data = project_root / "data"
+    checkpoint = _seed_ruin(data)
+    halt = data / "kill_switches" / f"{strategy}.halted"
+    halt.write_text('{"halted_at": "2026-11-28T00:00:00Z"}')
+    before = {p: p.read_bytes() for p in (checkpoint, halt)}
+    r = client.post("/api/portal/clear-killswitch", json={"strategy": strategy})
+    assert r.status_code == 409, r.text
+    assert "--ruin" in r.json()["detail"]
+    assert {p: p.read_bytes() for p in (checkpoint, halt)} == before
+
+
+def test_a_refused_ruin_clear_spends_no_rate_limit(client, project_root):
+    """PR-S: a gate refusal spends none. Refused twice, it stays 409, never 429."""
+    _seed_ruin(project_root / "data")
+    codes = [
+        client.post("/api/portal/clear-killswitch", json={"strategy": "mlb"}).status_code
+        for _ in range(2)
+    ]
+    assert codes == [409, 409]
+
+
 @pytest.mark.parametrize("strategy", ["economics", "crypto", "put_write", "funding_harvest",
                                       "test_strat2", "nfl", "equities_252d"])  # fmt: skip
 def test_control_non_weather_identifiers_name_no_weather_book(strategy):
@@ -973,6 +1008,21 @@ def books(project_root, monkeypatch):
     _seed_state(data, "paper_economics_state.json")
     (data / "kill_switches" / "economics.halted").write_text('{"halted_at": "2026-10-04"}')
     return data, (lambda: {p: p.read_bytes() for p in weather})
+
+
+def test_slack_resume_refuses_a_ruin_latch_and_audits_it(project_root, monkeypatch):
+    from sibyl.monitoring import slack_app
+
+    data = project_root / "data"
+    monkeypatch.setenv("SIBYL_DATA_DIR", str(data))
+    checkpoint = _seed_ruin(data)
+    before = checkpoint.read_bytes()
+    result = slack_app.resume_strategy("mlb", actor="U0SLACK")
+    assert result["ok"] is False and "--ruin" in result["error"]
+    assert checkpoint.read_bytes() == before
+    rows = [json.loads(ln) for ln in (data / "audit_trail.jsonl").read_text().splitlines()]
+    (row,) = [r for r in rows if r["action"] == "resume" and r["target"] == "mlb"]
+    assert "--ruin" in row["refused"]
 
 
 def _control_cleared(data: Path) -> bool:

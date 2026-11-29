@@ -830,6 +830,7 @@ def test_f3_a_failed_start_is_a_named_failure_never_started(
         "reconciliation_escalation",
         "velocity_losing_streak",
         "consecutive_errors",
+        "ruin",
         "Drawdown",
         "drawdown: 17.67%",
         "something_new",
